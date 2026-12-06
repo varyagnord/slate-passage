@@ -1,0 +1,29 @@
+services:
+  db:
+    image: postgres:19-bookworm
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-miropencart}
+      POSTGRES_USER: ${POSTGRES_USER:-miropencart_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --data-checksums"
+    command:
+      - "postgres"
+      - "-c"
+      - "io_method=worker"
+      - "-c"
+      - "io_min_workers=2"
+      - "-c"
+      - "io_max_workers=4"
+    volumes:
+      - pg_dev_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-miropencart_app} -d ${POSTGRES_DB:-miropencart}"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pg_dev_data:

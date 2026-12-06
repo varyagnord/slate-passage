@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Управление площадкой — Мир OpenCart{% endblock %}
+
+{% block account %}
+<form method="post" action="/auth/logout">
+  <button class="min-h-11 cursor-pointer rounded-lg px-4 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-700">Выйти</button>
+</form>
+{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-3xl space-y-6">
+  <h1 class="text-3xl font-bold tracking-tight text-slate-900">Управление площадкой</h1>
+  <section class="rounded-xl border border-slate-200 bg-white p-6">
+    <h2 class="text-lg font-semibold text-slate-900">Регистрация продавцов</h2>
+    <form method="post" action="/admin/settings/seller-mode" class="mt-4 space-y-4">
+      <div>
+        <label for="mode" class="block text-sm font-medium text-slate-800">Режим одобрения</label>
+        <select id="mode" name="mode" class="mt-1.5 min-h-11 w-full max-w-sm rounded-lg border border-slate-300 bg-white px-3 text-sm focus-visible:outline-2 focus-visible:outline-blue-700">
+          <option value="manual_approval" {% if seller_mode == "manual_approval" %}selected{% endif %}>Ручное одобрение</option>
+          <option value="auto_approve" {% if seller_mode == "auto_approve" %}selected{% endif %}>Автоматическое одобрение</option>
+        </select>
+      </div>
+      <div class="flex flex-wrap items-center gap-3">
+        <button class="min-h-11 cursor-pointer rounded-lg bg-[#1D4ED8] px-4 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">Сохранить</button>
+        {% if saved %}
+        <p role="status" class="text-sm text-green-800">Режим сохранён.</p>
+        {% endif %}
+      </div>
+    </form>
+  </section>
+  <section id="consents" class="rounded-xl border border-slate-200 bg-white p-6">
+    <h2 class="text-lg font-semibold text-slate-900">Журнал согласий</h2>
+    {% if consent_rows.is_empty() %}
+    <p class="mt-3 text-sm text-slate-600">Записей пока нет.</p>
+    {% else %}
+    <div class="mt-4 overflow-x-auto">
+      <table class="w-full text-left text-sm">
+        <thead class="border-b border-slate-200 text-slate-600">
+          <tr><th scope="col" class="py-2 pr-4">Документ</th><th scope="col" class="py-2 pr-4">Версия</th><th scope="col" class="py-2">Дата</th></tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for row in consent_rows %}
+          <tr><td class="py-2 pr-4">{{ row.document }}</td><td class="py-2 pr-4">{{ row.version }}</td><td class="py-2 whitespace-nowrap tabular-nums">{{ row.accepted_at }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

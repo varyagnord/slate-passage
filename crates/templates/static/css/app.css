@@ -1,0 +1,56 @@
+@import "tailwindcss" source(none);
+@source "../../templates";
+
+:root {
+  --canvas: #F8F9FB;
+  --surface: #FFFFFF;
+  --ink: #111827;
+  --muted: #6B7280;
+  --accent: #1D4ED8;
+}
+
+body {
+  font-family: "Plus Jakarta Sans", "Manrope", system-ui, sans-serif;
+  background: var(--canvas);
+  color: var(--ink);
+}
+
+h1, h2, h3, h4 {
+  font-family: "Manrope", system-ui, sans-serif;
+  text-wrap: balance;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+  .prose :where(p, ul, ol, pre) {
+    margin-block: 0.9rem;
+  }
+
+  .prose :where(h2, h3) {
+    margin-block: 1.5rem 0.5rem;
+    color: var(--ink);
+    font-weight: 700;
+  }
+
+  .prose h2 {
+    font-size: 1.25rem;
+  }
+
+  .prose :where(ul, ol) {
+    padding-inline-start: 1.5rem;
+  }
+
+  .prose ul { list-style: disc; }
+  .prose ol { list-style: decimal; }
+
+  .prose pre {
+    overflow: auto;
+    border-radius: 0.5rem;
+    background: var(--canvas);
+    padding: 1rem;
+    font-size: 0.875rem;
+  }
+}

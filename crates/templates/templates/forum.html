@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Форум OpenCart — Мир OpenCart{% endblock %}
+
+{% block content %}
+<h1 class="text-3xl font-bold text-slate-900">Форум разработчиков и владельцев OpenCart</h1>
+<div class="mt-6 divide-y divide-slate-200 bg-white border border-slate-200 rounded-xl">
+  {% for cat in categories %}
+  <div class="p-5 flex items-center justify-between gap-6">
+    <div>
+      <a href="/forum/{{ cat.slug }}" class="text-base font-semibold text-slate-900 hover:text-blue-700">{{ cat.title }}</a>
+      <p class="mt-1 text-sm text-slate-600">{{ cat.description }}</p>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

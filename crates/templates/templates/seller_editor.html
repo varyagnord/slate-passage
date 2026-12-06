@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Редактор: {{ target_title }} — Мир OpenCart{% endblock %}
+
+{% block content %}
+<div class="max-w-4xl mx-auto bg-white border border-slate-200 rounded-xl p-8 space-y-6">
+  <h1 class="text-2xl font-bold text-slate-900">{{ target_title }}</h1>
+  <p class="text-sm text-slate-600">
+    Редактор TipTap (MIT): поддержка фото, GIF, анимированных AVIF/WebP, видео и ссылок Rutube, YouTube, VK Video, Дзен и Vimeo.
+  </p>
+  <div id="tiptap-editor" class="min-h-[320px] border border-slate-300 rounded-lg p-4"></div>
+  <script type="module" src="/static/js/tiptap-editor.js"></script>
+</div>
+{% endblock %}

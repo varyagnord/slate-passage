@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% block title %}Мир OpenCart — Маркетплейс модулей{% endblock %}</title>
+  <link rel="stylesheet" href="/static/css/app.generated.css" />
+  <script src="/static/js/htmx.min.js" defer></script>
+  <script src="/static/js/alpine.min.js" defer></script>
+</head>
+<body class="bg-[#F8F9FB] text-[#111827] antialiased">
+  <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+    <div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+      <a href="/" class="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+        Мир OpenCart
+      </a>
+      <nav class="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+        <a href="/catalog" class="hover:text-slate-900 whitespace-nowrap shrink-0">Каталог</a>
+        <a href="/docs-portal" class="hover:text-slate-900 whitespace-nowrap shrink-0">Документация</a>
+        <a href="/forum" class="hover:text-slate-900 whitespace-nowrap shrink-0">Форум</a>
+        <a href="/authors" class="hover:text-slate-900 whitespace-nowrap shrink-0">Авторы</a>
+        <a href="/blog" class="hover:text-slate-900 whitespace-nowrap shrink-0">Блог</a>
+        <a href="/contact-admin" class="text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0">Администрация</a>
+      </nav>
+      <div class="flex items-center gap-3 shrink-0">
+        {% block account %}
+        <a href="/auth/login" class="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] rounded-lg hover:bg-blue-800 whitespace-nowrap shrink-0">
+          Войти
+        </a>
+        {% endblock %}
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-6 py-10">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="border-t border-slate-200 bg-white mt-16">
+    <div class="max-w-7xl mx-auto px-6 py-10 flex flex-col md:flex-row justify-between gap-6 text-xs text-slate-500">
+      <div>
+        <p class="font-semibold text-slate-800">ООО «АЛЬФА - ИТ» · ИНН 2900000310 · ОГРН 1232900006239</p>
+        <p class="mt-1">166000, НАО, г. Нарьян-Мар, ул. Октябрьская, д. 11, кв. 6 · miropencart.ru / миропенкарт.рф</p>
+      </div>
+      <div class="flex flex-wrap gap-5">
+        <a href="/legal/offer" class="hover:text-slate-900">Публичная оферта</a>
+        <a href="/legal/refund-policy" class="hover:text-slate-900">Правила возврата ПО</a>
+        <a href="/legal/privacy" class="hover:text-slate-900">Политика ПДн (152-ФЗ)</a>
+        <a href="/contact-admin" class="hover:text-slate-900 font-medium text-slate-700">Связь с администрацией</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

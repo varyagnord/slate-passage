@@ -1,0 +1,11 @@
+<section class="mt-12 bg-white border border-slate-200 rounded-xl p-6">
+  <div class="flex items-center justify-between gap-4 pb-4 border-b border-slate-200">
+    <h2 class="text-lg font-bold text-slate-900">Живой чат сообщества</h2>
+    <span class="text-xs text-slate-500">Автоперевод сообщений на выбранный язык сайта</span>
+  </div>
+  <div id="homepage-chat-feed" hx-get="/chat/messages" hx-trigger="load, every 15s" class="py-4 space-y-3 text-sm"></div>
+  <form hx-post="/chat/messages" hx-swap="none" class="flex gap-3 pt-3 border-t border-slate-100">
+    <input type="text" name="body" required maxlength="600" placeholder="Задайте вопрос по OpenCart или модулям..." class="flex-1 px-4 py-2 text-sm border border-slate-300 rounded-lg" />
+    <button type="submit" class="px-5 py-2 text-sm font-semibold bg-[#1D4ED8] text-white rounded-lg hover:bg-blue-800 whitespace-nowrap">Отправить</button>
+  </form>
+</section>

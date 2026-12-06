@@ -1,0 +1,10 @@
+/target
+.env
+storage/
+*.log
+.DS_Store
+pg_data/
+/node_modules/
+/crates/templates/static/css/app.generated.css
+/crates/templates/static/js/htmx.min.js
+/crates/templates/static/js/alpine.min.js

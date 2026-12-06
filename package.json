@@ -1,0 +1,15 @@
+{
+  "name": "miropencart-assets",
+  "private": true,
+  "scripts": {
+    "build": "tailwindcss -i crates/templates/static/css/app.css -o crates/templates/static/css/app.generated.css --minify && cp node_modules/htmx.org/dist/htmx.min.js crates/templates/static/js/htmx.min.js && cp node_modules/alpinejs/dist/cdn.min.js crates/templates/static/js/alpine.min.js"
+  },
+  "dependencies": {
+    "alpinejs": "3.17.6",
+    "htmx.org": "2.0.11"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "tailwindcss": "4.3.5"
+  }
+}

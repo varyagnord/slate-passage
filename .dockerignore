@@ -1,0 +1,10 @@
+.env
+.env.*
+.git
+target
+node_modules
+storage
+pg_data
+*.log
+crates/templates/static/css/app.generated.css
+crates/templates/static/js/*.min.js
