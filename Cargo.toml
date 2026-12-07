@@ -10,20 +10,21 @@ authors = ["ООО «АЛЬФА - ИТ» <support@miropencart.ru>"]
 license = "Proprietary"
 
 [workspace.dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["multipart"] }
 askama = { version = "0.16.1", features = ["serde_json"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "uuid", "json", "migrate", "macros"] }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "process", "fs", "io-util"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs", "trace", "compression-full"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-uuid = { version = "1.29.3", features = ["serde"] }
+uuid = { version = "1.29.3", features = ["serde", "v4", "v7"] }
 ammonia = "4.2.6"
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 argon2 = { version = "0.6.0", features = ["getrandom"] }
 cookie = "0.19.0-rc.0"
 getrandom = "0.4.3"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls", "http2", "multipart"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 thiserror = "2.0.21"
@@ -32,3 +33,6 @@ dotenvy = "0.15.7"
 url = "2.5.9"
 sha2 = "0.11.3"
 base64 = "0.23.1"
+webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation"] }
+lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "aws-lc-rs", "webpki-roots"] }
+aes-gcm = "0.11.1"

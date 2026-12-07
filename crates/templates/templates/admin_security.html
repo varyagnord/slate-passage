@@ -1,0 +1,14 @@
+{% extends "admin_shell.html" %}
+{% block title %}Безопасность админки — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold tracking-tight">Безопасность админки</h1>
+<section class="surface mt-5 space-y-4">
+  <p class="text-sm text-slate-700">Ключей доступа · {{ key_count }}</p>
+  <p class="text-sm text-slate-700">Резервных кодов осталось · {{ remaining_codes }}</p>
+  {% if can_add %}
+  <form method="post" action="/admin/security/add-key"><button class="primary-button">Добавить резервный ключ</button></form>
+  {% else %}
+  <p class="text-sm text-slate-600">Для добавления ключа выйдите и подтвердите вход паролем и Passkey заново.</p>
+  {% endif %}
+</section>
+{% endblock %}

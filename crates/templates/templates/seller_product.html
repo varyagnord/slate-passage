@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}Редактор модуля — Мир OpenCart{% endblock %}
+{% macro rule(rule, kind, is_new) %}
+<form method="post" action="{{ prefix }}/{{ item.id }}/rules" class="rounded-lg border border-slate-200 p-4">
+  <input type="hidden" name="kind" value="{{ kind }}">
+  <input type="hidden" name="id" value="{{ rule.id }}">
+  <div class="grid gap-3 sm:grid-cols-2">
+    {% if kind == "volume" %}
+    <label class="block text-sm">От скольких лицензий<input class="field-input mt-1" name="quantity" type="number" min="2" max="100" value="{% if is_new %}2{% else %}{{ rule.quantity }}{% endif %}" required></label>
+    {% else if kind == "coupon" %}
+    <label class="block text-sm">Код<input class="field-input mt-1" name="code" maxlength="40" value="{{ rule.code }}" required></label>
+    {% endif %}
+    <label class="block text-sm">Скидка (%)<input class="field-input mt-1" name="discount" type="number" min="1" max="{% if kind == "volume" %}75{% else %}90{% endif %}" value="{{ rule.discount }}" {% if kind != "campaign" %}required{% endif %}></label>
+    {% if kind == "campaign" %}
+    <label class="block text-sm">Фиксированная цена (₽)<input class="field-input mt-1" name="fixed" inputmode="decimal" value="{{ rule.fixed }}" placeholder="Вместо процента"></label>
+    {% endif %}
+    {% if kind != "volume" %}
+    <label class="block text-sm">Начало по Москве<input class="field-input mt-1" name="start" type="datetime-local" value="{{ rule.start }}"></label>
+    <label class="block text-sm">Окончание по Москве<input class="field-input mt-1" name="end" type="datetime-local" value="{{ rule.end }}"></label>
+    {% endif %}
+    {% if kind == "coupon" %}
+    <label class="block text-sm">Всего применений<input class="field-input mt-1" name="max_uses" type="number" min="1" value="{{ rule.max_uses }}" placeholder="Без лимита"></label>
+    <label class="block text-sm">На покупателя<input class="field-input mt-1" name="per_buyer" type="number" min="1" value="{{ rule.per_buyer }}" placeholder="Без лимита"></label>
+    {% endif %}
+  </div>
+  {% if kind != "volume" %}
+  <label class="mt-4 flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" name="enabled" {% if rule.enabled || is_new %}checked{% endif %}>Включено</label>
+  {% endif %}
+  <div class="mt-3 flex flex-wrap gap-2">
+    <button class="primary-button" name="action" value="save">{% if is_new %}Добавить{% else %}Сохранить{% endif %}</button>
+    {% if !is_new && (kind == "volume" || rule.enabled) %}
+    <button class="admin-link" name="action" value="remove" formnovalidate>{% if kind == "volume" %}Удалить{% else %}Выключить{% endif %}</button>
+    {% endif %}
+  </div>
+</form>
+{% endmacro %}
+{% block content %}
+<section class="mx-auto max-w-4xl space-y-5">
+  <a class="admin-link" href="{{ prefix }}">Мои модули</a>
+  <h1 class="text-3xl font-bold">{% if item.id.is_empty() %}Новый модуль{% else %}{{ item.title }}{% endif %}</h1>
+  {% if !item.id.is_empty() %}
+  <nav aria-label="Редактор модуля" class="flex flex-wrap gap-2">
+    <a class="admin-link" href="#pricing">Скидки и промокоды</a>
+    <a class="admin-link" href="#gallery">Галерея</a>
+    <a class="admin-link" href="#releases">Файлы</a>
+    <a class="admin-link" href="{{ prefix }}/{{ item.id }}/docs">Документация</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/integrations">Интеграции</a>
+  </nav>
+  {% endif %}
+  <form method="post" class="surface space-y-4">
+    <label class="block">Название<input class="field-input mt-1" name="title" value="{{ item.title }}" maxlength="160" required></label>
+    <label class="block">Адрес карточки<input class="field-input mt-1" name="slug" value="{{ item.slug }}" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="80" {% if !item.id.is_empty() %}readonly{% endif %} required></label>
+    <div class="grid gap-4 sm:grid-cols-2">
+      <label class="block">Основной раздел<select class="field-input mt-1" name="category_id" required>
+        {% for (id,name) in categories %}<option value="{{ id }}" {% if *id == item.category_id %}selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select></label>
+      <label class="block">Базовая цена (₽)<input class="field-input mt-1" name="price" inputmode="decimal" value="{{ item.price }}" placeholder="0 для бесплатного модуля" required></label>
+    </div>
+    <fieldset data-extra-sections hidden class="rounded-lg border border-(--border) px-4 py-2">
+      <legend class="px-1 text-sm font-semibold">Дополнительные разделы</legend>
+      <input type="hidden" name="extra_categories" disabled>
+      <div class="grid sm:grid-cols-2">
+        {% for (id,name) in categories %}<label class="flex min-h-11 items-center gap-2"><input type="checkbox" value="{{ id }}" {% if extra_categories.contains(id) %}checked{% endif %}>{{ name }}</label>{% endfor %}
+      </div>
+    </fieldset>
+    <script defer src="{{ "/static/js/product-sections.js"|asset }}"></script>
+    <label class="block">Краткое описание<textarea class="field-input mt-1" name="summary" rows="2" maxlength="400" required>{{ item.summary }}</textarea></label>
+    <label class="block">Описание (HTML)<textarea class="field-input mt-1" id="product-html" data-editor-kind="html" name="content" rows="12" maxlength="60000" required>{{ item.content }}</textarea></label>
+    {% if prefix == "/admin/modules" %}{% let media_action = "/admin/media/upload" %}{% let media_insert = "product-html" %}{% include "media_uploader.html" %}
+    {% else %}{% let media_action = "/seller/media" %}{% let media_insert = "product-html" %}{% include "media_uploader.html" %}{% endif %}
+    <label class="block">Ссылка на обзор<input class="field-input mt-1" type="url" name="video_url" maxlength="600" value="{{ item.video_url }}" placeholder="https://rutube.ru/video/…"></label>
+    <button class="primary-button">{% if item.id.is_empty() %}Создать черновик{% else %}Сохранить карточку{% endif %}</button>
+  </form>
+  {% if !item.id.is_empty() %}
+  <section id="gallery" class="surface space-y-4">
+    <h2 class="text-xl font-bold">Галерея карточки</h2>
+    <p class="text-sm text-(--muted)">Поставьте первым скриншот, который лучше всего показывает модуль в работе.</p>
+    <form method="post" action="{{ prefix }}/{{ item.id }}/gallery" data-gallery-form>
+      <ol data-gallery-rows class="divide-y divide-(--border)">
+        {% for (url, alt) in item.gallery %}<li data-image="{{ url }}" data-alt="{{ alt }}"></li>{% endfor %}
+      </ol>
+      <input type="hidden" name="gallery">
+      <button class="primary-button mt-3" data-gallery-save disabled>Сохранить галерею</button>
+    </form>
+    {% let media_insert = "" %}
+    {% if prefix == "/admin/modules" %}{% let media_action = "/admin/media/upload" %}{% include "media_uploader.html" %}
+    {% else %}{% let media_action = "/seller/media" %}{% include "media_uploader.html" %}{% endif %}
+    <script src="{{ "/static/js/seller-gallery.js"|asset }}" defer></script>
+  </section>
+  <section id="pricing" class="surface space-y-5">
+    <h2 class="text-xl font-bold">Скидки и промокоды</h2>
+    <p class="text-sm text-slate-600">При оформлении действует самая низкая цена из доступных. Пустая дата оставляет период открытым.</p>
+    <form method="post" action="{{ prefix }}/{{ item.id }}/preview#pricing" class="rounded-lg bg-slate-50 p-4">
+      <h3 class="font-semibold">Предпросмотр цены</h3>
+      <div class="mt-3 grid items-end gap-3 sm:grid-cols-3">
+        <label class="block text-sm">Лицензий<input class="field-input mt-1" name="quantity" type="number" min="1" max="100" value="1" required></label>
+        <label class="block text-sm">Промокод<input class="field-input mt-1" name="code" maxlength="40"></label>
+        <button class="admin-link justify-center">Рассчитать цену</button>
+      </div>
+      {% if let Some((qty, unit, total)) = preview %}<p role="status" class="mt-3">{{ qty }} × {{ unit }} · <strong>{{ total }}</strong></p>{% endif %}
+    </form>
+    {% let empty = self.empty_rule() %}
+    <details {% if !volume.is_empty() %}open{% endif %}>
+      <summary class="cursor-pointer py-3 font-semibold">Скидки от количества</summary>
+      <div class="space-y-3">{% for row in volume %}{% call rule(row, "volume", false) %}{% endcall %}{% endfor %}{% call rule(empty, "volume", true) %}{% endcall %}</div>
+    </details>
+    <details {% if !promotions.is_empty() %}open{% endif %}>
+      <summary class="cursor-pointer py-3 font-semibold">Акции</summary>
+      <div class="space-y-3">{% for row in promotions %}{% call rule(row, "campaign", false) %}{% endcall %}{% endfor %}{% call rule(empty, "campaign", true) %}{% endcall %}</div>
+    </details>
+    <details {% if !coupons.is_empty() %}open{% endif %}>
+      <summary class="cursor-pointer py-3 font-semibold">Промокоды</summary>
+      <div class="space-y-3">{% for row in coupons %}{% call rule(row, "coupon", false) %}{% endcall %}{% endfor %}{% call rule(empty, "coupon", true) %}{% endcall %}</div>
+    </details>
+  </section>
+  <section id="releases" class="surface">
+    <h2 class="text-xl font-bold">Файлы для скачивания</h2>
+    <p class="mt-2 text-sm text-slate-600">Добавьте архив для конкретной версии и ветки OpenCart. Размер до 32 МиБ.</p>
+    <form method="post" action="{{ prefix }}/{{ item.id }}/releases" enctype="multipart/form-data" class="mt-4 space-y-3">
+      <label class="block text-sm">Версия<input class="field-input mt-1" name="version" placeholder="1.2.0" maxlength="40" required></label>
+      <label class="block text-sm">Вариант сборки<input class="field-input mt-1" name="label" placeholder="Для OpenCart 3.x" maxlength="100" required></label>
+      <label class="block text-sm">ZIP-архив<input class="field-input mt-1" name="file" accept=".zip,application/zip" type="file" required></label>
+      <button class="primary-button">Добавить файл</button>
+    </form>
+  </section>
+  {% endif %}
+</section>
+{% endblock %}

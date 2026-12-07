@@ -1,51 +1,345 @@
-use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
+use axum::{
+    Form,
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Redirect, Response},
+};
+use miropencart_templates::{
+    AdminPaymentsTemplate, CheckoutResultTemplate, CheckoutTemplate, DemoOrderView, Kopecks,
+    VolumeDiscountView,
+};
 use serde::Deserialize;
+use sqlx::PgExecutor;
+use uuid::Uuid;
 
-use crate::{error::AppError, services::ledger::calculate_split, state::AppState};
+use super::{admin::DashboardQuery, auth::require_same_origin, visitor};
+use crate::{
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    services::site_flags::{self, DEMO_CHECKOUT, DEMO_RECEIPT},
+    state::AppState,
+};
 
 #[derive(Deserialize)]
-pub struct PaymentWebhookPayload {
-    pub external_payment_id: String,
-    pub amount_kopecks: i64,
-    pub has_referrer: Option<bool>,
+pub struct CheckoutForm {
+    pub(super) request_id: Uuid,
+    pub(super) quantity: i32,
+    #[serde(default)]
+    pub(super) promo: String,
+    #[serde(default)]
+    pub(super) domains: String,
+    #[serde(default)]
+    pub(super) test_domains: String,
+    #[serde(default)]
+    pub(super) payment_method: String,
+    #[serde(default)]
+    pub(super) company_name: String,
+    #[serde(default)]
+    pub(super) company_inn: String,
+    #[serde(default)]
+    pub(super) company_kpp: String,
+    #[serde(default)]
+    pub(super) company_address: String,
 }
 
-/// Идемпотентный вебхук CloudPayments (15% комиссия + 54-ФЗ агентский чек)
-pub async fn cloudpayments_webhook(
-    State(state): State<AppState>,
-    Json(payload): Json<PaymentWebhookPayload>,
-) -> Result<impl IntoResponse, AppError> {
-    let split = calculate_split(
-        payload.amount_kopecks,
-        state.config.platform_fee_bps,
-        state.config.referral_reward_bps,
-        payload.has_referrer.unwrap_or(false),
-    );
-    tracing::info!(
-        payment_id = %payload.external_payment_id,
-        gross = split.gross_kopecks,
-        fee_15pct = split.platform_fee_total_kopecks,
-        seller_net_85pct = split.seller_net_kopecks,
-        "CloudPayments webhook processed"
-    );
-    Ok((StatusCode::OK, Json(serde_json::json!({ "code": 0 }))))
+#[derive(sqlx::FromRow)]
+struct CheckoutModule {
+    id: Uuid,
+    title: String,
+    price_kopecks: i64,
 }
 
-/// Идемпотентный вебхук ЮKassa
-pub async fn yookassa_webhook(
+async fn get_module(db: impl PgExecutor<'_>, slug: &str) -> Result<CheckoutModule, AppError> {
+    sqlx::query_as(
+        "SELECT id, title, price_kopecks FROM modules
+         WHERE slug = $1 AND status = 'published' AND is_demo AND NOT is_free",
+    )
+    .bind(slug)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::NotFound)
+}
+
+pub async fn checkout(
     State(state): State<AppState>,
-    Json(payload): Json<PaymentWebhookPayload>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let module = match get_module(&state.db, &slug).await {
+        Ok(module) => module,
+        Err(AppError::NotFound) => return super::cloud_checkout::checkout(state,lang,slug,headers).await,
+        Err(err) => return Err(err),
+    };
+    if !site_flags::enabled(&state.db, DEMO_CHECKOUT).await? {
+        return Ok(visitor::no_store((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Тестовое оформление отключено.",
+        )));
+    }
+
+    let discounts: Vec<(i32, i16)> = sqlx::query_as(
+        "SELECT min_qty, discount_percent FROM module_volume_discounts
+         WHERE module_id=$1 ORDER BY min_qty",
+    )
+    .bind(module.id)
+    .fetch_all(&state.db)
+    .await?;
+    let request_id: Uuid = sqlx::query_scalar("SELECT gen_random_uuid()")
+        .fetch_one(&state.db)
+        .await?;
+
+    Ok(visitor::no_store(HtmlTemplate(CheckoutTemplate {
+        lang,
+        slug,
+        title: module.title,
+        unit_price: Kopecks(module.price_kopecks),
+        discounts: discounts
+            .into_iter()
+            .map(|(min_qty, discount_percent)| VolumeDiscountView {
+                min_qty,
+                discount_percent,
+            })
+            .collect(),
+        request_id: request_id.to_string(),
+        demo: true, test: true, needs_domain: false, needs_test_domain: false, verified_email: true, receipt_email: String::new(), smoke: false, card:false, company_card:false, bank:false,
+    })))
+}
+
+pub async fn submit(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<CheckoutForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    if !(1..=100).contains(&form.quantity) {
+        return Err(AppError::BadRequest(
+            "Введите количество от 1 до 100".into(),
+        ));
+    }
+    match get_module(&state.db, &slug).await {
+        Ok(_) => {},
+        Err(AppError::NotFound) => return super::cloud_checkout::submit(state,slug,headers,form).await,
+        Err(err) => return Err(err),
+    }
+    if !site_flags::enabled(&state.db, DEMO_CHECKOUT).await? {
+        return Ok(visitor::no_store((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Тестовое оформление отключено.",
+        )));
+    }
+    let actor = visitor::get_or_create(&state, &headers).await?;
+    let mut tx = state.db.begin().await?;
+    let flags: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT key, value = 'true'::jsonb FROM site_settings
+         WHERE key = ANY($1) ORDER BY key FOR SHARE",
+    )
+    .bind([DEMO_CHECKOUT, DEMO_RECEIPT])
+    .fetch_all(&mut *tx)
+    .await?;
+    if !flags
+        .iter()
+        .any(|(key, value)| key == DEMO_CHECKOUT && *value)
+    {
+        return Ok(visitor::no_store((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Тестовое оформление отключено.",
+        )));
+    }
+    let receipt_enabled = flags
+        .iter()
+        .any(|(key, value)| key == DEMO_RECEIPT && *value);
+    let module = get_module(&mut *tx, &slug).await?;
+    let discount: i16 = sqlx::query_scalar(
+        "SELECT discount_percent FROM module_volume_discounts
+         WHERE module_id = $1 AND min_qty <= $2 ORDER BY min_qty DESC LIMIT 1",
+    )
+    .bind(module.id)
+    .bind(form.quantity)
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or(0);
+    let subtotal = i128::from(module.price_kopecks) * i128::from(form.quantity);
+    let total = i64::try_from(subtotal - (subtotal * i128::from(discount) / 100))
+        .map_err(|_| AppError::BadRequest("Сумма заказа слишком велика".into()))?;
+    sqlx::query(
+        "INSERT INTO demo_orders
+         (id,buyer_id,module_id,module_title,quantity,unit_price_kopecks,discount_percent,total_kopecks,show_receipt)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(form.request_id)
+    .bind(actor.id)
+    .bind(module.id)
+    .bind(module.title)
+    .bind(form.quantity)
+    .bind(module.price_kopecks)
+    .bind(discount)
+    .bind(total)
+    .bind(receipt_enabled)
+    .execute(&mut *tx)
+    .await?;
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM demo_orders WHERE id=$1 AND buyer_id=$2 AND module_id=$3)",
+    )
+    .bind(form.request_id)
+    .bind(actor.id)
+    .bind(module.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !owned {
+        return Err(AppError::BadRequest(
+            "Обновите страницу оформления и повторите попытку".into(),
+        ));
+    }
+    tx.commit().await?;
+    actor.respond(Redirect::to(&format!("/checkout/demo/{}", form.request_id)))
+}
+
+#[derive(sqlx::FromRow)]
+struct DemoOrder {
+    id: Uuid,
+    module_title: String,
+    quantity: i32,
+    unit_price_kopecks: i64,
+    discount_percent: i16,
+    total_kopecks: i64,
+    show_receipt: bool,
+    created: String,
+}
+
+impl From<DemoOrder> for DemoOrderView {
+    fn from(row: DemoOrder) -> Self {
+        Self {
+            id: row.id.to_string(),
+            title: row.module_title,
+            quantity: row.quantity,
+            unit_price: Kopecks(row.unit_price_kopecks),
+            discount: row.discount_percent,
+            total: Kopecks(row.total_kopecks),
+            show_receipt: row.show_receipt,
+            created: row.created,
+        }
+    }
+}
+
+pub async fn result(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, AppError> {
-    let split = calculate_split(
-        payload.amount_kopecks,
-        state.config.platform_fee_bps,
-        state.config.referral_reward_bps,
-        payload.has_referrer.unwrap_or(false),
-    );
-    tracing::info!(
-        payment_id = %payload.external_payment_id,
-        seller_net_85pct = split.seller_net_kopecks,
-        "YooKassa webhook processed"
-    );
-    Ok(StatusCode::OK)
+    let buyer = visitor::current(&state, &headers)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let order: DemoOrder =
+        sqlx::query_as("SELECT id, module_title, quantity, unit_price_kopecks,
+                       discount_percent, total_kopecks, show_receipt,
+                       to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created
+                       FROM demo_orders WHERE id=$1 AND buyer_id=$2")
+            .bind(id)
+            .bind(buyer)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    Ok(visitor::no_store(HtmlTemplate(CheckoutResultTemplate {
+        lang,
+        order: order.into(),
+    })))
+}
+
+pub async fn settings(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Query(query): Query<DashboardQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let orders: Vec<DemoOrder> = sqlx::query_as(
+        "SELECT id, module_title, quantity, unit_price_kopecks,
+         discount_percent, total_kopecks, show_receipt,
+         to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created
+         FROM demo_orders ORDER BY created_at DESC LIMIT 30",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let (cloud_orders,pending_receipts): (i64,i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER(WHERE NOT p.is_test AND
+                o.fiscal_receipt_status IN ('submitted','refund_submitted'))
+         FROM cloudpayments_orders p JOIN orders o ON o.id=p.order_id"
+    ).fetch_one(&state.db).await?;
+    let cloud_mode = if super::cloud_checkout::available(&state) {
+        if state.config.cloudpayments_mode=="test" { "Тестовый терминал настроен" } else { "Боевой терминал настроен" }
+    } else { "Выключен" };
+    let cloud_checks = super::cloud_checkout::cloud_checks(&state);
+    let fiscal_mode = if cloud_checks { "Cloud-чеки · УСН «Доходы» · без НДС" } else { "Собственная касса CloudKassir" };
+    let cloud_issue = if !super::cloud_checkout::available(&state) {
+        "Терминал для сайта ещё не подключён."
+    } else if state.config.cloudpayments_mode=="test" {
+        "Терминал в тестовом режиме. Публичный приём карт выключен."
+    } else if cloud_checks && state.config.cloudpayments_live_scope=="smoke" {
+        "Боевой терминал открыт для одного закрытого заказа."
+    } else if cloud_checks && !super::cloud_checkout::live_receipt_seen(&state).await? {
+        "Ожидаем подтверждённый чек закрытого заказа. Публичный приём карт выключен."
+    } else if cloud_checks && state.config.cloudpayments_live_scope!="public" {
+        "Публичный приём карт выключен настройкой терминала."
+    } else if !cloud_checks && state.config.cloudkassir_api_secret.is_empty() {
+        "У собственной кассы отсутствует ключ для проверки чеков."
+    } else {
+        "Продажи доступны для модулей с проверенной выдачей лицензий."
+    };
+    let (last_notice,last_receipt):(Option<String>,Option<String>) = sqlx::query_as(
+        "SELECT to_char(max(r.received_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),
+                to_char(max(r.confirmed_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')
+         FROM cloudkassir_receipts r JOIN cloudpayments_orders p ON p.order_id=r.order_id
+         WHERE p.is_test=$1 AND p.fiscal_source=$2
+           AND (p.terminal_public_id IS NULL OR p.terminal_public_id=$3)",
+    ).bind(state.config.cloudpayments_mode=="test").bind(&state.config.cloudpayments_fiscal_mode)
+        .bind(&state.config.cloudpayments_public_id).fetch_one(&state.db).await?;
+    let pending_orders:Vec<(Uuid,String,i64)> = sqlx::query_as(
+        "SELECT o.id,m.title,o.total_kopecks FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
+         JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
+         WHERE NOT p.is_test AND o.paid_at < now()-interval '10 minutes'
+           AND o.fiscal_receipt_status IN ('submitted','refund_submitted')
+         ORDER BY o.paid_at ASC LIMIT 20",
+    ).fetch_all(&state.db).await?;
+    Ok(HtmlTemplate(AdminPaymentsTemplate {
+        lang,
+        checkout_enabled: site_flags::enabled(&state.db, DEMO_CHECKOUT).await?,
+        receipt_enabled: site_flags::enabled(&state.db, DEMO_RECEIPT).await?,
+        orders: orders.into_iter().map(Into::into).collect(),
+        cloud_mode,
+        cloud_terminal: state.config.cloudpayments_public_id.clone(),
+        last_notice,
+        fiscal_mode,
+        cloud_issue,
+        last_receipt,
+        pending_orders: pending_orders.into_iter().map(|(id,title,total)|(id.to_string(),title,Kopecks(total))).collect(),
+        cloud_orders,
+        pending_receipts,
+        saved: query.saved,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct SettingsForm {
+    checkout_enabled: Option<String>,
+    receipt_enabled: Option<String>,
+}
+
+pub async fn save(
+    State(state): State<AppState>,
+    Form(form): Form<SettingsForm>,
+) -> Result<Redirect, AppError> {
+    site_flags::save(
+        &state.db,
+        &[
+            (DEMO_CHECKOUT, form.checkout_enabled.is_some()),
+            (DEMO_RECEIPT, form.receipt_enabled.is_some()),
+        ],
+    )
+    .await?;
+    Ok(Redirect::to("/admin/payments?saved=true"))
+}
+
+pub async fn webhook_unavailable() -> StatusCode {
+    StatusCode::SERVICE_UNAVAILABLE
 }

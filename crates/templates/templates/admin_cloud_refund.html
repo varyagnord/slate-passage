@@ -1,0 +1,41 @@
+{% extends "admin_shell.html" %}
+{% block title %}Возврат CloudPayments — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<a class="admin-link" href="/admin/payments">← Эквайринг и чеки</a>
+<h1 class="mt-2 text-3xl font-bold tracking-tight">Возврат CloudPayments</h1>
+<section class="surface mt-5 space-y-4">
+  <form method="get" action="/admin/payments/refunds" class="flex flex-wrap items-end gap-3">
+    <label class="block text-sm">Номер заказа
+      <input class="field-input mt-1 min-w-64" name="order" value="{{ order_id }}" required maxlength="36" autocomplete="off">
+    </label>
+    <button class="primary-button">Найти заказ</button>
+  </form>
+  {% if !order_id.is_empty() %}
+  <h2 class="text-lg font-semibold">{{ title }}</h2>
+  {% if is_test %}<p class="text-sm text-(--muted)">Тестовый заказ</p>{% endif %}
+  <dl class="grid gap-3 text-sm sm:grid-cols-3">
+    <div><dt>Оплачено</dt><dd class="font-semibold">{{ paid }}</dd></div>
+    <div><dt>Возвращено</dt><dd class="font-semibold">{{ refunded }}</dd></div>
+    <div><dt>Остаток к возврату</dt><dd class="font-semibold">{{ remaining }}</dd></div>
+  </dl>
+  {% if !operations.is_empty() %}
+  <ul class="divide-y divide-(--border) text-sm">
+    {% for (amount,status) in operations %}<li class="py-2">{{ amount }} · {{ status }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if let Some(reason) = reason %}
+  <p class="text-sm text-(--muted)" role="status">{{ reason }}</p>
+  {% else %}
+  <form method="post" action="/admin/payments/refunds" class="space-y-3">
+    <input type="hidden" name="order_id" value="{{ order_id }}">
+    <input type="hidden" name="request_id" value="{{ request_id }}">
+    <label class="block text-sm">Сумма возврата в рублях
+      <input class="field-input mt-1 max-w-48" name="amount" inputmode="decimal" required maxlength="14">
+    </label>
+    <label class="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" name="confirmed" value="yes" required>Подтверждаю сумму возврата</label>
+    <button class="primary-button">Отправить возврат</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

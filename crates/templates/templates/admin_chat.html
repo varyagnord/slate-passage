@@ -1,0 +1,69 @@
+{% extends "admin_shell.html" %}
+{% block title %}Управление чатом — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold tracking-tight text-slate-900">Чат сообщества</h1>
+<section class="surface mt-5">
+  <form method="post" action="/admin/chat" class="space-y-4">
+    <label class="flex min-h-11 w-fit cursor-pointer items-center gap-3 text-sm font-medium">
+      <input type="checkbox" name="enabled" value="on" {% if enabled %}checked{% endif %} class="size-5 accent-blue-700" />
+      Показывать чат на главной
+    </label>
+    <p class="text-sm text-slate-600">При выключении новые сообщения перестают приниматься. Переписка остаётся в журнале.</p>
+    <div class="grid gap-4 sm:grid-cols-2">
+      <a class="admin-link" href="/admin/presentation">Положение чата на главной</a>
+      <label class="block text-sm font-medium">
+        Сообщений в ленте
+        <select name="message_limit" class="field-input mt-2">
+          <option value="30" {% if message_limit == 30 %}selected{% endif %}>30 · по умолчанию</option>
+          <option value="50" {% if message_limit == 50 %}selected{% endif %}>50</option>
+        </select>
+      </label>
+    </div>
+    <p class="text-sm text-slate-600">Старые сообщения подгружаются при прокрутке вверх.</p>
+    <button class="primary-button">Сохранить</button>
+    {% if saved %}<p role="status" class="text-sm text-green-800">Настройки чата сохранены.</p>{% endif %}
+  </form>
+</section>
+<section class="surface mt-5">
+  <h2 class="mb-4 text-lg font-bold">Последние сообщения</h2>
+  {% if messages.is_empty() %}<p class="text-sm text-slate-600">Журнал пока пуст.</p>{% endif %}
+  <ul class="divide-y divide-slate-100">
+    {% for m in messages %}
+    <li class="flex flex-wrap items-start justify-between gap-3 py-4">
+      <div class="min-w-0 flex-1">
+        <p class="text-xs text-slate-600"><strong class="text-slate-900">{{ m.author }}</strong> · {{ m.written_at }}</p>
+        <p class="mt-1 wrap-anywhere whitespace-pre-wrap text-sm">{{ m.body }}</p>
+      </div>
+      <form method="post" action="/admin/chat/{{ m.id }}/hide">
+        <button class="admin-link">Скрыть</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="surface mt-5" id="archives">
+  <h2 class="text-lg font-bold">Архивы чата</h2>
+  {% if fresh %}
+  <form method="post" action="/admin/chat/archive" class="mt-3 flex flex-wrap items-center gap-3">
+    <label class="flex items-center gap-2"><input type="checkbox" name="confirm" value="yes" required> Переместить текущую переписку в архив</label>
+    <button class="primary-button">Очистить весь чат</button>
+  </form>
+  {% else %}
+  <p class="mt-3">Для очистки или восстановления войдите снова с ключом доступа.</p>
+  {% endif %}
+  <ul class="mt-3 divide-y divide-(--border)">
+  {% for batch in archives %}
+    <li class="flex flex-wrap items-center justify-between gap-3 py-3">
+      <span>{{ batch.date }} · {{ batch.author }} · сообщений {{ batch.count }}{% if batch.restored %} · Восстановлен{% endif %}</span>
+      {% if fresh && !batch.restored %}
+      <form method="post" action="/admin/chat/archives/{{ batch.id }}/restore" class="flex items-center gap-2">
+        <label class="flex items-center gap-2"><input type="checkbox" name="confirm" value="yes" required> Подтвердить</label>
+        <button class="admin-link">Восстановить</button>
+      </form>
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endblock %}

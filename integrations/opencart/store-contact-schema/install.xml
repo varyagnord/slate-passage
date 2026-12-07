@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<modification>
+  <name>Визитка магазина в Schema.org</name>
+  <code>alfa_it_store_contact_schema</code>
+  <version>1.0.0</version>
+  <author>ООО «АЛЬФА - ИТ»</author>
+  <link>https://miropencart.ru/</link>
+  <file path="catalog/controller/common/header.php">
+    <operation>
+      <search><![CDATA[return $this->load->view('common/header', $data);]]></search>
+      <add position="before"><![CDATA[
+        $data['alfa_store_contact_schema'] = '';
+        $route = isset($this->request->get['route']) ? $this->request->get['route'] : 'common/home';
+        $name = trim(strip_tags((string)$this->config->get('config_name')));
+
+        if ($route === 'common/home' && $name !== '') {
+            $schema = array('@context' => 'https://schema.org', '@type' => 'Organization', 'name' => $name);
+            $url = $this->config->get('config_ssl') ?: $this->config->get('config_url');
+            if (is_string($url) && filter_var($url, FILTER_VALIDATE_URL) && preg_match('~^https?://~i', $url)) {
+                $schema['url'] = $url;
+            }
+
+            $phone = trim(strip_tags((string)$this->config->get('config_telephone')));
+            if ($phone !== '') {
+                $schema['telephone'] = $phone;
+            }
+
+            $address = trim(strip_tags((string)$this->config->get('config_address')));
+            if ($address !== '') {
+                $schema['address'] = array('@type' => 'PostalAddress', 'streetAddress' => $address);
+            }
+
+            $data['alfa_store_contact_schema'] = json_encode(
+                $schema,
+                JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE
+            );
+        }
+      ]]></add>
+    </operation>
+  </file>
+  <file path="catalog/view/theme/*/template/common/header.twig">
+    <operation>
+      <search><![CDATA[</head>]]></search>
+      <add position="before"><![CDATA[
+{% if alfa_store_contact_schema %}
+<script type="application/ld+json">{{ alfa_store_contact_schema|raw }}</script>
+{% endif %}
+      ]]></add>
+    </operation>
+  </file>
+</modification>

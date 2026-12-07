@@ -1,85 +1,228 @@
+use std::fmt::Write;
+
 use axum::{
     extract::{Request, State},
-    http::header,
+    http::{HeaderValue, Method, Uri, header},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
+use miropencart_templates::locale::{LanguageLink, Page, path};
+use url::Url;
 
-use crate::state::AppState;
+use crate::{error::AppError, state::AppState};
 
-/// 12 поддерживаемых языков: СНГ + популярные западные
-pub const SUPPORTED_LANGS: &[(&str, &str)] = &[
-    ("ru", "Русский"),
-    ("en", "English"),
-    ("de", "Deutsch"),
-    ("es", "Español"),
-    ("fr", "Français"),
-    ("uk", "Українська"),
-    ("kk", "Қазақша"),
-    ("be", "Беларуская"),
-    ("uz", "Oʻzbekcha"),
-    ("az", "Azərbaycan"),
-    ("hy", "Հայերեն"),
-    ("ka", "ქართული"),
-];
+pub use miropencart_templates::locale::LANGUAGES as SUPPORTED_LANGS;
 
 #[derive(Clone, Debug)]
 pub struct ActiveLang(pub String);
+
+tokio::task_local! { pub static PAGE: Page; }
 
 pub fn is_supported(code: &str) -> bool {
     SUPPORTED_LANGS.iter().any(|(c, _)| *c == code)
 }
 
-/// Автоопределение наиболее вероятного языка при первом визите по Accept-Language
 pub fn detect_from_accept_language(header_value: &str) -> &'static str {
-    let mut best: Option<(&'static str, f32)> = None;
-
+    let mut best = ("ru", 0.0);
     for part in header_value.split(',') {
         let mut segments = part.trim().split(';');
-        let raw_tag = segments.next().unwrap_or("").trim().to_ascii_lowercase();
-        let primary = raw_tag.split('-').next().unwrap_or("");
-        let q = segments
-            .find_map(|s| s.trim().strip_prefix("q=").and_then(|v| v.parse::<f32>().ok()))
-            .unwrap_or(1.0);
-
-        if let Some((code, _)) = SUPPORTED_LANGS.iter().find(|(c, _)| *c == primary) {
-            if best.map(|(_, bq)| q > bq).unwrap_or(true) {
-                best = Some((*code, q));
-            }
+        let tag = segments.next().unwrap_or("").trim().to_ascii_lowercase();
+        let primary = tag.split('-').next().unwrap_or("");
+        let weight = segments
+            .find_map(|s| s.trim().strip_prefix("q="))
+            .map_or(1.0, |q| q.parse::<f32>().unwrap_or_default());
+        if weight > best.1 && weight <= 1.0
+            && let Some(&(code, _)) = SUPPORTED_LANGS.iter().find(|(code, _)| *code == primary)
+        {
+            best = (code, weight);
         }
     }
-
-    best.map(|(c, _)| c).unwrap_or("ru")
+    best.0
 }
 
 pub async fn detect_language_middleware(
-    State(_state): State<AppState>,
+    State(_): State<AppState>,
     mut req: Request,
     next: Next,
 ) -> Response {
-    // 1. Проверяем cookie `lang`
-    let cookie_lang = req
-        .headers()
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|cookies| {
-            cookies
-                .split(';')
-                .find_map(|c| c.trim().strip_prefix("lang="))
-                .map(|v| v.to_ascii_lowercase())
-        })
-        .filter(|l| is_supported(l));
-
-    // 2. Иначе определяем автоматически по Accept-Language
-    let resolved = cookie_lang.unwrap_or_else(|| {
-        let accept = req
-            .headers()
-            .get(header::ACCEPT_LANGUAGE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("ru");
-        detect_from_accept_language(accept).to_string()
-    });
-
+    let cookie = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok())
+        .and_then(|cookies| cookies.split(';').find_map(|c| c.trim().strip_prefix("lang=")))
+        .filter(|lang| is_supported(lang));
+    let accept = req.headers().get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok());
+    let resolved = cookie.unwrap_or_else(|| detect_from_accept_language(accept.unwrap_or(""))).to_owned();
     req.extensions_mut().insert(ActiveLang(resolved));
     next.run(req).await
+}
+
+const MARKET_INDEX: &[&str] = &["/", "/catalog", "/blog", "/news", "/authors"];
+const LEGAL: &[&str] = &["/legal/offer", "/legal/refund-policy", "/legal/privacy", "/contact-admin"];
+const AUTH: &[&str] = &["/auth/login", "/auth/register", "/auth/forgot", "/auth/email", "/account"];
+
+fn localized_route(on_docs: bool, path: &str) -> bool {
+    if on_docs {
+        return path == "/" || path.trim_start_matches('/').split('/').count() <= 2
+            && !path.contains(['.', '_', '%']) && !path.starts_with("/api/");
+    }
+    MARKET_INDEX.contains(&path) || LEGAL.contains(&path) || AUTH.contains(&path)
+        || matches!(path, "/forum" | "/docs-portal")
+        || ["/module/", "/catalog/", "/blog/", "/news/", "/forum/"].iter()
+            .any(|root| path.strip_prefix(root).is_some_and(|tail| !tail.contains(['/', '.'])))
+}
+
+pub fn dissect(on_docs: bool, req: &mut Request) -> Option<String> {
+    if !matches!(*req.method(), Method::GET | Method::HEAD) {
+        return None;
+    }
+    let uri = req.uri();
+    let request_path = uri.path();
+    let segment = request_path.trim_start_matches('/').split('/').next()?;
+    if segment == "ru" || !is_supported(segment) {
+        return None;
+    }
+    let suffix = &request_path[1 + segment.len()..];
+    let route = if suffix.is_empty() { "/" } else { suffix };
+    if !localized_route(on_docs, route) {
+        return None;
+    }
+    let lang = segment.to_string();
+    let target: Uri = match uri.query() {
+        Some(query) => format!("{route}?{query}").parse().ok()?,
+        None => route.parse().ok()?,
+    };
+    *req.uri_mut() = target;
+    Some(lang)
+}
+
+pub fn set_preference(response: &mut Response, lang: &str, secure: bool) {
+    let secure = if secure { "; Secure" } else { "" };
+    if let Ok(value) = HeaderValue::from_str(&format!("lang={lang}; Path=/; Max-Age=31536000; SameSite=Lax{secure}")) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+}
+
+fn absolute(origin: &Url, lang: &str, route: &str) -> String {
+    format!("{}{}", origin.as_str().trim_end_matches('/'), path(lang, route))
+}
+
+pub async fn page(
+    state: &AppState,
+    on_docs: bool,
+    route: &str,
+    query: Option<&str>,
+    lang: String,
+    signed_in: bool,
+) -> Result<Page, AppError> {
+    let mut output = Page {
+        locale: lang, on_docs, signed_in,
+        docs_origin: state.config.docs_origin.as_str().trim_end_matches('/').into(),
+        ..Page::default()
+    };
+    if !localized_route(on_docs, route) || route == "/auth/email" {
+        output.noindex = route == "/auth/email";
+        return Ok(output);
+    }
+    let origin = if on_docs { &state.config.docs_origin } else { &state.config.primary_origin };
+    let static_index = if on_docs { route == "/" } else { MARKET_INDEX.contains(&route) };
+    let (source_lang, visible, has_source) = if static_index {
+        ("ru".into(), SUPPORTED_LANGS.iter().map(|(code, _)| (*code).into()).collect::<Vec<_>>(), true)
+    } else {
+        let row: Option<(String, Vec<String>)> = sqlx::query_as(
+            "SELECT s.source_lang, ARRAY(SELECT t.lang FROM public_locale_ready t WHERE t.on_docs=s.on_docs AND t.path=s.path)
+             FROM public_locale_sources s WHERE s.on_docs=$1 AND s.path=$2",
+        ).bind(on_docs).bind(route).fetch_optional(&state.db).await?;
+        row.map(|(source,visible)| (source,visible,true)).unwrap_or_else(|| ("ru".into(), if AUTH.contains(&route) {
+            SUPPORTED_LANGS.iter().map(|(code, _)| (*code).into()).collect()
+        } else { vec![] }, false))
+    };
+    let available = |code: &str| code == source_lang || visible.iter().any(|lang| lang == code);
+    let links: Vec<_> = SUPPORTED_LANGS.iter().filter(|(code, _)| available(code))
+        .map(|&(code, label)| LanguageLink { code, label, url: absolute(origin, code, route) }).collect();
+
+    output.languages = links.clone();
+    if LEGAL.contains(&route) || route.starts_with("/forum") {
+        output.languages.clear();
+    }
+    let dynamic_index = !static_index && (route.starts_with("/module/") || route.starts_with("/catalog/")
+        || route.starts_with("/blog/") || route.starts_with("/news/") || (on_docs && route[1..].contains('/')));
+    let ready = available(&output.locale);
+    if dynamic_index && has_source && !ready || LEGAL.contains(&route) && !ready {
+        output.original = absolute(origin, &source_lang, route);
+        output.original_language = source_lang.clone();
+    }
+    let clean_query = query.is_none_or(|value| value.is_empty());
+    output.noindex = (dynamic_index && (!ready || !has_source)) || (AUTH.contains(&route))
+        || (query.is_some() && (route == "/catalog" || on_docs && route == "/"))
+        || (!ready && !static_index);
+    if static_index || dynamic_index && has_source {
+        let canonical_lang = if ready { &output.locale } else { &source_lang };
+        output.canonical = absolute(origin, canonical_lang, route);
+        if route.starts_with("/catalog/") && let Some(value) = query {
+            if let Some((_, number)) = url::form_urlencoded::parse(value.as_bytes()).find(|(k, _)| k == "page")
+                && number.parse::<u32>().is_ok_and(|page| page > 1)
+            {
+                write!(output.canonical, "?page={number}").ok();
+            }
+        }
+        if ready && clean_query && !output.noindex {
+            output.default_url = absolute(origin, &source_lang, route);
+            output.alternates = links;
+        }
+    }
+    Ok(output)
+}
+
+pub async fn sitemap(state: AppState, on_docs: bool) -> Result<impl IntoResponse, AppError> {
+    let (_, layout) = crate::routes::presentation::load(&state).await?;
+    let origin = if on_docs { &state.config.docs_origin } else { &state.config.primary_origin };
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT path,source_lang FROM public_locale_sources WHERE on_docs=$1
+         UNION SELECT path,lang FROM public_locale_ready WHERE on_docs=$1 ORDER BY 1,2",
+    ).bind(on_docs).fetch_all(&state.db).await?;
+    let mut xml = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#);
+    let static_paths = if on_docs { &["/"][..] } else { MARKET_INDEX };
+    let enabled = |path: &str| layout.page(if on_docs { "docs" } else {
+        path.trim_start_matches('/').split('/').next().unwrap_or("")
+    });
+    let mut add = |lang, route| {
+        if enabled(route) && is_supported(lang) {
+            let item = absolute(origin, lang, route).replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;");
+            let _ = write!(xml,"<url><loc>{item}</loc></url>");
+        }
+    };
+    for &route in static_paths { for &(lang, _) in SUPPORTED_LANGS { add(lang, route); } }
+    for (route, lang) in &rows { add(lang.as_str(), route.as_str()); }
+    xml.push_str("</urlset>");
+    Ok(([(header::CONTENT_TYPE, "application/xml; charset=utf-8")], xml))
+}
+
+pub fn robots(state: AppState, on_docs: bool) -> impl IntoResponse {
+    let origin = if on_docs { &state.config.docs_origin } else { &state.config.primary_origin };
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        format!("User-agent: *\nDisallow: /admin\nDisallow: /api/\nSitemap: {origin}sitemap.xml\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+
+    #[test]
+    fn public_locale_prefix_keeps_query_and_excludes_write_routes() {
+        let request = |method, uri| Request::builder().method(method).uri(uri).body(Body::empty()).unwrap();
+        let mut localized = request(Method::GET, "/de/catalog?q=checkout");
+        assert_eq!(dissect(false, &mut localized).as_deref(), Some("de"));
+        assert_eq!(localized.uri(), "/catalog?q=checkout");
+        for (on_docs, method, uri) in [
+            (false, Method::GET, "/de/admin/payments"),
+            (false, Method::GET, "/en/static/file.js"),
+            (false, Method::POST, "/fr/auth/login"),
+            (true, Method::POST, "/en/test/_assistant/ask"),
+            (true, Method::GET, "/en/robots.txt"),
+        ] {
+            let mut request = request(method, uri);
+            assert!(dissect(on_docs, &mut request).is_none());
+            assert_eq!(request.uri(), uri);
+        }
+        assert_eq!(detect_from_accept_language("en;q=0, uk;q=0.8, ka;q=0.7"), "uk");
+    }
 }

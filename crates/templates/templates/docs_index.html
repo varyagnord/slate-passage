@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% import "breadcrumbs.html" as crumbs %}
+{% block title %}{{ "Документация модулей — Мир OpenCart"|tr }}{% endblock %}
+{% block breadcrumbs %}{{ crumbs::trail(marketplace, "Документация"|tr) }}{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-4xl" aria-labelledby="docs-title">
+  <h1 id="docs-title" class="text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight">{{ "Документация модулей"|tr }}</h1>
+  <form id="docs-search" class="mt-6 grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(11rem,15rem)_auto]" action="{{ ""|locale_prefix }}/" method="get" role="search">
+    {% if !preset.is_empty() %}<input type="hidden" name="preset" value="{{ preset }}">{% endif %}
+    <label class="min-w-0 text-sm font-medium">{{ "Найти модуль или инструкцию"|tr }}
+      <input class="field-input mt-2" type="search" name="q" value="{{ query }}" maxlength="120">
+    </label>
+    <label class="min-w-0 text-sm font-medium">{{ "Версия OpenCart или ocStore"|tr }}
+      <select class="field-input mt-2" name="build">
+        <option value="">{{ "Все версии"|tr }}</option>
+        {% for (code,label) in builds %}<option value="{{ code }}" {% if code.as_str() == selected_build.as_str() %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <button class="primary-button min-h-11">{{ "Найти"|tr }}</button>
+  </form>
+  {% if modules.is_empty() %}
+  <p class="mt-10 border-t border-(--border) pt-6">{% if query.is_empty() && selected_build.is_empty() && preset.is_empty() %}{{ "Опубликованные руководства появятся здесь."|tr }}{% else %}{{ "По вашему запросу ничего не найдено."|tr }} <a class="text-(--accent) underline" href="{{ ""|locale_prefix }}/">{{ "Показать все руководства"|tr }}</a>{% endif %}</p>
+  {% else %}
+  <ul class="mt-9 divide-y divide-(--border) border-y border-(--border)">
+    {% for module in modules %}
+    <li class="py-4">
+      <h2 class="text-xl font-semibold"><a class="inline-flex min-h-11 items-center text-(--ink) hover:text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/{{ module.slug }}">{{ module.title }}</a></h2>
+      <p class="text-sm text-(--muted)">{{ "Разделов"|tr }} {{ module.sections }}{% for build in module.builds %} · {{ build }}{% endfor %}</p>
+      {% if !module.matching.is_empty() %}
+      <ul class="mt-2">
+        {% for (slug,title) in module.matching %}
+        <li><a class="inline-flex min-h-11 items-center text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/{{ module.slug }}/{{ slug }}">{{ title }}</a></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if previous.is_some() || next.is_some() %}
+  <nav aria-label="{{ "Страницы документации"|tr }}" class="mt-5 flex flex-wrap gap-3">
+    {% if let Some(number) = previous %}<button class="admin-link" form="docs-search" name="page" value="{{ number }}">{{ "← Назад"|tr }}</button>{% endif %}
+    {% if let Some(number) = next %}<button class="admin-link" form="docs-search" name="page" value="{{ number }}">{{ "Далее →"|tr }}</button>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

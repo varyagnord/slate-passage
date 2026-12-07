@@ -1,38 +1,70 @@
-use axum::{extract::{Extension, State}, http::StatusCode, response::IntoResponse, Form};
+use axum::{
+    Form,
+    extract::{Extension, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+};
 use miropencart_templates::LegalPageTemplate;
 use serde::Deserialize;
 
-use crate::{error::{AppError, HtmlTemplate}, i18n::ActiveLang, state::AppState};
+use crate::{
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    state::AppState,
+};
+
+fn document(lang: String, title: &str, markdown: &str) -> HtmlTemplate<LegalPageTemplate> {
+    let mut html = String::new();
+    let options =
+        pulldown_cmark::Options::ENABLE_TABLES | pulldown_cmark::Options::ENABLE_STRIKETHROUGH;
+    pulldown_cmark::html::push_html(
+        &mut html,
+        pulldown_cmark::Parser::new_ext(markdown, options),
+    );
+    HtmlTemplate(LegalPageTemplate {
+        lang,
+        title: title.into(),
+        body_html: ammonia::clean(&html),
+        document_heading: true,
+    })
+}
 
 pub async fn public_offer(Extension(ActiveLang(lang)): Extension<ActiveLang>) -> impl IntoResponse {
-    HtmlTemplate(LegalPageTemplate {
+    document(
         lang,
-        title: "Публичная оферта маркетплейса «Мир OpenCart»".into(),
-        body_html: include_str!("../../../../docs/legal/public-offer.md").to_string(),
-    })
+        "Публичная оферта",
+        include_str!("../../../../docs/legal/public-offer.md"),
+    )
 }
 
-pub async fn refund_policy(Extension(ActiveLang(lang)): Extension<ActiveLang>) -> impl IntoResponse {
-    HtmlTemplate(LegalPageTemplate {
+pub async fn refund_policy(
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+) -> impl IntoResponse {
+    document(
         lang,
-        title: "Правила возврата программного обеспечения (ст. 1235, 1286 ГК РФ)".into(),
-        body_html: include_str!("../../../../docs/legal/software-refund-policy.md").to_string(),
-    })
+        "Правила возврата ПО",
+        include_str!("../../../../docs/legal/software-refund-policy.md"),
+    )
 }
 
-pub async fn privacy_policy(Extension(ActiveLang(lang)): Extension<ActiveLang>) -> impl IntoResponse {
-    HtmlTemplate(LegalPageTemplate {
+pub async fn privacy_policy(
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+) -> impl IntoResponse {
+    document(
         lang,
-        title: "Политика обработки персональных данных (152-ФЗ)".into(),
-        body_html: include_str!("../../../../docs/legal/privacy-policy-152fz.md").to_string(),
-    })
+        "Политика обработки персональных данных",
+        include_str!("../../../../docs/legal/privacy-policy-152fz.md"),
+    )
 }
 
-pub async fn contact_admin_page(Extension(ActiveLang(lang)): Extension<ActiveLang>) -> impl IntoResponse {
+pub async fn contact_admin_page(
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+) -> impl IntoResponse {
     HtmlTemplate(LegalPageTemplate {
         lang,
         title: "Связь с администрацией «Мир OpenCart» (ООО «АЛЬФА - ИТ»)".into(),
-        body_html: "Направьте обращение по заказам, модерации, выплатам или 152-ФЗ.".into(),
+        body_html: "<p>Направьте обращение по заказам, модерации, выплатам или 152-ФЗ.</p><p><a href=\"https://t.me/shdow_toiler\">Telegram @shdow_toiler</a></p>".into(),
+        document_heading: false,
     })
 }
 
@@ -46,8 +78,24 @@ pub struct AdminTicketForm {
 
 pub async fn submit_admin_ticket(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Form(form): Form<AdminTicketForm>,
 ) -> Result<impl IntoResponse, AppError> {
+    super::auth::require_same_origin(&state, &headers)?;
+    let address = form.contact_email.trim();
+    if address.len() > 254
+        || !address.contains('@')
+        || address.chars().any(char::is_whitespace)
+        || form.subject.trim().is_empty()
+        || form.subject.chars().count() > 160
+        || form.message.trim().is_empty()
+        || form.message.chars().count() > 4000
+        || !["order", "moderation", "payouts", "privacy", "other"].contains(&form.category.as_str())
+    {
+        return Err(AppError::BadRequest(
+            "Проверьте адрес, тему и текст обращения".into(),
+        ));
+    }
     sqlx::query(
         "INSERT INTO support_tickets (contact_email, category, subject, message) VALUES ($1, $2, $3, $4)"
     )
@@ -57,7 +105,10 @@ pub async fn submit_admin_ticket(
     .bind(form.message.trim())
     .execute(&state.db)
     .await?;
-    Ok((StatusCode::CREATED, "Обращение зарегистрировано администрацией"))
+    Ok((
+        StatusCode::CREATED,
+        "Обращение зарегистрировано администрацией",
+    ))
 }
 
 #[derive(Deserialize)]
@@ -72,14 +123,17 @@ pub async fn record_consent(
     Form(form): Form<ConsentForm>,
 ) -> Result<impl IntoResponse, AppError> {
     sqlx::query(
-        "INSERT INTO user_consents (session_hash, doc_type, doc_version) VALUES ($1, $2, $3)"
+        "INSERT INTO user_consents (session_hash, doc_type, doc_version) VALUES ($1, $2, $3)",
     )
     .bind(form.session_hash)
     .bind(form.doc_type)
     .bind(form.doc_version)
     .execute(&state.db)
     .await?;
-    Ok((StatusCode::CREATED, "Согласие зафиксировано в журнале 152-ФЗ"))
+    Ok((
+        StatusCode::CREATED,
+        "Согласие зафиксировано в журнале 152-ФЗ",
+    ))
 }
 
 pub async fn request_data_deletion() -> impl IntoResponse {

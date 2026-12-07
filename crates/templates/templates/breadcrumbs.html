@@ -1,0 +1,20 @@
+{% macro parent(label, url) %}
+<li class="flex min-w-0 items-center">
+  <span aria-hidden="true" class="px-1 text-(--muted)">/</span>
+  <a href="{{ url|local_path }}" class="inline-flex min-h-11 items-center rounded-sm px-1 wrap-anywhere text-(--ink-secondary) hover:text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ label }}</a>
+</li>
+{% endmacro %}
+
+{% macro trail(marketplace, current, parent_label = "", parent_url = "", section_label = "", section_url = "") %}
+<nav aria-label="{{ "Хлебные крошки"|tr }}" class="mb-6 text-sm leading-snug">
+  <ol class="flex flex-wrap items-center gap-x-1.5">
+    <li><a href="{{ marketplace }}{{ ""|locale_prefix }}/" class="inline-flex min-h-11 items-center rounded-sm pe-1 text-(--ink-secondary) hover:text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Главная"|tr }}</a></li>
+    {% if !parent_url.is_empty() %}{{ parent(parent_label, parent_url) }}{% endif %}
+    {% if !section_url.is_empty() %}{{ parent(section_label, section_url) }}{% endif %}
+    <li class="flex min-w-0 items-baseline gap-1">
+      <span aria-hidden="true" class="px-1 text-(--muted)">/</span>
+      <span aria-current="page" class="min-w-0 wrap-anywhere text-(--muted)">{{ current }}</span>
+    </li>
+  </ol>
+</nav>
+{% endmacro %}

@@ -1,9 +1,20 @@
 {% extends "base.html" %}
-{% block title %}{{ title }} — Мир OpenCart{% endblock %}
+{% import "breadcrumbs.html" as crumbs %}
+{% block title %}{{ title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block breadcrumbs %}{% if document_heading %}{{ crumbs::trail(marketplace, title) }}{% else %}{{ crumbs::trail(marketplace, "Связь с администрацией"|tr) }}{% endif %}{% endblock %}
 
 {% block content %}
-<article class="max-w-3xl mx-auto bg-white border border-slate-200 rounded-xl p-8">
-  <h1 class="text-2xl font-bold text-slate-900">{{ title }}</h1>
-  <pre class="mt-6 whitespace-pre-wrap font-sans text-sm text-slate-700 leading-relaxed">{{ body_html }}</pre>
+<article class="surface mx-auto max-w-4xl">
+  {% if !document_heading %}<h1 class="text-2xl font-bold text-slate-900">{{ title }}</h1>{% endif %}
+  <div class="prose legal-prose leading-relaxed text-slate-700">{{ body_html|safe }}</div>
+  {% if !document_heading %}
+  <form method="post" action="/contact-admin" class="mt-5 space-y-4">
+    <label class="block text-sm">{{ "Email для ответа"|tr }}<input class="field-input mt-2" type="email" name="contact_email" required maxlength="254"></label>
+    <label class="block text-sm">{{ "Раздел"|tr }}<select class="field-input mt-2" name="category"><option value="order">{{ "Заказы"|tr }}</option><option value="moderation">{{ "Модерация"|tr }}</option><option value="payouts">{{ "Выплаты"|tr }}</option><option value="privacy">{{ "Персональные данные"|tr }}</option><option value="other">{{ "Другое"|tr }}</option></select></label>
+    <label class="block text-sm">{{ "Тема"|tr }}<input class="field-input mt-2" name="subject" required maxlength="160"></label>
+    <label class="block text-sm">{{ "Сообщение"|tr }}<textarea class="field-input mt-2" name="message" rows="5" required maxlength="4000"></textarea></label>
+    <button class="primary-button">{{ "Отправить обращение"|tr }}</button>
+  </form>
+  {% endif %}
 </article>
 {% endblock %}

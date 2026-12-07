@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}{{ text.title }} · {{ title }}{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-5xl">
+  <a class="admin-link" href="{{ prefix }}/{{ module }}">{{ text.back }}</a>
+  <h1 class="mt-4 text-3xl font-bold">{{ text.title }}</h1>
+  <p class="mt-1 break-words text-(--muted)">{{ title }}</p>
+  {% if !secret.is_empty() %}
+  <section class="surface mt-4 border-(--accent)" role="status">
+    <p class="font-semibold">{{ text.secret }}</p>
+    <input class="field-input mt-2 font-mono" aria-label="{{ text.secret }}" value="{{ secret }}" readonly autocomplete="off" data-copy-focus>
+  </section>
+  {% endif %}
+  <nav class="mt-4 flex flex-wrap gap-2" aria-label="{{ text.title }}">
+    <a class="admin-link" href="#webhook">{{ text.webhook }}</a>
+    <a class="admin-link" href="#api">{{ text.api }}</a>
+    <a class="admin-link" href="#help">{{ text.help }}</a>
+  </nav>
+
+  <section id="webhook" class="surface mt-4 scroll-mt-24">
+    <h2 class="text-xl font-bold">{{ text.webhook }}</h2>
+    <form method="post" class="mt-4 grid gap-4">
+      <input type="hidden" name="action" value="save">
+      <label class="block text-sm">{{ text.endpoint }}
+        <input class="field-input mt-1" type="url" name="endpoint" placeholder="https://example.com/webhooks/miropencart" maxlength="1024" value="{{ config.endpoint }}">
+      </label>
+      <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="enabled" {% if config.enabled %}checked{% endif %} {% if !config.has_secret %}disabled{% endif %}>{{ text.enabled }}</label>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="amounts" {% if config.amounts %}checked{% endif %}>{{ text.amounts }}</label>
+        <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="domains" {% if config.domains %}checked{% endif %}>{{ text.domains }}</label>
+        <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="collect" {% if config.collect %}checked{% endif %}>{{ text.collect }}</label>
+        <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="test_domains" {% if config.test_domains %}checked{% endif %}>{{ text.test_domains }}</label>
+      </div>
+      <label class="block text-sm">{{ text.auto_reply }}
+        <textarea name="reply" rows="4" maxlength="1500" class="field-input mt-1" aria-describedby="reply-help">{{ config.reply }}</textarea>
+      </label>
+      <p id="reply-help" class="text-sm text-(--muted)">{{ text.guide_reply }}</p>
+      <button class="primary-button justify-self-start">{{ text.save }}</button>
+    </form>
+    <form method="post" class="mt-4 flex flex-wrap gap-2">
+      <button name="action" value="rotate" class="admin-link">{{ text.rotate }}</button>
+      <button name="action" value="test" class="admin-link" {% if !config.has_secret || config.endpoint.is_empty() %}disabled{% endif %}>{{ text.send_test }}</button>
+    </form>
+    <details class="mt-4 border-t border-(--border) pt-3">
+      <summary class="cursor-pointer font-semibold">{{ text.example }}</summary>
+      <pre class="mt-3 overflow-x-auto rounded-md bg-(--surface-subtle) p-3 text-xs"><code>{{ sample }}</code></pre>
+    </details>
+  </section>
+
+  <section class="surface mt-4">
+    <h2 class="text-xl font-bold">{{ text.journal }}</h2>
+    {% if deliveries.is_empty() %}<p class="mt-2 text-(--muted)">{{ text.empty }}</p>{% endif %}
+    <ul class="mt-2 divide-y divide-(--border)">
+      {% for delivery in deliveries %}
+      <li class="py-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0">
+            <p class="break-all font-mono text-sm">{{ delivery.event }} · {{ delivery.status }}{% if !delivery.http.is_empty() %} · HTTP {{ delivery.http }}{% endif %}</p>
+            <p class="text-xs text-(--muted)">{{ delivery.at }} · {{ delivery.count }} · {{ delivery.result }}{% if !delivery.next.is_empty() %} · → {{ delivery.next }}{% endif %}</p>
+          </div>
+          {% if delivery.retryable %}
+          <form method="post">
+            <input type="hidden" name="id" value="{{ delivery.id }}">
+            <button name="action" value="retry" class="admin-link">{{ text.retry }}</button>
+          </form>
+          {% endif %}
+        </div>
+        {% if !delivery.log.is_empty() %}
+        <details class="mt-2"><summary class="cursor-pointer text-sm">{{ text.delivery }}</summary>
+          <pre class="mt-2 overflow-x-auto text-xs">{{ delivery.log }}</pre>
+        </details>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section id="api" class="surface mt-4 scroll-mt-24">
+    <h2 class="text-xl font-bold">{{ text.api }}</h2>
+    <form method="post" class="mt-3 grid gap-3">
+      <label class="block text-sm">{{ text.token_name }}<input class="field-input mt-1" name="label" maxlength="80" required></label>
+      <div class="flex flex-wrap gap-4 text-sm">
+        <label><input type="checkbox" name="edit"> {{ text.edit }}</label>
+        <label><input type="checkbox" name="releases"> {{ text.releases }}</label>
+        <label><input type="checkbox" name="messages"> {{ text.messages }}</label>
+      </div>
+      <button name="action" value="token" class="primary-button justify-self-start">{{ text.issue }}</button>
+    </form>
+    <ul class="mt-3 divide-y divide-(--border)">
+      {% for token in tokens %}
+      <li class="flex flex-wrap items-center justify-between gap-2 py-3">
+        <div class="min-w-0">
+          <p class="break-words font-medium">{{ token.label }}</p>
+          <p class="text-xs text-(--muted)">{{ text.expires }} {{ token.expiry }}{% if token.edit %} · {{ text.edit }}{% endif %}{% if token.releases %} · {{ text.releases }}{% endif %}{% if token.messages %} · {{ text.messages }}{% endif %}</p>
+        </div>
+        {% if token.active %}
+        <form method="post"><input type="hidden" name="id" value="{{ token.id }}"><button name="action" value="revoke" class="admin-link">{{ text.revoke }}</button></form>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section id="help" class="surface mt-4 scroll-mt-24">
+    <h2 class="text-xl font-bold">{{ text.help }}</h2>
+    <p class="mt-3">{{ text.guide_hook }}</p>
+    <a class="admin-link mt-2" href="{% if prefix == "/admin/modules" %}/admin/integrations/php{% else %}/seller/integrations/php{% endif %}">{{ text.download }}</a>
+    <pre class="mt-3 overflow-x-auto rounded-md bg-(--surface-subtle) p-3 text-xs"><code>require __DIR__ . '/miropencart-webhook.php';
+$event = \MiroOpenCart\Webhook::verify($_SERVER, file_get_contents('php://input'), getenv('MIROCART_WEBHOOK_SECRET'));
+if ($event['test']) {
+    http_response_code(204);
+    exit;
+}
+if ($event['type'] === 'order.paid') {
+    // Replace the example with your stored licence for $event['data']['item_id'].
+    header('Content-Type: application/json');
+    echo \MiroOpenCart\Webhook::message('Activation key: EXAMPLE');
+}</code></pre>
+    <p class="mt-4">{{ text.guide_api }}</p>
+    <pre class="mt-3 overflow-x-auto rounded-md bg-(--surface-subtle) p-3 text-xs"><code>{{ command }}</code></pre>
+  </section>
+</div>
+<script src="{{ "/static/js/integration-view.js"|asset }}" defer></script>
+{% endblock %}

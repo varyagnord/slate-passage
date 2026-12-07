@@ -1,0 +1,72 @@
+{% extends "admin_shell.html" %}
+{% block title %}Витрина — Администрирование{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold">Витрина</h1>
+<script src="{{ "/static/js/admin-presentation.js"|asset }}" defer></script>
+<form id="presentation-editor" class="mt-5 space-y-4" data-revision="{{ revision }}">
+  <div role="group" aria-label="Настройки витрины" class="flex flex-wrap gap-2">
+    <button class="admin-link" type="button" data-tab="pages" aria-pressed="true">Страницы</button>
+    <button class="admin-link" type="button" data-tab="menu" aria-pressed="false">Навигация</button>
+  </div>
+  <div data-panel="pages" class="space-y-4">
+    <section class="surface">
+      <label class="flex min-h-11 items-center gap-3">
+        <input type="checkbox" data-card-previews {% if layout.card_previews %}checked{% endif %}>
+        Превью карточек при наведении
+      </label>
+    </section>
+    <section class="surface" data-items="pages">
+      <h2 class="text-lg font-bold">Доступность разделов</h2>
+      {% for item in layout.pages %}
+      <label data-id="{{ item.id }}" data-label="{{ item.label }}" class="flex min-h-11 items-center gap-3">
+        <input type="checkbox" {% if item.enabled %}checked{% endif %}>{{ item.label }}
+      </label>
+      {% endfor %}
+    </section>
+    {% for group in layout.groups %}
+    <section class="surface">
+      <h2 class="text-lg font-bold">{% for (id, name, _) in groups %}{% if group.id == *id %}{{ name }}{% endif %}{% endfor %}</h2>
+      <ol data-group="{{ group.id }}" class="mt-2 divide-y divide-(--border)">
+        {% for item in group.items %}
+        <li data-id="{{ item.id }}" data-label="{{ item.label }}" class="flex flex-wrap items-center justify-between gap-2 py-1">
+          <label class="flex min-h-11 items-center gap-3">
+            <input type="checkbox" {% if item.enabled %}checked{% endif %} {% if item.id == "hero" || item.id == "results" || item.id == "overview" %}disabled{% endif %}>{{ item.label }}
+          </label>
+          <div class="flex">
+            <button type="button" class="admin-link" data-move="up" aria-label="Переместить «{{ item.label }}» выше">↑</button>
+            <button type="button" class="admin-link" data-move="down" aria-label="Переместить «{{ item.label }}» ниже">↓</button>
+          </div>
+        </li>
+        {% endfor %}
+      </ol>
+    </section>
+    {% endfor %}
+  </div>
+  <section class="surface" data-panel="menu" hidden>
+    <h2 class="text-lg font-bold">Пункты меню</h2>
+    <ol class="mt-2 divide-y divide-(--border)" data-items="menu">
+      {% for item in layout.menu %}
+      <li data-id="{{ item.id }}" class="flex flex-wrap items-center gap-2 py-2">
+        <label class="flex min-h-11 items-center gap-2">
+          <input type="checkbox" {% if item.enabled %}checked{% endif %}>Показывать
+        </label>
+        <input class="field-input max-w-64" aria-label="Подпись пункта {{ item.label }}" type="text" maxlength="45" required value="{{ item.label }}">
+        <button type="button" class="admin-link" data-move="up" aria-label="Переместить «{{ item.label }}» выше">↑</button>
+        <button type="button" class="admin-link" data-move="down" aria-label="Переместить «{{ item.label }}» ниже">↓</button>
+      </li>
+      {% endfor %}
+    </ol>
+    <div class="mt-6 border-t border-(--border) pt-4">
+      <h3 class="font-semibold">Предпросмотр</h3>
+      <label class="flex min-h-11 items-center gap-2"><input type="checkbox" data-mobile-preview>Телефон</label>
+      <nav aria-label="Предпросмотр меню" data-preview class="flex flex-wrap gap-3 rounded-lg bg-(--surface-subtle) p-4 text-sm"></nav>
+    </div>
+  </section>
+  <button class="primary-button">Сохранить</button>
+  <p role="status" data-status class="text-sm"></p>
+</form>
+<form method="post" action="/admin/presentation/reset">
+  <input type="hidden" name="revision" value="{{ revision }}">
+  <button class="admin-link">Восстановить исходные настройки</button>
+</form>
+{% endblock %}

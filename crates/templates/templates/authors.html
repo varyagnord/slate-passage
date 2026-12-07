@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% import "breadcrumbs.html" as crumbs %}
+{% block title %}{{ "Авторы модулей — Мир OpenCart"|tr }}{% endblock %}
+{% block breadcrumbs %}{{ crumbs::trail(marketplace, "Авторы"|tr) }}{% endblock %}
+{% block content %}
+<h1 class="text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight">{{ "Авторы модулей"|tr }}</h1>
+{% if authors.is_empty() %}
+<p class="mt-5 text-(--ink-secondary)">{{ "Одобренные авторы появятся здесь после регистрации."|tr }}</p>
+{% else %}
+<ul class="mt-8 grid gap-7 md:grid-cols-2">
+  {% for author in authors %}
+  <li class="min-w-0 rounded-[0.875rem] border border-(--border) bg-(--surface-warm) p-5 sm:p-6">
+    <h2 class="text-xl leading-tight font-bold wrap-anywhere">{{ author.name }}</h2>
+    {% if !author.bio.is_empty() %}
+    <p class="mt-3 leading-relaxed wrap-anywhere text-(--ink-secondary)">{{ author.bio }}</p>
+    {% endif %}
+    {% if author.modules.is_empty() %}
+    <p class="mt-5 text-sm text-(--muted)">{{ "Опубликованных модулей пока нет."|tr }}</p>
+    {% else %}
+    <ul class="mt-5 divide-y divide-(--border) border-t border-(--border)">
+      {% for module in author.modules %}
+      <li><a href="{{ ""|locale_prefix }}/module/{{ module.slug }}" class="flex min-h-11 items-center justify-between gap-4 rounded-sm py-2 text-sm font-semibold wrap-anywhere text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ module.title }} <span aria-hidden="true" class="shrink-0">→</span></a></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

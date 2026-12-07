@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{{ "Заказ — Мир OpenCart"|tr }}{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-xl space-y-4">
+  <a class="admin-link" href="{{ ""|locale_prefix }}/account">{{ "В кабинет"|tr }}</a>
+  <div class="surface space-y-4">
+    <h1 class="text-2xl font-bold">{{ title }}</h1>
+    <p class="text-sm text-slate-600" role="status">{{ status }}</p>
+    {% if smoke %}<p class="text-sm text-(--muted)">{{ "Закрытый заказ"|tr }}</p>{% endif %}
+    {% if is_test %}<p class="rounded-lg bg-blue-50 p-3 text-sm">{{ "Тестовый заказ"|tr }}</p>{% endif %}
+    <dl class="space-y-2 border-y border-slate-200 py-3">
+      <div class="flex justify-between gap-2"><dt>{{ "Лицензии"|tr }}</dt><dd>{{ qty }} × {{ unit }}</dd></div>
+      <div class="flex justify-between gap-2 font-semibold"><dt>{{ "Итого"|tr }}</dt><dd>{{ total }}</dd></div>
+      {% if let Some(refund) = refunded %}<div class="flex justify-between gap-2"><dt>{{ "Возвращено"|tr }}</dt><dd>{{ refund }}</dd></div>{% endif %}
+    </dl>
+    {% if !domains.is_empty() %}
+    <div>
+      <h2 class="font-semibold">{{ "Домены для активации"|tr }}</h2>
+      <ul class="mt-2 text-sm">{% for domain in domains %}<li>{{ domain }}</li>{% endfor %}</ul>
+      {% if !activation.is_empty() %}<p class="mt-2 text-sm">{{ activation }}</p>{% endif %}
+    </div>
+    {% endif %}
+    {% if let Some(bill) = invoice %}
+    <section class="space-y-2 border-t border-(--border) pt-3">
+      <h2 class="font-semibold">{{ "Оплата по счёту"|tr }}</h2>
+      {% if !bill.action.is_empty() %}<p class="text-sm">{{ bill.action }}</p>{% endif %}
+      {% if let Some(amount) = bill.amount_received %}<p class="text-sm">{{ "Поступило"|tr }} {{ amount }}</p>{% endif %}
+      {% if bill.show_details %}
+      <dl class="space-y-1 break-words text-sm">
+        <div><dt class="inline font-medium">{{ "Получатель"|tr }}</dt><dd class="inline"> · {{ bill.issuer }}</dd></div>
+        <div><dt class="inline font-medium">{{ "ИНН / КПП"|tr }}</dt><dd class="inline"> · {{ bill.inn }} / {{ bill.kpp }}</dd></div>
+        <div><dt class="inline font-medium">{{ "Банк"|tr }}</dt><dd class="inline"> · {{ bill.bank }}</dd></div>
+        <div><dt class="inline font-medium">{{ "БИК"|tr }}</dt><dd class="inline"> · {{ bill.bik }}</dd></div>
+        <div><dt class="inline font-medium">{{ "Расчётный счёт"|tr }}</dt><dd class="inline select-all"> · {{ bill.account }}</dd></div>
+        {% if !bill.correspondent.is_empty() %}<div><dt class="inline font-medium">{{ "Корреспондентский счёт"|tr }}</dt><dd class="inline"> · {{ bill.correspondent }}</dd></div>{% endif %}
+        <div><dt class="inline font-medium">{{ "Назначение"|tr }}</dt><dd class="inline select-all"> {{ "· Оплата по счёту"|tr }} {{ bill.number }}</dd></div>
+        <div><dt class="inline font-medium">{{ "Срок оплаты, МСК"|tr }}</dt><dd class="inline"> · {{ bill.deadline }}</dd></div>
+      </dl>
+      {% endif %}
+    </section>
+    {% endif %}
+    {% if !documents.is_empty() %}
+    <section class="border-t border-(--border) pt-3">
+      <h2 class="font-semibold">{{ "Документы заказа"|tr }}</h2>
+      <ul class="mt-1">
+        {% for (file,label,available) in documents %}
+        <li>{% if available %}<a class="admin-link" href="{{ ""|locale_prefix }}/account/orders/{{ id }}/documents/{{ file }}">{{ label }} · PDF</a>
+        {% else %}<span class="text-sm text-(--muted)">{{ label }} {{ "· ожидает PDF"|tr }}</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+    {% if !receipt_email.is_empty() && !is_test %}
+    <p class="text-sm break-words text-(--muted)">{{ "Адрес для электронного чека ·"|tr }} {{ receipt_email }}</p>
+    {% endif %}
+    {% if receipt_pending %}<p class="text-sm text-(--muted)" role="status">{{ "Ждём подтверждение чека от платёжной системы."|tr }}</p>{% endif %}
+    {% if !receipts.is_empty() %}
+    <section>
+      <h2 class="font-semibold">{{ "Кассовые чеки"|tr }}</h2>
+      <ul class="mt-2">
+        {% for (kind,url) in receipts %}
+        <li><a class="admin-link" href="{{ url }}" rel="noreferrer" target="_blank">{% if *kind == "Income" %}{{ "Чек оплаты"|tr }}{% else %}{{ "Чек возврата"|tr }}{% endif %}</a></li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+    {% if can_pay %}
+    <form method="post" action="/account/orders/{{ id }}"><button class="primary-button">{{ "Перейти к оплате"|tr }}</button></form>
+    {% endif %}
+    {% if let Some(license) = license_status %}
+    <section class="space-y-2 border-t border-(--border) pt-3">
+      <h2 class="font-semibold">{{ "Лицензия"|tr }}</h2>
+      <p class="text-sm">{{ license }}</p>
+      {% for file in files %}<a class="admin-link inline-flex min-h-11 items-center" href="{{ file.href }}">{{ "Скачать"|tr }} {{ file.label }} · {{ file.version }}</a>{% endfor %}
+    </section>
+    {% endif %}
+    {% if paid && !smoke %}
+      <a class="admin-link" href="/messages/module/{{ module_id }}#messages">{{ "Переписка по покупке"|tr }}</a>
+    {% else if !smoke %}
+      <a class="admin-link" href="{{ ""|locale_prefix }}/module/{{ slug }}">{{ "К карточке модуля"|tr }}</a>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

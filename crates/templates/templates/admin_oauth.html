@@ -1,0 +1,41 @@
+{% extends "admin_shell.html" %}
+{% block title %}Способы входа — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold tracking-tight">Способы входа клиентов</h1>
+{% if saved %}<p class="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-900" role="status">Настройки сохранены.</p>{% endif %}
+<div class="mt-5 grid gap-5 lg:grid-cols-2">
+  {% for p in providers %}
+  <section class="surface space-y-4">
+    <h2 class="text-xl font-bold">{{ p.label }}</h2>
+    <form method="post" action="/admin/auth/{{ p.code }}" class="space-y-4">
+      <label class="block text-sm font-medium">ID приложения
+        <input class="field-input mt-1" name="client_id" value="{{ p.client_id }}" maxlength="128" autocomplete="off" />
+      </label>
+      {% if p.code == "yandex" %}
+      <label class="block text-sm font-medium">Секрет приложения
+        <input class="field-input mt-1" name="secret" type="password" maxlength="512" autocomplete="new-password"
+          placeholder="{% if p.secret_set %}Секрет сохранён{% else %}Вставьте секрет из кабинета Яндекса{% endif %}" />
+      </label>
+      {% if !key_ready %}<p class="text-xs text-slate-600">Для хранения секрета задайте AUTH_SETTINGS_KEY на сервере.</p>{% endif %}
+      {% endif %}
+      <div>
+        <label for="callback-{{ p.code }}" class="block text-sm font-medium">Callback URL</label>
+        <div class="mt-1 flex flex-wrap gap-2">
+          <input id="callback-{{ p.code }}" class="field-input min-w-0 flex-1 text-xs" value="{{ p.callback }}" readonly />
+          <button type="button" class="admin-link border border-slate-200" data-copy="callback-{{ p.code }}">Копировать</button>
+        </div>
+      </div>
+      <label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="enabled" {% if p.enabled %}checked{% endif %}> Разрешить вход</label>
+      <label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="auto_register" {% if p.auto_register %}checked{% endif %}> Создавать аккаунт при первом входе</label>
+      <label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="request_email" {% if p.request_email %}checked{% endif %}> Запрашивать email для подстановки</label>
+      {% if p.code == "vk" %}
+      <a href="https://github.com/VKCOM/vkid-web-sdk" class="block text-sm font-medium text-blue-700 hover:underline">Документация VK ID</a>
+      {% else %}
+      <a href="https://yandex.ru/dev/id/doc/ru/register-auth" class="block text-sm font-medium text-blue-700 hover:underline">Документация Яндекс ID</a>
+      {% endif %}
+      <button class="primary-button">Сохранить</button>
+    </form>
+  </section>
+  {% endfor %}
+</div>
+{% endblock %}

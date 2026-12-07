@@ -4,28 +4,69 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY crates/templates ./crates/templates
+COPY scripts/precompress-assets.mjs scripts/fingerprint-assets.mjs scripts/build-image-editor.mjs scripts/media-editor.mjs scripts/media-avif.mjs scripts/compressible-extensions.txt ./scripts/
 RUN npm run build
+
+FROM debian:trixie-slim AS media-tools
+ARG FFMPEG_VERSION=9.1
+ARG FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+ARG LIBAVIF_VERSION=1.4.2
+ARG LIBAVIF_SHA256=2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates cmake curl nasm ninja-build pkg-config xz-utils \
+    libaom-dev libdav1d-dev libjpeg-dev libmp3lame-dev libopus-dev libpng-dev libvpx-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN curl --fail --silent --show-error --location --retry 3 "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o ffmpeg.tar.xz \
+    && printf '%s  ffmpeg.tar.xz\n' "$FFMPEG_SHA256" | sha256sum --check \
+    && mkdir ffmpeg && tar -xJf ffmpeg.tar.xz -C ffmpeg --strip-components=1 \
+    && cd ffmpeg && ./configure --prefix=/opt/media --bindir=/opt/media/bin \
+        --disable-autodetect --disable-debug --disable-doc --disable-ffplay --enable-zlib \
+        --enable-libaom --enable-libdav1d --enable-libmp3lame --enable-libopus --enable-libvpx \
+    && make -j"$(nproc)" && make install-progs
+RUN curl --fail --silent --show-error --location --retry 3 "https://codeload.github.com/AOMediaCodec/libavif/tar.gz/refs/tags/v${LIBAVIF_VERSION}" -o libavif.tar.gz \
+    && printf '%s  libavif.tar.gz\n' "$LIBAVIF_SHA256" | sha256sum --check \
+    && mkdir libavif && tar -xzf libavif.tar.gz -C libavif --strip-components=1 \
+    && curl --fail --silent --show-error --location --retry 3 'https://codeload.github.com/kmurray/libargparse/tar.gz/ee74d1b53bd680748af14e737378de57e2a0a954' -o libargparse.tar.gz \
+    && printf '%s  libargparse.tar.gz\n' '7727b0498851e5b6a6fcd734eb667a8a231897e2c86a357aec51cc0664813060' | sha256sum --check \
+    && mkdir -p libavif/ext/libargparse && tar -xzf libargparse.tar.gz -C libavif/ext/libargparse --strip-components=1 \
+    && cmake -S libavif -B avif-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/media -DBUILD_SHARED_LIBS=OFF -DAVIF_BUILD_APPS=ON \
+        -DAVIF_LIBYUV=OFF -DAVIF_JPEG=SYSTEM -DAVIF_PNG=SYSTEM -DAVIF_CODEC_AOM=SYSTEM -DAVIF_CODEC_DAV1D=SYSTEM \
+    && cmake --build avif-build --parallel "$(nproc)" && cmake --install avif-build
 
 FROM rust:trixie AS builder
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends cmake clang lld && rm -rf /var/lib/apt/lists/*
 COPY rust-toolchain.toml ./
 RUN rustup show active-toolchain
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY migrations ./migrations
+COPY integrations ./integrations
 COPY docs/legal ./docs/legal
+COPY scripts/compressible-extensions.txt ./scripts/
 ENV SQLX_OFFLINE=true
-RUN --mount=type=cache,target=/usr/local/cargo/registry cargo build --locked --release --bin miropencart-app
+ARG RUST_FRONTEND_JOBS=0
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/app/target,sharing=locked \
+    RUSTFLAGS="-Z unstable-options --jobs-frontend=${RUST_FRONTEND_JOBS} --jobs-backend=0 --jobs-linker=0 -C linker=clang -C link-arg=-fuse-ld=lld" \
+    cargo build --locked --release --jobs "$(nproc)" --bin miropencart-app \
+    && install -Dm755 target/release/miropencart-app /out/miropencart-app
 
 FROM debian:trixie-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl tzdata imagemagick libaom3 libdav1d7 libjpeg62-turbo libmp3lame0 libopus0 libpng16-16t64 libvpx9 \
+    && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 10001 appuser
 WORKDIR /app
-COPY --from=builder /app/target/release/miropencart-app /app/miropencart-app
+COPY --from=media-tools /opt/media/bin/ /usr/local/bin/
+COPY --from=builder /out/miropencart-app /app/miropencart-app
 COPY --from=assets /app/crates/templates/static /app/static
-RUN install -d -o appuser -g appuser /app/storage
+RUN install -d -o appuser -g appuser /app/storage/public/images /app/storage/incoming /app/releases
 ENV STATIC_DIR=/app/static
+ENV MEDIA_DIR=/app/storage/public
+ENV MEDIA_INCOMING_DIR=/app/storage/incoming
 USER appuser
 EXPOSE 8080
 ENTRYPOINT ["/app/miropencart-app"]

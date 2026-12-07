@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block account %}
+<form method="post" action="/admin/logout">
+  <button class="min-h-11 cursor-pointer rounded-lg px-4 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-700">Выйти</button>
+</form>
+{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-5xl">
+  <nav aria-label="Управление площадкой" class="mb-6 flex flex-wrap gap-1 border-b border-slate-200 pb-2 text-sm">
+    <a class="admin-link" href="/admin">Обзор</a>
+    <a class="admin-link" href="/admin/media">Медиа</a>
+    <a class="admin-link" href="/admin/ai">ИИ и EasyTokens</a>
+    <a class="admin-link" href="/admin/presentation">Витрина</a>
+    <a class="admin-link" href="/admin/chat">Чат сообщества</a>
+    <a class="admin-link" href="/admin/messages">Сообщения</a>
+    <a class="admin-link" href="/admin/payments">Эквайринг и чеки</a>
+    <a class="admin-link" href="/admin/elba">Финансы · Эльба</a>
+    <a class="admin-link" href="/admin/blog">Блог</a>
+    <a class="admin-link" href="/admin/modules">Мои модули</a>
+    <a class="admin-link" href="/admin/categories">Разделы каталога</a>
+    <a class="admin-link" href="/admin/news">Новости сайта</a>
+    <a class="admin-link" href="/admin/auth">Способы входа</a>
+    <a class="admin-link" href="/admin/security">Безопасность</a>
+  </nav>
+  {% block admin_content %}{% endblock %}
+</div>
+{% endblock %}

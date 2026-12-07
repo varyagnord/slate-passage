@@ -1,0 +1,630 @@
+use std::time::Duration;
+
+use axum::{
+    Form,
+    extract::{Extension, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{Redirect, Response},
+};
+use miropencart_templates::{CustomerAccountTemplate, CustomerEntryTemplate};
+use serde::Deserialize;
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use super::{
+    auth::require_same_origin,
+    oauth,
+    session::{self, Kind},
+};
+use crate::{
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    services::{
+        auth::{self, issue_token, token_hash},
+        mail,
+    },
+    state::AppState,
+};
+
+const TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const REGISTER_SENT: &str = "Дальше — почта. Проверьте входящие. Если письма нет, загляните в «Спам» — оно иногда выбирает живописный маршрут.";
+const RESET_SENT: &str = "Проверьте почту. Письмо со ссылкой может попасть в «Спам».";
+const INVALID_LOGIN: &str =
+    "Проверьте email и пароль. Для входа по почте адрес должен быть подтверждён.";
+
+#[derive(Clone, sqlx::FromRow)]
+pub struct Customer {
+    pub id: Uuid,
+    pub email: Option<String>,
+    pub email_verified: bool,
+    pub display_name: String,
+    pub has_password: bool,
+    pub fresh: bool,
+    pub auth_epoch: i64,
+    #[sqlx(skip)]
+    pub digest: [u8; 32],
+}
+
+tokio::task_local! { pub static PAGE_CUSTOMER: Option<Customer>; }
+
+pub async fn current(state: &AppState, headers: &HeaderMap) -> Result<Option<Customer>, AppError> {
+    if let Ok(customer) = PAGE_CUSTOMER.try_with(Clone::clone) {
+        return Ok(customer);
+    }
+    let Some(digest) = Kind::Customer.digest(state, headers) else {
+        return Ok(None);
+    };
+    let user = sqlx::query_as::<_,Customer>(
+        "SELECT u.id, u.email, u.email_verified_at IS NOT NULL AS email_verified, u.display_name,
+                u.password_hash IS NOT NULL AS has_password, s.fresh_until > now() AS fresh, u.auth_epoch
+         FROM customer_sessions s JOIN users u ON u.id=s.user_id
+         WHERE s.token_hash=$1 AND s.expires_at>now() AND u.role_code IN ('buyer','seller')
+           AND NOT u.is_anonymized AND NOT u.is_ai_bot",
+    )
+    .bind(digest.as_slice()).fetch_optional(&state.db).await?;
+    Ok(user.map(|user| Customer { digest, ..user }))
+}
+
+pub(super) async fn issue_session(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Uuid,
+) -> Result<String, AppError> {
+    let token = issue_token()?;
+    let digest = token_hash(&token).ok_or(AppError::Forbidden)?;
+    sqlx::query(
+        "INSERT INTO customer_sessions VALUES ($1,$2,now()+interval '10 minutes',now()+interval '30 days')"
+    ).bind(digest.as_slice()).bind(user).execute(&mut **tx).await?;
+    Ok(token)
+}
+
+pub(super) fn account_redirect(state: &AppState, token: String) -> Result<Response, AppError> {
+    let lang = crate::i18n::PAGE.try_with(|page| page.locale.clone()).unwrap_or_else(|_| "ru".into());
+    session::redirect(&miropencart_templates::locale::path(&lang, "/account"), Kind::Customer.cookie(state, token, TTL))
+}
+
+async fn entry(
+    state: &AppState,
+    lang: String,
+    mode: &'static str,
+    email: String,
+    note: &'static str,
+    token: String,
+) -> Result<Response, AppError> {
+    let (yandex, vk) = if matches!(mode, "login" | "register") {
+        oauth::buttons(state, mode == "register").await?
+    } else {
+        (false, false)
+    };
+    Ok(session::no_store(HtmlTemplate(CustomerEntryTemplate {
+        lang,
+        mode,
+        email,
+        note,
+        token,
+        yandex,
+        vk,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct NoticeQuery {
+    notice: Option<String>,
+    next: Option<String>,
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Query(query): Query<NoticeQuery>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let next = query.next.as_deref().and_then(checkout_slug);
+    if current(&state, &headers).await?.is_some() {
+        return Ok(session::no_store(Redirect::to(next
+            .map(|slug|format!("/checkout/{slug}")).as_deref().unwrap_or("/account"))));
+    }
+    let note = match query.notice.as_deref() {
+        Some("link") => "Войдите в существующий аккаунт и привяжите этот способ входа в кабинете.",
+        Some("reset") => "Пароль обновлён. Теперь можно войти.",
+        Some("oauth") => {
+            "Вход через провайдера не завершён. Начните заново или выберите вход по почте."
+        }
+        _ => "",
+    };
+    let mut response = entry(&state, lang, "login", String::new(), note, String::new()).await?;
+    if let Some(slug) = next {
+        session::append_cookie(&mut response,Kind::CheckoutReturn.cookie(&state,slug.into(),Duration::from_secs(30*60)))?;
+    }
+    Ok(response)
+}
+
+fn checkout_slug(path: &str) -> Option<&str> {
+    let slug = path.strip_prefix("/checkout/")?;
+    (!slug.is_empty() && slug.len()<=80 &&
+        slug.bytes().all(|b|b.is_ascii_lowercase() || b.is_ascii_digit() || b==b'-')).then_some(slug)
+}
+
+pub async fn register(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+) -> Result<Response, AppError> {
+    entry(&state, lang, "register", String::new(), "", String::new()).await
+}
+
+pub async fn forgot(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+) -> Result<Response, AppError> {
+    entry(&state, lang, "forgot", String::new(), "", String::new()).await
+}
+
+#[derive(Deserialize)]
+pub struct LoginForm {
+    email: String,
+    password: String,
+}
+
+pub async fn login_post(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let Some(email) = mail::email_address(&form.email) else {
+        return entry(
+            &state,
+            lang,
+            "login",
+            String::new(),
+            INVALID_LOGIN,
+            String::new(),
+        )
+        .await;
+    };
+    if form.password.len() > auth::MAX_PASSWORD_BYTES
+        || !auth::permit(&state.db, "customer-password", &email, 10, 600).await?
+    {
+        return entry(&state, lang, "login", email, INVALID_LOGIN, String::new()).await;
+    }
+    let row: Option<(Uuid, Option<String>, i64)> = sqlx::query_as(
+        "SELECT id,password_hash,auth_epoch FROM users
+         WHERE lower(btrim(email))=$1 AND email_verified_at IS NOT NULL
+           AND role_code IN ('buyer','seller') AND NOT is_anonymized AND NOT is_ai_bot",
+    )
+    .bind(&email)
+    .fetch_optional(&state.db)
+    .await?;
+    let valid = auth::check_password(
+        &state,
+        form.password,
+        row.as_ref().and_then(|row| row.1.clone()),
+    )
+    .await?;
+    let Some((id, _, epoch)) = row.filter(|_| valid) else {
+        return entry(&state, lang, "login", email, INVALID_LOGIN, String::new()).await;
+    };
+    let mut tx = state.db.begin().await?;
+    let guard: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM users WHERE id=$1 AND auth_epoch=$2 AND role_code IN ('buyer','seller') AND NOT is_anonymized FOR SHARE"
+    ).bind(id).bind(epoch).fetch_optional(&mut *tx).await?;
+    if guard.is_none() {
+        return Err(AppError::Unauthorized);
+    }
+    if let Some(old) = Kind::Customer.digest(&state, &headers) {
+        sqlx::query("DELETE FROM customer_sessions WHERE token_hash=$1")
+            .bind(old.as_slice())
+            .execute(&mut *tx)
+            .await?;
+    }
+    let token = issue_session(&mut tx, id).await?;
+    tx.commit().await?;
+    account_redirect(&state, token)
+}
+
+#[derive(Deserialize)]
+pub struct RequestMail {
+    email: String,
+    #[serde(default)]
+    display_name: String,
+}
+
+pub async fn register_post(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(form): Form<RequestMail>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let email = valid_address(&form.email)?;
+    let name = form.display_name.trim();
+    if !(1..=80).contains(&name.chars().count()) {
+        return Err(AppError::BadRequest("Укажите имя до 80 символов.".into()));
+    }
+    if auth::permit(&state.db, "customer-register", &email, 2, 900).await?
+        && permit_mail_source(&state, &headers).await?
+        && !email_occupied(&state, &email).await?
+    {
+        mail_action(&state, "register", &email, name, None, &lang).await?;
+    }
+    entry(&state, lang, "message", String::new(), REGISTER_SENT, String::new()).await
+}
+
+pub async fn forgot_post(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(form): Form<RequestMail>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let email = valid_address(&form.email)?;
+    if auth::permit(&state.db, "customer-reset", &email, 2, 900).await?
+        && permit_mail_source(&state, &headers).await?
+    {
+        let user: Option<(Uuid,i64)> = sqlx::query_as(
+            "SELECT id,auth_epoch FROM users WHERE lower(btrim(email))=$1 AND email_verified_at IS NOT NULL
+             AND role_code IN ('buyer','seller') AND NOT is_anonymized AND NOT is_ai_bot"
+        ).bind(&email).fetch_optional(&state.db).await?;
+        if let Some(user) = user {
+            mail_action(&state, "reset", &email, "", Some(user), &lang).await?;
+        }
+    }
+    entry(&state, lang, "message", String::new(), RESET_SENT, String::new()).await
+}
+
+pub async fn add_email(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(form): Form<RequestMail>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let user = fresh(&state, &headers).await?;
+    let email = valid_address(&form.email)?;
+    if !user.email_verified && auth::permit(&state.db, "customer-add-email", &email, 2, 900).await?
+        && permit_mail_source(&state, &headers).await?
+    {
+        if email_occupied(&state, &email).await? && user.email.as_deref() != Some(&email) {
+            return entry(
+                &state,
+                lang,
+                "message",
+                String::new(),
+                "Этот адрес занят. Войдите в существующий аккаунт, чтобы привязать способ входа.",
+                String::new(),
+            )
+            .await;
+        }
+        mail_action(
+            &state,
+            "add_email",
+            &email,
+            "",
+            Some((user.id, user.auth_epoch)),
+            &lang,
+        )
+        .await?;
+    }
+    entry(&state, lang, "message", String::new(), RESET_SENT, String::new()).await
+}
+
+async fn email_occupied(state: &AppState, email: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE lower(btrim(email))=$1)")
+        .bind(email)
+        .fetch_one(&state.db)
+        .await
+}
+
+fn valid_address(email: &str) -> Result<String, AppError> {
+    mail::email_address(email)
+        .ok_or_else(|| AppError::BadRequest("Укажите корректный email.".into()))
+}
+
+async fn permit_mail_source(state: &AppState, headers: &HeaderMap) -> Result<bool, AppError> {
+    if std::env::var("TRUST_PROXY_REAL_IP").as_deref() != Ok("1") {
+        return Ok(true);
+    }
+    let Some(address) = headers.get("x-real-ip").and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<std::net::IpAddr>().ok()) else {
+        return Ok(true);
+    };
+    Ok(auth::permit(&state.db, "customer-email-source", &address.to_canonical().to_string(), 12, 900).await?)
+}
+
+async fn mail_action(
+    state: &AppState,
+    purpose: &str,
+    email: &str,
+    name: &str,
+    user: Option<(Uuid, i64)>,
+    lang: &str,
+) -> Result<(), AppError> {
+    if !auth::permit(&state.db, "customer-email-total", "", 60, 60).await? {
+        return Ok(());
+    }
+    let token = issue_token()?;
+    let digest = token_hash(&token).ok_or(AppError::Forbidden)?;
+    sqlx::query("DELETE FROM customer_email_actions WHERE expires_at<=now()")
+        .execute(&state.db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO customer_email_actions VALUES ($1,$2,$3,$4,$5,$6,now()+interval '30 minutes')",
+    )
+    .bind(digest.as_slice())
+    .bind(purpose)
+    .bind(email)
+    .bind(name)
+    .bind(user.map(|u| u.0))
+    .bind(user.map(|u| u.1))
+    .execute(&state.db)
+    .await?;
+    let action = match purpose {
+        "reset" => mail::AccountAction::Reset,
+        "add_email" => mail::AccountAction::AddAddress,
+        _ => mail::AccountAction::Register,
+    };
+    if mail::send_action(
+        &state.config.primary_origin,
+        email,
+        action,
+        &token,
+        lang,
+    )
+    .await
+    .is_err()
+    {
+        sqlx::query("DELETE FROM customer_email_actions WHERE token_hash=$1")
+            .bind(digest.as_slice())
+            .execute(&state.db)
+            .await?;
+        tracing::warn!("Не удалось доставить письмо аккаунта. Проверьте конфигурацию SMTP.");
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct TokenQuery {
+    token: String,
+}
+
+pub async fn email_form(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Query(query): Query<TokenQuery>,
+) -> Result<Response, AppError> {
+    let digest = token_hash(&query.token).ok_or(AppError::NotFound)?;
+    if !pending_email_action(&state, &digest).await? {
+        return Err(AppError::NotFound);
+    }
+    entry(&state, lang, "finish", String::new(), "", query.token).await
+}
+
+async fn pending_email_action(state: &AppState, digest: &[u8; 32]) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM customer_email_actions WHERE token_hash=$1 AND expires_at>now())")
+        .bind(digest.as_slice()).fetch_one(&state.db).await
+}
+
+#[derive(Deserialize)]
+pub struct FinishForm {
+    token: String,
+    password: String,
+    confirmation: String,
+}
+
+pub async fn email_finish(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(form): Form<FinishForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let digest = token_hash(&form.token).ok_or(AppError::NotFound)?;
+    let actor = current(&state, &headers).await?;
+    // Check an opaque token before running the expensive password hash. Consume it under a row lock later.
+    if !pending_email_action(&state, &digest).await? {
+        return Err(AppError::NotFound);
+    }
+    let note = if form.password != form.confirmation {
+        Some("Пароли не совпадают.")
+    } else if !auth::valid_customer_password(&form.password) {
+        Some("Проверьте требования к паролю.")
+    } else {
+        None
+    };
+    if let Some(note) = note {
+        let mut response = entry(&state, lang, "finish", String::new(), note, form.token).await?;
+        *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+        return Ok(response);
+    }
+    let password = auth::customer_password(&state, form.password).await?;
+    let mut tx = state.db.begin().await?;
+    let (purpose, email, name, user, epoch): (String, String, String, Option<Uuid>, Option<i64>) =
+        sqlx::query_as(
+            "DELETE FROM customer_email_actions WHERE token_hash=$1 AND expires_at>now()
+         RETURNING purpose,email,display_name,user_id,auth_epoch",
+        )
+        .bind(digest.as_slice())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let id: Uuid = match purpose.as_str() {
+        "register" => sqlx::query_scalar(
+            "WITH new_user AS (SELECT uuidv7() AS id)
+             INSERT INTO users (id,username,ref_code,email,email_verified_at,password_hash,display_name)
+             SELECT id,'customer_'||id,id::text,$1,now(),$2,$3 FROM new_user
+             ON CONFLICT DO NOTHING RETURNING id",
+        ).bind(&email).bind(&password).bind(name).fetch_optional(&mut *tx).await?
+         .ok_or_else(|| AppError::BadRequest("Email уже используется. Войдите или восстановите пароль.".into()))?,
+        "add_email" => {
+            if !actor.as_ref().is_some_and(|actor| Some(actor.id) == user && actor.fresh) {
+                return Err(AppError::Unauthorized);
+            }
+            let occupied: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE lower(btrim(email))=$1 AND id<>$2)")
+                .bind(&email).bind(user).fetch_one(&mut *tx).await?;
+            if occupied { return Err(AppError::BadRequest("Этот адрес уже используется другим аккаунтом.".into())); }
+            sqlx::query_scalar(
+                "UPDATE users SET email=$3,email_verified_at=now(),password_hash=$4,auth_epoch=auth_epoch+1,updated_at=now()
+                 WHERE id=$1 AND auth_epoch=$2 AND email_verified_at IS NULL AND role_code IN ('buyer','seller')
+                   AND NOT is_anonymized RETURNING id",
+            ).bind(user).bind(epoch).bind(email).bind(password).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?
+        }
+        "reset" => sqlx::query_scalar(
+            "UPDATE users SET password_hash=$4,auth_epoch=auth_epoch+1,updated_at=now()
+             WHERE id=$1 AND auth_epoch=$2 AND lower(btrim(email))=$3 AND email_verified_at IS NOT NULL
+               AND role_code IN ('buyer','seller') AND NOT is_anonymized RETURNING id",
+        ).bind(user).bind(epoch).bind(email).bind(password).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?,
+        _ => return Err(AppError::Forbidden),
+    };
+    sqlx::query("DELETE FROM customer_email_actions WHERE user_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM customer_sessions WHERE user_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if purpose == "reset" {
+        tx.commit().await?;
+        return session::redirect(&miropencart_templates::locale::path(&lang, "/auth/login?notice=reset"), Kind::Customer.clear(&state));
+    }
+    if let Some(previous) = actor.filter(|actor| actor.id != id) {
+        sqlx::query("DELETE FROM customer_sessions WHERE token_hash=$1")
+            .bind(previous.digest.as_slice())
+            .execute(&mut *tx)
+            .await?;
+    }
+    let token = issue_session(&mut tx, id).await?;
+    tx.commit().await?;
+    account_redirect(&state, token)
+}
+
+pub(super) async fn fresh(state: &AppState, headers: &HeaderMap) -> Result<Customer, AppError> {
+    current(state, headers)
+        .await?
+        .filter(|user| user.fresh)
+        .ok_or(AppError::Unauthorized)
+}
+
+pub async fn account(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Query(query): Query<NoticeQuery>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let Some(user) = current(&state, &headers).await? else {
+        return Ok(session::no_store(Redirect::to(&miropencart_templates::locale::path(&lang, "/auth/login"))));
+    };
+    let checkout = Kind::CheckoutReturn.value(&state,&headers).and_then(|slug| {
+        let path = format!("/checkout/{slug}");
+        checkout_slug(&path).map(|_| slug)
+    });
+    let (yandex_enabled, vk_enabled) = oauth::buttons(&state, false).await?;
+    let links: Vec<String> =
+        sqlx::query_scalar("SELECT provider FROM oauth_accounts WHERE user_id=$1")
+            .bind(user.id)
+            .fetch_all(&state.db)
+            .await?;
+    let yandex_linked = links.iter().any(|name| name == "yandex");
+    let vk_linked = links.iter().any(|name| name == "vk");
+    let suggested = if user.email.is_none() {
+        sqlx::query_scalar("SELECT a.email FROM oauth_accounts a JOIN customer_oauth_config c ON c.provider=a.provider
+                            WHERE a.user_id=$1 AND a.email IS NOT NULL AND c.request_email
+                            ORDER BY a.created_at DESC LIMIT 1")
+            .bind(user.id).fetch_optional(&state.db).await?
+    } else {
+        None
+    };
+    let note = match query.notice.as_deref() {
+        Some("linked") => "Способ входа привязан.",
+        Some("unlinked") => "Способ входа отвязан.",
+        Some("confirm") => "Сначала подтвердите личность.",
+        Some("confirmed") => "Личность подтверждена.",
+        Some("invalid") => "Не удалось подтвердить вход. Проверьте способ входа.",
+        Some("last") => "Оставьте хотя бы один доступный способ входа.",
+        _ => "",
+    };
+    let purchases: Vec<(Uuid,String,String,bool)> = sqlx::query_as(
+        "SELECT o.id,m.title,o.status,coalesce(c.is_test,b.is_test,true) FROM orders o LEFT JOIN cloudpayments_orders c ON c.order_id=o.id
+         LEFT JOIN business_orders b ON b.order_id=o.id
+         JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
+         WHERE o.buyer_id=$1 AND (c.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY o.created_at DESC LIMIT 50"
+    ).bind(user.id).fetch_all(&state.db).await?;
+    let purchases = purchases.into_iter().map(|(id,title,status,sandbox)| {
+        let status = match status.as_str() {
+            "paid" => "Оплачен", "refunded" => "Возвращён", "pending" => "Ожидает оплаты",
+            "failed" => "Оплата отклонена", _ => "Отменён",
+        };
+        (id.to_string(),title,status,sandbox)
+    }).collect();
+    let seller: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND is_seller AND seller_status='approved')")
+        .bind(user.id).fetch_one(&state.db).await?;
+    Ok(session::no_store(HtmlTemplate(CustomerAccountTemplate {
+        lang,
+        display_name: user.display_name,
+        email: user.email.or(suggested).unwrap_or_default(),
+        verified: user.email_verified,
+        has_password: user.has_password,
+        fresh: user.fresh,
+        yandex_enabled,
+        vk_enabled,
+        yandex_linked,
+        vk_linked,
+        note,
+        purchases,
+        seller,
+        checkout,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ConfirmForm {
+    password: String,
+}
+
+pub async fn confirm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<ConfirmForm>,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&state, &headers)?;
+    let user = current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    if form.password.len() > auth::MAX_PASSWORD_BYTES
+        || !auth::permit(&state.db, "customer-confirm", &user.id.to_string(), 10, 600).await?
+    {
+        return Ok(Redirect::to("/account?notice=invalid"));
+    }
+    let hash: Option<String> = sqlx::query_scalar(
+        "SELECT password_hash FROM users WHERE id=$1 AND email_verified_at IS NOT NULL",
+    )
+    .bind(user.id)
+    .fetch_optional(&state.db)
+    .await?
+    .flatten();
+    if !auth::check_password(&state, form.password, hash).await? {
+        return Ok(Redirect::to("/account?notice=invalid"));
+    }
+    confirm_session(&state, &user).await?;
+    Ok(Redirect::to("/account?notice=confirmed"))
+}
+
+pub(super) async fn confirm_session(state: &AppState, user: &Customer) -> Result<(), AppError> {
+    sqlx::query("UPDATE customer_sessions SET fresh_until=now()+interval '10 minutes' WHERE token_hash=$1 AND expires_at>now()")
+        .bind(user.digest.as_slice()).execute(&state.db).await?;
+    Ok(())
+}
+
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    if let Some(digest) = Kind::Customer.digest(&state, &headers) {
+        sqlx::query("DELETE FROM customer_sessions WHERE token_hash=$1")
+            .bind(digest.as_slice())
+            .execute(&state.db)
+            .await?;
+    }
+    session::redirect("/auth/login", Kind::Customer.clear(&state))
+}

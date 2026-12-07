@@ -22,19 +22,22 @@ pub struct SafeVideoEmbed {
 /// Безопасный серверный парсер URL видео — запрещает произвольные iframe
 pub fn parse_video_embed(raw_url: &str) -> Option<SafeVideoEmbed> {
     let url = Url::parse(raw_url.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty()
+        || url.password().is_some() || url.port().is_some() {
+        return None;
+    }
     let host = url.host_str()?.to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
 
     // 1. Rutube
     if host == "rutube.ru" {
-        let segments: Vec<&str> = url.path_segments()?.collect();
-        if segments.len() >= 2 && (segments[0] == "video" || segments[0] == "play") {
-            let id = segments.last()?.trim_matches('/');
-            if id.chars().all(|c| c.is_ascii_alphanumeric()) && id.len() >= 8 {
+        let segments: Vec<&str> = url.path_segments()?.filter(|segment| !segment.is_empty()).collect();
+        if let ["video", id] | ["play", "embed", id] = segments.as_slice() {
+            if id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Some(SafeVideoEmbed {
                     provider: VideoProvider::Rutube,
-                    embed_url: format!("https://rutube.ru/play/embed/{id}/"),
-                    original_url: raw_url.to_string(),
+                    embed_url: format!("https://rutube.ru/play/embed/{id}"),
+                    original_url: format!("https://rutube.ru/video/{id}/"),
                 });
             }
         }

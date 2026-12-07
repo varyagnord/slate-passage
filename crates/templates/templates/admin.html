@@ -1,13 +1,7 @@
-{% extends "base.html" %}
+{% extends "admin_shell.html" %}
 {% block title %}Управление площадкой — Мир OpenCart{% endblock %}
 
-{% block account %}
-<form method="post" action="/auth/logout">
-  <button class="min-h-11 cursor-pointer rounded-lg px-4 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-700">Выйти</button>
-</form>
-{% endblock %}
-
-{% block content %}
+{% block admin_content %}
 <div class="mx-auto max-w-3xl space-y-6">
   <h1 class="text-3xl font-bold tracking-tight text-slate-900">Управление площадкой</h1>
   <section class="rounded-xl border border-slate-200 bg-white p-6">

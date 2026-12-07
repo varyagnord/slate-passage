@@ -15,7 +15,7 @@ use crate::{
 #[derive(Deserialize)]
 pub struct DashboardQuery {
     #[serde(default)]
-    saved: bool,
+    pub saved: bool,
 }
 
 pub async fn dashboard(

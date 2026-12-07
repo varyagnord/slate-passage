@@ -1,0 +1,54 @@
+{% extends "admin_shell.html" %}
+{% block title %}ИИ и EasyTokens — Администрирование{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold">ИИ и EasyTokens</h1>
+<p class="mt-2 text-sm text-(--muted)">API https://api.easytokens.ru/v1 · HTTP/2</p>
+<script defer src="{{ "/static/js/admin-ai.js"|asset }}"></script>
+<form method="post" action="/admin/ai" class="surface mt-5 space-y-4">
+  <div class="grid gap-4 sm:grid-cols-2">
+    <label class="block text-sm font-medium">Модель генерации
+      <input class="field-input mt-2" name="model" value="{{ settings.model }}" list="ai-models" maxlength="120">
+    </label>
+    <label class="block text-sm font-medium">Модель эмбеддингов
+      <input class="field-input mt-2" name="embedding_model" value="{{ settings.embedding_model }}" maxlength="120">
+    </label>
+  </div>
+  <datalist id="ai-models"></datalist>
+  <label class="block text-sm font-medium">Ключ EasyTokens
+    <input class="field-input mt-2" name="api_key" type="password" maxlength="4096" autocomplete="new-password" placeholder="{% if has_key %}Ключ сохранён{% else %}Введите отдельный сервисный ключ{% endif %}">
+  </label>
+  {% if has_key %}<label class="flex items-center gap-2"><input type="checkbox" name="forget_key">Удалить сохранённый ключ</label>{% endif %}
+  <div class="grid gap-3 sm:grid-cols-2">
+    <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="advisor" {% if settings.advisor %}checked{% endif %}>Помощник в каталоге</label>
+    <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="drafts" {% if settings.drafts %}checked{% endif %}>Черновики статей</label>
+    <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="writing" {% if settings.writing %}checked{% endif %}>Помощник редактора блога</label>
+    <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="translation" {% if settings.translation %}checked{% endif %}>Перевод каталога, документации, блога и новостей</label>
+    <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="vector" {% if settings.vector %}checked{% endif %}>Векторный подбор</label>
+    <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="docs" {% if settings.docs %}checked{% endif %}>Помощник в документации</label>
+    <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="docs_voice" {% if settings.docs_voice %}checked{% endif %}>Голосовые вопросы в документации</label>
+  </div>
+  <label class="block text-sm">После голосовой записи
+    <select name="docs_voice_mode" class="field-input mt-2">
+      <option value="instant" {% if !settings.docs_voice_dictation %}selected{% endif %}>Сразу ответить</option>
+      <option value="dictate" {% if settings.docs_voice_dictation %}selected{% endif %}>Вставить текст в поле</option>
+    </select>
+  </label>
+  <label class="block text-sm">Модель распознавания EasyTokens<input class="field-input mt-2" name="audio_model" value="{{ settings.audio_model }}" maxlength="120"></label>
+  <div class="grid gap-4 sm:grid-cols-3">
+    <label class="block text-sm">Запросов в сутки<input class="field-input mt-2" type="number" name="daily_requests" min="1" max="1000" required value="{{ settings.daily_requests }}"></label>
+    <label class="block text-sm">Дневной бюджет токенов<input class="field-input mt-2" type="number" name="daily_tokens" min="512" max="2000000" required value="{{ settings.daily_tokens }}"></label>
+    <label class="block text-sm">Токенов на ответ<input class="field-input mt-2" type="number" name="output_tokens" min="256" max="4000" required value="{{ settings.output_tokens }}"></label>
+  </div>
+  <button class="primary-button">Сохранить</button>
+  {% if has_key %}<button type="button" class="admin-link" id="ai-test">Проверить ключ и список моделей</button>{% endif %}
+  <p role="status" id="ai-test-result"></p>
+</form>
+<section class="surface mt-5">
+  <h2 class="text-lg font-bold">Поиск по каталогу</h2>
+  <p class="mt-2 text-sm">{% if vector_status %}Хранилище pgvector готово.{% else %}Работает текстовый поиск. Для векторного подбора нужен pgvector на сервере PostgreSQL.{% endif %}</p>
+  {% if !index_status.is_empty() %}<p role="status" class="mt-2 text-sm">{{ index_status }}</p>{% endif %}
+  {% if settings.vector %}
+  <form method="post" action="/admin/ai/reindex"><button class="admin-link mt-2">Подготовить или обновить индекс</button></form>
+  {% endif %}
+</section>
+{% endblock %}

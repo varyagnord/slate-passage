@@ -1,5 +1,25 @@
+pub mod ai_provider;
 pub mod ai_service;
+pub mod public_locales;
 pub mod auth;
 pub mod ledger;
+pub mod marketplace_activation;
+pub mod mail;
 pub mod payments;
+pub mod pricing;
+pub mod site_flags;
 pub mod video_embed;
+
+pub mod catalog_ai;
+pub mod docs_ai;
+pub mod docs_markup;
+
+pub mod blog_drafts;
+
+pub mod media_quality;
+
+pub mod media;
+
+pub mod seller_integrations;
+
+pub mod elba;

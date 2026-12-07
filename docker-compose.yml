@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:19-bookworm
+    image: ${POSTGRES_IMAGE:-pgvector/pgvector:0.8.7-pg19-bookworm}
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-miropencart}
@@ -42,6 +42,9 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    environment:
+      RELEASE_DIR: /app/releases
+      ELBA_TEST_MODE: "0" # The production Compose app uses the official Elba endpoint.
     env_file:
       - .env
     depends_on:
@@ -49,11 +52,18 @@ services:
         condition: service_healthy
     volumes:
       - ./storage:/app/storage
+      - release_data:/app/releases
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:8080/readyz"]
+      start_period: 30s
+      interval: 15s
+      timeout: 4s
+      retries: 3
     networks:
       - internal
 
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     ports:
       - "80:80"
@@ -61,15 +71,37 @@ services:
       - "443:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./storage/public:/srv/media:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      - app
+      app:
+        condition: service_healthy
+      media-assets:
+        condition: service_started
     networks:
       - internal
 
+  media-assets:
+    image: node:24-trixie-slim
+    restart: unless-stopped
+    init: true
+    cpus: 1.0
+    network_mode: none
+    command: ["node", "/tools/precompress-assets.mjs", "--watch", "/media"]
+    environment:
+      ASSET_READY_FILE: /tmp/media-assets-ready
+    volumes:
+      - ./scripts:/tools:ro
+      - ./storage/public:/media
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/media-assets-ready"]
+      interval: 5s
+      timeout: 2s
+      retries: 12
+      start_period: 1m
+
 volumes:
+  release_data:
   pg_data:
   caddy_data:
   caddy_config:

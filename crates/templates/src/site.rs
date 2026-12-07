@@ -1,0 +1,153 @@
+use serde::{Deserialize, Serialize};
+
+pub const MENU: &[(&str, &str, &str)] = &[
+    ("catalog", "Каталог", "/catalog"),
+    ("docs", "Документация", "/docs-portal"),
+    ("forum", "Форум", "/forum"),
+    ("authors", "Авторы", "/authors"),
+    ("blog", "Блог", "/blog"),
+    ("news", "Новости", "/news"),
+    ("contact-admin", "Администрация", "/contact-admin"),
+    ("home", "Главная", "/"),
+    ("offer", "Публичная оферта", "/legal/offer"),
+    ("privacy", "Политика ПДн", "/legal/privacy"),
+    ("refund", "Правила возврата", "/legal/refund-policy"),
+];
+
+pub const PAGES: &[(&str, &str)] = &[
+    ("docs", "Документация"),
+    ("forum", "Форум"),
+    ("authors", "Авторы"),
+    ("blog", "Блог"),
+    ("news", "Новости"),
+];
+
+pub type BlockSpec = (&'static str, &'static str, bool);
+pub type GroupSpec = (&'static str, &'static str, &'static [BlockSpec]);
+
+pub const GROUPS: &[GroupSpec] = &[
+    (
+        "home",
+        "Главная",
+        &[
+            ("hero", "Заголовок", true),
+            ("featured", "Рекомендуемые модули", false),
+            ("newest", "Новинки", false),
+            ("chat", "Чат сообщества", false),
+        ],
+    ),
+    (
+        "catalog",
+        "Каталог",
+        &[
+            ("results", "Список модулей", true),
+            ("advisor", "ИИ-помощник", false),
+        ],
+    ),
+    (
+        "module",
+        "Карточка модуля",
+        &[
+            ("overview", "Описание", true),
+            ("specs", "Характеристики", false),
+            ("reviews", "Отзывы", false),
+            ("history", "История версий", false),
+        ],
+    ),
+];
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SiteItem {
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SiteGroup {
+    pub id: String,
+    pub items: Vec<SiteItem>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SiteLayout {
+    #[serde(skip)]
+    pub catalog_sections: Vec<(String, String)>,
+    #[serde(skip)]
+    pub catalog_translations: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    #[serde(default = "enabled")]
+    pub card_previews: bool,
+    pub menu: Vec<SiteItem>,
+    pub pages: Vec<SiteItem>,
+    pub groups: Vec<SiteGroup>,
+}
+
+fn enabled() -> bool { true }
+
+impl Default for SiteLayout {
+    fn default() -> Self {
+        let item = |id: &str, label: &str, enabled| SiteItem {
+            id: id.into(),
+            label: label.into(),
+            enabled,
+        };
+        Self {
+            card_previews: true,
+            catalog_sections: Vec::new(),
+            catalog_translations: Default::default(),
+            menu: MENU
+                .iter()
+                .enumerate()
+                .map(|(i, &(id, label, _))| item(id, label, i < 7))
+                .collect(),
+            pages: PAGES
+                .iter()
+                .map(|&(id, label)| item(id, label, true))
+                .collect(),
+            groups: GROUPS
+                .iter()
+                .map(|&(id, _, items)| SiteGroup {
+                    id: id.into(),
+                    items: items
+                        .iter()
+                        .map(|&(id, label, _)| item(id, label, true))
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl SiteLayout {
+    pub fn page(&self, id: &str) -> bool {
+        self.pages
+            .iter()
+            .find(|item| item.id == id)
+            .is_none_or(|item| item.enabled)
+    }
+
+    pub fn blocks(&self, id: &str) -> Vec<SiteItem> {
+        self.groups
+            .iter()
+            .find(|group| group.id == id)
+            .map(|group| {
+                group
+                    .items
+                    .iter()
+                    .filter(|item| item.enabled)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn block(&self, page: &str, id: &str) -> bool {
+        self.blocks(page).iter().any(|item| item.id == id)
+    }
+}
+
+pub struct SiteLink {
+    pub id: String,
+    pub label: String,
+    pub href: String,
+}

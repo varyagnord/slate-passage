@@ -1,0 +1,275 @@
+use axum::{
+    Form,
+    extract::{Extension, Query, State},
+    http::HeaderMap,
+    response::{Redirect, Response},
+};
+use miropencart_templates::{AdminCloudRefundTemplate, Kopecks};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
+use uuid::Uuid;
+
+use super::{
+    auth::{AdminSession, require_same_origin},
+    cloud_checkout::{available, decimal, order_on_terminal, transaction_id},
+    seller_products::amount,
+    visitor,
+};
+use crate::{error::{AppError, HtmlTemplate}, i18n::ActiveLang, state::AppState};
+
+const ORDER: &str = "
+    SELECT o.id,o.buyer_id,m.title,o.status,o.total_kopecks,p.refunded_kopecks,
+           p.is_test,p.smoke,p.terminal_public_id,o.external_payment_id AS transaction,
+           o.fiscal_receipt_payload AS fiscal
+    FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
+    JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
+    WHERE o.id=$1 AND o.provider='cloudpayments' ORDER BY i.id LIMIT 1";
+
+#[derive(sqlx::FromRow)]
+struct Order {
+    id: Uuid,
+    buyer_id: Uuid,
+    title: String,
+    status: String,
+    total_kopecks: i64,
+    refunded_kopecks: i64,
+    is_test: bool,
+    smoke: bool,
+    terminal_public_id: Option<String>,
+    transaction: Option<String>,
+    fiscal: Value,
+}
+
+impl Order {
+    fn remaining(&self) -> i64 {
+        self.total_kopecks - self.refunded_kopecks
+    }
+
+    fn reason(&self, state: &AppState) -> Option<&'static str> {
+        if self.smoke {
+            return Some("Для закрытой покупки возврат здесь отключён.");
+        }
+        if self.status != "paid" || self.remaining() <= 0 {
+            return Some("У заказа нет оплаченной суммы для возврата.");
+        }
+        if !available(state) || !order_on_terminal(state, self.terminal_public_id.as_deref())
+            || self.is_test != (state.config.cloudpayments_mode == "test")
+        {
+            return Some("Для возврата нужен исходный терминал в режиме этой оплаты.");
+        }
+        if self.transaction.as_deref().is_none_or(|value| !transaction_id(value)) {
+            return Some("У оплаты отсутствует подтверждённая транзакция CloudPayments.");
+        }
+        None
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RefundQuery {
+    order: Option<Uuid>,
+}
+
+pub async fn editor(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Extension(admin): Extension<AdminSession>,
+    Query(query): Query<RefundQuery>,
+) -> Result<Response, AppError> {
+    let order = if let Some(id) = query.order {
+        Some(sqlx::query_as::<_, Order>(ORDER).bind(id).fetch_optional(&state.db).await?
+            .ok_or(AppError::NotFound)?)
+    } else {
+        None
+    };
+    let mut template = AdminCloudRefundTemplate {
+        lang,
+        order_id: String::new(),
+        title: String::new(),
+        paid: Kopecks(0),
+        refunded: Kopecks(0),
+        remaining: Kopecks(0),
+        is_test: false,
+        reason: None,
+        operations: Vec::new(),
+        request_id: Uuid::now_v7().to_string(),
+    };
+    if let Some(order) = order {
+        template.reason = order.reason(&state);
+        template.order_id = order.id.to_string();
+        template.paid = Kopecks(order.total_kopecks);
+        template.refunded = Kopecks(order.refunded_kopecks);
+        template.remaining = Kopecks(order.remaining());
+        template.title = order.title;
+        template.is_test = order.is_test;
+        let operations: Vec<(i64,String)> = sqlx::query_as(
+            "SELECT amount_kopecks,status FROM cloudpayments_refund_requests WHERE order_id=$1
+             ORDER BY created_at DESC LIMIT 20",
+        ).bind(order.id).fetch_all(&state.db).await?;
+        if template.reason.is_none() && operations.iter().any(|(_,status)| matches!(status.as_str(),"sending"|"sent"|"review")) {
+            template.reason = Some("Есть незавершённый запрос. Сверьте его состояние в CloudPayments.");
+        }
+        if template.reason.is_none() && !admin.fresh {
+            template.reason = Some("Для отправки возврата необходим свежий вход с Passkey.");
+        }
+        template.operations = operations.into_iter().map(|(amount,status)| (Kopecks(amount), match status.as_str() {
+            "confirmed" => "Подтверждён",
+            "rejected" => "Отклонён",
+            "sent" => "Ожидает подтверждения CloudPayments",
+            _ => "Требуется сверка в CloudPayments",
+        })).collect();
+    }
+    Ok(visitor::no_store(HtmlTemplate(template)))
+}
+
+#[derive(Deserialize)]
+pub struct RefundForm {
+    order_id: Uuid,
+    request_id: Uuid,
+    amount: String,
+    confirmed: Option<String>,
+}
+
+pub async fn submit(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(form): Form<RefundForm>,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&state,&headers)?;
+    if !admin.fresh {
+        return Err(AppError::Forbidden);
+    }
+    let refund = amount(&form.amount).filter(|value| *value>0)
+        .ok_or_else(|| AppError::BadRequest("Укажите сумму возврата.".into()))?;
+    if form.confirmed.as_deref()!=Some("yes") {
+        return Err(AppError::BadRequest("Подтвердите сумму и возврат.".into()));
+    }
+    let mut tx = state.db.begin().await?;
+    let order = sqlx::query_as::<_,Order>(AssertSqlSafe(format!("{ORDER} FOR UPDATE OF o,p")))
+        .bind(form.order_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let redirect = Redirect::to(&format!("/admin/payments/refunds?order={}",order.id));
+    if sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cloudpayments_refund_requests WHERE id=$1 AND order_id=$2)")
+        .bind(form.request_id).bind(order.id).fetch_one(&mut *tx).await?
+    {
+        return Ok(redirect);
+    }
+    if let Some(reason)=order.reason(&state) {
+        return Err(AppError::BadRequest(reason.into()));
+    }
+    if refund>order.remaining() {
+        return Err(AppError::BadRequest("Сумма превышает остаток оплаты.".into()));
+    }
+    let transaction = order.transaction.as_deref().and_then(|value|value.parse::<u64>().ok())
+        .ok_or_else(||AppError::BadRequest("Номер транзакции оплаты недоступен.".into()))?;
+    let fiscal = refund_snapshot(&order.fiscal,order.total_kopecks,refund)?;
+    let reserved = sqlx::query(
+        "INSERT INTO cloudpayments_refund_requests(id,order_id,actor_id,amount_kopecks,prior_refunded_kopecks,status)
+         VALUES($1,$2,$3,$4,$5,'sending') ON CONFLICT DO NOTHING",
+    ).bind(form.request_id).bind(order.id).bind(admin.user_id).bind(refund).bind(order.refunded_kopecks)
+        .execute(&mut *tx).await?.rows_affected();
+    tx.commit().await?;
+    if reserved==0 {
+        return Ok(redirect);
+    }
+
+    let result = if provider_matches(&state,&order,transaction).await {
+        let response = provider_call(
+            &state,"payments/refund",json!({"TransactionId":transaction,"Amount":decimal(refund),"JsonData":fiscal}),
+            Some(form.request_id),
+        ).await;
+        match response {
+            Some(data) if data["Success"]==true => {
+                let id = transaction_value(&data["Model"]["TransactionId"]);
+                ("sent",id)
+            }
+            Some(data) if data["Success"]==false => ("rejected",None),
+            _ => ("review",None),
+        }
+    } else {
+        // The refund endpoint was never called, so a later verified request is safe.
+        ("rejected",None)
+    };
+    sqlx::query(
+        "UPDATE cloudpayments_refund_requests SET status=$2,transaction_id=$3,updated_at=now()
+         WHERE id=$1 AND status='sending'",
+    ).bind(form.request_id).bind(result.0).bind(result.1).execute(&state.db).await?;
+    Ok(redirect)
+}
+
+fn money(value: &Value) -> Option<i64> {
+    value.as_str().map_or_else(||amount(&value.to_string()),amount)
+}
+
+fn refund_snapshot(original: &Value, total: i64, refund: i64) -> Result<Value,AppError> {
+    let error = || AppError::BadRequest("Сумма возврата не согласуется с составом исходного чека.".into());
+    let mut result = original.clone();
+    let receipt = result.pointer_mut("/cloudpayments/customerReceipt").ok_or_else(error)?;
+    let items = receipt.get_mut("Items").and_then(Value::as_array_mut).ok_or_else(error)?;
+    let [item] = items.as_mut_slice() else { return Err(error()) };
+    let unit = money(&item["price"]).filter(|value| *value>0).ok_or_else(error)?;
+    let count = item["quantity"].as_i64().filter(|count| *count>0).ok_or_else(error)?;
+    if money(&item["amount"])!=Some(total) || unit.checked_mul(count)!=Some(total) || refund<=0 || refund>total {
+        return Err(error());
+    }
+    if count==1 {
+        item["price"] = json!(decimal(refund));
+    } else if refund%unit==0 {
+        item["quantity"] = json!(refund/unit);
+    } else {
+        return Err(error());
+    }
+    item["amount"] = json!(decimal(refund));
+    receipt["amounts"] = json!({"electronic":decimal(refund)});
+    Ok(result)
+}
+
+fn transaction_value(value: &Value) -> Option<String> {
+    value.as_u64().map(|id|id.to_string())
+        .or_else(||value.as_str().filter(|id|transaction_id(id)).map(str::to_owned))
+        .filter(|id|id!="0")
+}
+
+async fn provider_matches(state:&AppState,order:&Order,transaction:u64)->bool {
+    let Some(result)=provider_call(state,"payments/get",json!({"TransactionId":transaction}),None).await else {return false};
+    let model=&result["Model"];
+    let mode=match &model["TestMode"] {
+        Value::Bool(test)=>Some(*test),
+        Value::Number(test)=>test.as_u64().filter(|v|*v<=1).map(|v|v==1),
+        Value::String(test) if test=="1"||test=="0"=>Some(test=="1"),
+        _=>None,
+    };
+    result["Success"]==true && model["Status"]=="Completed" && mode==Some(order.is_test)
+        && model["Currency"]=="RUB" && money(&model["Amount"])==Some(order.total_kopecks)
+        && transaction_value(&model["TransactionId"]).as_deref()==order.transaction.as_deref()
+        && model["InvoiceId"].as_str().is_none_or(|id|id==order.id.to_string())
+        && model["AccountId"].as_str().is_none_or(|id|id==order.buyer_id.to_string())
+}
+
+async fn provider_call(state:&AppState,path:&str,payload:Value,request_id:Option<Uuid>)->Option<Value> {
+    let mut request=state.http.post(format!("https://api.cloudpayments.ru/{path}"))
+        .basic_auth(&state.config.cloudpayments_public_id,Some(&state.config.cloudpayments_api_secret))
+        .json(&payload);
+    if let Some(id)=request_id { request=request.header("X-Request-ID",id.to_string()); }
+    request.send().await.ok()?.error_for_status().ok()?.json().await.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refund_keeps_seller_tax_and_item_type() {
+        let original=json!({"cloudpayments":{"customerReceipt":{"Items":[
+            {"label":"Лицензия","price":490.0,"amount":490.0,"quantity":1,"method":4,"object":9,"vat":null}
+        ],"taxationSystem":1,"email":"buyer@example.org","amounts":{"electronic":490.0}}}});
+        let returned=refund_snapshot(&original,49_000,10_000).unwrap();
+        let receipt=&returned["cloudpayments"]["customerReceipt"];
+        assert_eq!(receipt["Items"][0]["price"],json!(100.0));
+        assert_eq!(receipt["Items"][0]["object"],9);
+        assert!(receipt["Items"][0]["vat"].is_null());
+        assert_eq!(receipt["taxationSystem"],1);
+        assert_eq!(receipt["amounts"]["electronic"],json!(100.0));
+        assert!(refund_snapshot(&original,49_000,49_001).is_err());
+    }
+}

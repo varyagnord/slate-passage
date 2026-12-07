@@ -1,40 +1,43 @@
 {
     email support@miropencart.ru
+    servers {
+        protocols h1 h2 h3
+        0rtt off
+        timeouts {
+            read_header 10s
+            idle 2m
+        }
+    }
 }
 
 # Кириллический домен миропенкарт.рф -> канонический 301 редирект на miropencart.ru
-xn--80ajkcbqcfk1c.xn--p1ai, www.xn--80ajkcbqcfk1c.xn--p1ai, www.miropencart.ru {
+xn--80ajijhifihgw.xn--p1ai, www.xn--80ajijhifihgw.xn--p1ai, www.miropencart.ru {
     redir https://miropencart.ru{uri} permanent
+}
+
+(marketplace_proxy) {
+    header Strict-Transport-Security "max-age=31536000"
+    @early_write {
+        header Early-Data 1
+        not method GET HEAD OPTIONS
+    }
+    respond @early_write 425
+    reverse_proxy app:8080 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        transport http {
+            dial_timeout 3s
+            compression off
+        }
+    }
 }
 
 # Основной маркетплейс
 miropencart.ru {
-    encode zstd gzip
-
-    handle_path /media/* {
-        root * /srv/media
-        file_server
-        header Cache-Control "public, max-age=2592000"
-    }
-
-    reverse_proxy app:8080 {
-        header_up Host {host}
-        header_up X-Real-IP {remote_host}
-    }
+    import marketplace_proxy
 }
 
-# Портал документации модулей (тот же Rust/Axum бинарник с роутингом по Host)
+# Портал документации модулей
 docs.miropencart.ru {
-    encode zstd gzip
-
-    handle_path /media/* {
-        root * /srv/media
-        file_server
-        header Cache-Control "public, max-age=2592000"
-    }
-
-    reverse_proxy app:8080 {
-        header_up Host {host}
-        header_up X-Real-IP {remote_host}
-    }
+    import marketplace_proxy
 }

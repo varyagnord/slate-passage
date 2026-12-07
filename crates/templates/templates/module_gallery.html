@@ -1,0 +1,60 @@
+{% if !images.is_empty() || video.is_some() %}
+<section class="module-gallery mt-5" data-module-gallery aria-label="{{ "Галерея модуля"|tr }}">
+  {% if let Some(first) = images.first() %}
+  <figure data-gallery-photo>
+    <a class="gallery-stage" data-gallery-open href="{{ first.url }}" aria-label="{{ "Увеличить изображение"|tr }}">
+      <img src="{{ first.thumbnail }}" data-gallery-image alt="{{ first.caption }}" width="960" height="600" fetchpriority="high" decoding="async">
+    </a>
+    <figcaption class="mt-2 text-sm text-(--muted)" data-gallery-caption aria-live="polite">{{ first.caption }}</figcaption>
+  </figure>
+  {% endif %}
+
+  {% if let Some(video) = video %}
+  <div data-gallery-video data-video-review data-embed="{{ video.embed_url }}" {% if video.rutube %}data-rutube{% endif %} {% if !images.is_empty() %}hidden{% endif %}>
+    <div class="gallery-stage relative" data-video-stage>
+      <a href="{{ video.original_url }}" data-video-open class="absolute inset-0 grid place-items-center focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--accent)" aria-label="{{ "Воспроизвести видеообзор"|tr }}">
+        {% if let Some(poster) = video.poster_url %}<img src="{{ poster }}" alt="" width="960" height="600" loading="lazy" decoding="async" class="absolute inset-0 h-full w-full object-contain">{% endif %}
+        <span class="primary-button relative">{{ "Смотреть видео"|tr }} <span aria-hidden="true">▶</span></span>
+      </a>
+    </div>
+    <p data-video-status role="status" class="mt-2 text-sm" hidden></p>
+    <a href="{{ video.original_url }}" target="_blank" rel="noopener" class="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-(--accent)">{% if video.rutube %}{{ "Смотреть на RuTube"|tr }}{% else %}{{ "Открыть на видеохостинге"|tr }}{% endif %} ↗</a>
+  </div>
+  <script src="{{ "/static/js/video-review.js"|asset }}" defer></script>
+  {% endif %}
+
+  {% if images.len() > 1 || (!images.is_empty() && video.is_some()) %}
+  <nav class="gallery-filmstrip mt-2" aria-label="{{ "Кадры галереи"|tr }}">
+    {% for image in images %}
+    <a class="gallery-thumb" data-gallery-item data-preview="{{ image.thumbnail }}" data-caption="{{ image.caption }}" href="{{ image.url }}" aria-label="{{ image.caption }}" {% if loop.first %}aria-current="true"{% endif %}>
+      <img src="{{ image.thumbnail }}" alt="" width="108" height="68" loading="lazy" decoding="async">
+    </a>
+    {% if loop.first %}
+    {% if let Some(video) = video %}
+    <a class="gallery-thumb relative" data-gallery-item data-video href="{{ video.original_url }}" aria-label="{{ "Видеообзор"|tr }}">
+      {% if let Some(poster) = video.poster_url %}<img src="{{ poster }}" alt="" width="108" height="68" loading="lazy" decoding="async">{% endif %}
+      <span class="absolute inset-0 grid place-items-center" aria-hidden="true"><span class="grid size-8 place-items-center rounded-full bg-(--accent) text-white">▶</span></span>
+    </a>
+    {% endif %}
+    {% endif %}
+    {% endfor %}
+  </nav>
+  {% endif %}
+
+  {% if !images.is_empty() %}
+  <dialog class="gallery-lightbox" data-gallery-dialog aria-label="{{ "Просмотр изображения"|tr }}">
+    <div class="gallery-lightbox-controls">
+      <a target="_blank" rel="noopener" data-gallery-original>{{ "Открыть оригинал ↗"|tr }}</a>
+      <button type="button" class="admin-link" data-gallery-close autofocus>{{ "Закрыть"|tr }}</button>
+    </div>
+    <div class="gallery-lightbox-frame">
+      {% if images.len() > 1 %}<button type="button" class="admin-link" data-gallery-prev aria-label="{{ "Предыдущий кадр"|tr }}">←</button>{% endif %}
+      <img data-gallery-full alt="">
+      {% if images.len() > 1 %}<button type="button" class="admin-link" data-gallery-next aria-label="{{ "Следующий кадр"|tr }}">→</button>{% endif %}
+    </div>
+    <p data-gallery-full-caption aria-live="polite"></p>
+  </dialog>
+  <script src="{{ "/static/js/module-gallery.js"|asset }}" defer></script>
+  {% endif %}
+</section>
+{% endif %}

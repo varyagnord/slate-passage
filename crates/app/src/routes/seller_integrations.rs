@@ -1,0 +1,338 @@
+use axum::{
+    Form,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{Redirect, Response},
+};
+use miropencart_templates::{
+    IntegrationConfig, IntegrationDelivery, IntegrationText, IntegrationToken,
+    SellerIntegrationTemplate,
+};
+use serde::Deserialize;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::{
+    auth::{AdminSession, require_same_origin},
+    seller_products, visitor,
+};
+use crate::{
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    services::{auth, seller_integrations as hooks},
+    state::AppState,
+};
+
+async fn view(
+    state: &AppState,
+    owner: Uuid,
+    module: Uuid,
+    lang: String,
+    prefix: &str,
+    secret: Option<String>,
+) -> Result<Response, AppError> {
+    let title: String =
+        sqlx::query_scalar("SELECT title FROM modules WHERE id=$1 AND seller_id=$2")
+            .bind(module)
+            .bind(owner)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let config: Option<(String,bool,bool,bool,bool,bool,String,bool)> = sqlx::query_as(
+        "SELECT endpoint,enabled,send_amounts,send_domains,collect_domains,collect_test_domains,reply_template,
+                secret_ciphertext IS NOT NULL FROM seller_module_integrations WHERE module_id=$1",
+    ).bind(module).fetch_optional(&state.db).await?;
+    let (endpoint, enabled, amounts, domains, collect, test_domains, reply, has_secret) = config
+        .unwrap_or_else(|| {
+            (
+                String::new(),
+                false,
+                true,
+                true,
+                false,
+                false,
+                String::new(),
+                false,
+            )
+        });
+    let deliveries = sqlx::query_as::<_,(Uuid,String,String,i32,String,String,String,Option<i32>,String)>(
+        "SELECT d.id,d.event_type,d.status,d.attempts,
+                to_char(d.occurred_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),
+                CASE WHEN d.status='queued' THEN to_char(d.next_attempt AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') ELSE '' END,
+                coalesce(a.result,''),a.http_status,
+                coalesce((SELECT string_agg(concat(x.attempt,' · ',to_char(x.started_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),
+                    ' · ',x.result,CASE WHEN x.http_status IS NULL THEN '' ELSE ' · HTTP '||x.http_status END),
+                    E'\\n' ORDER BY x.attempt DESC)
+                  FROM (SELECT * FROM seller_webhook_attempts WHERE delivery_id=d.id ORDER BY attempt DESC LIMIT 20) x),'')
+         FROM seller_webhook_deliveries d LEFT JOIN seller_webhook_attempts a ON a.delivery_id=d.id AND a.attempt=d.attempts
+         WHERE d.module_id=$1 AND d.seller_id=$2 ORDER BY d.occurred_at DESC LIMIT 25"
+    ).bind(module).bind(owner).fetch_all(&state.db).await?.into_iter()
+        .map(|(id,event,status,count,at,next,result,http,log)| IntegrationDelivery {
+            id:id.to_string(),event,retryable:matches!(status.as_str(),"queued"|"failed"),status,count,at,next,result,http:http.map_or(String::new(),|code|code.to_string()),log
+        }).collect();
+    let tokens = sqlx::query_as::<_,(Uuid,String,bool,bool,bool,String,bool)>(
+        "SELECT id,label,allow_edit,allow_releases,allow_messages,
+         to_char(expires_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),revoked_at IS NULL AND expires_at>now()
+         FROM seller_api_tokens WHERE module_id=$1 AND seller_id=$2 ORDER BY created_at DESC LIMIT 24",
+    ).bind(module).bind(owner).fetch_all(&state.db).await?.into_iter()
+        .map(|(id,label,edit,releases,messages,expiry,active)|IntegrationToken{id:id.to_string(),label,edit,releases,messages,expiry,active})
+        .collect();
+    let origin = state.config.primary_origin.as_str().trim_end_matches('/');
+    let resource = format!("{origin}/api/v1/seller/modules/{module}");
+    let command = format!(
+        r#"curl -fsS -D headers.txt -H "Authorization: Bearer $MIROPENCART_TOKEN" '{resource}'
+ETAG=$(awk 'tolower($1)=="etag:" {{gsub(/\r/,"",$2); print $2}}' headers.txt)
+curl -fsS -X PATCH '{resource}' \
+  -H "Authorization: Bearer $MIROPENCART_TOKEN" -H "If-Match: $ETAG" \
+  -H "Idempotency-Key: change-001" -H "Content-Type: application/json" \
+  -D headers.txt --data '{{"price_kopecks":90000}}'
+ETAG=$(awk 'tolower($1)=="etag:" {{gsub(/\r/,"",$2); print $2}}' headers.txt)
+
+curl -fsS '{resource}/releases' \
+  -H "Authorization: Bearer $MIROPENCART_TOKEN" -H "If-Match: $ETAG" \
+  -H "Idempotency-Key: release-2.0.0" \
+  -F 'version=2.0.0' -F 'label=OpenCart 3' -F 'file=@module.zip' \
+  -F 'changes={{"make_current":true,"price_kopecks":90000}}'
+
+curl -fsS '{resource}/purchases/ITEM_ID/messages' \
+  -H "Authorization: Bearer $MIROPENCART_TOKEN" \
+  -H "Idempotency-Key: license-001" -H "Content-Type: application/json" \
+  --data '{{"message":"Activation key: EXAMPLE","lang":"en"}}'"#
+    );
+    let sample=serde_json::to_string_pretty(&json!({
+        "id":"00000000-0000-7000-8000-000000000003","type":"webhook.test","occurred_at":"2026-12-07T12:00:00Z",
+        "test":true,"version":1,"data":hooks::sample(module,amounts,domains)
+    })).map_err(anyhow::Error::from)?;
+    let text = IntegrationText::for_lang(&lang);
+    Ok(visitor::no_store(HtmlTemplate(SellerIntegrationTemplate {
+        lang,
+        module: module.to_string(),
+        title,
+        text,
+        prefix: prefix.into(),
+        config: IntegrationConfig {
+            endpoint,
+            enabled,
+            amounts,
+            domains,
+            collect,
+            test_domains,
+            reply,
+            has_secret,
+        },
+        tokens,
+        deliveries,
+        secret: secret.unwrap_or_default(),
+        sample,
+        command,
+    })))
+}
+
+pub(super) async fn settings(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(module): Path<Uuid>,
+    headers: HeaderMap,
+    admin: Option<Extension<AdminSession>>,
+) -> Result<Response, AppError> {
+    let (owner, prefix) = seller_products::actor(&state, &headers, admin).await?;
+    view(&state, owner, module, lang, prefix, None).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct SettingsForm {
+    action: String,
+    #[serde(default)]
+    endpoint: String,
+    enabled: Option<String>,
+    amounts: Option<String>,
+    domains: Option<String>,
+    collect: Option<String>,
+    test_domains: Option<String>,
+    #[serde(default)]
+    reply: String,
+    #[serde(default)]
+    label: String,
+    edit: Option<String>,
+    releases: Option<String>,
+    messages: Option<String>,
+    id: Option<Uuid>,
+}
+
+pub(super) async fn change(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(module): Path<Uuid>,
+    headers: HeaderMap,
+    admin: Option<Extension<AdminSession>>,
+    Form(form): Form<SettingsForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let (owner, prefix) = seller_products::actor(&state, &headers, admin).await?;
+    let limits = match form.action.as_str() {
+        "test" => Some((5, 600)),
+        "retry" => Some((15, 600)),
+        "rotate" | "token" => Some((10, 3600)),
+        _ => None,
+    };
+    if let Some((count, seconds)) = limits
+        && !auth::permit(
+            &state.db,
+            &format!("seller-integration:{}", form.action),
+            &owner.to_string(),
+            count,
+            seconds,
+        )
+        .await?
+    {
+        return Ok(visitor::no_store((
+            StatusCode::TOO_MANY_REQUESTS,
+            "Попробуйте немного позже.",
+        )));
+    }
+    let mut tx = state.db.begin().await?;
+    let owned: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM modules WHERE id=$1 AND seller_id=$2 FOR UPDATE")
+            .bind(module)
+            .bind(owner)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if owned.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let mut secret = None;
+    match form.action.as_str() {
+        "save" => {
+            let url = form.endpoint.trim();
+            let url = if url.is_empty() {
+                String::new()
+            } else {
+                hooks::endpoint(url)?.to_string()
+            };
+            let reply = form.reply.trim();
+            if reply.chars().count() > 1500 {
+                return Err(AppError::BadRequest("Шаблон длиннее 1500 символов".into()));
+            }
+            if form.enabled.is_some() {
+                let ready:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM seller_module_integrations WHERE module_id=$1 AND secret_ciphertext IS NOT NULL)")
+                    .bind(module).fetch_one(&mut *tx).await?;
+                if !ready || url.is_empty() {
+                    return Err(AppError::BadRequest(
+                        "Сохраните адрес и выпустите секрет подписи.".into(),
+                    ));
+                }
+            }
+            sqlx::query(
+                "INSERT INTO seller_module_integrations(module_id,endpoint,enabled,send_amounts,send_domains,collect_domains,collect_test_domains,reply_template,reply_lang)
+                 VALUES($1,$2,false,$4,$5,$6,$7,$8,$9)
+                 ON CONFLICT(module_id) DO UPDATE SET endpoint=excluded.endpoint,enabled=$3,send_amounts=excluded.send_amounts,
+                   send_domains=excluded.send_domains,collect_domains=excluded.collect_domains,collect_test_domains=excluded.collect_test_domains,
+                   reply_template=excluded.reply_template,reply_lang=excluded.reply_lang,
+                   endpoint_generation=CASE WHEN seller_module_integrations.endpoint<>excluded.endpoint
+                     THEN uuidv7() ELSE seller_module_integrations.endpoint_generation END",
+            ).bind(module).bind(url).bind(form.enabled.is_some()).bind(form.amounts.is_some()).bind(form.domains.is_some())
+                .bind(form.collect.is_some() || form.test_domains.is_some()).bind(form.test_domains.is_some())
+                .bind(reply).bind(&lang).execute(&mut *tx).await?;
+        }
+        "rotate" => {
+            let value = hooks::new_secret()?;
+            let sealed = hooks::seal(&value)?;
+            sqlx::query(
+                "INSERT INTO seller_module_integrations(module_id,secret_ciphertext) VALUES($1,$2)
+                 ON CONFLICT(module_id) DO UPDATE SET previous_secret=seller_module_integrations.secret_ciphertext,
+                  previous_secret_until=now()+interval '24 hours',secret_ciphertext=excluded.secret_ciphertext"
+            ).bind(module).bind(sealed).execute(&mut *tx).await?;
+            secret = Some(value);
+        }
+        "test" => {
+            let config:Option<(Uuid,bool,bool)>=sqlx::query_as(
+                "SELECT endpoint_generation,send_amounts,send_domains FROM seller_module_integrations
+                 WHERE module_id=$1 AND endpoint<>'' AND secret_ciphertext IS NOT NULL",
+            ).bind(module).fetch_optional(&mut *tx).await?;
+            let Some((generation, amounts, domains)) = config else {
+                return Err(AppError::BadRequest(
+                    "Сначала сохраните HTTPS-адрес и выпустите секрет.".into(),
+                ));
+            };
+            sqlx::query(
+                "INSERT INTO seller_webhook_deliveries(module_id,seller_id,event_type,event_key,endpoint_generation,payload)
+                 VALUES($1,$2,'webhook.test',$3,$4,$5)",
+            ).bind(module).bind(owner).bind(Uuid::now_v7().to_string()).bind(generation)
+                .bind(hooks::sample(module,amounts,domains)).execute(&mut *tx).await?;
+        }
+        "retry" => {
+            let result=sqlx::query(
+                "UPDATE seller_webhook_deliveries d SET status='queued',next_attempt=now(),attempts_since_retry=0,finished_at=NULL
+                 FROM seller_module_integrations s WHERE d.id=$1 AND d.module_id=$2 AND d.seller_id=$3
+                   AND s.module_id=d.module_id AND s.endpoint_generation=d.endpoint_generation
+                   AND (s.enabled OR d.event_type='webhook.test') AND d.status IN ('failed','queued')",
+            ).bind(form.id).bind(module).bind(owner).execute(&mut *tx).await?;
+            if result.rows_affected() != 1 {
+                return Err(AppError::NotFound);
+            }
+        }
+        "token" => {
+            let label = form.label.trim();
+            if label.is_empty()
+                || label.chars().count() > 80
+                || (form.edit.is_none() && form.releases.is_none() && form.messages.is_none())
+            {
+                return Err(AppError::BadRequest(
+                    "Укажите имя токена и хотя бы одно право.".into(),
+                ));
+            }
+            let count:i64=sqlx::query_scalar(
+                "SELECT count(*) FROM seller_api_tokens WHERE module_id=$1 AND seller_id=$2 AND revoked_at IS NULL AND expires_at>now()",
+            ).bind(module).bind(owner).fetch_one(&mut *tx).await?;
+            if count >= 20 {
+                return Err(AppError::BadRequest(
+                    "Отзовите неиспользуемый токен.".into(),
+                ));
+            }
+            let token = auth::issue_token()?;
+            let hash = auth::token_hash(&token)
+                .ok_or_else(|| anyhow::anyhow!("Failed to encode seller token"))?;
+            sqlx::query(
+                "INSERT INTO seller_api_tokens(module_id,seller_id,label,key_hash,allow_edit,allow_releases,allow_messages)
+                 VALUES($1,$2,$3,$4,$5,$6,$7)",
+            ).bind(module).bind(owner).bind(label).bind(hash.as_slice()).bind(form.edit.is_some())
+                .bind(form.releases.is_some()).bind(form.messages.is_some()).execute(&mut *tx).await?;
+            secret = Some(format!("mcp_{token}"));
+        }
+        "revoke" => {
+            let result=sqlx::query("UPDATE seller_api_tokens SET revoked_at=now() WHERE id=$1 AND module_id=$2 AND seller_id=$3 AND revoked_at IS NULL")
+                .bind(form.id).bind(module).bind(owner).execute(&mut *tx).await?;
+            if result.rows_affected() != 1 {
+                return Err(AppError::NotFound);
+            }
+        }
+        _ => return Err(AppError::BadRequest("Неизвестное действие".into())),
+    }
+    tx.commit().await?;
+    if secret.is_some() {
+        return view(&state, owner, module, lang, prefix, secret).await;
+    }
+    Ok(visitor::no_store(Redirect::to(&format!(
+        "{prefix}/{module}/integrations"
+    ))))
+}
+
+pub(super) async fn php(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    admin: Option<Extension<AdminSession>>,
+) -> Result<Response, AppError> {
+    seller_products::actor(&state, &headers, admin).await?;
+    Ok(visitor::no_store((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=miropencart-webhook.php",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        include_str!("../../../../integrations/php/miropencart-webhook.php"),
+    )))
+}

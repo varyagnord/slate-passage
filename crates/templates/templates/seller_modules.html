@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Мои модули — Мир OpenCart{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-4xl space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-3xl font-bold">Мои модули</h1>
+    <div class="flex flex-wrap gap-3">{% if prefix == "/seller/modules" %}<a class="admin-link" href="/seller/messages">Диалоги покупателей</a>{% endif %}<a class="primary-button" href="{{ prefix }}/new">Новый модуль</a></div>
+  </div>
+  <ul class="surface divide-y divide-slate-200">
+    {% for row in rows %}
+    <li><a class="flex min-h-12 flex-wrap items-center justify-between gap-2 py-2 hover:underline" href="{{ prefix }}/{{ row.id }}"><strong>{{ row.title }}</strong><span class="text-sm text-slate-600">{{ row.status }}</span></a></li>
+    {% else %}
+    <li>Здесь появятся созданные вами модули.</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

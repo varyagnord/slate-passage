@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}{{ "Тестовый заказ — Мир OpenCart"|tr }}{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-xl">
+  <section class="surface">
+    <h1 class="text-2xl font-bold tracking-tight text-slate-900">{{ "Тестовый заказ оформлен"|tr }}</h1>
+    <p class="mt-2 text-sm text-slate-600">{{ "Деньги не списаны. Лицензия не выдана."|tr }}</p>
+    <dl class="mt-4 divide-y divide-slate-100 text-sm">
+      <div class="flex justify-between gap-4 py-3"><dt>{{ "Модуль"|tr }}</dt><dd class="text-right font-medium">{{ order.title }}</dd></div>
+      <div class="flex justify-between gap-4 py-3"><dt>{{ "Количество"|tr }}</dt><dd class="tabular-nums">{{ order.quantity }}</dd></div>
+      <div class="flex justify-between gap-4 py-3"><dt>{{ "Цена за лицензию"|tr }}</dt><dd class="tabular-nums">{{ order.unit_price }}</dd></div>
+      {% if order.discount > 0 %}<div class="flex justify-between gap-4 py-3"><dt>{{ "Скидка"|tr }}</dt><dd class="tabular-nums">{{ order.discount }}%</dd></div>{% endif %}
+      <div class="flex justify-between gap-4 py-3 font-bold tabular-nums"><dt>{{ "Итого"|tr }}</dt><dd>{{ order.total }}</dd></div>
+    </dl>
+    {% if order.show_receipt %}
+    <div class="mt-4 rounded-lg bg-slate-50 p-4">
+      <h2 class="font-semibold">{{ "Предпросмотр чека"|tr }}</h2>
+      <p class="mt-1 text-xs text-slate-600">{{ "Образец для проверки. Фискальный чек не сформирован."|tr }}</p>
+      <p class="mt-2 wrap-anywhere font-mono text-xs">{{ order.id }} · {{ order.created }}<br/>{{ order.quantity }} × {{ order.unit_price }} {{ "· итого"|tr }} {{ order.total }}</p>
+    </div>
+    {% endif %}
+    <a href="{{ ""|locale_prefix }}/catalog" class="primary-button mt-5">{{ "Вернуться в каталог"|tr }}</a>
+  </section>
+</div>
+{% endblock %}

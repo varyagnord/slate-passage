@@ -8,3 +8,9 @@ pg_data
 *.log
 crates/templates/static/css/app.generated.css
 crates/templates/static/js/*.min.js
+crates/templates/static/**/*.br
+crates/templates/static/**/*.gz
+crates/templates/static/**/*.zst
+crates/templates/static/v/
+crates/templates/static/image-editor/
+crates/templates/static/.asset-manifest*

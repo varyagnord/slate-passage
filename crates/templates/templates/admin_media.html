@@ -1,0 +1,36 @@
+{% extends "admin_shell.html" %}
+{% block title %}Медиа — Администрирование{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold">Медиа</h1>
+<section class="surface mt-4">
+  <h2 class="text-xl font-bold">Загрузить изображение</h2>
+  {% let media_action = "/admin/media/upload" %}
+  {% let media_insert = "" %}
+  {% include "media_uploader.html" %}
+</section>
+{% if !images.is_empty() %}
+<section class="surface mt-4">
+  <h2 class="text-xl font-bold">Установить обложку модуля</h2>
+  <form method="post" action="/admin/media/cover" class="mt-4 flex flex-wrap items-end gap-3">
+    <label class="block text-sm">Модуль<select name="module" class="field-input mt-2" required>
+      <option value="">Выберите модуль</option>
+      {% for (id,title) in modules %}<option value="{{ id }}">{{ title }}</option>{% endfor %}
+    </select></label>
+    <label class="block text-sm">Изображение<select name="image" class="field-input mt-2" required>
+      <option value="">Выберите изображение</option>
+      {% for item in images %}<option value="{{ item.id }}">{{ item.width }}×{{ item.height }} · {{ item.id }}</option>{% endfor %}
+    </select></label>
+    <button class="primary-button">Установить</button>
+  </form>
+</section>
+{% endif %}
+<ul class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+{% for item in images %}
+  <li class="surface">
+    <img src="{{ item.url }}" alt="" loading="lazy" class="aspect-[4/3] w-full rounded-md bg-(--surface-subtle) object-contain">
+    <p class="mt-2 text-sm">{{ item.width }}×{{ item.height }} · {{ item.frames }} кадр. · {{ item.bytes }} байт</p>
+    <a class="admin-link break-all" href="{{ item.url }}">Открыть файл</a>
+  </li>
+{% endfor %}
+</ul>
+{% endblock %}

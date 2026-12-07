@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}{% if demo || test %}{{ "Тестовое оформление"|tr }}{% else %}{{ "Оформление лицензии"|tr }}{% endif %} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-xl">
+  <a href="{{ ""|locale_prefix }}/module/{{ slug }}" class="inline-flex min-h-11 items-center text-sm font-medium text-blue-700 hover:underline">{{ "← К товару"|tr }}</a>
+  <section class="surface mt-2">
+    <h1 class="text-2xl font-bold tracking-tight text-slate-900">{% if demo || test %}{{ "Тестовое оформление"|tr }}{% else %}{{ "Оформление лицензии"|tr }}{% endif %}</h1>
+    <p class="mt-3 font-semibold">{{ title }}</p>
+    <p class="mt-1 text-sm text-slate-600">{{ unit_price }} {{ "за лицензию"|tr }}</p>
+    {% if demo || test %}<p class="mt-4 rounded-lg bg-blue-50 p-3 text-sm text-blue-950">{{ "Это тестовый заказ. Списаний и доступа к платным файлам не будет."|tr }}</p>{% endif %}
+    {% if smoke %}<p class="mt-4 text-sm text-(--muted)">{{ "Закрытая проверка. Оплата настоящая, к оплате"|tr }} {{ unit_price }}.</p>{% endif %}
+    {% if !smoke && !discounts.is_empty() %}
+    <ul class="mt-4 space-y-1 text-sm text-slate-600">
+      {% for discount in discounts %}<li>{{ "От"|tr }} {{ discount.min_qty }} {{ "лицензий · скидка"|tr }} {{ discount.discount_percent }}%</li>{% endfor %}
+    </ul>
+    {% endif %}
+    {% if verified_email %}
+    <form method="post" action="/checkout/{{ slug }}" class="mt-5 space-y-4">
+      <input type="hidden" name="request_id" value="{{ request_id }}" />
+      {% if smoke %}<input type="hidden" name="quantity" value="1">{% else %}
+      <div>
+        <label for="quantity" class="mb-1 block text-sm font-medium">{{ "Количество лицензий"|tr }}</label>
+        <input id="quantity" name="quantity" type="number" min="1" max="100" value="1" required class="field-input max-w-36" />
+      </div>
+      {% endif %}
+      {% if !demo && !smoke %}
+      <label class="block text-sm">{{ "Промокод"|tr }}<input name="promo" maxlength="40" class="field-input mt-1" autocomplete="off"></label>
+      {% endif %}
+      {% if needs_domain %}
+      <label class="block text-sm">{{ "Домены магазинов"|tr }}<textarea name="domains" rows="3" maxlength="25500" class="field-input mt-1" placeholder="shop.example.ru" required></textarea></label>
+      {% if needs_test_domain %}
+      <label class="block text-sm">{{ "Тестовые домены (необязательно)"|tr }}
+        <textarea name="test_domains" rows="3" maxlength="25500" class="field-input mt-1" placeholder="stage.example.ru" aria-describedby="test-domains-help"></textarea>
+        <span id="test-domains-help" class="mt-1 block text-xs text-(--muted)">{{ "Порядок строк совпадает с рабочими доменами. Оставьте строку пустой, если для лицензии нет тестового домена."|tr }}</span>
+      </label>
+      {% endif %}
+      <p class="text-sm text-slate-600">{{ "По одному домену на лицензию. Каждый домен — на новой строке."|tr }}</p>
+      {% endif %}
+      {% if !demo && (company_card || bank) %}
+      <fieldset class="space-y-2 border-t border-(--border) pt-3">
+        <legend class="px-1 text-sm font-semibold">{{ "Способ оплаты"|tr }}</legend>
+        {% if card %}<label class="flex min-h-11 items-center gap-2"><input type="radio" name="payment_method" value="card" checked>{{ "Физлицо · картой"|tr }}</label>{% endif %}
+        {% if company_card %}<label class="flex min-h-11 items-center gap-2"><input type="radio" name="payment_method" value="company_card">{{ "ИП или компания · картой"|tr }}</label>{% endif %}
+        {% if bank %}<label class="flex min-h-11 items-center gap-2"><input type="radio" name="payment_method" value="bill" {% if !card %}checked{% endif %}>{{ "ИП или компания · по счёту"|tr }}</label>{% endif %}
+      </fieldset>
+      <fieldset data-company-details class="space-y-3 rounded-lg border border-(--border) p-3">
+        <legend class="px-1 text-sm font-semibold">{{ "Реквизиты для документов"|tr }}</legend>
+        <label class="block text-sm">{{ "Название компании или ФИО ИП"|tr }}<input class="field-input mt-1" name="company_name" maxlength="180"></label>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="block text-sm">{{ "ИНН"|tr }}<input class="field-input mt-1" name="company_inn" inputmode="numeric" maxlength="12" pattern="[0-9]{10}|[0-9]{12}"></label>
+          <label class="block text-sm">{{ "КПП для компании"|tr }}<input class="field-input mt-1" name="company_kpp" inputmode="numeric" maxlength="9" pattern="[0-9]{9}"></label>
+        </div>
+        <label class="block text-sm">{{ "Юридический адрес"|tr }}<textarea class="field-input mt-1" name="company_address" maxlength="350" rows="2"></textarea></label>
+      </fieldset>
+      <script src="{{ "/static/js/checkout-company.js"|asset }}" defer></script>
+      {% endif %}
+      {% if card && !receipt_email.is_empty() %}<p class="text-sm break-words text-(--muted)">{{ "Электронный чек при оплате картой придёт на"|tr }} <strong>{{ receipt_email }}</strong>.</p>{% endif %}
+      <button class="primary-button">{% if demo %}{{ "Оформить тестовый заказ"|tr }}{% else %}{{ "Рассчитать и проверить заказ"|tr }}{% endif %}</button>
+    </form>
+    {% else %}<a class="primary-button mt-4" href="{{ ""|locale_prefix }}/account">{{ "Подтвердить почту для чека"|tr }}</a>{% endif %}
+  </section>
+</div>
+{% endblock %}

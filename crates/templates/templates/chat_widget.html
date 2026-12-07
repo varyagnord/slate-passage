@@ -1,11 +1,44 @@
-<section class="mt-12 bg-white border border-slate-200 rounded-xl p-6">
-  <div class="flex items-center justify-between gap-4 pb-4 border-b border-slate-200">
-    <h2 class="text-lg font-bold text-slate-900">Живой чат сообщества</h2>
-    <span class="text-xs text-slate-500">Автоперевод сообщений на выбранный язык сайта</span>
+<section id="homepage-chat" class="overflow-visible rounded-xl border border-slate-200 bg-white">
+  <header class="grid items-center justify-between gap-x-3 border-b sm:flex border-slate-100 px-4 py-2 sm:px-5">
+    <h2 class="text-base font-bold text-slate-900">Чат сообщества</h2>
+    <div class="flex flex-wrap items-center gap-x-1 text-sm">
+      <button type="button" id="chat-older" class="chat-link" disabled>Ранее</button>
+      <button type="button" id="chat-latest" class="chat-link" disabled>К последним</button>
+    </div>
+  </header>
+
+  <div id="homepage-chat-feed" class="chat-viewport" tabindex="0" role="region" aria-label="Сообщения чата">
+    <p id="chat-empty" class="px-4 py-3 text-sm text-slate-600">Загрузка сообщений…</p>
+    <ol id="chat-messages" class="divide-y divide-slate-100"></ol>
   </div>
-  <div id="homepage-chat-feed" hx-get="/chat/messages" hx-trigger="load, every 15s" class="py-4 space-y-3 text-sm"></div>
-  <form hx-post="/chat/messages" hx-swap="none" class="flex gap-3 pt-3 border-t border-slate-100">
-    <input type="text" name="body" required maxlength="600" placeholder="Задайте вопрос по OpenCart или модулям..." class="flex-1 px-4 py-2 text-sm border border-slate-300 rounded-lg" />
-    <button type="submit" class="px-5 py-2 text-sm font-semibold bg-[#1D4ED8] text-white rounded-lg hover:bg-blue-800 whitespace-nowrap">Отправить</button>
+
+  <form id="homepage-chat-form" method="post" action="/chat/messages" class="border-t border-slate-100 px-3 py-3 sm:px-5">
+    <div class="flex items-center gap-2">
+      <details id="chat-emoji" class="relative shrink-0">
+        <summary id="chat-emoji-toggle" class="chat-emoji-toggle" aria-label="Эмодзи" title="Добавить эмодзи">🙂</summary>
+        <div class="chat-emoji-panel" role="group" aria-label="Выберите эмодзи">
+          <button type="button" aria-label="Улыбка" data-emoji="🙂">🙂</button>
+          <button type="button" aria-label="Смех" data-emoji="😂">😂</button>
+          <button type="button" aria-label="Подмигивание" data-emoji="😉">😉</button>
+          <button type="button" aria-label="Сердце" data-emoji="❤️">❤️</button>
+          <button type="button" aria-label="Класс" data-emoji="👍">👍</button>
+          <button type="button" aria-label="Спасибо" data-emoji="🙏">🙏</button>
+          <button type="button" aria-label="Аплодисменты" data-emoji="👏">👏</button>
+          <button type="button" aria-label="Рукопожатие" data-emoji="🤝">🤝</button>
+          <button type="button" aria-label="Огонь" data-emoji="🔥">🔥</button>
+          <button type="button" aria-label="Ракета" data-emoji="🚀">🚀</button>
+          <button type="button" aria-label="Вопрос" data-emoji="❓">❓</button>
+          <button type="button" aria-label="Готово" data-emoji="✅">✅</button>
+        </div>
+      </details>
+      <div class="min-w-0 flex-1">
+        <label for="chat-body" class="sr-only">Сообщение</label>
+        <input id="chat-body" type="text" name="body" required maxlength="1200" autocomplete="off" placeholder="Сообщение" class="field-input" />
+      </div>
+      <button id="chat-send" class="primary-button shrink-0">Отправить</button>
+    </div>
+    <p id="chat-status" role="status" class="chat-status"></p>
   </form>
+  <noscript><p class="px-4 pb-3 text-sm text-slate-600">Для просмотра чата включите JavaScript.</p></noscript>
 </section>
+<script src="{{ "/static/js/community-chat.js"|asset }}" defer></script>

@@ -8,3 +8,11 @@ pg_data/
 /crates/templates/static/css/app.generated.css
 /crates/templates/static/js/htmx.min.js
 /crates/templates/static/js/alpine.min.js
+/crates/templates/static/**/*.br
+/crates/templates/static/**/*.gz
+/crates/templates/static/**/*.zst
+crates/templates/static/v/
+crates/templates/static/.asset-manifest*
+
+# Bundled browser editor and AVIF codec
+/crates/templates/static/image-editor/

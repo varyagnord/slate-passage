@@ -1,0 +1,25 @@
+<section aria-labelledby="advisor-title" class="surface my-7">
+  <h2 id="advisor-title" class="text-xl font-bold">{{ "Подобрать модуль с ИИ"|tr }}</h2>
+  <form id="catalog-advisor" class="mt-4 space-y-4">
+    <div class="grid gap-4 sm:grid-cols-2">
+      <label class="block text-sm">{{ "Сборка"|tr }}<select name="build" class="field-input mt-2" required>
+        <option value="">{{ "Выберите сборку"|tr }}</option>
+        {% for (code, label) in advisor_builds %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+      </select></label>
+      <label class="block text-sm">PHP<select name="php" class="field-input mt-2" required>
+        <option value="">{{ "Выберите версию"|tr }}</option>
+        {% for version in advisor_php %}<option value="{{ version }}">{{ version }}</option>{% endfor %}
+      </select></label>
+    </div>
+    <label class="block text-sm">{{ "Какую задачу нужно решить?"|tr }}
+      <textarea class="field-input mt-2" rows="2" name="question" maxlength="600" required placeholder="{{ "Например, настроить оплату и выдачу чеков"|tr }}"></textarea>
+    </label>
+    <p class="text-sm text-(--muted)">{{ "Вопрос отправляется в EasyTokens. Указывайте задачу без персональных данных."|tr }}</p>
+    <div class="flex flex-wrap gap-2">
+      <button class="primary-button">{{ "Подобрать"|tr }}</button>
+      <button type="button" class="admin-link" data-cancel hidden>{{ "Отменить"|tr }}</button>
+    </div>
+  </form>
+  <div class="mt-4" aria-live="polite" id="advisor-results"></div>
+  <script defer src="{{ "/static/js/catalog-advisor.js"|asset }}"></script>
+</section>

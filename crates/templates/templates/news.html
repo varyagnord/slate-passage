@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{% if article %}{% for item in items %}{{ item.title }}{% endfor %}{% else %}{{ "Новости сайта"|tr }}{% endif %} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-4xl space-y-5">
+  {% if article %}
+  <a class="admin-link" href="{{ ""|locale_prefix }}/news">{{ "Все новости"|tr }}</a>
+  {% else %}
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-3xl font-bold">{{ "Новости сайта"|tr }}</h1>
+    <a class="admin-link" href="{{ ""|locale_prefix }}/news/rss.xml">{{ "Подписаться по RSS"|tr }}</a>
+  </div>
+  {% endif %}
+  {% for item in items %}
+  <article class="surface">
+    <p class="mb-2 text-sm text-slate-600">{{ item.date }}</p>
+    {% if article %}
+    <h1 class="text-3xl font-bold">{{ item.title }}</h1>
+    <p class="mt-4 text-lg">{{ item.excerpt }}</p>
+    <div class="prose-content mt-6">{{ item.content_html|safe }}</div>
+    {% else %}
+    <h2 class="text-xl font-bold"><a class="text-blue-800 hover:underline" href="{{ ""|locale_prefix }}/news/{{ item.slug }}">{{ item.title }}</a></h2>
+    <p class="mt-2">{{ item.excerpt }}</p>
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="surface text-slate-600">{{ "Здесь будут появляться новости о работе сайта и новых возможностях."|tr }}</p>
+  {% endfor %}
+</section>
+{% endblock %}

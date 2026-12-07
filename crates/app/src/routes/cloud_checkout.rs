@@ -1,0 +1,1275 @@
+use std::collections::BTreeSet;
+
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Extension, Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Redirect, Response},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use hmac::{Hmac, KeyInit, Mac};
+use miropencart_templates::{CheckoutTemplate, CloudOrderTemplate, InvoiceDetails, Kopecks, VolumeDiscountView};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::Sha256;
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use super::{auth::require_same_origin, customer, visitor};
+use crate::{
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    services::{elba, pricing},
+    state::AppState,
+};
+
+const CLOSED_TEST_PRICE: i64 = 1_000;
+
+pub(super) fn cloud_checks(state: &AppState) -> bool {
+    state.config.cloudpayments_fiscal_mode == "cloud_checks"
+}
+
+pub(super) async fn live_receipt_seen(state: &AppState) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM cloudpayments_orders p JOIN cloudkassir_receipts r ON r.order_id=p.order_id
+         WHERE p.smoke AND NOT p.is_test AND p.terminal_public_id=$1
+           AND r.kind='Income' AND r.source='cloud_checks' AND r.confirmed_at IS NOT NULL)",
+    )
+    .bind(&state.config.cloudpayments_public_id)
+    .fetch_one(&state.db)
+    .await
+}
+
+async fn public_card(state: &AppState, product: &Product) -> Result<bool, AppError> {
+    if !available(state) {
+        return Ok(false);
+    }
+    if state.config.cloudpayments_mode == "test" {
+        return Ok(state.config.cloudpayments_test_buyer.is_none() && state.config.primary_origin.scheme()!="https");
+    }
+    if !product.checkout_ready || !activation_ready(state, product, false) {
+        return Ok(false);
+    }
+    match state.config.cloudpayments_fiscal_mode.as_str() {
+        "cloud_checks" => Ok(product.direct_full_payment()
+            && state.config.cloudpayments_live_scope == "public"
+            && live_receipt_seen(state).await?),
+        "cloud_kassir_own_kkt" => Ok(secret_ready(&state.config.cloudkassir_api_secret)),
+        _ => Ok(false),
+    }
+}
+
+fn private_sandbox_card(state: &AppState, buyer: Uuid) -> bool {
+    available(state) && state.config.cloudpayments_mode=="test" && state.config.cloudpayments_test_buyer==Some(buyer)
+}
+
+fn closed_test_card(state: &AppState, product: &Product, slug: &str, buyer: &customer::Customer) -> bool {
+    available(state) && cloud_checks(state) && state.config.cloudpayments_mode == "live"
+        && product.direct_full_payment() && smoke_target(state,slug,buyer)
+}
+
+fn company_cards_allowed(state: &AppState) -> bool {
+    !cloud_checks(state) || state.config.cloudpayments_company_card
+}
+
+fn secret_ready(secret: &str) -> bool {
+    !secret.is_empty() && !secret.contains("replace_me")
+}
+
+pub fn available(state: &AppState) -> bool {
+    matches!(state.config.cloudpayments_mode.as_str(), "test" | "live")
+        && !state.config.cloudpayments_public_id.is_empty()
+        && !state.config.cloudpayments_public_id.contains("replace_me")
+        && !state.config.cloudpayments_api_secret.is_empty()
+        && !state.config.cloudpayments_api_secret.contains("replace_me")
+        && (state.config.cloudpayments_mode == "test"
+            || state.config.primary_origin.scheme() == "https")
+}
+
+#[derive(sqlx::FromRow)]
+struct Product {
+    id: Uuid,
+    seller_id: Uuid,
+    title: String,
+    price_kopecks: i64,
+    activation_sku: Option<String>,
+    checkout_ready: bool,
+    protection_type: String,
+    collect_domains: bool,
+    collect_test_domains: bool,
+    direct_seller: bool,
+}
+
+impl Product {
+    fn direct_full_payment(&self) -> bool {
+        self.direct_seller && self.protection_type == "none" && self.activation_sku.is_none()
+    }
+}
+
+async fn get_product(
+    conn: impl sqlx::PgExecutor<'_>,
+    slug: &str,
+    lock: bool,
+    allow_draft: bool,
+) -> Result<Product, AppError> {
+    let source = "SELECT id,seller_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
+        coalesce((SELECT collect_domains FROM seller_module_integrations WHERE module_id=modules.id),false) AS collect_domains,
+        coalesce((SELECT collect_test_domains FROM seller_module_integrations WHERE module_id=modules.id),false) AS collect_test_domains,
+        EXISTS(SELECT 1 FROM users u WHERE u.id=modules.seller_id AND u.seller_inn='2900000310'
+            AND NOT EXISTS(SELECT 1 FROM marketplace_seller_fiscal f WHERE f.seller_id=u.id AND f.is_agent_sale)) AS direct_seller
+        FROM modules
+        WHERE slug=$1 AND (status='published' OR ($2 AND status='draft')) AND NOT is_free AND NOT is_demo AND price_kopecks>0";
+    let query = if lock {
+        format!("{source} FOR UPDATE")
+    } else {
+        source.to_owned()
+    };
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(slug).bind(allow_draft)
+        .fetch_optional(conn)
+        .await?
+        .ok_or(AppError::NotFound)?)
+}
+
+async fn business(state:&AppState, product:&Product)->Result<Option<(elba::Settings,elba::Billing)>,AppError>{
+    let Some(settings)=elba::checkout_settings(state).await? else {return Ok(None)};
+    let ready=product.checkout_ready || settings.test;
+    let Some(profile)=elba::billing_profile(&state.db,product.id,&settings).await? else {return Ok(None)};
+    Ok((ready && activation_ready(state,product,settings.test)).then_some((settings,profile)))
+}
+
+fn activation_ready(state:&AppState, product:&Product, test:bool)->bool {
+    test || product.protection_type=="none" || (
+        product.activation_sku.as_deref().is_some_and(|sku|crate::services::marketplace_activation::can_deliver(state,sku))
+    )
+}
+
+pub(super) async fn accepts_purchase(state:&AppState, slug:&str)->Result<bool,AppError>{
+    let product=match get_product(&state.db,slug,false,false).await {
+        Ok(product)=>product,Err(AppError::NotFound)=>return Ok(false),Err(error)=>return Err(error),
+    };
+    let card=public_card(state,&product).await?;
+    Ok(card || business(state,&product).await?.is_some_and(|(s,_)|s.can_invoice()))
+}
+
+pub async fn checkout(
+    state: AppState,
+    lang: String,
+    slug: String,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let Some(buyer) = customer::current(&state, &headers).await? else {
+        return Ok(visitor::no_store(Redirect::to(&format!("/auth/login?next=/checkout/{slug}"))));
+    };
+    let allow_draft = smoke_target(&state, &slug, &buyer);
+    let product = get_product(&state.db, &slug, false, allow_draft).await?;
+    let smoke = closed_test_card(&state,&product,&slug,&buyer);
+    if smoke {
+        if let Some(order) = smoke_order(&state.db, &state).await? {
+            return Ok(visitor::no_store(Redirect::to(&format!("/account/orders/{order}"))));
+        }
+    }
+    let card = smoke || private_sandbox_card(&state,buyer.id) || public_card(&state,&product).await?;
+    let company = if smoke { None } else { business(&state,&product).await? };
+    let bank = company.as_ref().is_some_and(|(settings,_)|settings.can_invoice());
+    let company_card = card && company_cards_allowed(&state) &&
+        company.as_ref().is_some_and(|(settings,_)|settings.test==(state.config.cloudpayments_mode=="test"));
+    if !card && !bank {
+        return Ok(visitor::no_store((StatusCode::SERVICE_UNAVAILABLE, "Оформление заказа сейчас недоступно.")));
+    }
+    let price: i64 = sqlx::query_scalar("SELECT module_public_unit_price($1,$2)")
+        .bind(product.id)
+        .bind(product.price_kopecks)
+        .fetch_one(&state.db)
+        .await?;
+    let discounts: Vec<(i32,i16)> = sqlx::query_as(
+        "SELECT min_qty,discount_percent FROM module_volume_discounts WHERE module_id=$1 ORDER BY min_qty"
+    ).bind(product.id).fetch_all(&state.db).await?;
+    Ok(visitor::no_store(HtmlTemplate(CheckoutTemplate {
+        lang,
+        slug,
+        title: product.title,
+        unit_price: Kopecks(if smoke { CLOSED_TEST_PRICE } else { price }),
+        discounts: discounts
+            .into_iter()
+            .map(|(min_qty, discount_percent)| VolumeDiscountView {
+                min_qty,
+                discount_percent,
+            })
+            .collect(),
+        request_id: Uuid::now_v7().to_string(),
+        demo: false,
+        test: if card {state.config.cloudpayments_mode == "test"} else {company.is_some_and(|(s,_)|s.test)},
+        needs_domain: product.activation_sku.is_some() || product.collect_domains,
+        needs_test_domain: product.collect_test_domains,
+        verified_email: buyer.email_verified && buyer.email.is_some(),
+        receipt_email: buyer.email.unwrap_or_default(),
+        smoke,
+        card,
+        company_card,
+        bank,
+    })))
+}
+
+fn smoke_target(state: &AppState, slug: &str, buyer: &customer::Customer) -> bool {
+    state.config.cloudpayments_live_scope == "smoke"
+        && state.config.cloudpayments_smoke_module == slug
+        && buyer.email_verified
+        && match state.config.cloudpayments_smoke_buyer {
+            Some(id) => buyer.id == id,
+            None => !state.config.cloudpayments_smoke_email.is_empty()
+                && buyer.email.as_deref().is_some_and(|email| email.eq_ignore_ascii_case(&state.config.cloudpayments_smoke_email)),
+        }
+}
+
+async fn smoke_order(conn: impl sqlx::PgExecutor<'_>, state: &AppState) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar("SELECT order_id FROM cloudpayments_orders WHERE smoke AND NOT smoke_released AND terminal_public_id=$1")
+        .bind(&state.config.cloudpayments_public_id).fetch_optional(conn).await
+}
+
+pub async fn submit(
+    state: AppState,
+    slug: String,
+    headers: HeaderMap,
+    form: super::payments::CheckoutForm,
+) -> Result<Response, AppError> {
+    let Some(buyer) = customer::current(&state, &headers).await? else {
+        return Ok(visitor::no_store(Redirect::to("/auth/login")));
+    };
+    let email = buyer.email.as_deref().filter(|_| buyer.email_verified)
+        .ok_or_else(|| AppError::BadRequest("Подтвердите почту в кабинете.".into()))?;
+    let method = match form.payment_method.as_str() {
+        "" | "card" => "card",
+        "company_card" => "company_card",
+        "bill" => "bill",
+        _ => return Err(AppError::BadRequest("Выберите способ оплаты.".into())),
+    };
+    let is_bank = method=="bill";
+    let card_test=state.config.cloudpayments_mode=="test";
+    let mut tx = state.db.begin().await?;
+    let product = get_product(&mut *tx, &slug, true, smoke_target(&state,&slug,&buyer)).await?;
+    let smoke = closed_test_card(&state,&product,&slug,&buyer);
+    if smoke {
+        if method != "card" || form.quantity != 1 || !form.promo.trim().is_empty() {
+            return Err(AppError::BadRequest("Закрытая проверка рассчитана на одну лицензию с оплатой картой.".into()));
+        }
+        if !super::downloads::verify_current_release(&state,product.id).await? {
+            return Err(AppError::BadRequest("Подготовьте проверенный архив для закрытого заказа.".into()));
+        }
+        if let Some(order) = smoke_order(&mut *tx,&state).await? {
+            return Ok(visitor::no_store(Redirect::to(&format!("/account/orders/{order}"))));
+        }
+    }
+    let existing: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT o.buyer_id,i.module_id FROM orders o JOIN order_items i ON i.order_id=o.id WHERE o.id=$1",
+    ).bind(form.request_id).fetch_optional(&mut *tx).await?;
+    let order_url = format!("/account/orders/{}", form.request_id);
+    if let Some((owner, module)) = existing {
+        if owner != buyer.id || module != product.id { return Err(AppError::NotFound); }
+        return Ok(visitor::no_store(Redirect::to(&order_url)));
+    }
+    let not_available=|| AppError::BadRequest("Этот способ оплаты сейчас недоступен.".into());
+    let company = if method!="card" {
+        let details=elba::Company::checked(&form.company_name,&form.company_inn,&form.company_kpp,&form.company_address)?;
+        let (settings,billing)=business(&state,&product).await?.ok_or_else(not_available)?;
+        if is_bank && !settings.can_invoice() || !is_bank && (!company_cards_allowed(&state) || settings.test!=card_test) {return Err(not_available());}
+        Some((details,settings,billing))
+    } else {None};
+    let test=if is_bank {company.as_ref().is_some_and(|(_,s,_)|s.test)} else {card_test};
+    if (!is_bank && !smoke && !private_sandbox_card(&state,buyer.id) && !public_card(&state,&product).await?) || !activation_ready(&state,&product,test) {
+        return Ok(visitor::no_store(StatusCode::SERVICE_UNAVAILABLE));
+    }
+    let mut bound = Vec::new();
+    let mut pairs = Vec::new();
+    if product.activation_sku.is_some() || product.collect_domains {
+        let main = ordered_domains(&form.domains, form.quantity)?;
+        let development = if product.collect_test_domains && !form.test_domains.trim().is_empty() {
+            if form.test_domains.lines().count() > main.len() {
+                return Err(AppError::BadRequest("Укажите по одному тестовому домену на строку".into()));
+            }
+            form.test_domains.lines().map(|line| {
+                if line.trim().is_empty() { Ok(None) } else { parse_domain(line.trim()).map(Some) }
+            }).collect::<Result<Vec<_>, _>>()?
+        } else {
+            Vec::new()
+        };
+        for (index, domain) in main.iter().enumerate() {
+            let development = development.get(index).and_then(Option::as_ref);
+            if development.is_some_and(|v| v == domain || main.contains(v)) {
+                return Err(AppError::BadRequest("Тестовый домен должен отличаться от рабочих доменов".into()));
+            }
+            pairs.push(serde_json::json!({"main":domain,"test":development}));
+        }
+        bound = main;
+    }
+    let active:Option<Uuid>=sqlx::query_scalar(
+        "SELECT o.id FROM orders o JOIN order_items i ON i.order_id=o.id
+         LEFT JOIN business_orders b ON b.order_id=o.id AND o.provider='bank_invoice'
+         LEFT JOIN cloudpayments_orders p ON p.order_id=o.id
+         WHERE o.buyer_id=$1 AND i.module_id=$2 AND o.status='pending' AND i.qty=$3
+           AND coalesce(p.smoke,false)=$5 AND coalesce(p.is_test,b.is_test)=$6
+           AND i.bound_domains=$4 AND (
+             b.order_id IS NOT NULL OR p.checked_at IS NOT NULL OR p.expires_at>now())
+         ORDER BY o.created_at,o.id LIMIT 1"
+    ).bind(buyer.id).bind(product.id).bind(form.quantity).bind(&bound).bind(smoke).bind(test).fetch_optional(&mut *tx).await?;
+    if let Some(active)=active {
+        return Ok(visitor::no_store(Redirect::to(&format!("/account/orders/{active}"))));
+    }
+    let quote = if smoke {
+        pricing::Quote { unit: CLOSED_TEST_PRICE, total: CLOSED_TEST_PRICE, percent: 0, promo: None }
+    } else { pricing::quote(
+        &mut tx,
+        product.id,
+        product.price_kopecks,
+        form.quantity,
+        &form.promo,
+        Some((buyer.id, test)),
+    )
+    .await? };
+    let split = crate::services::ledger::calculate_split(quote.total, 1500, 0, false);
+    let fiscal = if is_bank {json!({})} else {receipt(
+        &state,
+        &mut tx,
+        &product,
+        email,
+        quote.unit,
+        form.quantity,
+        quote.total,
+        test,
+    )
+    .await?};
+    let mut fiscal=fiscal;
+    if !is_bank && let Some((details,_,_))=&company {
+        let receipt=&mut fiscal["cloudpayments"]["customerReceipt"];
+        receipt["customerInfo"]=json!(details.name);
+        receipt["customerInn"]=json!(details.inn);
+    }
+    sqlx::query(
+        "INSERT INTO orders(id,buyer_id,provider,total_kopecks,fiscal_receipt_status,fiscal_receipt_payload)
+         VALUES ($1,$2,$3,$4,$5,$6)"
+    ).bind(form.request_id).bind(buyer.id)
+        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(quote.total)
+        .bind(if is_bank {"not_required"} else {"pending_payment"}).bind(fiscal).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,bound_domains,license_domains)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"
+    ).bind(form.request_id).bind(product.id).bind(product.seller_id).bind(form.quantity).bind(quote.unit)
+        .bind(quote.percent).bind(quote.total).bind(split.platform_fee_total_kopecks).bind(split.seller_net_kopecks)
+        .bind(bound).bind(serde_json::Value::Array(pairs)).execute(&mut *tx).await?;
+    if !is_bank {
+        sqlx::query("INSERT INTO cloudpayments_orders(order_id,is_test,email,promo_id,fiscal_source,terminal_public_id,smoke) VALUES ($1,$2,$3,$4,$5,$6,$7)")
+            .bind(form.request_id).bind(test).bind(email).bind(quote.promo)
+            .bind(&state.config.cloudpayments_fiscal_mode).bind(&state.config.cloudpayments_public_id).bind(smoke).execute(&mut *tx).await?;
+    }
+    if let Some((details,settings,billing))=company {
+        sqlx::query("INSERT INTO business_orders(order_id,organization_id,bank_id,buyer_data,billing_snapshot,is_test,promo_id)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7)")
+            .bind(form.request_id).bind(&settings.organization).bind(&settings.bank_id)
+            .bind(sqlx::types::Json(details)).bind(sqlx::types::Json(billing))
+            .bind(test).bind(if is_bank {quote.promo} else {None}).execute(&mut *tx).await?;
+        if is_bank {elba::queue_document(&mut tx,form.request_id,&settings.organization,"bill",settings.bills).await?;}
+    }
+    tx.commit().await?;
+    Ok(visitor::no_store(Redirect::to(&order_url)))
+}
+
+fn invalid_domain() -> AppError {
+    AppError::BadRequest(
+        "Укажите по одному разному домену магазина на каждую лицензию, без пути и порта".into(),
+    )
+}
+
+fn parse_domain(raw: &str) -> Result<String, AppError> {
+    let host = raw.strip_prefix("https://").or_else(|| raw.strip_prefix("http://")).unwrap_or(raw);
+    let host = host.trim_end_matches('/').trim_end_matches('.');
+    if host.is_empty() || host.len() > 253 || host.contains([':', '/', '@', '?', '#', '\\', '%']) {
+        return Err(invalid_domain());
+    }
+    let url::Host::Domain(host) = url::Host::parse(host).map_err(|_| invalid_domain())? else {
+        return Err(invalid_domain());
+    };
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    if !host.contains('.') || host.split('.').any(|p| p.starts_with('-') || p.ends_with('-')
+        || p.is_empty() || p.len()>63 || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+        return Err(invalid_domain());
+    }
+    Ok(host.to_owned())
+}
+
+fn ordered_domains(input: &str, quantity: i32) -> Result<Vec<String>, AppError> {
+    let domains = input.lines().map(str::trim).filter(|s| !s.is_empty()).map(parse_domain)
+        .collect::<Result<Vec<_>,_>>()?;
+    if domains.len() != quantity as usize || domains.iter().collect::<BTreeSet<_>>().len() != domains.len() {
+        return Err(invalid_domain());
+    }
+    Ok(domains)
+}
+
+pub(super) fn decimal(amount: i64) -> serde_json::Number {
+    // All values are integral kopecks, and checkout amounts are bounded.
+    serde_json::Number::from_f64(amount as f64 / 100.0).unwrap_or_else(|| 0.into())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receipt(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    product: &Product,
+    email: &str,
+    unit: i64,
+    quantity: i32,
+    total: i64,
+    test: bool,
+) -> Result<Value, AppError> {
+    let seller: Option<(
+        Option<i32>,
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT f.vat_code,f.is_agent_sale,u.seller_legal_name,u.seller_inn,u.seller_phone
+         FROM marketplace_seller_fiscal f JOIN users u ON u.id=f.seller_id WHERE f.seller_id=$1",
+    )
+    .bind(product.seller_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let config_error =
+        || AppError::BadRequest("Приём платежей для этого продавца ещё не настроен".into());
+    let mut item = json!({
+        "label":product.title,"price":decimal(unit),"quantity":quantity,"amount":decimal(total),
+        "vat":null,"method":4,"object":9,"measurementUnit":"шт"
+    });
+    if cloud_checks(state) {
+        if !test && !product.direct_full_payment() {
+            return Err(config_error());
+        }
+        item["label"] = json!(format!("Право использования модуля «{}»", product.title)
+            .chars().take(128).collect::<String>());
+    } else if let Some((vat, agent, name, inn, phone)) = seller {
+        item["vat"] = json!(vat);
+        if agent {
+            let (Some(name), Some(inn), Some(phone)) = (name, inn, phone) else {
+                return Err(config_error());
+            };
+            if name.trim().is_empty()
+                || !matches!(inn.len(), 10 | 12)
+                || !inn.bytes().all(|b| b.is_ascii_digit())
+                || phone.is_empty()
+            {
+                return Err(config_error());
+            }
+            item["AgentSign"] = json!(6);
+            item["PurveyorData"] = json!({"Name":name,"Inn":inn,"Phone":phone});
+        }
+    } else if !test {
+        return Err(config_error());
+    }
+    Ok(json!({"cloudpayments":{"customerReceipt":{
+        "Items":[item],"email":email,"isBso":false,"taxationSystem":1,
+        "calculationPlace":state.config.primary_origin.host_str(),
+        "isInternetPayment":true,"russiaTimeZone":2,
+        "amounts":{"electronic":decimal(total)}
+    }}}))
+}
+
+#[derive(sqlx::FromRow)]
+struct OrderView {
+    module_id: Uuid,
+    provider: String,
+    title: String,
+    slug: String,
+    status: String,
+    expires: bool,
+    is_test: bool,
+    total: i64,
+    unit: i64,
+    qty: i32,
+    domains: Vec<String>,
+    activation_pending: bool,
+    activation_delivered: bool,
+    activation_delayed: bool,
+    refunded: i64,
+    receipt_email: String,
+    smoke: bool,
+    receipt_status: String,
+    terminal_public_id: Option<String>,
+}
+
+pub async fn order(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let buyer = customer::current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let row: OrderView = sqlx::query_as(
+        "SELECT m.id AS module_id,m.title,m.slug,o.status,o.provider,(coalesce(p.expires_at,b.expires_at)<=clock_timestamp()) AS expires,coalesce(p.is_test,b.is_test,true) AS is_test,
+                o.total_kopecks AS total,i.unit_price_kopecks AS unit,i.qty,i.bound_domains AS domains,
+                EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.kind='grant' AND a.delivered_at IS NULL) AS activation_pending,
+                EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.kind='grant' AND a.delivered_at IS NOT NULL) AS activation_delivered,
+                EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.delivered_at IS NULL AND a.attempts>=3) AS activation_delayed,
+                coalesce(p.refunded_kopecks,0) AS refunded,
+                coalesce(p.email,'') AS receipt_email,coalesce(p.smoke,false) AS smoke,
+                o.fiscal_receipt_status AS receipt_status,p.terminal_public_id
+         FROM orders o LEFT JOIN cloudpayments_orders p ON p.order_id=o.id
+         LEFT JOIN business_orders b ON b.order_id=o.id
+         JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
+         WHERE o.id=$1 AND o.buyer_id=$2 AND (p.order_id IS NOT NULL OR b.order_id IS NOT NULL)"
+    ).bind(id).bind(buyer.id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
+    let can_pay = row.provider=="cloudpayments" && row.status == "pending"
+        && !row.expires
+        && available(&state)
+        && row.is_test == (state.config.cloudpayments_mode == "test")
+        && order_on_terminal(&state,row.terminal_public_id.as_deref())
+        && (!row.smoke || smoke_target(&state,&row.slug,&buyer));
+    let invoice=if row.provider=="bank_invoice" {
+        let (billing,received,reconciliation,reason,deadline,number,doc_status):(
+            sqlx::types::Json<elba::Billing>,i64,String,String,String,String,String
+        )=sqlx::query_as(
+            "SELECT b.billing_snapshot,b.amount_received,b.reconciliation,b.reconciliation_reason,
+                    to_char(b.expires_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),d.document_number,d.status
+             FROM business_orders b JOIN elba_documents d ON d.order_id=b.order_id AND d.kind='bill' WHERE b.order_id=$1"
+        ).bind(id).fetch_one(&state.db).await?;
+        let action=if !reason.is_empty(){reason}else if row.status=="cancelled"{"Счёт отменён.".into()}else{match doc_status.as_str(){
+            "approval"=>"Счёт ожидает подтверждения администратора.",
+            "issued" if row.expires && row.status=="pending"=>"Срок оплаты истёк. Если платёж уже отправлен, дождитесь сверки.",
+            "issued" if row.status=="pending"=>"Счёт выставлен. После поступления оплаты статус обновится.",
+            "issued"=>"",
+            "review"|"failed"=>"Бухгалтер проверяет счёт.",
+            _=>"Готовим счёт.",
+        }.into()};
+        let bank=billing.0.bank;
+        Some(InvoiceDetails{
+            number,issuer:elba::ISSUER_NAME,inn:elba::ISSUER_INN,kpp:elba::ISSUER_KPP, bank:bank.name,
+            account:bank.account,bik:bank.bik,correspondent:bank.correspondent,
+            amount_received:(received>0).then_some(Kopecks(received)),deadline,
+            show_details:doc_status=="issued" && reconciliation!="review" && !row.expires && !row.is_test && row.status=="pending",
+            action,
+        })
+    } else {None};
+    let documents=sqlx::query_as::<_,(Uuid,String,bool)>(
+        "SELECT id,kind,pdf IS NOT NULL FROM elba_documents WHERE order_id=$1 AND status='issued'
+         AND (kind<>'bill' OR $2<>'cancelled') ORDER BY kind='bill' DESC,id"
+    ).bind(id).bind(&row.status).fetch_all(&state.db).await?.into_iter().map(|(id,kind,available)|
+        (id.to_string(),miropencart_templates::document_kind(&kind),available)).collect();
+    let status = match row.status.as_str() {
+        "pending" if row.expires => "Срок ссылки истёк. Если оплата прошла, ожидаем подтверждение.",
+        "pending" => "Ожидается подтверждение оплаты",
+        "paid" if row.is_test => "Тестовая оплата подтверждена",
+        "paid" => "Оплата подтверждена",
+        "refunded" => "Выполнен полный возврат",
+        "failed" => "Оплата отклонена. Оформите новый заказ, чтобы повторить попытку.",
+        _ => "Заказ отменён",
+    };
+    let activation = if row.status != "paid" || row.is_test || row.domains.is_empty() {
+        ""
+    } else if row.activation_delayed {
+        "Активация задерживается. Повторяем запрос автоматически."
+    } else if row.activation_pending {
+        "Запрос на активацию отправляется"
+    } else if row.activation_delivered {
+        "Домены активированы"
+    } else {
+        ""
+    };
+    let receipts: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind,receipt_url FROM cloudkassir_receipts
+        WHERE order_id=$1 AND confirmed_at IS NOT NULL AND NOT $2 ORDER BY received_at",
+    )
+    .bind(id).bind(row.is_test)
+    .fetch_all(&state.db)
+    .await?;
+    let paid = row.status=="paid" && !row.is_test;
+    let files = if paid {
+        super::downloads::available(&state,row.module_id,&row.slug,false,Some(buyer.id)).await?
+    } else { Vec::new() };
+    let license_status = match (row.status.as_str(),row.is_test,files.is_empty()) {
+        ("paid",true,_) => Some("Тестовая оплата сохранена. Доступ к лицензии не менялся."),
+        ("paid",false,false) => Some("Лицензия в вашем кабинете. Архив доступен для скачивания."),
+        ("paid",false,true) => Some("Готовим архив лицензии. Если он не появился, напишите продавцу."),
+        ("refunded",false,_) => Some("Доступ к лицензии закрыт после полного возврата."),
+        _ => None,
+    };
+    Ok(visitor::no_store(HtmlTemplate(CloudOrderTemplate {
+        lang,
+        invoice,
+        documents,
+        id: id.to_string(),
+        slug: row.slug,
+        module_id: row.module_id.to_string(),
+        title: row.title,
+        status,
+        can_pay,
+        is_test: row.is_test,
+        paid,
+        qty: row.qty,
+        unit: Kopecks(row.unit),
+        total: Kopecks(row.total),
+        domains: row.domains,
+        activation,
+        receipts,
+        receipt_email: row.receipt_email,
+        receipt_pending: matches!(row.receipt_status.as_str(), "submitted" | "refund_submitted"),
+        smoke: row.smoke,
+        files,
+        license_status,
+        refunded: (row.refunded > 0).then_some(Kopecks(row.refunded)),
+    })))
+}
+
+#[derive(sqlx::FromRow)]
+struct Invoice {
+    amount: i64,
+    title: String,
+    email: String,
+    fiscal: Value,
+    payment_url: Option<String>,
+    is_test: bool,
+    payable: bool,
+    terminal_public_id: Option<String>,
+    smoke: bool,
+    slug: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct CloudResponse {
+    success: bool,
+    model: Option<CloudModel>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct CloudModel {
+    id: String,
+    url: String,
+}
+
+pub async fn pay_link(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    if !available(&state) {
+        return Ok(visitor::no_store(StatusCode::SERVICE_UNAVAILABLE));
+    }
+    let buyer = customer::current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let invoice: Invoice = sqlx::query_as(
+        "SELECT o.total_kopecks AS amount,m.title,p.email,o.fiscal_receipt_payload AS fiscal,
+                p.payment_url,p.is_test,(o.status='pending' AND p.expires_at>clock_timestamp()) AS payable,
+                p.terminal_public_id,p.smoke,m.slug
+         FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
+         JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
+         WHERE o.id=$1 AND o.buyer_id=$2"
+    ).bind(id).bind(buyer.id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
+    let path = format!("/account/orders/{id}");
+    if !invoice.payable || invoice.is_test != (state.config.cloudpayments_mode == "test")
+        || !order_on_terminal(&state,invoice.terminal_public_id.as_deref())
+        || invoice.smoke && !smoke_target(&state,&invoice.slug,&buyer)
+    {
+        return Ok(visitor::no_store(Redirect::to(&path)));
+    }
+    if let Some(url) = invoice
+        .payment_url
+        .as_deref()
+        .filter(|url| payment_url(url))
+    {
+        return Ok(visitor::no_store(Redirect::to(url)));
+    }
+    let base = state.config.primary_origin.as_str().trim_end_matches('/');
+    let result: Result<CloudResponse,_> = async {
+        state.http.post("https://api.cloudpayments.ru/orders/create")
+            .basic_auth(&state.config.cloudpayments_public_id,Some(&state.config.cloudpayments_api_secret))
+            .header("X-Request-ID",id.to_string())
+            .json(&json!({
+                "Amount":decimal(invoice.amount),"Currency":"RUB","Description":invoice.title,
+                "Email":invoice.email,"RequireConfirmation":false,"SendEmail":false,"InvoiceId":id,"AccountId":buyer.id,
+                "OfferUri":format!("{base}/legal/offer"),"SuccessRedirectUrl":format!("{base}{path}"),
+                "FailRedirectUrl":format!("{base}{path}"),"JsonData":invoice.fiscal,
+            })).send().await?.error_for_status()?.json().await
+    }.await;
+    let Some(model) = result
+        .ok()
+        .filter(|r| r.success)
+        .and_then(|r| r.model)
+        .filter(|m| payment_url(&m.url))
+    else {
+        return Ok(visitor::no_store((
+            StatusCode::BAD_GATEWAY,
+            "Платёжная страница CloudPayments временно недоступна. Повторите попытку из кабинета.",
+        )));
+    };
+    sqlx::query(
+        "UPDATE cloudpayments_orders SET payment_url=$2,provider_order_id=$3 WHERE order_id=$1",
+    )
+    .bind(id)
+    .bind(&model.url)
+    .bind(model.id)
+    .execute(&state.db)
+    .await?;
+    Ok(visitor::no_store(Redirect::to(&model.url)))
+}
+
+pub(super) fn order_on_terminal(state: &AppState, public_id: Option<&str>) -> bool {
+    public_id.is_none_or(|id| id == state.config.cloudpayments_public_id)
+}
+
+fn payment_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("orders.cloudpayments.ru")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+    })
+}
+
+pub(crate) fn authenticate(secret: &[u8], payload: &[u8], signature: &[u8]) -> bool {
+    let Ok(tag) = STANDARD.decode(signature) else {
+        return false;
+    };
+    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret) else {
+        return false;
+    };
+    mac.update(payload);
+    mac.verify_slice(&tag).is_ok()
+}
+
+#[derive(Clone,Copy)]
+enum CallbackTerminal {
+    Current,
+    RetiredTest,
+}
+
+impl CallbackTerminal {
+    fn accepts(self,state:&AppState,id:Option<&str>,is_test:bool)->bool {
+        match self {
+            Self::Current => order_on_terminal(state,id),
+            Self::RetiredTest => is_test && id==Some(state.config.cloudpayments_retired_test_public_id.as_str()),
+        }
+    }
+}
+
+fn callback_terminal(state:&AppState,headers:&HeaderMap,body:&[u8])->Result<CallbackTerminal,StatusCode> {
+    let current=&state.config.cloudpayments_api_secret;
+    let retired=&state.config.cloudpayments_retired_test_secret;
+    let has_retired=secret_ready(retired) && secret_ready(&state.config.cloudpayments_retired_test_public_id);
+    if !secret_ready(current) && !has_retired {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let signature=headers.get("content-hmac").ok_or(StatusCode::FORBIDDEN)?.as_bytes();
+    if secret_ready(current) && authenticate(current.as_bytes(),body,signature) {
+        Ok(CallbackTerminal::Current)
+    } else if has_retired && authenticate(retired.as_bytes(),body,signature) {
+        Ok(CallbackTerminal::RetiredTest)
+    } else {
+        Err(StatusCode::FORBIDDEN)
+    }
+}
+
+fn optional_webhook_uuid<'de,D:serde::Deserializer<'de>>(value:D)->Result<Option<Uuid>,D::Error> {
+    let value = Option::<String>::deserialize(value)?;
+    value.filter(|value| !value.is_empty()).map(|value| {
+        value.parse().map_err(serde::de::Error::custom)
+    }).transpose()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Notification {
+    #[serde(default, deserialize_with = "optional_webhook_uuid")]
+    invoice_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "optional_webhook_uuid")]
+    account_id: Option<Uuid>,
+    amount: String,
+    currency: Option<String>,
+    test_mode: Option<String>,
+    status: Option<String>,
+    transaction_id: String,
+    payment_transaction_id: Option<String>,
+    operation_type: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct NotificationOrder {
+    id: Uuid,
+    buyer_id: Uuid,
+    total_kopecks: i64,
+    status: String,
+    external_payment_id: Option<String>,
+    is_test: bool,
+    checked_transaction_id: Option<String>,
+    refunded_kopecks: i64,
+    promo_id: Option<Uuid>,
+    terminal_public_id: Option<String>,
+}
+
+pub(super) fn transaction_id(input: &str) -> bool {
+    !input.is_empty() && input.len() <= 20 && input.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub async fn webhook(
+    State(state): State<AppState>,
+    Path(event): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    if !matches!(event.as_str(), "check" | "pay" | "fail" | "refund") {
+        return Err(AppError::NotFound);
+    }
+    let terminal=match callback_terminal(&state,&headers,&body) {
+        Ok(terminal)=>terminal,
+        Err(status)=>return Ok(status.into_response()),
+    };
+    let payload: Notification = serde_urlencoded::from_bytes(&body)
+        .map_err(|_| AppError::BadRequest("Неверный формат уведомления".into()))?;
+    let mut tx = state.db.begin().await?;
+    let code = handle_webhook(&state, &mut tx, &event, &payload, terminal).await?;
+    if code != 0 {
+        tracing::warn!(%event, code, "CloudPayments notification did not match the order");
+    }
+    if code == 0 {
+        tx.commit().await?;
+    }
+    if code != 0 && event != "check" {
+        return Ok(StatusCode::CONFLICT.into_response());
+    }
+    Ok(Json(json!({"code":code})).into_response())
+}
+
+async fn handle_webhook(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    event: &str,
+    notice: &Notification,
+    terminal: CallbackTerminal,
+) -> Result<u8, AppError> {
+    let invalid = || AppError::BadRequest("Неверные данные уведомления".into());
+    if !transaction_id(&notice.transaction_id) {
+        return Err(invalid());
+    }
+    let amount = super::seller_products::amount(&notice.amount)
+        .filter(|amount| *amount > 0)
+        .ok_or_else(invalid)?;
+    let original = notice
+        .payment_transaction_id
+        .as_deref()
+        .filter(|id| transaction_id(id));
+    let order: Option<NotificationOrder> = sqlx::query_as(
+        "SELECT o.id,o.buyer_id,o.total_kopecks,o.status,o.external_payment_id,p.is_test,
+                p.checked_transaction_id,p.refunded_kopecks,p.promo_id,p.terminal_public_id
+         FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id WHERE o.provider='cloudpayments'
+           AND (o.id=$1 OR ($1 IS NULL AND $2::text IS NOT NULL AND o.external_payment_id=$2))
+         FOR UPDATE OF o,p"
+    ).bind(notice.invoice_id).bind(if event=="refund" {original} else {None}).fetch_optional(&mut **tx).await?;
+    let Some(order) = order else {
+        return Ok(10);
+    };
+    if !terminal.accepts(state,order.terminal_public_id.as_deref(),order.is_test) {
+        return Ok(13);
+    }
+    if (event != "refund" || notice.account_id.is_some())
+        && notice.account_id != Some(order.buyer_id)
+    {
+        return Ok(11);
+    }
+    if event == "refund" {
+        if original != order.external_payment_id.as_deref()
+            || original.is_none()
+            || notice.operation_type.as_deref() != Some("Refund")
+            || notice.currency.as_deref().is_some_and(|c| !c.is_empty() && c != "RUB")
+            || notice.test_mode.as_deref().is_some_and(|mode| !mode.is_empty() && mode != if order.is_test {"1"} else {"0"})
+        {
+            return Ok(13);
+        }
+        return refund(state,tx, order, &notice.transaction_id, amount).await;
+    }
+    if notice.currency.as_deref() != Some("RUB") || order.total_kopecks != amount {
+        return Ok(12);
+    }
+    let expected_mode = if order.is_test { "1" } else { "0" };
+    if notice.test_mode.as_deref() != Some(expected_mode)
+        || notice.operation_type.as_deref() != Some("Payment")
+    {
+        return Ok(13);
+    }
+    if event == "check" {
+        if order.status != "pending" {
+            return Ok(13);
+        }
+        if let Some(promo) = order.promo_id {
+            sqlx::query("SELECT id FROM module_promo_codes WHERE id=$1 FOR UPDATE")
+                .bind(promo)
+                .execute(&mut **tx)
+                .await?;
+        }
+        let in_time: bool = sqlx::query_scalar(
+            "SELECT expires_at>clock_timestamp() FROM cloudpayments_orders WHERE order_id=$1",
+        )
+        .bind(order.id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if order.checked_transaction_id.as_deref() == Some(&notice.transaction_id) {
+            return Ok(0);
+        }
+        if order.checked_transaction_id.is_some() {
+            return Ok(13);
+        }
+        if !in_time {
+            return Ok(20);
+        }
+        sqlx::query("UPDATE cloudpayments_orders SET checked_at=clock_timestamp(),checked_transaction_id=$2 WHERE order_id=$1")
+            .bind(order.id).bind(&notice.transaction_id).execute(&mut **tx).await?;
+        return Ok(0);
+    }
+    if event == "fail" {
+        if order.status == "pending"
+            && order
+                .checked_transaction_id
+                .as_ref()
+                .is_none_or(|t| t == &notice.transaction_id)
+        {
+            sqlx::query("UPDATE orders SET status='failed' WHERE id=$1")
+                .bind(order.id)
+                .execute(&mut **tx)
+                .await?;
+            sqlx::query("UPDATE cloudpayments_orders SET smoke_released=true WHERE order_id=$1 AND smoke")
+                .bind(order.id).execute(&mut **tx).await?;
+
+        }
+        return Ok(0);
+    }
+    if notice.status.as_deref() != Some("Completed")
+        || order.checked_transaction_id.as_deref() != Some(&notice.transaction_id)
+    {
+        return Ok(13);
+    }
+    if matches!(order.status.as_str(), "paid" | "refunded")
+        && order.external_payment_id.as_deref() == Some(&notice.transaction_id)
+    {
+        return Ok(0);
+    }
+    if order.status != "pending" {
+        return Ok(13);
+    }
+    complete_payment(state,tx,order.id,&notice.transaction_id,order.is_test,"submitted").await?;
+    reconcile_receipts(tx,order.id).await?;
+    Ok(0)
+}
+
+pub(crate) async fn complete_payment(
+    state:&AppState, tx:&mut Transaction<'_,Postgres>, order_id:Uuid, reference:&str,
+    is_test:bool, fiscal:&str,
+) -> Result<(), AppError> {
+    let changed = sqlx::query("UPDATE orders SET status='paid',external_payment_id=$2,paid_at=now(),fiscal_receipt_status=$3 WHERE id=$1 AND status='pending'")
+        .bind(order_id).bind(reference).bind(if is_test {"test"} else {fiscal})
+        .execute(&mut **tx).await?.rows_affected();
+    if changed==0 {return Ok(());}
+    if !is_test {
+        let hold_days = state.config.default_hold_days.clamp(0, 365) as i32;
+        sqlx::query(
+            "INSERT INTO ledger_entries(user_id,order_id,entry_type,amount_kopecks,available_after,idempotency_key)
+             SELECT l.user_id,i.order_id,l.kind,l.amount,now()+make_interval(days=>l.hold),
+                    i.id::text || ':' || l.kind
+             FROM order_items i CROSS JOIN LATERAL
+              (VALUES (NULL::uuid,'order_gross',i.line_total_kopecks,0),
+                      (NULL::uuid,'platform_fee_15pct',i.platform_fee_kopecks,0),
+                      (i.seller_id,'seller_pending_credit',i.seller_net_kopecks,$2)) l(user_id,kind,amount,hold)
+             WHERE i.order_id=$1 ON CONFLICT(idempotency_key) DO NOTHING"
+        ).bind(order_id).bind(hold_days).execute(&mut **tx).await?;
+        sqlx::query("UPDATE modules m SET sales_count=sales_count+i.qty FROM order_items i WHERE m.id=i.module_id AND i.order_id=$1")
+            .bind(order_id).execute(&mut **tx).await?;
+        activation_events(state,tx, order_id, "grant").await?;
+        crate::services::seller_integrations::record_purchase(tx, order_id,
+            crate::services::seller_integrations::PurchaseEvent::Paid).await?;
+    }
+    Ok(())
+}
+
+async fn activation_events(
+    state:&AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    order: Uuid,
+    kind: &str,
+) -> sqlx::Result<()> {
+    let test_skus:Vec<_>=state.config.activation_issuers.iter().filter(|(_,issuer)|issuer.test_domains)
+        .map(|(sku,_)|sku.as_str()).collect();
+    sqlx::query(
+        "INSERT INTO marketplace_activation_events(item_id,domain,kind)
+         SELECT i.id,d.domain,$2 FROM order_items i JOIN modules m ON m.id=i.module_id
+         CROSS JOIN LATERAL (
+           SELECT unnest(i.bound_domains) AS domain UNION
+           SELECT pair->>'test' FROM jsonb_array_elements(i.license_domains) pair
+           WHERE m.activation_sku=ANY($3) OR $2='revoke'
+         ) d WHERE i.order_id=$1 AND m.activation_sku IS NOT NULL AND d.domain IS NOT NULL
+         ON CONFLICT DO NOTHING",
+    ).bind(order).bind(kind).bind(test_skus).execute(&mut **tx).await?;
+    Ok(())
+}
+
+async fn refund(
+    state:&AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    order: NotificationOrder,
+    transaction: &str,
+    amount: i64,
+) -> Result<u8, AppError> {
+    let previous: Option<(Uuid, i64)> = sqlx::query_as(
+        "SELECT order_id,amount_kopecks FROM cloudpayments_refunds WHERE transaction_id=$1",
+    )
+    .bind(transaction)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((id, old_amount)) = previous {
+        return Ok(if id == order.id && old_amount == amount {
+            0
+        } else {
+            13
+        });
+    }
+    let sum = order
+        .refunded_kopecks
+        .checked_add(amount)
+        .filter(|v| *v <= order.total_kopecks);
+    let Some(sum) = sum.filter(|_| order.status == "paid") else {
+        return Ok(13);
+    };
+    sqlx::query("INSERT INTO cloudpayments_refunds(transaction_id,order_id,amount_kopecks) VALUES($1,$2,$3)")
+        .bind(transaction).bind(order.id).bind(amount).execute(&mut **tx).await?;
+    sqlx::query("UPDATE cloudpayments_orders SET refunded_kopecks=$2 WHERE order_id=$1")
+        .bind(order.id)
+        .bind(sum)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "UPDATE cloudpayments_refund_requests SET status='confirmed',transaction_id=$4,updated_at=now()
+         WHERE order_id=$1 AND prior_refunded_kopecks=$2 AND amount_kopecks=$3
+           AND status IN ('sending','sent','review') AND (transaction_id IS NULL OR transaction_id=$4)",
+    ).bind(order.id).bind(order.refunded_kopecks).bind(amount).bind(transaction).execute(&mut **tx).await?;
+    if !order.is_test {
+        sqlx::query("UPDATE business_orders SET reconciliation='review',
+                      reconciliation_reason='Получен возврат CloudPayments. Проверьте закрывающие документы.'
+                      WHERE order_id=$1").bind(order.id).execute(&mut **tx).await?;
+        sqlx::query("UPDATE elba_documents SET status='cancelled',updated_at=now(),
+                       detail='Возврат получен. Проверьте закрывающие документы.'
+                     WHERE order_id=$1 AND kind<>'bill' AND status IN ('queued','approval','failed')")
+            .bind(order.id).execute(&mut **tx).await?;
+    }
+    if sum == order.total_kopecks {
+        sqlx::query("UPDATE orders SET status='refunded',fiscal_receipt_status='refund_submitted' WHERE id=$1")
+            .bind(order.id).execute(&mut **tx).await?;
+        if !order.is_test {
+            activation_events(state,tx, order.id, "revoke").await?;
+            sqlx::query("UPDATE modules m SET sales_count=greatest(0,sales_count-i.qty) FROM order_items i WHERE m.id=i.module_id AND i.order_id=$1")
+                .bind(order.id).execute(&mut **tx).await?;
+        }
+    }
+    if !order.is_test {
+        // Compute proportional fee from the cumulative refund, so cent rounding is exact on the final refund.
+        let cumulative_fee = |gross: i64| ((i128::from(gross) * 15) / 100) as i64;
+        let seller_refund = amount - (cumulative_fee(sum) - cumulative_fee(order.refunded_kopecks));
+        sqlx::query(
+            "INSERT INTO ledger_entries(user_id,order_id,entry_type,amount_kopecks,idempotency_key)
+             SELECT l.user_id,i.order_id,'refund_debit',l.amount,'cloud-refund:'||$2||':'||l.kind
+             FROM order_items i CROSS JOIN LATERAL (VALUES (i.seller_id,-$3::bigint,'seller'),(NULL::uuid,-$4::bigint,'platform')) l(user_id,amount,kind)
+             WHERE i.order_id=$1 ON CONFLICT (idempotency_key) DO NOTHING"
+        ).bind(order.id).bind(transaction).bind(seller_refund).bind(amount-seller_refund).execute(&mut **tx).await?;
+        crate::services::seller_integrations::record_purchase(tx, order.id,
+            crate::services::seller_integrations::PurchaseEvent::Refunded {
+                reference:transaction, amount, seller_debit:seller_refund, full:sum==order.total_kopecks
+            }).await?;
+    }
+    reconcile_receipts(tx,order.id).await?;
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checkout_domains_are_unique_and_canonical() {
+        assert_eq!(
+            ordered_domains("https://www.Магазин.рф/\nshop.example", 2).unwrap(),
+            ["xn--80aairftm.xn--p1ai", "shop.example"]
+        );
+        assert!(ordered_domains("www.shop.example\nshop.example", 2).is_err());
+        assert!(ordered_domains("https://shop.example/path", 1).is_err());
+        assert!(ordered_domains("127.0.0.1", 1).is_err());
+    }
+    #[test]
+    fn cloud_signs_form_encoding() {
+        let bytes = b"Amount=490.00&AccountId=x&Description=one+two";
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"fixture").unwrap();
+        mac.update(bytes);
+        let sig = STANDARD.encode(mac.finalize().into_bytes());
+        assert!(authenticate(b"fixture", bytes, sig.as_bytes()));
+        assert!(!authenticate(b"fixture", b"Amount=900.00", sig.as_bytes()));
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct FiscalNotice {
+    id: String,
+    #[serde(default, deserialize_with = "optional_webhook_uuid")]
+    invoice_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "optional_webhook_uuid")]
+    account_id: Option<Uuid>,
+    transaction_id: Option<String>,
+    #[serde(rename = "Type")]
+    kind: String,
+    amount: String,
+    fiscal_number: String,
+    document_number: String,
+    fiscal_sign: String,
+    url: String,
+}
+
+pub async fn cloud_checks_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    let terminal=match callback_terminal(&state,&headers,&body) {
+        Ok(terminal)=>terminal,
+        Err(status)=>return Ok(status.into_response()),
+    };
+    receive_receipt(&state, &body, "cloud_checks", Some(terminal)).await
+}
+
+pub async fn fiscal_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    let secret=&state.config.cloudkassir_api_secret;
+    if !secret_ready(secret) {
+        return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    }
+    if !headers.get("content-hmac").is_some_and(|sig| authenticate(secret.as_bytes(), &body, sig.as_bytes())) {
+        return Err(AppError::Forbidden);
+    }
+    receive_receipt(&state, &body, "cloud_kassir_own_kkt", None).await
+}
+
+async fn receive_receipt(
+    state: &AppState,
+    body: &[u8],
+    source: &str,
+    terminal: Option<CallbackTerminal>,
+) -> Result<Response, AppError> {
+    let invalid = || AppError::BadRequest("Неверные данные уведомления о чеке".into());
+    let mut notice: FiscalNotice = serde_urlencoded::from_bytes(body).map_err(|_| invalid())?;
+    notice.transaction_id = notice.transaction_id.filter(|value| !value.is_empty());
+    let amount = super::seller_products::amount(&notice.amount).filter(|v| *v > 0).ok_or_else(invalid)?;
+    if !matches!(notice.kind.as_str(), "Income" | "IncomeReturn")
+        || notice.id.len() > 120 || notice.id.is_empty()
+        || notice.url.len() > 1000
+        || !url::Url::parse(&notice.url).is_ok_and(|url| {
+            url.scheme() == "https" && url.has_host() && url.username().is_empty() && url.password().is_none()
+        })
+        || [&notice.fiscal_number,&notice.document_number,&notice.fiscal_sign].into_iter().any(|value| !transaction_id(value))
+        || notice.transaction_id.as_deref().is_some_and(|value| !transaction_id(value))
+    {
+        return Err(invalid());
+    }
+
+    let mut tx = state.db.begin().await?;
+    let matched: Option<(Uuid,Uuid,i64,Option<String>,bool)> = sqlx::query_as(
+        "SELECT o.id,o.buyer_id,o.total_kopecks,p.terminal_public_id,p.is_test
+         FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
+         WHERE p.fiscal_source=$3 AND (o.id=$1 OR ($1 IS NULL AND $2 IS NOT NULL AND (
+           o.external_payment_id=$2 OR p.checked_transaction_id=$2 OR EXISTS (
+             SELECT 1 FROM cloudpayments_refunds f WHERE f.order_id=o.id AND f.transaction_id=$2)
+         ))) FOR UPDATE OF o,p",
+    ).bind(notice.invoice_id).bind(&notice.transaction_id).bind(source).fetch_optional(&mut *tx).await?;
+    let Some((order,buyer,total,public_id,is_test)) = matched else {
+        return Err(AppError::NotFound);
+    };
+    if terminal.is_some_and(|terminal| !terminal.accepts(state,public_id.as_deref(),is_test))
+        || notice.account_id.is_some_and(|id| id != buyer)
+        || (notice.kind=="Income" && amount!=total) || amount>total
+    {
+        return Ok(StatusCode::CONFLICT.into_response());
+    }
+    let duplicate: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM cloudkassir_receipts
+         WHERE id=$1 OR (order_id=$2 AND kind=$3 AND amount_kopecks=$4 AND fiscal_number=$5 AND document_number=$6 AND fiscal_sign=$7))",
+    ).bind(&notice.id).bind(order).bind(&notice.kind).bind(amount)
+        .bind(&notice.fiscal_number).bind(&notice.document_number).bind(&notice.fiscal_sign).fetch_one(&mut *tx).await?;
+    if duplicate {
+        let same: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM cloudkassir_receipts WHERE order_id=$1 AND kind=$2 AND amount_kopecks=$3
+             AND fiscal_number=$4 AND document_number=$5 AND fiscal_sign=$6 AND source=$7
+             AND (transaction_id IS NULL OR transaction_id IS NOT DISTINCT FROM $8))",
+        ).bind(order).bind(&notice.kind).bind(amount)
+            .bind(&notice.fiscal_number).bind(&notice.document_number).bind(&notice.fiscal_sign)
+            .bind(source).bind(&notice.transaction_id).fetch_one(&mut *tx).await?;
+        if !same {
+            return Ok(StatusCode::CONFLICT.into_response());
+        }
+    } else {
+        let inserted = sqlx::query(
+            "INSERT INTO cloudkassir_receipts(id,order_id,kind,amount_kopecks,fiscal_number,document_number,fiscal_sign,receipt_url,source,transaction_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO NOTHING",
+        ).bind(&notice.id).bind(order).bind(&notice.kind).bind(amount)
+            .bind(&notice.fiscal_number).bind(&notice.document_number).bind(&notice.fiscal_sign)
+            .bind(&notice.url).bind(source).bind(&notice.transaction_id).execute(&mut *tx).await?;
+        if inserted.rows_affected()==0 {
+            return Ok(StatusCode::CONFLICT.into_response());
+        }
+    }
+    reconcile_receipts(&mut tx,order).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"code":0})).into_response())
+}
+
+async fn reconcile_receipts(tx: &mut Transaction<'_,Postgres>, order: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "WITH income AS (
+           SELECT r.id FROM cloudkassir_receipts r JOIN orders o ON o.id=r.order_id
+           WHERE r.order_id=$1 AND r.kind='Income' AND r.confirmed_at IS NULL
+             AND o.status IN ('paid','refunded') AND r.amount_kopecks=o.total_kopecks
+             AND (r.transaction_id IS NULL OR r.transaction_id=o.external_payment_id)
+             AND NOT EXISTS (SELECT 1 FROM cloudkassir_receipts seen
+                 WHERE seen.order_id=$1 AND seen.kind='Income' AND seen.confirmed_at IS NOT NULL)
+           ORDER BY r.received_at,r.id LIMIT 1
+        )
+        UPDATE cloudkassir_receipts SET confirmed_at=now() FROM income WHERE cloudkassir_receipts.id=income.id",
+    ).bind(order).execute(&mut **tx).await?;
+    let pending: Vec<(String,Option<String>,i64)> = sqlx::query_as(
+        "SELECT r.id,r.transaction_id,r.amount_kopecks FROM cloudkassir_receipts r
+         WHERE r.order_id=$1 AND r.kind='IncomeReturn' AND r.confirmed_at IS NULL
+         ORDER BY r.transaction_id IS NULL,r.received_at,r.id",
+    ).bind(order).fetch_all(&mut **tx).await?;
+    for (id,transaction,amount) in pending {
+        sqlx::query(
+            "WITH matched AS (
+                SELECT f.transaction_id FROM cloudpayments_refunds f JOIN orders o ON o.id=f.order_id
+                WHERE f.order_id=$1 AND f.amount_kopecks=$3 AND (
+                    $2::text IS NULL OR $2=f.transaction_id OR $2=o.external_payment_id
+                ) AND NOT EXISTS (SELECT 1 FROM cloudkassir_receipts r WHERE r.refund_transaction_id=f.transaction_id)
+                ORDER BY (f.transaction_id=$2) DESC NULLS LAST,f.transaction_id LIMIT 1
+             )
+             UPDATE cloudkassir_receipts SET confirmed_at=now(),refund_transaction_id=matched.transaction_id
+             FROM matched WHERE id=$4",
+        ).bind(order).bind(transaction).bind(amount).bind(id).execute(&mut **tx).await?;
+    }
+    sqlx::query(
+        "UPDATE orders o SET fiscal_receipt_status=CASE
+             WHEN p.refunded_kopecks > coalesce((SELECT sum(r.amount_kopecks) FROM cloudkassir_receipts r
+                  WHERE r.order_id=$1 AND r.kind='IncomeReturn' AND r.confirmed_at IS NOT NULL),0)
+                 THEN 'refund_submitted'
+             WHEN o.status='refunded' THEN 'refund_confirmed'
+             WHEN EXISTS(SELECT 1 FROM cloudkassir_receipts r
+                    WHERE r.order_id=$1 AND r.kind='Income' AND r.confirmed_at IS NOT NULL) THEN 'confirmed'
+             ELSE o.fiscal_receipt_status END
+         FROM cloudpayments_orders p WHERE p.order_id=o.id AND o.id=$1 AND NOT p.is_test AND o.status IN ('paid','refunded')",
+    ).bind(order).execute(&mut **tx).await?;
+    Ok(())
+}

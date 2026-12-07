@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}{{ "Сообщения по товару — Мир OpenCart"|tr }}{% endblock %}
+{% block content %}
+{% if assistant %}<script defer src="{{ "/static/js/writing-editor.js"|asset }}"></script>{% endif %}
+<div class="mx-auto max-w-3xl">
+  <div class="mb-4 flex flex-wrap gap-x-4 gap-y-2 text-sm font-medium text-blue-700">
+    {% if staff %}<a href="/admin/messages" class="hover:underline">{{ "← К сообщениям"|tr }}</a>{% endif %}
+    {% if seller_view %}<a href="/seller/messages" class="hover:underline">{{ "← Диалоги покупателей"|tr }}</a>{% endif %}
+    <a href="{{ ""|locale_prefix }}/module/{{ module_slug }}" class="hover:underline">{{ "Карточка модуля"|tr }}</a>
+  </div>
+  <h1 class="text-3xl font-bold tracking-tight text-slate-900">{% if staff || seller_view %}{{ "Диалог по товару"|tr }}{% else %}{{ "Написать продавцу"|tr }}{% endif %}</h1>
+  <p class="mt-2 text-lg font-semibold">{{ title }}</p>
+  <p class="mt-1 text-sm text-slate-600">{% if seller_view %}{{ "Покупатель"|tr }}{% else %}{{ "Продавец"|tr }}{% endif %} · {{ seller }}</p>
+
+  <section id="messages" class="surface mt-5 space-y-4">
+    <h2 class="text-lg font-bold">{{ "Переписка"|tr }}</h2>
+    {% if messages.is_empty() %}<p class="text-sm text-slate-600">{{ "Задайте вопрос о совместимости, установке или лицензии."|tr }}</p>{% endif %}
+    <ol class="space-y-3">
+    {% for m in messages %}
+      <li class="max-w-[90%] rounded-lg p-3 {% if m.own %}ml-auto border border-blue-100 bg-blue-50{% else %}bg-slate-100{% endif %}">
+        <p class="flex flex-wrap justify-between gap-x-4 text-xs text-slate-600"><strong>{{ m.author }}</strong><span>{{ m.written_at }}</span></p>
+        <p class="mt-2 wrap-anywhere whitespace-pre-wrap text-sm">{{ m.body }}</p>
+      </li>
+    {% endfor %}
+    </ol>
+    <form method="post" action="{{ form_action }}" class="space-y-3" {% if assistant %}data-writing-editor data-assistant="{{ form_action }}/assist"{% endif %}>
+      <label for="message-body" class="block text-sm font-medium">{{ "Сообщение"|tr }}</label>
+      <textarea id="message-body" name="body" data-writing-input spellcheck="true" maxlength="2000" rows="4" required class="field-input"></textarea>
+      {% if assistant %}
+      <p class="text-sm text-(--muted)">{{ "По вашему запросу помощник обработает черновик и сообщения из этого диалога за последние 30 дней."|tr }} <a class="underline" href="{{ ""|locale_prefix }}/legal/privacy">{{ "Как обрабатываются данные"|tr }}</a></p>
+      {% include "writing_tools.html" %}
+      {% endif %}
+      <div class="flex flex-wrap items-center gap-3">
+        <button class="primary-button">{{ "Отправить"|tr }}</button>
+        {% if !staff && !seller_view && !assistant %}<p class="text-xs text-slate-600">{{ "Переписка доступна в этом браузере."|tr }}</p>{% endif %}
+      </div>
+    </form>
+  </section>
+</div>
+{% endblock %}

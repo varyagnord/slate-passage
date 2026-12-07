@@ -1,0 +1,13 @@
+<div data-media-upload="{{ media_action }}" data-media-target="{{ media_insert }}"
+     data-editor-module="{{ "/static/image-editor/media-editor.js"|asset }}"
+     data-avif-worker="{{ "/static/image-editor/media-avif.js"|asset }}"
+     data-avif-wasm="{{ "/static/image-editor/avif_enc.wasm"|asset }}" class="mt-3 space-y-3">
+  <div class="flex flex-wrap items-center gap-3">
+    <input type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,image/bmp,image/tiff" aria-label="Выбрать изображение до 20 МиБ" hidden>
+    <button type="button" class="admin-link" data-media-start>Добавить изображение</button>
+    <label class="flex items-center gap-2 text-sm"><input type="checkbox" data-media-photo>Фотография</label>
+  </div>
+  <p role="status" data-media-status class="text-sm"></p>
+  <input class="field-input" type="text" data-media-url aria-label="Адрес готового изображения" readonly hidden>
+</div>
+<script src="{{ "/static/js/media-uploader.js"|asset }}" defer></script>

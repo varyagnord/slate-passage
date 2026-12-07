@@ -1,0 +1,3 @@
+[build]
+# Rust nightly uses the available logical CPUs and cooperates with Cargo's jobserver.
+rustflags = ["-Z", "unstable-options", "--jobs-frontend=0", "--jobs-backend=0", "--jobs-linker=0"]

@@ -1,0 +1,86 @@
+{% extends "admin_shell.html" %}
+{% block title %}Публикация статьи — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold tracking-tight text-slate-900">{% if post_id.is_empty() %}Новая статья{% else %}Редактировать статью{% endif %}</h1>
+<a class="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-blue-700 hover:underline" href="/blog">Открыть блог →</a>
+<script defer src="{{ "/static/js/writing-editor.js"|asset }}"></script>
+{% if !posts.is_empty() %}
+<details class="surface mt-4">
+  <summary class="cursor-pointer font-semibold">Опубликованные статьи</summary>
+  <ul class="mt-2">
+    {% for (id,title) in posts %}<li><a class="admin-link" href="/admin/blog?post={{ id }}">{{ title }}</a></li>{% endfor %}
+  </ul>
+  {% if !post_id.is_empty() %}<a class="admin-link" href="/admin/blog">Создать статью</a>{% endif %}
+</details>
+{% endif %}
+{% if ai_enabled || !drafts.is_empty() %}
+<section class="surface mt-4" id="drafts">
+  <h2 class="text-xl font-bold">Черновики ИИ</h2>
+  <a class="admin-link" href="/admin/blog#drafts">Обновить список</a>
+  {% if ai_enabled %}
+  <form method="post" action="/admin/blog/drafts" class="mt-4 space-y-3">
+    <label class="block text-sm">Тема и задача статьи<textarea class="field-input mt-2" name="topic" rows="2" maxlength="800" required></textarea></label>
+    <div class="grid gap-3 sm:grid-cols-2">
+      <label class="block text-sm">Материалы модуля<select class="field-input mt-2" name="module">
+        <option value="">Общая тема</option>
+        {% for (slug,title) in module_options %}<option value="{{ slug }}">{{ title }}</option>{% endfor %}
+      </select></label>
+      <label class="block text-sm">Язык<select class="field-input mt-2" name="source_lang"><option value="ru">Русский</option><option value="en">English</option></select></label>
+    </div>
+    <button class="primary-button">Подготовить черновик</button>
+  </form>
+  {% endif %}
+  <ul class="mt-4 divide-y divide-(--border)">
+  {% for (id, topic, status) in drafts %}
+    <li class="py-2">
+    {% if status == "ready" %}<a class="admin-link" href="/admin/blog?draft={{ id }}">{{ topic }} →</a>
+    {% else %}{{ topic }} · {% if status == "queued" %}Готовится{% else if status == "failed" %}Ошибка{% else %}Опубликован{% endif %}{% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% let media_action = "/admin/media/upload" %}
+{% let media_insert = "post-text" %}
+{% include "media_uploader.html" %}
+<form method="post" action="{% if post_id.is_empty() %}/admin/blog{% else %}/admin/blog/posts/{{ post_id }}{% endif %}" class="surface mt-4 max-w-3xl space-y-4" data-writing-editor data-preview="/admin/blog/preview" {% if assistant_enabled %}data-assistant="/admin/blog/assist"{% endif %}>
+  {% if !draft_id.is_empty() %}<input type="hidden" name="draft_id" value="{{ draft_id }}">{% endif %}
+  <div>
+    <label for="post-title" class="mb-1 block text-sm font-medium">Заголовок</label>
+    <input id="post-title" name="title" value="{{ draft_title }}" maxlength="160" required class="field-input" />
+  </div>
+  {% if !post_id.is_empty() %}
+  <input type="hidden" name="revision" value="{{ post_revision }}">
+  <p class="text-sm text-(--muted)">Адрес статьи · <a class="admin-link" href="/blog/{{ post_slug }}">/blog/{{ post_slug }}</a></p>
+  {% else %}
+  <div class="grid gap-4 sm:grid-cols-[1fr_12rem]">
+    <div>
+      <label for="post-slug" class="mb-1 block text-sm font-medium">Адрес статьи</label>
+      <input id="post-slug" name="slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="96" required placeholder="example-article" class="field-input" />
+    </div>
+    <div>
+      <label for="post-lang" class="mb-1 block text-sm font-medium">Язык статьи</label>
+      <select id="post-lang" name="source_lang" class="field-input">
+        <option value="ru">Русский</option><option value="en" {% if draft_lang == "en" %}selected{% endif %}>English</option>
+      </select>
+    </div>
+  </div>
+  {% endif %}
+  <div>
+    <label for="post-excerpt" class="mb-1 block text-sm font-medium">Анонс</label>
+    <textarea id="post-excerpt" name="excerpt" maxlength="350" rows="2" required class="field-input">{{ draft_excerpt }}</textarea>
+  </div>
+  <div>
+    <label for="post-text" class="mb-1 block text-sm font-medium">Текст статьи (Markdown)</label>
+    <textarea id="post-text" name="content" data-writing-input spellcheck="true" maxlength="20000" rows="12" required class="field-input">{{ draft_content }}</textarea>
+  </div>
+  {% if assistant_enabled %}{% include "writing_tools.html" %}{% endif %}
+  <button type="button" class="admin-link" data-preview-toggle aria-expanded="false" aria-controls="blog-preview" hidden>Предпросмотр</button>
+  <div class="rounded-lg border border-(--border) p-4" id="blog-preview" data-writing-preview hidden>
+    <p role="status" data-preview-status></p>
+    <div class="article-prose prose max-w-none" data-preview-content></div>
+  </div>
+  <button class="primary-button">{% if post_id.is_empty() %}Опубликовать{% else %}Сохранить изменения{% endif %}</button>
+  {% if !draft_id.is_empty() %}<button class="admin-link" formnovalidate formaction="/admin/blog/drafts/edit">Сохранить черновик</button>{% endif %}
+</form>
+{% endblock %}

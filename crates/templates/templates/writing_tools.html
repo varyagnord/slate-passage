@@ -1,0 +1,32 @@
+<div class="space-y-2" data-writing-controls hidden>
+  <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <label class="inline-flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" data-writing-complete> Подсказки при наборе</label>
+    <details class="relative">
+      <summary class="admin-link cursor-pointer">Переформулировать</summary>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="admin-link" data-edit="precise">Точнее</button>
+        <button type="button" class="admin-link" data-edit="warm">Доброжелательнее</button>
+        <button type="button" class="admin-link" data-edit="short">Короче</button>
+      </div>
+    </details>
+    <button type="button" class="admin-link" data-edit="proofread">Проверить ошибки</button>
+  </div>
+  <p class="text-sm text-(--muted)">Выделите фрагмент для правки. Подсказку при наборе можно принять клавишей Tab.</p>
+  <div class="rounded-md border border-(--border) bg-(--surface-subtle) px-3 py-2" data-writing-suggestion hidden>
+    <p class="wrap-anywhere whitespace-pre-wrap text-(--muted)" data-suggestion-text></p>
+    <button type="button" class="admin-link" data-accept-suggestion>Вставить</button>
+    <button type="button" class="admin-link" data-dismiss-suggestion>Скрыть</button>
+  </div>
+  <p class="text-sm text-(--muted)" role="status" data-writing-status></p>
+  <dialog class="m-auto max-h-[85dvh] w-[min(48rem,calc(100%-2rem))] overflow-auto rounded-xl border border-(--border) bg-white p-5 backdrop:bg-slate-950/45" data-writing-dialog aria-labelledby="writing-review-title">
+    <h2 class="text-xl font-bold" id="writing-review-title">Предложенная правка</h2>
+    <div class="mt-4 grid gap-3 md:grid-cols-2">
+      <div class="min-w-0 rounded-lg border border-(--border) p-3"><h3 class="font-semibold">Ваш текст</h3><p class="mt-2 wrap-anywhere whitespace-pre-wrap" data-writing-original></p></div>
+      <div class="min-w-0 rounded-lg border border-(--border) p-3"><h3 class="font-semibold">Вариант помощника</h3><p class="mt-2 wrap-anywhere whitespace-pre-wrap" data-writing-revised></p></div>
+    </div>
+    <div class="mt-4 flex flex-wrap gap-3">
+      <button type="button" class="primary-button" data-apply-edit>Применить</button>
+      <button type="button" class="admin-link" data-cancel-edit>Оставить мой текст</button>
+    </div>
+  </dialog>
+</div>

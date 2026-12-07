@@ -1,0 +1,39 @@
+{% macro composer(input_id, microphone, dictation) %}
+<form class="voice-composer" data-voice-composer
+      data-opening="{{ "Разрешите доступ к микрофону"|tr }}"
+      data-recording-label="{{ "Идёт запись"|tr }}"
+      data-processing="{{ "Распознаём речь"|tr }}"
+      data-sending="{{ "Отправляем вопрос…"|tr }}"
+      data-cancelled="{{ "Запрос отменён"|tr }}"
+      data-denied="{{ "Разрешите доступ к микрофону в настройках браузера."|tr }}"
+      data-no-mic="{{ "Микрофон недоступен. Вопрос можно ввести текстом."|tr }}"
+      data-empty="{{ "Запись не получилась. Попробуйте ещё раз."|tr }}">
+  <div class="voice-composer-frame">
+    <label class="sr-only" for="{{ input_id }}">{{ "Ваш вопрос"|tr }}</label>
+    <textarea id="{{ input_id }}" rows="1" maxlength="600" data-composer-input placeholder="{{ "Например, как настроить уведомления?"|tr }}"></textarea>
+    <div class="voice-composer-busy" data-composer-busy hidden>
+      <button class="voice-composer-button" data-composer-cancel type="button" aria-label="{{ "Отменить"|tr }}" title="{{ "Отменить"|tr }}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+      <span data-composer-message></span>
+      <span class="voice-composer-wave" data-composer-wave aria-hidden="true" hidden>
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+      </span>
+      <span class="voice-composer-clock" data-composer-clock aria-hidden="true" hidden>0:00</span>
+    </div>
+    <button class="voice-composer-button voice-composer-action" data-composer-send type="submit" aria-label="{{ "Отправить вопрос"|tr }}" title="{{ "Отправить вопрос"|tr }}" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 7-7 7 7m-7-7v14"/></svg>
+    </button>
+    {% if microphone %}
+    <button class="voice-composer-button voice-composer-mic" data-composer-mic type="button" aria-label="{{ "Задать вопрос голосом"|tr }}" title="{{ "Задать вопрос голосом"|tr }}"
+            data-start="{{ "Задать вопрос голосом"|tr }}"
+            data-stop="{% if dictation %}{{ "Распознать запись"|tr }}{% else %}{{ "Отправить запись"|tr }}{% endif %}" hidden>
+      <svg data-composer-icon-mic viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 10.5v1a7 7 0 0 0 14 0v-1M12 18.5v3m-3 0h6"/></svg>
+      <svg data-composer-icon-confirm viewBox="0 0 24 24" aria-hidden="true" hidden><path d="m5 12 4 4L19 6"/></svg>
+    </button>
+    {% endif %}
+  </div>
+  <div class="sr-only" role="status" data-composer-live></div>
+  <p class="mt-2 text-sm text-(--muted)" data-composer-feedback hidden></p>
+</form>
+{% endmacro %}

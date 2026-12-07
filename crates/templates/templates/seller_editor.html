@@ -4,10 +4,30 @@
 {% block content %}
 <div class="max-w-4xl mx-auto bg-white border border-slate-200 rounded-xl p-8 space-y-6">
   <h1 class="text-2xl font-bold text-slate-900">{{ target_title }}</h1>
-  <p class="text-sm text-slate-600">
-    Редактор TipTap (MIT): поддержка фото, GIF, анимированных AVIF/WebP, видео и ссылок Rutube, YouTube, VK Video, Дзен и Vimeo.
-  </p>
+  {% if mode == "docs" %}
+  <nav class="flex flex-wrap gap-2" aria-label="Разделы документации">
+    <a class="admin-link" href="{{ path }}">Новый раздел</a>
+    {% for (page_slug,page_title) in collection %}<a class="admin-link" href="?page={{ page_slug }}" {% if page_slug.as_str() == slug.as_str() %}aria-current="page"{% endif %}>{{ page_title }}</a>{% endfor %}
+  </nav>
+  <form method="post" action="{{ path }}" class="space-y-4" data-doc-editor>
+    <label class="block text-sm">Название раздела<input class="field-input mt-2" name="title" value="{{ title }}" maxlength="160" required></label>
+    <label class="block text-sm">Адрес раздела<input class="field-input mt-2" name="slug" value="{{ slug }}" pattern="[a-z0-9-]+" maxlength="72" required {% if !slug.is_empty() %}readonly{% endif %}></label>
+    <label class="block text-sm">Формат
+      <select class="field-input mt-2" name="format"><option value="markdown" {% if markdown %}selected{% endif %}>Markdown</option><option value="html" {% if !markdown %}selected{% endif %}>HTML</option></select>
+    </label>
+    <label class="block text-sm">Текст раздела<textarea id="doc-html" data-editor-kind="{% if markdown %}markdown{% else %}html{% endif %}" class="field-input mt-2" rows="10" name="content_html" required>{{ source }}</textarea></label>
+    {% let media_insert = "doc-html" %}
+    {% include "media_uploader.html" %}
+    <div class="flex flex-wrap gap-3">
+      <button class="primary-button">Сохранить раздел</button>
+      <button type="button" class="admin-link" data-doc-preview>Предпросмотр</button>
+    </div>
+    <section hidden class="docs-copy prose border-t border-(--border) pt-3" data-doc-rendered aria-label="Предпросмотр раздела"></section>
+  </form>
+  <script src="{{ "/static/js/docs-editor.js"|asset }}" defer></script>
+  {% else %}
   <div id="tiptap-editor" class="min-h-[320px] border border-slate-300 rounded-lg p-4"></div>
-  <script type="module" src="/static/js/tiptap-editor.js"></script>
+  <script type="module" src="{{ "/static/js/tiptap-editor.js"|asset }}"></script>
+  {% endif %}
 </div>
 {% endblock %}

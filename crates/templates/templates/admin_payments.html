@@ -1,0 +1,44 @@
+{% extends "admin_shell.html" %}
+{% block title %}Эквайринг и чеки — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold tracking-tight text-slate-900">Эквайринг и чеки</h1>
+<section class="surface mt-5 space-y-4">
+  <h2 class="text-lg font-bold">CloudPayments</h2>
+  <a class="admin-link text-sm" href="/admin/payments/refunds">Возврат по номеру заказа</a>
+  <p class="text-sm">{{ cloud_issue }}</p>
+  <dl class="grid gap-3 text-sm sm:grid-cols-2">
+    <div><dt>Терминал</dt><dd class="font-semibold">{{ cloud_mode }}</dd>{% if !cloud_terminal.is_empty() %}<dd class="break-all font-mono text-xs text-(--muted)">{{ cloud_terminal }}</dd>{% endif %}</div>
+    <div><dt>Фискализация</dt><dd class="font-semibold">{{ fiscal_mode }}</dd></div>
+    <div><dt>Последнее уведомление о чеке, МСК</dt><dd class="font-semibold">{% if let Some(date) = last_notice %}{{ date }}{% else %}Ожидается{% endif %}</dd></div>
+    <div><dt>Последний подтверждённый чек, МСК</dt><dd class="font-semibold">{% if let Some(date) = last_receipt %}{{ date }}{% else %}Ожидается{% endif %}</dd></div>
+    <div><dt>Ждут подтверждения чека</dt><dd class="font-semibold">{{ pending_receipts }} из {{ cloud_orders }}</dd></div>
+  </dl>
+  {% if !pending_orders.is_empty() %}
+  <h3 class="font-semibold text-sm">Чек ожидается больше 10 минут</h3>
+  <ul class="divide-y divide-(--border) text-sm">
+    {% for (id,title,total) in pending_orders %}<li class="py-2 break-words"><span class="font-medium">{{ title }} · {{ total }}</span><br><span class="text-(--muted)">{{ id }}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+<section class="surface mt-5 space-y-4">
+  <h2 class="text-lg font-bold">Демонстрационные заказы витрины</h2>
+  <form method="post" action="/admin/payments" class="space-y-3">
+    <label class="flex min-h-11 w-fit cursor-pointer items-center gap-3 text-sm font-medium"><input type="checkbox" name="checkout_enabled" value="on" {% if checkout_enabled %}checked{% endif %} class="size-5 accent-blue-700" />Разрешить тестовые заказы</label>
+    <label class="flex min-h-11 w-fit cursor-pointer items-center gap-3 text-sm font-medium"><input type="checkbox" name="receipt_enabled" value="on" {% if receipt_enabled %}checked{% endif %} class="size-5 accent-blue-700" />Показывать предпросмотр чека</label>
+    <button class="primary-button">Сохранить</button>
+    {% if saved %}<p role="status" class="text-sm text-green-800">Настройки оплаты сохранены.</p>{% endif %}
+  </form>
+</section>
+<section class="surface mt-5">
+  <h2 class="text-lg font-bold">Последние тестовые заказы</h2>
+  {% if orders.is_empty() %}<p class="mt-3 text-sm text-slate-600">Заказов пока нет.</p>{% endif %}
+  <ul class="mt-3 divide-y divide-slate-100">
+    {% for order in orders %}
+    <li class="py-3">
+      <p class="font-medium">{{ order.title }}</p>
+      <p class="mt-1 text-sm text-slate-600 tabular-nums">{{ order.created }} · {{ order.quantity }} шт. · {{ order.total }}{% if order.show_receipt %} · с предпросмотром чека{% endif %}</p>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

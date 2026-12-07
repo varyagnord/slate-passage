@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}{{ "Кабинет — Мир OpenCart"|tr }}{% endblock %}
+{% block account %}
+<form method="post" action="/auth/logout"><button class="admin-link">{{ "Выйти"|tr }}</button></form>
+{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-3xl space-y-5">
+  <h1 class="text-3xl font-bold tracking-tight">{{ "Кабинет"|tr }}</h1>
+  <p class="text-slate-700">{{ display_name }}</p>
+  {% if !note.is_empty() %}<p class="rounded-lg bg-blue-50 p-3 text-sm text-blue-950" role="status">{{ note|tr }}</p>{% endif %}
+  {% if let Some(slug) = checkout %}<a class="primary-button" href="/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }}</a>{% endif %}
+  {% if seller %}<a class="admin-link" href="/seller/modules">{{ "Мои модули"|tr }}</a>{% endif %}
+  {% if !purchases.is_empty() %}
+  <section class="surface">
+    <h2 class="text-lg font-bold">{{ "Мои заказы"|tr }}</h2>
+    <ul class="mt-2 divide-y divide-slate-200">
+      {% for (id,title,status,sandbox) in purchases %}
+      <li><a href="{{ ""|locale_prefix }}/account/orders/{{ id }}" class="flex flex-wrap justify-between gap-2 py-3 hover:underline">{{ title }}
+        <span class="text-sm text-slate-600">{{ status|tr }}{% if *sandbox %} {{ "· тест"|tr }}{% endif %}</span></a></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+  {% if !fresh %}
+  <section class="surface">
+    <h2 class="text-lg font-bold">{{ "Подтвердите личность для изменения способов входа"|tr }}</h2>
+    <div class="mt-4 flex flex-wrap gap-3">
+      {% if has_password %}
+      <form method="post" action="/account/confirm" class="flex flex-wrap items-end gap-3">
+        <label class="block text-sm font-medium">{{ "Текущий пароль"|tr }}
+          <input class="field-input mt-1" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <button class="primary-button">{{ "Подтвердить"|tr }}</button>
+      </form>
+      {% endif %}
+      {% if yandex_linked && yandex_enabled %}
+      <form method="post" action="/auth/yandex"><input type="hidden" name="purpose" value="reauth"><button class="admin-link">{{ "Подтвердить через Яндекс ID"|tr }}</button></form>
+      {% endif %}
+      {% if vk_linked && vk_enabled %}
+      <form method="post" action="/auth/vk"><input type="hidden" name="purpose" value="reauth"><button class="admin-link">{{ "Подтвердить через VK ID"|tr }}</button></form>
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
+  <section class="surface space-y-3">
+    <h2 class="text-lg font-bold">{{ "Email и пароль"|tr }}</h2>
+    {% if verified %}
+    <p class="text-sm text-slate-700">{{ email }} {{ "· подтверждён"|tr }}</p>
+    {% else %}
+    <p class="text-sm text-slate-700">{{ "Подтвердите email, чтобы также входить с паролем."|tr }}</p>
+    {% if fresh %}
+    <form method="post" action="/account/email" class="flex flex-wrap items-end gap-3">
+      <label class="block text-sm font-medium">Email
+        <input class="field-input mt-1" name="email" value="{{ email }}" type="email" autocomplete="email" maxlength="254" required />
+      </label>
+      <button class="primary-button">{{ "Отправить ссылку"|tr }}</button>
+    </form>
+    {% endif %}
+    {% endif %}
+  </section>
+  {% if yandex_enabled || vk_enabled || yandex_linked || vk_linked %}
+  <section class="surface space-y-3">
+    <h2 class="text-lg font-bold">{{ "Привязанные способы входа"|tr }}</h2>
+    {% if yandex_linked %}
+    <p class="text-sm">{{ "Яндекс ID · привязан"|tr }}{% if !yandex_enabled %} {{ "· вход отключён"|tr }}{% endif %}</p>
+    {% if fresh %}<form method="post" action="/account/oauth/yandex/unlink"><button class="admin-link">{{ "Отвязать Яндекс ID"|tr }}</button></form>{% endif %}
+    {% else if yandex_enabled && fresh %}
+    <form method="post" action="/auth/yandex"><input type="hidden" name="purpose" value="link"><button class="admin-link">{{ "Привязать Яндекс ID"|tr }}</button></form>
+    {% endif %}
+    {% if vk_linked %}
+    <p class="text-sm">{{ "VK ID · привязан"|tr }}{% if !vk_enabled %} {{ "· вход отключён"|tr }}{% endif %}</p>
+    {% if fresh %}<form method="post" action="/account/oauth/vk/unlink"><button class="admin-link">{{ "Отвязать VK ID"|tr }}</button></form>{% endif %}
+    {% else if vk_enabled && fresh %}
+    <form method="post" action="/auth/vk"><input type="hidden" name="purpose" value="link"><button class="admin-link">{{ "Привязать VK ID"|tr }}</button></form>
+    {% endif %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

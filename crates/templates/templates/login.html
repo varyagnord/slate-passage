@@ -8,7 +8,7 @@
   {% if invalid_credentials %}
   <p role="alert" class="mt-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800">Неверный логин или пароль.</p>
   {% endif %}
-  <form method="post" action="/auth/login" class="mt-6 space-y-4">
+  <form method="post" action="/admin/login" class="mt-6 space-y-4">
     <div>
       <label for="login" class="block text-sm font-medium text-slate-800">Логин</label>
       <input id="login" name="login" value="{{ login }}" autocomplete="username" maxlength="128" required

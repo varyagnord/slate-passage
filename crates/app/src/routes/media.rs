@@ -1,0 +1,232 @@
+use axum::{
+    Form, Json,
+    body::Bytes,
+    extract::{Extension, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Redirect},
+};
+use miropencart_templates::{AdminMediaTemplate, MediaImageView};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::{
+    auth::{AdminSession, require_same_origin},
+    customer, visitor,
+};
+use crate::{
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    services::media,
+    state::AppState,
+};
+
+pub async fn editor(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+) -> Result<impl IntoResponse, AppError> {
+    let images: Vec<(Uuid,i32,i32,i32,i64,String)> = sqlx::query_as(
+        "SELECT id,width,height,frame_count,size_bytes,extension FROM media_images ORDER BY created_at DESC,id DESC LIMIT 60")
+        .fetch_all(&state.db).await?;
+    let modules = sqlx::query_as("SELECT id::text,title FROM modules ORDER BY title,id")
+        .fetch_all(&state.db)
+        .await?;
+    Ok(HtmlTemplate(AdminMediaTemplate {
+        lang,
+        modules,
+        images: images
+            .into_iter()
+            .map(|(id, width, height, frames, bytes, extension)| MediaImageView {
+                id: id.to_string(),
+                url: media::image_url(id, &extension),
+                width,
+                height,
+                frames,
+                bytes,
+            })
+            .collect(),
+    }))
+}
+
+#[derive(Default, Deserialize)]
+pub struct Upload {
+    #[serde(default)]
+    photo: bool,
+}
+
+async fn upload_for(
+    state: &AppState,
+    user: Uuid,
+    bytes: Bytes,
+    options: Upload,
+) -> Result<impl IntoResponse + use<>, AppError> {
+    let result = media::import(state, Some(user), &bytes, options.photo).await;
+    Ok(visitor::no_store(match result {
+        Ok(image) => (StatusCode::CREATED, Json(image)).into_response(),
+        Err(error) => {
+            tracing::warn!(error = %error, "Не удалось принять изображение");
+            let summary = error.to_string();
+            let message = if summary.contains('/') || summary.chars().count() > 160 {
+                "Изображение не прошло обработку".to_string()
+            } else {
+                summary
+            };
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error":message})),
+            )
+                .into_response()
+        }
+    }))
+}
+
+pub async fn upload(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminSession>,
+    Query(options): Query<Upload>,
+    bytes: Bytes,
+) -> Result<impl IntoResponse, AppError> {
+    upload_for(&state, admin.user_id, bytes, options).await
+}
+
+pub(super) async fn seller_id(state: &AppState, headers: &HeaderMap) -> Result<Uuid, AppError> {
+    let customer = customer::current(state, headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let approved: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users
+        WHERE id=$1 AND is_seller AND seller_status='approved' AND NOT is_anonymized)",
+    )
+    .bind(customer.id)
+    .fetch_one(&state.db)
+    .await?;
+    if !approved {
+        return Err(AppError::Forbidden);
+    }
+    Ok(customer.id)
+}
+
+pub async fn upload_seller(
+    State(state): State<AppState>,
+    Query(options): Query<Upload>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<impl IntoResponse, AppError> {
+    require_same_origin(&state, &headers)?;
+    let user = seller_id(&state, &headers).await?;
+    upload_for(&state, user, bytes, options).await
+}
+
+#[derive(Deserialize)]
+pub struct Cover {
+    module: Uuid,
+    image: Uuid,
+}
+
+pub async fn set_cover(
+    State(state): State<AppState>,
+    Form(form): Form<Cover>,
+) -> Result<Redirect, AppError> {
+    let update = sqlx::query(
+        "UPDATE modules SET cover_url='/media/images/' || i.id::text || '.' || i.extension,updated_at=now()
+         FROM media_images i WHERE modules.id=$1 AND i.id=$2",
+    )
+    .bind(form.module)
+    .bind(form.image)
+    .execute(&state.db)
+    .await?;
+    if update.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(Redirect::to("/admin/media"))
+}
+
+pub fn clean_editor_html(html: &str) -> String {
+    ammonia::Builder::default()
+        .rm_tag_attributes("img", &["srcset"])
+        .attribute_filter(|tag, attribute, value| {
+            if tag != "img" || attribute != "src" {
+                return Some(value.into());
+            }
+            let valid = media::image_location(value).is_some()
+                || value
+                    .strip_prefix("/static/products/")
+                    .and_then(|v| v.strip_suffix(".avif"))
+                    .is_some_and(|slug| {
+                        !slug.is_empty()
+                            && slug
+                                .bytes()
+                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                    });
+            valid.then(|| value.into())
+        })
+        .clean(html)
+        .to_string()
+}
+
+pub async fn public_media(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::header;
+    let path = request.uri().path();
+    if path.contains('%') || path.split('/').any(|part| part.starts_with('.')) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Some((id,width)) = media::catalog_preview_location(path) {
+        let registered:sqlx::Result<bool> = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1
+             AND CASE WHEN $2=480 THEN catalog_preview_480 ELSE catalog_preview_832 END)",
+        ).bind(id).bind(width as i32).fetch_one(&state.db).await;
+        return match registered {
+            Ok(true) => {
+                let mut response=next.run(request).await;
+                response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS,header::HeaderValue::from_static("nosniff"));
+                if response.status().is_success() {
+                    response.headers_mut().insert(header::CACHE_CONTROL,header::HeaderValue::from_static("public, max-age=31536000, immutable"));
+                }
+                response
+            }
+            Ok(false) => StatusCode::NOT_FOUND.into_response(),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+    }
+    let poster = media::poster_location(path);
+    if let Some((id, extension)) = media::image_location(path).or_else(|| poster.map(|id| (id, ""))) {
+        let registered: sqlx::Result<bool> = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1 AND (extension=$2 OR ($2='' AND poster_ready)))",
+        ).bind(id).bind(extension).fetch_one(&state.db).await;
+        return match registered {
+            Ok(true) => {
+                let mut response = next.run(request).await;
+                response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
+                response
+            }
+            Ok(false) => StatusCode::NOT_FOUND.into_response(),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+    }
+    if [".jpg", ".jpeg", ".jfif", ".png", ".apng", ".gif", ".webp", ".avif", ".bmp", ".tif", ".tiff"]
+        .iter().any(|ext| path.to_ascii_lowercase().ends_with(ext)) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(request).await
+}
+
+pub fn legacy_covers() -> axum::Router<AppState> {
+    let mut router = axum::Router::new();
+    for slug in [
+        "cloudpayments-yookassa-54fz",
+        "lastochka-notify-free",
+        "strizh-passkeys-oauth",
+        "turbocache-avif-pro",
+    ] {
+        router = router.route(
+            &format!("/static/products/{slug}.webp"),
+            axum::routing::get(move || async move {
+                Redirect::permanent(&format!("/static/products/{slug}.avif"))
+            }),
+        );
+    }
+    router
+}

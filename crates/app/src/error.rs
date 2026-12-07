@@ -14,6 +14,8 @@ pub enum AppError {
     Forbidden,
     #[error("Некорректные данные: {0}")]
     BadRequest(String),
+    #[error("Статья уже изменилась в другой вкладке. Скопируйте свой текст, обновите редактор и проверьте новую версию.")]
+    EditConflict,
     #[error("Ошибка БД: {0}")]
     Database(#[from] sqlx::Error),
     #[error("Ошибка шаблона: {0}")]
@@ -29,32 +31,77 @@ impl IntoResponse for AppError {
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
             AppError::Forbidden => (StatusCode::FORBIDDEN, self.to_string()),
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m.clone()),
+            AppError::EditConflict => (StatusCode::CONFLICT, self.to_string()),
             AppError::Database(e) => {
                 tracing::error!(error = ?e, "Database error");
-                (StatusCode::INTERNAL_SERVER_ERROR, "Временная ошибка базы данных".into())
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Временная ошибка базы данных".into(),
+                )
             }
             AppError::Template(e) => {
                 tracing::error!(error = ?e, "Template render error");
-                (StatusCode::INTERNAL_SERVER_ERROR, "Ошибка отрисовки страницы".into())
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Ошибка отрисовки страницы".into(),
+                )
             }
             AppError::Internal(e) => {
                 tracing::error!(error = ?e, "Internal error");
-                (StatusCode::INTERNAL_SERVER_ERROR, "Внутренняя ошибка сервера".into())
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Внутренняя ошибка сервера".into(),
+                )
             }
         };
 
-        (status, Html(format!("<h1>{}</h1><p>{}</p>", status.as_u16(), msg))).into_response()
+        (
+            status,
+            Html(format!("<h1>{}</h1><p>{}</p>", status.as_u16(), msg)),
+        )
+            .into_response()
     }
 }
 
 /// Чистая обёртка для Askama 0.16+ (без устаревшего askama_axum)
 pub struct HtmlTemplate<T>(pub T);
 
+impl<T: askama::Template> HtmlTemplate<T> {
+    pub fn render_with_values(self, values: &dyn askama::Values) -> Result<Html<String>, AppError> {
+        let layout = crate::routes::presentation::CURRENT
+            .try_with(Clone::clone)
+            .unwrap_or_default();
+        let page = crate::i18n::PAGE.try_with(Clone::clone).unwrap_or_default();
+        struct Scoped<'a> {
+            layout: &'a miropencart_templates::site::SiteLayout,
+            page: &'a miropencart_templates::locale::Page,
+            rest: &'a dyn askama::Values,
+        }
+        impl askama::Values for Scoped<'_> {
+            fn get_value<'a>(&'a self, key: &str) -> Option<&'a dyn std::any::Any> {
+                if key == "site_layout" {
+                    Some(self.layout)
+                } else if key == "page" {
+                    Some(self.page)
+                } else {
+                    self.rest.get_value(key)
+                }
+            }
+        }
+        let scoped = Scoped {
+            layout: &layout,
+            page: &page,
+            rest: values,
+        };
+        Ok(Html(self.0.render_with_values(&scoped)?))
+    }
+}
+
 impl<T: askama::Template> IntoResponse for HtmlTemplate<T> {
     fn into_response(self) -> Response {
-        match self.0.render() {
-            Ok(html) => Html(html).into_response(),
-            Err(err) => AppError::Template(err).into_response(),
+        match self.render_with_values(askama::NO_VALUES) {
+            Ok(html) => html.into_response(),
+            Err(err) => err.into_response(),
         }
     }
 }

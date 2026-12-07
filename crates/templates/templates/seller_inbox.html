@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Диалоги покупателей — Мир OpenCart{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-3xl space-y-4">
+  <a class="admin-link" href="/seller/modules">← Мои модули</a>
+  <h1 class="text-3xl font-bold tracking-tight">Диалоги покупателей</h1>
+  <ul class="surface divide-y divide-(--border)">
+    {% for thread in threads %}
+    <li><a class="block rounded py-3 hover:text-(--accent) focus-visible:outline-(--accent)" href="/seller/messages/{{ thread.id }}">
+      <div class="flex flex-wrap items-baseline justify-between gap-x-3"><strong>{{ thread.buyer }} · {{ thread.title }}</strong><time class="text-sm text-(--muted)">{{ thread.updated_at }}</time></div>
+      <p class="mt-1 truncate text-sm text-(--muted)">{{ thread.excerpt }}</p>
+    </a></li>
+    {% else %}
+    <li>Здесь появятся вопросы покупателей о ваших модулях.</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

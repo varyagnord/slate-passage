@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "breadcrumbs.html" as crumbs %}
+{% import "home.html" as cards %}
+{% block title %}{{ name }} {{ "— модули OpenCart"|tr }}{% endblock %}
+{% block seo %}
+
+{% if !description.is_empty() %}<meta name="description" content="{{ description }}">{% endif %}
+{% endblock %}
+{% block breadcrumbs %}{{ crumbs::trail(marketplace, name, "Каталог"|tr, "/catalog") }}{% endblock %}
+{% block content %}
+{% if ""|card_previews %}<script src="{{ "/static/js/card-preview.js"|asset }}" defer></script>{% endif %}
+<h1 class="text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight">{{ name }}</h1>
+{% if !description.is_empty() %}<p class="mt-3 max-w-3xl text-(--ink-secondary)">{{ description }}</p>{% endif %}
+<div class="mt-7">{{ cards::module_cards(items, false, true) }}</div>
+{% if previous.is_some() || next.is_some() %}
+<nav class="mt-6 flex gap-4" aria-label="{{ "Страницы каталога"|tr }}">
+  {% if let Some(url) = previous %}<a class="admin-link" href="{{ url }}">{{ "← Назад"|tr }}</a>{% endif %}
+  {% if let Some(url) = next %}<a class="admin-link" href="{{ url }}">{{ "Далее →"|tr }}</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}
