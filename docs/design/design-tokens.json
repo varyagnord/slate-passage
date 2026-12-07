@@ -1,0 +1,64 @@
+{
+  "$schema": "https://miropencart.ru/schemas/design-tokens.v1.json",
+  "name": "Мир OpenCart — MIF Editorial + Shopify Search + 4:3 Module Cards",
+  "version": "1.1.0",
+  "references": {
+    "editorial_rhythm_and_typography": "https://www.mann-ivanov-ferber.ru/",
+    "header_search_and_zero_review_pattern": "https://apps.shopify.com/",
+    "card_format": "4:3 OpenCart interface screenshot cards (kept over 64x64 icon-only cards)"
+  },
+  "colors": {
+    "canvas": "#FFFFFF",
+    "surface_warm": "#FCFBF9",
+    "surface_subtle": "#F6F5F1",
+    "ink_primary": "#121212",
+    "ink_secondary": "#4B5563",
+    "ink_muted": "#5C5C5C",
+    "border_hairline": "#E7E5E0",
+    "accent": {
+      "name": "Cobalt",
+      "primary": "#1D4ED8",
+      "hover": "#1E40AF",
+      "tint": "rgba(29, 78, 216, 0.08)"
+    },
+    "semantic": {
+      "success": "#15803D",
+      "warning": "#B45309",
+      "danger": "#B91C1C"
+    }
+  },
+  "typography": {
+    "display": "\"Onest\", \"Manrope\", system-ui, -apple-system, sans-serif",
+    "sans": "\"Onest\", \"Plus Jakarta Sans\", system-ui, -apple-system, sans-serif",
+    "mono": "\"JetBrains Mono\", ui-monospace, SFMono-Regular, monospace",
+    "scale": {
+      "hero_title": "clamp(2rem, 3.6vw, 3rem)",
+      "shelf_title": "1.625rem",
+      "card_title": "1.0625rem",
+      "body": "1rem",
+      "meta": "0.8125rem"
+    },
+    "tabular_nums": true
+  },
+  "spacing_and_radii": {
+    "container_max_width": "80rem",
+    "shelf_gap": "4rem",
+    "card_grid_gap": "1.75rem",
+    "card_padding": "1.25rem",
+    "card_radius": "0.875rem",
+    "search_pill_radius": "9999px",
+    "search_pill_height": "2.625rem",
+    "button_radius": "0.625rem"
+  },
+  "marketplace_rules": {
+    "card_aspect_ratio": "4:3",
+    "hide_stars_below_reviews": 1,
+    "hide_sales_below_count": 10,
+    "zero_review_fallback_labels": {
+      "new_with_docs": "Новинка · С документацией",
+      "new_verified": "Новинка · Проверен",
+      "verified_docs": "Проверен · С документацией",
+      "open_code": "Открытый код"
+    }
+  }
+}
