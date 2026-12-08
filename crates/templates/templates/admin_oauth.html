@@ -32,6 +32,24 @@
   {% endif %}
 </section>
 
+<section class="surface mt-5 space-y-3">
+  <h2 class="text-lg font-bold">Клиентский сертификат Сбер ID</h2>
+  {% if let Some((fingerprint, expiry, valid)) = sber_certificate %}
+  <p class="text-sm">{% if *valid %}Загружен{% else %}Истёк{% endif %} · SHA-256 {{ fingerprint }}… · действует до {{ expiry }} МСК</p>
+  {% endif %}
+  <p class="text-sm text-slate-600">{% if sber_ready %}mTLS настроен.{% else %}Для включения входа нужен сертификат Сбер ID и настроенная цепочка доверия.{% endif %}</p>
+  <form method="post" action="/admin/auth/sber/certificate" enctype="multipart/form-data" class="grid gap-3 md:grid-cols-2">
+    <label class="text-sm">Файл .p12, .pfx или .pem
+      <input class="field-input mt-1 block" name="certificate" type="file" accept=".p12,.pfx,.pem" required>
+    </label>
+    <label class="text-sm">Пароль контейнера .p12 или .pfx
+      <input class="field-input mt-1" name="passphrase" type="password" maxlength="512" autocomplete="off">
+    </label>
+    <p class="text-xs text-slate-600 md:col-span-2">Сначала сохраните Client ID приложения. Файл до 256 КБ. Для загрузки подтвердите вход администратора ключом доступа.</p>
+    <button class="primary-button w-fit">Сохранить сертификат</button>
+  </form>
+</section>
+
 <div class="mt-5 grid gap-5 lg:grid-cols-3">
   {% for p in providers %}
   <section class="surface space-y-4">

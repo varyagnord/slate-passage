@@ -1,15 +1,15 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, ensure};
-use reqwest::{Certificate, Client, Identity, redirect::Policy};
+use reqwest::{Certificate, Client, redirect::Policy};
 use sqlx::PgPool;
-use tokio::{
-    fs,
-    sync::{Mutex, RwLock},
-};
+use tokio::sync::{Mutex, RwLock};
 use x509_parser::pem::Pem;
 
-use super::signature_crypto::{gost_ready, secret_file, sha256};
+use super::{
+    sber_identity,
+    signature_crypto::{allows_sber_mtls_token, gost_ready, secret_file, sha256},
+};
 use crate::state::AppState;
 
 const MAX_PEM_BYTES: usize = 64 * 1024;
@@ -46,34 +46,37 @@ impl RussianCaStore {
         self.client.read().await.clone()
     }
 
+    pub async fn clear(&self) {
+        *self.client.write().await = None;
+    }
+
     fn configured() -> bool {
         SOURCES.iter().all(|(_, _, pin)| {
             std::env::var(pin)
                 .ok()
                 .is_some_and(|pin| pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()))
-        }) && ["SBER_CLIENT_IDENTITY_PEM", "SBER_SIGNING_PUBLIC_KEY_PEM"]
-            .iter()
-            .all(|path| secret_file(path).is_some())
+        }) && (allows_sber_mtls_token() || secret_file("SBER_SIGNING_PUBLIC_KEY_PEM").is_some())
             && std::env::var("SBER_OIDC_ISSUER").is_ok_and(|value| {
                 value == "id.sber.ru"
                     || reqwest::Url::parse(&value).is_ok_and(|url| url.scheme() == "https")
             })
     }
 
-    async fn build_client(root: &str) -> anyhow::Result<Client> {
-        let identity = secret_file("SBER_CLIENT_IDENTITY_PEM").context("Sber ID requires mTLS")?;
-        ensure!(gost_ready().await, "GOST OpenSSL engine is unavailable");
+    async fn build_client(db: &PgPool, root: &str) -> anyhow::Result<Client> {
+        if secret_file("SBER_SIGNING_PUBLIC_KEY_PEM").is_some() {
+            ensure!(gost_ready().await, "GOST OpenSSL engine is unavailable");
+        }
         Ok(Client::builder()
             .redirect(Policy::none())
             .https_only(true)
             .no_proxy()
             .timeout(Duration::from_secs(15))
             .tls_certs_only([Certificate::from_pem(root.as_bytes())?])
-            .identity(Identity::from_pem(&fs::read(identity).await?)?)
+            .identity(sber_identity::load(db).await?)
             .build()?)
     }
 
-    async fn bootstrap_from_db(&self, db: &PgPool) -> anyhow::Result<()> {
+    pub async fn bootstrap_from_db(&self, db: &PgPool) -> anyhow::Result<()> {
         let mut root = None;
         for (id, _, pin) in SOURCES {
             let pem: String =
@@ -86,7 +89,7 @@ impl RussianCaStore {
                 root = Some(pem);
             }
         }
-        let client = Self::build_client(&root.context("Missing Russian CA root")?).await?;
+        let client = Self::build_client(db, &root.context("Missing Russian CA root")?).await?;
         *self.client.write().await = Some(client);
         Ok(())
     }
@@ -127,7 +130,7 @@ impl RussianCaStore {
             let (sha, name) = fingerprint(&pem, pin)?;
             downloaded.push((id, url, pem, sha, name));
         }
-        let client = Self::build_client(&downloaded[0].2).await?;
+        let client = Self::build_client(db, &downloaded[0].2).await?;
         let mut tx = db.begin().await?;
         for (id, url, pem, sha, name) in downloaded {
             sqlx::query(

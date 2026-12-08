@@ -28,3 +28,7 @@ pub mod esignature;
 pub mod russian_ca;
 
 pub mod signature_crypto;
+
+pub mod oauth_secret;
+
+pub mod sber_identity;

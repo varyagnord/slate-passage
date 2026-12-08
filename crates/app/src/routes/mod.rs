@@ -120,6 +120,8 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/auth", get(oauth::settings))
         .route("/admin/auth/russian-ca/refresh", post(oauth::refresh_russian_ca))
         .route("/admin/auth/{provider}", post(oauth::save))
+        .route("/admin/auth/sber/certificate", post(oauth::save_sber_certificate)
+            .layer(DefaultBodyLimit::max(crate::services::sber_identity::MAX_UPLOAD + 16_384)))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_admin,

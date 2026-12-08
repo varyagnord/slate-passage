@@ -1,12 +1,8 @@
 use std::time::Duration;
 
-use aes_gcm::{
-    Aes256Gcm, Nonce,
-    aead::{Aead, KeyInit, Payload},
-};
 use axum::{
     Form,
-    extract::{Extension, Path, Query, State},
+    extract::{Extension, Multipart, Path, Query, State},
     http::HeaderMap,
     response::{IntoResponse, Redirect, Response},
 };
@@ -28,10 +24,12 @@ use crate::{
     i18n::ActiveLang,
     services::{
         auth::{issue_token, token_hash},
-        mail,
+        mail, oauth_secret, sber_identity,
     },
     state::AppState,
 };
+
+const SBER_TOKEN_ENDPOINT: &str = "https://oauth.sber.ru/ru/prod/tokens/v2/oidc";
 
 const TTL: Duration = Duration::from_secs(600);
 
@@ -110,7 +108,7 @@ impl Provider {
             ),
             Self::Sber => (
                 "https://id.sber.ru/CSAFront/oidc/authorize.do",
-                "https://oauth.sber.ru/ru/prod/tokens/v2/oidc",
+                SBER_TOKEN_ENDPOINT,
                 "https://oauth.sber.ru/ru/prod/sberbankid/v2.1/userinfo",
             ),
         };
@@ -144,46 +142,15 @@ async fn config(state: &AppState, provider: Provider) -> Result<Config, AppError
     .await?)
 }
 
-fn secret_key() -> Option<[u8; 32]> {
-    let encoded = std::env::var("AUTH_SETTINGS_KEY").ok()?;
-    URL_SAFE_NO_PAD.decode(encoded.trim()).ok()?.try_into().ok()
-}
-
 fn encrypt(secret: &str, client_id: &str) -> Result<Vec<u8>, AppError> {
-    let key = secret_key()
-        .ok_or_else(|| AppError::BadRequest("Настройте AUTH_SETTINGS_KEY на сервере.".into()))?;
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| AppError::Forbidden)?;
-    let mut nonce = [0u8; 12];
-    getrandom::fill(&mut nonce).map_err(|_| anyhow::anyhow!("Ошибка генерации nonce"))?;
-    let sealed = cipher
-        .encrypt(
-            &Nonce::from(nonce),
-            Payload {
-                msg: secret.as_bytes(),
-                aad: client_id.as_bytes(),
-            },
-        )
-        .map_err(|_| anyhow::anyhow!("Не удалось зашифровать секрет"))?;
-    Ok([nonce.as_slice(), sealed.as_slice()].concat())
+    if !oauth_secret::configured() {
+        return Err(AppError::BadRequest("Настройте AUTH_SETTINGS_KEY на сервере.".into()));
+    }
+    Ok(oauth_secret::seal(secret.as_bytes(), client_id)?)
 }
 
 fn decrypt(value: &[u8], client_id: &str) -> Result<String, AppError> {
-    let key = secret_key().ok_or_else(|| anyhow::anyhow!("AUTH_SETTINGS_KEY недоступен"))?;
-    let raw: [u8; 12] = value
-        .get(..12)
-        .and_then(|v| v.try_into().ok())
-        .ok_or(AppError::Forbidden)?;
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| AppError::Forbidden)?;
-    let secret = cipher
-        .decrypt(
-            &Nonce::from(raw),
-            Payload {
-                msg: &value[12..],
-                aad: client_id.as_bytes(),
-            },
-        )
-        .map_err(|_| anyhow::anyhow!("Не удалось прочитать секрет OAuth"))?;
-    String::from_utf8(secret).map_err(|_| AppError::Forbidden)
+    String::from_utf8(oauth_secret::open(value, client_id)?).map_err(|_| AppError::Forbidden)
 }
 
 pub async fn buttons(state: &AppState, register: bool) -> Result<(bool, bool, bool), AppError> {
@@ -238,13 +205,68 @@ pub async fn settings(
             last_checked_at: cert.last_checked_at,
         })
         .collect();
+    let sber_certificate = sqlx::query_as(
+        "SELECT left(c.certificate_sha256, 16),to_char(c.expires_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),c.expires_at>now()
+         FROM sber_client_certificate c JOIN customer_oauth_config p ON p.provider='sber' AND p.client_id=c.client_id
+         WHERE c.singleton",
+    ).fetch_optional(&state.db).await?;
     Ok(HtmlTemplate(OAuthSettingsTemplate {
         lang,
         providers,
         ca_certs,
+        sber_certificate,
+        sber_ready: state.russian_ca.client().await.is_some(),
         saved: query.saved,
-        key_ready: secret_key().is_some(),
+        key_ready: oauth_secret::configured(),
     }))
+}
+
+pub async fn save_sber_certificate(
+    State(state): State<AppState>,
+    Extension(admin): Extension<super::auth::AdminSession>,
+    mut parts: Multipart,
+) -> Result<Redirect, AppError> {
+    if !admin.fresh { return Err(AppError::Unauthorized); }
+    if !oauth_secret::configured() {
+        return Err(AppError::BadRequest("Настройте AUTH_SETTINGS_KEY на сервере.".into()));
+    }
+    let id: String = sqlx::query_scalar("SELECT client_id FROM customer_oauth_config WHERE provider='sber'")
+        .fetch_one(&state.db).await?;
+    if id.is_empty() {
+        return Err(AppError::BadRequest("Сохраните Client ID приложения Сбер ID перед загрузкой.".into()));
+    }
+    let invalid = || AppError::BadRequest("Нужен файл .p12, .pfx или .pem размером до 256 КБ.".into());
+    let mut file = None;
+    let mut passphrase = None;
+    while let Some(field) = parts.next_field().await.map_err(|_| invalid())? {
+        match field.name() {
+            Some("certificate") if file.is_none() => file = Some(field.bytes().await.map_err(|_| invalid())?.to_vec()),
+            Some("passphrase") if passphrase.is_none() => passphrase = Some(field.text().await.map_err(|_| invalid())?),
+            _ => return Err(invalid()),
+        }
+    }
+    let identity = sber_identity::parse(file.ok_or_else(invalid)?, passphrase.as_deref().unwrap_or_default())
+        .await.map_err(|error| {
+            tracing::info!(%error, "Sber ID certificate upload refused");
+            AppError::BadRequest("Не удалось прочитать сертификат. Проверьте пароль, срок действия и наличие закрытого ключа.".into())
+        })?;
+    let encrypted = oauth_secret::seal(&identity.pem, &sber_identity::storage_context(&id))?;
+    let mut tx = state.db.begin().await?;
+    let latest: String = sqlx::query_scalar("SELECT client_id FROM customer_oauth_config WHERE provider='sber' FOR SHARE")
+        .fetch_one(&mut *tx).await?;
+    if latest != id { return Err(AppError::BadRequest("Client ID изменился. Обновите страницу и загрузите сертификат к действующему приложению.".into())); }
+    sqlx::query(
+        "INSERT INTO sber_client_certificate(singleton,client_id,sealed_identity,certificate_sha256,expires_at,uploaded_by)
+         VALUES(true,$1,$2,$3,to_timestamp($4),$5)
+         ON CONFLICT(singleton) DO UPDATE SET client_id=excluded.client_id,sealed_identity=excluded.sealed_identity,
+             certificate_sha256=excluded.certificate_sha256,expires_at=excluded.expires_at,uploaded_by=excluded.uploaded_by,updated_at=now()",
+    ).bind(id).bind(encrypted).bind(identity.sha256).bind(identity.expires_at as f64).bind(admin.user_id)
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    if let Err(error) = state.russian_ca.bootstrap_from_db(&state.db).await {
+        tracing::info!(%error, "Sber ID identity saved. Refresh the server CA configuration before enabling.");
+    }
+    Ok(Redirect::to("/admin/auth?saved=true"))
 }
 
 pub async fn refresh_russian_ca(State(state): State<AppState>) -> Result<Redirect, AppError> {
@@ -300,7 +322,11 @@ pub async fn save(
     .bind(provider.code())
     .fetch_one(&mut *tx)
     .await?;
-    if previous.client_id != id {
+    let id_changed = previous.client_id != id;
+    if id_changed {
+        if enabled && provider == Provider::Sber {
+            return Err(AppError::BadRequest("Сохраните новый Client ID с выключенным входом и загрузите его сертификат.".into()));
+        }
         let linked: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_accounts WHERE provider=$1)")
                 .bind(provider.code())
@@ -356,6 +382,9 @@ pub async fn save(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    if id_changed && provider == Provider::Sber {
+        state.russian_ca.clear().await;
+    }
     Ok(Redirect::to("/admin/auth?saved=true"))
 }
 
@@ -580,6 +609,7 @@ async fn profile(
     ];
     let secret;
     let client = if p == Provider::Sber {
+        anyhow::ensure!(token_url.as_str() == SBER_TOKEN_ENDPOINT, "Unexpected Sber token endpoint");
         state.russian_ca.client().await.ok_or_else(|| anyhow::anyhow!("Sber mTLS is not configured"))?
     } else {
         state.oauth_http.clone()
@@ -670,7 +700,7 @@ async fn profile(
             (subject, name, result.user.email, result.user.phone, None)
         }
         Provider::Sber => {
-            let subject = crate::services::signature_crypto::sber_subject(
+            let subject = crate::services::signature_crypto::sber_subject_from_token_endpoint(
                 token.id_token.as_deref().ok_or_else(|| anyhow::anyhow!("Sber ID token missing"))?,
                 &cfg.client_id, nonce,
             ).await?;

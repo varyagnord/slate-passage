@@ -787,6 +787,8 @@ pub struct OAuthSettingsTemplate {
     pub lang: String,
     pub providers: Vec<ProviderSettingsView>,
     pub ca_certs: Vec<RussianCaCertView>,
+    pub sber_certificate: Option<(String, String, bool)>,
+    pub sber_ready: bool,
     pub saved: bool,
     pub key_ready: bool,
 }

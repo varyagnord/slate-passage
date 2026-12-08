@@ -86,11 +86,36 @@ impl SberClaims {
     }
 }
 
-pub async fn sber_subject(token: &str, audience: &str, nonce: &str) -> anyhow::Result<String> {
+pub fn allows_sber_mtls_token() -> bool {
+    std::env::var("SBER_ID_TOKEN_MTLS_ONLY").as_deref() == Ok("true")
+}
+
+pub async fn sber_subject_from_token_endpoint(
+    token: &str,
+    audience: &str,
+    nonce: &str,
+) -> anyhow::Result<String> {
     ensure!(token.len() <= 8192, "Sber ID token is too large");
     let (signed, signature) = token.rsplit_once('.').context("Missing JWS signature")?;
     let (header, claims) = signed.split_once('.').context("Missing JWS claims")?;
     let header: Header = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header)?)?;
+    let claims: SberClaims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims)?)?;
+    claims.validate(
+        &std::env::var("SBER_OIDC_ISSUER")?,
+        audience,
+        nonce,
+        i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?,
+    )?;
+
+    // OIDC Core 3.1.3.7 permits issuer validation via TLS for tokens read directly
+    // from the configured token endpoint. The callback never accepts an ID token.
+    if header.alg == "none" {
+        ensure!(
+            signature.is_empty() && allows_sber_mtls_token(),
+            "Unsigned Sber ID token is not configured"
+        );
+        return Ok(claims.sub);
+    }
     ensure!(
         matches!(header.alg.as_str(), "gost34.10-2012" | "gost34-10.2012"),
         "Unsupported Sber ID token algorithm"
@@ -101,16 +126,8 @@ pub async fn sber_subject(token: &str, audience: &str, nonce: &str) -> anyhow::R
         128 => "-md_gost12_512",
         _ => anyhow::bail!("Invalid GOST signature length"),
     };
-    let claims: SberClaims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims)?)?;
     let key =
         secret_file("SBER_SIGNING_PUBLIC_KEY_PEM").context("Sber ID signing key is missing")?;
-    claims.validate(
-        &std::env::var("SBER_OIDC_ISSUER")?,
-        audience,
-        nonce,
-        i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?,
-    )?;
-
     let dir = tempfile::tempdir()?;
     let payload = dir.path().join("jws");
     let sig = dir.path().join("signature");
