@@ -58,6 +58,7 @@ pub struct Settings {
     pub bank_closing: Mode,
     pub card_closing: Mode,
     pub test: bool,
+    pub allow_agent_vat_b2b: bool,
 }
 
 impl Settings {
@@ -150,6 +151,76 @@ pub struct Billing {
     pub close_kind: String,
     pub bill_template: String,
     pub act_template: String,
+    #[serde(default)]
+    pub is_agent_sale: bool,
+    #[serde(default)]
+    pub sale_legal_model: String,
+    #[serde(default)]
+    pub seller_inn: String,
+    #[serde(default)]
+    pub seller_name: String,
+    #[serde(default)]
+    pub applied_vat_code: Option<i32>,
+    #[serde(default)]
+    pub requires_vat_journal: bool,
+}
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct PlatformFiscalConfig {
+    pub issuer_inn: String,
+    pub kkt_taxation_system: i16,
+    pub direct_vat_code: Option<i32>,
+    pub ffd_version: String,
+    pub require_purveyor_tags: bool,
+    pub default_agent_fee_bps: i16,
+    pub npd_b2c_rate_pct: i16,
+    pub npd_b2b_rate_pct: i16,
+    pub npd_annual_limit_kopecks: i64,
+    pub usn_vat_threshold_kopecks: i64,
+    pub agent_report_day: i16,
+    pub npd_receipt_deadline_day: i16,
+    pub payout_cycle: String,
+    pub vat_b2b_strategy: String,
+    pub sublicense_extra_fee_bps: i16,
+}
+
+impl Default for PlatformFiscalConfig {
+    fn default() -> Self {
+        Self {
+            issuer_inn: ISSUER_INN.to_owned(),
+            kkt_taxation_system: 1, // УСН «Доходы» (тег 1055)
+            direct_vat_code: None,  // Без НДС до 20 млн ₽
+            ffd_version: "1.2".to_owned(),
+            require_purveyor_tags: true,
+            default_agent_fee_bps: 1500,
+            npd_b2c_rate_pct: 4,
+            npd_b2b_rate_pct: 6,
+            npd_annual_limit_kopecks: 240_000_000,
+            usn_vat_threshold_kopecks: 2_000_000_000,
+            agent_report_day: 5,
+            npd_receipt_deadline_day: 9,
+            payout_cycle: "monthly".to_owned(),
+            vat_b2b_strategy: "sublicense_direct".to_owned(),
+            sublicense_extra_fee_bps: 500,
+        }
+    }
+}
+
+pub async fn load_fiscal_config(
+    db: impl sqlx::PgExecutor<'_>,
+) -> sqlx::Result<PlatformFiscalConfig> {
+    Ok(sqlx::query_as::<_, PlatformFiscalConfig>(
+        "SELECT issuer_inn, kkt_taxation_system, direct_vat_code, ffd_version, require_purveyor_tags,
+                default_agent_fee_bps, npd_b2c_rate_pct, npd_b2b_rate_pct,
+                npd_annual_limit_kopecks, usn_vat_threshold_kopecks,
+                agent_report_day, npd_receipt_deadline_day, payout_cycle,
+                vat_b2b_strategy, sublicense_extra_fee_bps
+         FROM platform_fiscal_config
+         WHERE singleton",
+    )
+    .fetch_optional(db)
+    .await?
+    .unwrap_or_default())
 }
 
 pub async fn checkout_settings(state: &AppState) -> sqlx::Result<Option<Settings>> {
@@ -374,32 +445,140 @@ pub async fn discover(client: &Client) -> Result<Settings, Failure> {
     })
 }
 
+#[derive(sqlx::FromRow)]
+struct BillingCandidateRow {
+    seller_id: uuid::Uuid,
+    title: String,
+    username: String,
+    seller_inn: Option<String>,
+    seller_legal_name: Option<String>,
+    seller_vat: Option<i32>,
+    fiscal_is_agent: Option<bool>,
+    legal_type: Option<String>,
+    selling_state: Option<String>,
+    sublicense_opted_in: bool,
+    profile_label: Option<String>,
+    profile_close_kind: Option<String>,
+}
+
+pub fn default_document_label(title: &str) -> String {
+    format!("Право использования модуля «{}»", title.trim())
+        .chars()
+        .take(160)
+        .collect()
+}
+
 pub async fn billing_profile(
-    db: impl sqlx::PgExecutor<'_>,
+    db: impl sqlx::PgExecutor<'_> + Copy,
     module: Uuid,
     settings: &Settings,
 ) -> sqlx::Result<Option<Billing>> {
     let Some(bank) = settings.bank().cloned() else {
         return Ok(None);
     };
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT p.document_label,p.vat,p.close_kind FROM elba_module_profiles p
-         JOIN modules m ON m.id=p.module_id JOIN users u ON u.id=m.seller_id
-         JOIN marketplace_seller_fiscal f ON f.seller_id=m.seller_id
-         WHERE m.id=$1 AND u.username='alfa_it' AND NOT f.is_agent_sale AND u.seller_inn=$2
-           AND p.vat=CASE WHEN f.vat_code IS NULL THEN 'withoutNds' ELSE 'nds'||f.vat_code::text END",
+    let cfg = load_fiscal_config(db).await?;
+    let row: Option<BillingCandidateRow> = sqlx::query_as(
+        "SELECT m.seller_id,m.title,
+                u.username,
+                coalesce(sp.inn, u.seller_inn) AS seller_inn,
+                coalesce(sp.legal_name, u.seller_legal_name) AS seller_legal_name,
+                CASE WHEN sts.id IS NOT NULL THEN sts.vat_code ELSE f.vat_code END AS seller_vat,
+                f.is_agent_sale AS fiscal_is_agent,
+                sp.legal_type,
+                sp.selling_state,
+                (sp.sublicense_b2b_accepted_at IS NOT NULL) AS sublicense_opted_in,
+                p.document_label AS profile_label,
+                p.close_kind AS profile_close_kind
+         FROM modules m
+         JOIN users u ON u.id = m.seller_id
+         LEFT JOIN marketplace_seller_fiscal f ON f.seller_id = m.seller_id
+         LEFT JOIN seller_profiles sp ON sp.user_id = m.seller_id
+         LEFT JOIN seller_tax_schedules sts ON sts.seller_id=m.seller_id AND sts.valid_during @> now()
+         LEFT JOIN elba_module_profiles p ON p.module_id = m.id
+         WHERE m.id = $1 AND m.status = 'published' AND NOT m.is_demo AND NOT m.is_free",
     )
     .bind(module)
-    .bind(ISSUER_INN)
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|(label, vat, close_kind)| Billing {
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let seller_inn = row.seller_inn.unwrap_or_default();
+    let seller_name = row.seller_legal_name.unwrap_or_default();
+    let is_direct_alfa_it = !row.fiscal_is_agent.unwrap_or(false)
+        && (seller_inn == cfg.issuer_inn || row.username == "alfa_it" && seller_inn == ISSUER_INN);
+
+    if !is_direct_alfa_it {
+        // Для сторонних авторов проверяем активность продаж, статус договора и корректный ИНН.
+        let legal_type_ok = row
+            .legal_type
+            .as_deref()
+            .is_some_and(|lt| lt != "individual_free_only");
+        let selling_ok = row
+            .selling_state
+            .as_deref()
+            .is_some_and(|s| matches!(s, "active" | "grace_period"));
+        let has_valid_inn = matches!(seller_inn.len(), 10 | 12)
+            && seller_inn.bytes().all(|b| b.is_ascii_digit());
+        if !legal_type_ok || !selling_ok || !has_valid_inn
+            || super::esignature::seller_agreement(db, row.seller_id, false).await?.is_none() {
+
+            return Ok(None);
+        }
+    }
+
+    let legal_type = row.legal_type.as_deref().unwrap_or(if is_direct_alfa_it {
+        "ooo"
+    } else if seller_inn.len() == 10 {
+        "ooo"
+    } else {
+        "ip"
+    });
+    let effective_seller_vat = row.seller_vat;
+    let strategy = if settings.allow_agent_vat_b2b && cfg.vat_b2b_strategy == "block_b2b_allow_b2c" {
+        crate::services::commission::VatB2bStrategy::AgentVatJournal
+    } else {
+        crate::services::commission::VatB2bStrategy::from_db(&cfg.vat_b2b_strategy)
+    };
+    let decision = crate::services::commission::evaluate_elba_b2b_v2(
+        is_direct_alfa_it,
+        legal_type,
+        effective_seller_vat,
+        strategy,
+        cfg.direct_vat_code,
+        row.sublicense_opted_in,
+    );
+    if !decision.allowed {
+        return Ok(None);
+    }
+
+    let vat = decision.elba_vat.to_owned();
+    let close_kind = match row.profile_close_kind.as_deref() {
+        Some("act") if vat == "withoutNds" => "act".to_owned(),
+        Some("upd1") if vat != "withoutNds" => "upd1".to_owned(),
+        Some("upd2") if vat == "withoutNds" => "upd2".to_owned(),
+        _ => decision.close_kind.to_owned(),
+    };
+    let label = row
+        .profile_label
+        .filter(|l| !l.trim().is_empty())
+        .unwrap_or_else(|| default_document_label(&row.title));
+
+    Ok(Some(Billing {
         bank,
         label,
         vat,
         close_kind,
         bill_template: settings.bill_template.clone(),
         act_template: settings.act_template.clone(),
+        is_agent_sale: decision.is_agent_sale,
+        sale_legal_model: decision.sale_legal_model.as_str().to_owned(),
+        seller_inn,
+        seller_name,
+        applied_vat_code: decision.applied_vat_code,
+        requires_vat_journal: decision.requires_vat_journal,
     }))
 }
 
@@ -459,5 +638,27 @@ mod tests {
         assert_eq!(kopecks(&json!(490.001)), None);
         assert_eq!(kopecks(&json!(-1)), None);
         assert_eq!(kopecks(&json!("490.01")), None);
+    }
+
+    #[test]
+    fn legacy_billing_snapshot_deserializes_with_defaults() {
+        let legacy = json!({
+            "bank": {
+                "id": "b1",
+                "account": "40702810000000000001",
+                "name": "Точка",
+                "bik": "044525104",
+                "correspondent": "30101810745374525104"
+            },
+            "label": "Модуль",
+            "vat": "withoutNds",
+            "close_kind": "upd2",
+            "bill_template": "",
+            "act_template": ""
+        });
+        let parsed: Billing = serde_json::from_value(legacy).unwrap();
+        assert!(!parsed.is_agent_sale);
+        assert!(parsed.seller_inn.is_empty());
+        assert!(!parsed.requires_vat_journal);
     }
 }

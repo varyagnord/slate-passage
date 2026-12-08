@@ -205,8 +205,30 @@ async fn process(state: &AppState, client: &Client, job: &Job) -> Result<String,
         if !template.is_empty() {
             payload["templateId"] = json!(template);
         }
-        payload["comment"] = json!(format!("Заказ Мир OpenCart {}", job.order_id));
     }
+    let comment = if billing.sale_legal_model == "sublicense_platform" {
+        format!(
+            "Заказ Мир OpenCart {} · Сублицензия от имени ООО «АЛЬФА - ИТ» (ст. 1238 ГК РФ)",
+            job.order_id
+        )
+    } else if billing.is_agent_sale && !billing.seller_inn.is_empty() {
+        format!(
+            "Заказ Мир OpenCart {} · Агентская продажа за принципала {} (ИНН {})",
+            job.order_id,
+            if billing.seller_name.is_empty() {
+                "разработчик"
+            } else {
+                &billing.seller_name
+            },
+            billing.seller_inn
+        )
+    } else {
+        format!(
+            "Заказ Мир OpenCart {} · Прямая продажа ООО «АЛЬФА - ИТ»",
+            job.order_id
+        )
+    };
+    payload["comment"] = json!(comment);
     if path != "bills" {
         payload["reasonName"] = json!(if job.bill_number.is_some() {
             "Счёт"

@@ -1,5 +1,6 @@
 {% extends "admin_shell.html" %}
 {% block title %}Управление чатом — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script src="{{ "/static/js/htmx.min.js"|asset }}" defer></script>{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Чат сообщества</h1>
 <section class="surface mt-5">
@@ -34,7 +35,11 @@
         <p class="text-xs text-slate-600"><strong class="text-slate-900">{{ m.author }}</strong> · {{ m.written_at }}</p>
         <p class="mt-1 wrap-anywhere whitespace-pre-wrap text-sm">{{ m.body }}</p>
       </div>
-      <form method="post" action="/admin/chat/{{ m.id }}/hide">
+      <form method="post" action="/admin/chat/{{ m.id }}/hide"
+            hx-post="/admin/chat/{{ m.id }}/hide"
+            hx-target="closest li"
+            hx-swap="delete transition:true"
+            hx-disable="find button">
         <button class="admin-link">Скрыть</button>
       </form>
     </li>

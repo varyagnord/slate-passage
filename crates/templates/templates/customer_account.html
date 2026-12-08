@@ -9,7 +9,8 @@
   <p class="text-slate-700">{{ display_name }}</p>
   {% if !note.is_empty() %}<p class="rounded-lg bg-blue-50 p-3 text-sm text-blue-950" role="status">{{ note|tr }}</p>{% endif %}
   {% if let Some(slug) = checkout %}<a class="primary-button" href="/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }}</a>{% endif %}
-  {% if seller %}<a class="admin-link" href="/seller/modules">{{ "Мои модули"|tr }}</a>{% endif %}
+  {% if seller %}<a class="admin-link" href="/seller/modules">{{ "Мои модули"|tr }}</a>
+  <a class="admin-link" href="/seller/agreements">{{ "Договор автора"|tr }}</a>{% endif %}
   {% if !purchases.is_empty() %}
   <section class="surface">
     <h2 class="text-lg font-bold">{{ "Мои заказы"|tr }}</h2>
@@ -39,6 +40,9 @@
       {% if vk_linked && vk_enabled %}
       <form method="post" action="/auth/vk"><input type="hidden" name="purpose" value="reauth"><button class="admin-link">{{ "Подтвердить через VK ID"|tr }}</button></form>
       {% endif %}
+      {% if sber_linked && sber_enabled %}
+      <form method="post" action="/auth/sber"><input type="hidden" name="purpose" value="reauth"><button class="admin-link">{{ "Подтвердить через Сбер ID"|tr }}</button></form>
+      {% endif %}
     </div>
   </section>
   {% endif %}
@@ -58,7 +62,7 @@
     {% endif %}
     {% endif %}
   </section>
-  {% if yandex_enabled || vk_enabled || yandex_linked || vk_linked %}
+  {% if yandex_enabled || vk_enabled || sber_enabled || yandex_linked || vk_linked || sber_linked %}
   <section class="surface space-y-3">
     <h2 class="text-lg font-bold">{{ "Привязанные способы входа"|tr }}</h2>
     {% if yandex_linked %}
@@ -72,6 +76,12 @@
     {% if fresh %}<form method="post" action="/account/oauth/vk/unlink"><button class="admin-link">{{ "Отвязать VK ID"|tr }}</button></form>{% endif %}
     {% else if vk_enabled && fresh %}
     <form method="post" action="/auth/vk"><input type="hidden" name="purpose" value="link"><button class="admin-link">{{ "Привязать VK ID"|tr }}</button></form>
+    {% endif %}
+    {% if sber_linked %}
+    <p class="text-sm">{{ "Сбер ID · привязан"|tr }}{% if !sber_enabled %} {{ "· вход отключён"|tr }}{% endif %}</p>
+    {% if fresh %}<form method="post" action="/account/oauth/sber/unlink"><button class="admin-link">{{ "Отвязать Сбер ID"|tr }}</button></form>{% endif %}
+    {% else if sber_enabled && fresh %}
+    <form method="post" action="/auth/sber"><input type="hidden" name="purpose" value="link"><button class="admin-link">{{ "Привязать Сбер ID"|tr }}</button></form>
     {% endif %}
   </section>
   {% endif %}

@@ -149,10 +149,32 @@ pub async fn save_doc_page(
     Ok(Redirect::to(&format!("{path}?page={}",form.slug)))
 }
 
-pub async fn finance_dashboard() -> impl IntoResponse {
-    Json(serde_json::json!({
-        "commission_percent": 15,
-        "seller_share_percent": 85,
-        "hold_days": 14
-    }))
+pub async fn finance_dashboard(State(state): State<AppState>) -> Result<impl IntoResponse, AppError> {
+    let fiscal_cfg = crate::services::elba::load_fiscal_config(&state.db).await?;
+    let global_bps: Option<i16> = sqlx::query_scalar(
+        "SELECT fee_bps
+         FROM commission_schedules
+         WHERE scope_kind = 'global' AND effective_period @> now()
+         ORDER BY scope_priority ASC
+         LIMIT 1",
+    )
+    .fetch_optional(&state.db)
+    .await?;
+
+    let fee_bps = i64::from(global_bps.unwrap_or(fiscal_cfg.default_agent_fee_bps)).clamp(0, 5000);
+    let commission_percent = (fee_bps as f64) / 100.0;
+    let seller_share_percent = ((10_000 - fee_bps) as f64) / 100.0;
+
+    Ok(Json(serde_json::json!({
+        "commission_bps": fee_bps,
+        "commission_percent": commission_percent,
+        "seller_share_percent": seller_share_percent,
+        "sublicense_extra_bps": fiscal_cfg.sublicense_extra_fee_bps,
+        "vat_b2b_strategy": fiscal_cfg.vat_b2b_strategy,
+        "hold_days": state.config.default_hold_days.clamp(0, 365),
+        "author_offer_version": "2.0",
+        "author_offer_url": "/legal/author-offer",
+        "author_tax_memo_url": "/legal/author-tax-memo",
+        "author_tariffs_url": "/legal/author-tariffs"
+    })))
 }

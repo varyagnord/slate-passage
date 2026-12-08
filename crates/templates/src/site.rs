@@ -150,4 +150,5 @@ pub struct SiteLink {
     pub id: String,
     pub label: String,
     pub href: String,
+    pub current: &'static str,
 }

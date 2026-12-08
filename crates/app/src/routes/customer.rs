@@ -90,10 +90,10 @@ async fn entry(
     note: &'static str,
     token: String,
 ) -> Result<Response, AppError> {
-    let (yandex, vk) = if matches!(mode, "login" | "register") {
+    let (yandex, vk, sber) = if matches!(mode, "login" | "register") {
         oauth::buttons(state, mode == "register").await?
     } else {
-        (false, false)
+        (false, false, false)
     };
     Ok(session::no_store(HtmlTemplate(CustomerEntryTemplate {
         lang,
@@ -103,6 +103,7 @@ async fn entry(
         token,
         yandex,
         vk,
+        sber,
     })))
 }
 
@@ -518,7 +519,7 @@ pub async fn account(
         let path = format!("/checkout/{slug}");
         checkout_slug(&path).map(|_| slug)
     });
-    let (yandex_enabled, vk_enabled) = oauth::buttons(&state, false).await?;
+    let (yandex_enabled, vk_enabled, sber_enabled) = oauth::buttons(&state, false).await?;
     let links: Vec<String> =
         sqlx::query_scalar("SELECT provider FROM oauth_accounts WHERE user_id=$1")
             .bind(user.id)
@@ -526,6 +527,7 @@ pub async fn account(
             .await?;
     let yandex_linked = links.iter().any(|name| name == "yandex");
     let vk_linked = links.iter().any(|name| name == "vk");
+    let sber_linked = links.iter().any(|name| name == "sber");
     let suggested = if user.email.is_none() {
         sqlx::query_scalar("SELECT a.email FROM oauth_accounts a JOIN customer_oauth_config c ON c.provider=a.provider
                             WHERE a.user_id=$1 AND a.email IS NOT NULL AND c.request_email
@@ -567,8 +569,10 @@ pub async fn account(
         fresh: user.fresh,
         yandex_enabled,
         vk_enabled,
+        sber_enabled,
         yandex_linked,
         vk_linked,
+        sber_linked,
         note,
         purchases,
         seller,

@@ -1,11 +1,13 @@
 {% extends "base.html" %}
 {% block title %}{{ "Заказ — Мир OpenCart"|tr }}{% endblock %}
+{% block head_scripts %}{% if live_poll %}<script src="{{ "/static/js/htmx.min.js"|asset }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 <section class="mx-auto max-w-xl space-y-4">
   <a class="admin-link" href="{{ ""|locale_prefix }}/account">{{ "В кабинет"|tr }}</a>
-  <div class="surface space-y-4">
+  {% block order_card %}
+  <div id="order-card" class="surface space-y-4"{% if live_poll %} hx-get="{{ ""|locale_prefix }}/account/orders/{{ id }}" hx-trigger="every 5s [!document.hidden]" hx-swap="outerMorph transition:true" hx-status:4xx="swap:none" hx-status:5xx="swap:none"{% endif %}>
     <h1 class="text-2xl font-bold">{{ title }}</h1>
-    <p class="text-sm text-slate-600" role="status">{{ status }}</p>
+    <p class="text-sm text-slate-600" role="status">{{ status|tr }}</p>
     {% if smoke %}<p class="text-sm text-(--muted)">{{ "Закрытый заказ"|tr }}</p>{% endif %}
     {% if is_test %}<p class="rounded-lg bg-blue-50 p-3 text-sm">{{ "Тестовый заказ"|tr }}</p>{% endif %}
     <dl class="space-y-2 border-y border-slate-200 py-3">
@@ -80,5 +82,6 @@
       <a class="admin-link" href="{{ ""|locale_prefix }}/module/{{ slug }}">{{ "К карточке модуля"|tr }}</a>
     {% endif %}
   </div>
+  {% endblock %}
 </section>
 {% endblock %}

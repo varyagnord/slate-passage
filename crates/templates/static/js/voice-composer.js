@@ -113,6 +113,7 @@ export function mountVoiceComposer(form, submit) {
     clearInterval(session.clock);
     clearTimeout(session.deadline);
     cancelAnimationFrame(session.animation);
+    session.resizeObserver?.disconnect();
     session.stream?.getTracks().forEach(track => track.stop());
     if (session.audio?.state !== 'closed') session.audio?.close().catch(() => {});
   }
@@ -136,6 +137,63 @@ export function mountVoiceComposer(form, submit) {
   }
 
   function startMeter(session) {
+    const canvas = find('wave-canvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const BAR_WIDTH = 3;
+    const BAR_GAP = 3;
+    const STEP = BAR_WIDTH + BAR_GAP;
+    const HEIGHT = 28;
+    const accentColor = getComputedStyle(wave).color || '#1d4ed8';
+    const history = [];
+    let capacity = 64;
+
+    const render = () => {
+      const cssWidth = Math.max(96, Math.floor(wave.clientWidth));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      if (canvas.width !== Math.round(cssWidth * dpr) || canvas.height !== Math.round(HEIGHT * dpr)) {
+        canvas.width = Math.round(cssWidth * dpr);
+        canvas.height = Math.round(HEIGHT * dpr);
+      }
+      capacity = Math.max(16, Math.min(180, Math.floor(cssWidth / STEP)));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssWidth, HEIGHT);
+
+      const totalWidth = capacity * STEP - BAR_GAP;
+      const startX = Math.max(0, Math.floor((cssWidth - totalWidth) / 2));
+      const centerY = HEIGHT / 2;
+      const maxBarH = HEIGHT - 4;
+
+      for (let i = 0; i < capacity; i++) {
+        const idx = history.length - capacity + i;
+        const level = idx >= 0 ? history[idx] : null;
+        const x = startX + i * STEP;
+        if (level === null) {
+          ctx.globalAlpha = 0.16;
+          ctx.fillStyle = accentColor;
+          ctx.beginPath();
+          ctx.roundRect(x, centerY - 1.5, BAR_WIDTH, 3, 1.5);
+          ctx.fill();
+          continue;
+        }
+        const barH = Math.max(4, Math.round(level * maxBarH));
+        ctx.globalAlpha = level > 0.24 ? 1 : 0.42;
+        ctx.fillStyle = accentColor;
+        ctx.beginPath();
+        ctx.roundRect(x, centerY - barH / 2, BAR_WIDTH, barH, BAR_WIDTH / 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    };
+
+    render();
+    if (typeof ResizeObserver !== 'undefined') {
+      session.resizeObserver = new ResizeObserver(render);
+      session.resizeObserver.observe(wave);
+    }
+
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     if (!session.audio) return;
     try {
@@ -143,20 +201,19 @@ export function mountVoiceComposer(form, submit) {
       analyser.fftSize = 512;
       session.audio.createMediaStreamSource(session.stream).connect(analyser);
       const samples = new Float32Array(analyser.fftSize);
-      const bars = [...wave.children];
       let last = 0;
       const draw = now => {
         session.animation = requestAnimationFrame(draw);
-        if (now - last < 48) return;
+        if (now - last < 64) return;
         last = now;
         analyser.getFloatTimeDomainData(samples);
-        for (const [index, bar] of bars.entries()) {
-          const start = index * 40;
-          let power = 0;
-          for (let j = start; j < start + 40; j++) power += samples[j] ** 2;
-          const height = Math.min(1, .14 + Math.sqrt(power / 40) * 5);
-          bar.style.setProperty('--voice-level', height.toFixed(2));
-        }
+        let power = 0;
+        for (let j = 0; j < samples.length; j++) power += samples[j] * samples[j];
+        const rms = Math.sqrt(power / samples.length);
+        const level = Math.max(0.08, Math.min(1, Math.pow(Math.min(1, rms * 5.2), 0.72)));
+        history.push(level);
+        if (history.length > 200) history.shift();
+        render();
       };
       session.animation = requestAnimationFrame(draw);
     } catch {}

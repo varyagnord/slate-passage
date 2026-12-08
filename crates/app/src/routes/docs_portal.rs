@@ -246,6 +246,9 @@ async fn render_module_doc(
         (key.is_some() && config.0.docs,key.is_some() && config.0.docs && config.0.docs_voice,
          config.0.docs_voice_mode == crate::services::ai_provider::DocsVoiceMode::Dictate)
     }).unwrap_or_default();
+    let sanitized = if translated { ammonia::clean(&active_html) } else { active_html };
+    let (active_html, toc_items) = crate::services::docs_markup::prepare_doc_headings(&sanitized);
+
     HtmlTemplate(DocsPortalTemplate {
         docs_ai,
         docs_voice,
@@ -259,7 +262,8 @@ async fn render_module_doc(
         module_version,
         active_slug: active_slug.clone(),
         active_title,
-        active_html: if translated { ammonia::clean(&active_html) } else { active_html },
+        active_html,
+        toc_items,
         nav_items: pages
             .into_iter()
             .map(|(slug, title, _, _)| DocNavItem {

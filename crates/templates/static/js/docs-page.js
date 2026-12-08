@@ -11,26 +11,28 @@ if (guide) {
 
   const toc = guide.querySelector('[data-doc-toc]');
   const list = toc.querySelector('ul');
-  const headings = guide.querySelectorAll('[data-doc-content] h2, [data-doc-content] h3');
-  const used = new Set([...document.querySelectorAll('[id]')].map(element => element.id));
-  for (const heading of headings) {
-    if (!heading.id) {
-      const stem = heading.textContent.toLowerCase().trim().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'раздел';
-      let id = stem;
-      for (let suffix = 2; used.has(id); suffix++) id = stem + '-' + suffix;
-      heading.id = id;
-      used.add(id);
+  if (!list.children.length) {
+    const headings = guide.querySelectorAll('[data-doc-content] h2, [data-doc-content] h3');
+    const used = new Set([...document.querySelectorAll('[id]')].map(element => element.id));
+    for (const heading of headings) {
+      if (!heading.id) {
+        const stem = heading.textContent.toLowerCase().trim().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'раздел';
+        let id = stem;
+        for (let suffix = 2; used.has(id); suffix++) id = stem + '-' + suffix;
+        heading.id = id;
+        used.add(id);
+      }
+      const item = document.createElement('li');
+      if (heading.localName === 'h3') item.className = 'ps-3';
+      const link = document.createElement('a');
+      link.className = 'inline-flex min-h-11 items-center text-sm text-(--muted) hover:text-(--accent) hover:underline';
+      link.href = '#' + encodeURIComponent(heading.id);
+      link.textContent = heading.textContent;
+      item.append(link);
+      list.append(item);
     }
-    const item = document.createElement('li');
-    if (heading.localName === 'h3') item.className = 'ps-3';
-    const link = document.createElement('a');
-    link.className = 'inline-flex min-h-11 items-center text-sm text-(--muted) hover:text-(--accent) hover:underline';
-    link.href = '#' + encodeURIComponent(heading.id);
-    link.textContent = heading.textContent;
-    item.append(link);
-    list.append(item);
+    toc.hidden = !headings.length;
   }
-  toc.hidden = !headings.length;
   if (location.hash) {
     try { document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView(); } catch {}
   }

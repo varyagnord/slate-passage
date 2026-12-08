@@ -111,6 +111,8 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(services::marketplace_activation::run(state.clone()));
     tokio::spawn(services::elba::worker::run(state.clone()));
     tokio::spawn(services::seller_integrations::run(state.clone()));
+    tokio::spawn(services::russian_ca::run_auto_updater(state.clone()));
+    tokio::spawn(services::esignature::run_diadoc_roaming_autopilot(state.clone()));
     tokio::spawn(services::media::backfill_posters(state.clone()));
     tokio::spawn(services::media::backfill_catalog_variants(state.clone()));
     if let Some(incoming) = std::env::var_os("MEDIA_INCOMING_DIR") {
@@ -182,7 +184,14 @@ async fn main() -> anyhow::Result<()> {
                         Err(error) => return Ok(error.into_response()),
                     }
                 } else {
-                    miropencart_templates::locale::Page { locale: language, on_docs, docs_origin: st.config.docs_origin.as_str().trim_end_matches('/').into(), ..Default::default() }
+                    miropencart_templates::locale::Page {
+                        locale: language,
+                        on_docs,
+                        route: path.clone(),
+                        active_section: miropencart_templates::locale::section_for_route(on_docs, &path).into(),
+                        docs_origin: st.config.docs_origin.as_str().trim_end_matches('/').into(),
+                        ..Default::default()
+                    }
                 };
                 let secure = if on_docs { st.config.docs_origin.scheme() == "https" }
                     else { st.config.primary_origin.scheme() == "https" };

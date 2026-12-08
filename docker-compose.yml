@@ -53,6 +53,7 @@ services:
     volumes:
       - ./storage:/app/storage
       - release_data:/app/releases
+      - ${SIGNING_FILES_DIR:-./storage/signing}:/run/miropencart/signing:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:8080/readyz"]
       start_period: 30s

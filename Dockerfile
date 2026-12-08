@@ -35,6 +35,22 @@ RUN curl --fail --silent --show-error --location --retry 3 "https://codeload.git
         -DAVIF_LIBYUV=OFF -DAVIF_JPEG=SYSTEM -DAVIF_PNG=SYSTEM -DAVIF_CODEC_AOM=SYSTEM -DAVIF_CODEC_DAV1D=SYSTEM \
     && cmake --build avif-build --parallel "$(nproc)" && cmake --install avif-build
 
+FROM debian:trixie-slim AS signing-tools
+ARG GOST_ENGINE_VERSION=3.0.5
+ARG GOST_ENGINE_SHA256=840e0dd419885fb59661bf8c306981113a8d0109e196e71995178754abb150b9
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates cmake curl libssl-dev ninja-build openssl \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN curl -fsSL --retry 3 "https://codeload.github.com/gost-engine/engine/tar.gz/refs/tags/v${GOST_ENGINE_VERSION}" -o gost.tar.gz \
+    && printf '%s  gost.tar.gz\n' "$GOST_ENGINE_SHA256" | sha256sum --check \
+    && mkdir src && tar -xzf gost.tar.gz -C src --strip-components=1 \
+    && cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENSSL_ROOT_DIR=/usr -DOPENSSL_CRYPTO_LIBRARY="/usr/lib/$(gcc -dumpmachine)/libcrypto.so" -DOPENSSL_SSL_LIBRARY="/usr/lib/$(gcc -dumpmachine)/libssl.so" \
+        -DGOST_BUILD_ENGINE=ON -DGOST_BUILD_PROVIDER=OFF -DOPENSSL_ENGINES_DIR=/opt/miro-gost \
+    && cmake --build build --parallel "$(nproc)" --target gost_engine \
+    && install -Dm755 "$(find build -name gost.so -print -quit)" /opt/miro-gost/gost.so \
+    && OPENSSL_ENGINES=/opt/miro-gost openssl engine -t gost
+
 FROM rust:trixie AS builder
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang lld && rm -rf /var/lib/apt/lists/*
@@ -56,10 +72,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl tzdata imagemagick libaom3 libdav1d7 libjpeg62-turbo libmp3lame0 libopus0 libpng16-16t64 libvpx9 \
+    ca-certificates curl tzdata imagemagick openssl libaom3 libdav1d7 libjpeg62-turbo libmp3lame0 libopus0 libpng16-16t64 libvpx9 \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 10001 appuser
 WORKDIR /app
+COPY --from=signing-tools /opt/miro-gost /opt/miro-gost
+ENV OPENSSL_ENGINES=/opt/miro-gost
 COPY --from=media-tools /opt/media/bin/ /usr/local/bin/
 COPY --from=builder /out/miropencart-app /app/miropencart-app
 COPY --from=assets /app/crates/templates/static /app/static

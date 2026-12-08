@@ -5,7 +5,8 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use miropencart_templates::{
-    AdminInboxTemplate, ModuleThreadTemplate, SellerInboxTemplate, ThreadMessage, ThreadSummary,
+    AdminInboxTemplate, ModuleThreadMessagesBlockTemplate, ModuleThreadTemplate, SellerInboxTemplate,
+    ThreadMessage, ThreadSummary,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -113,6 +114,14 @@ pub async fn send_module_dm(
     .await?;
     insert_message(&mut tx, thread, author, &lang, body).await?;
     tx.commit().await?;
+    if headers.contains_key("hx-request") {
+        let messages = thread_messages(&state, thread, author, &lang).await?;
+        let fragment = HtmlTemplate(ModuleThreadMessagesBlockTemplate { messages });
+        return match guest {
+            Some(visitor) => visitor.respond(fragment),
+            None => Ok(visitor::no_store(fragment)),
+        };
+    }
     let redirect = Redirect::to(&format!("/messages/module/{module_id}#messages"));
     match guest {
         Some(visitor) => visitor.respond(redirect),
@@ -202,6 +211,10 @@ pub async fn seller_reply(
     if updated.rows_affected() != 1 { return Err(AppError::NotFound); }
     insert_message(&mut tx, thread, seller, &lang, body).await?;
     tx.commit().await?;
+    if headers.contains_key("hx-request") {
+        let messages = thread_messages(&state, thread, seller, &lang).await?;
+        return Ok(visitor::no_store(HtmlTemplate(ModuleThreadMessagesBlockTemplate { messages })));
+    }
     Ok(visitor::no_store(Redirect::to(&format!("/seller/messages/{thread}#messages"))))
 }
 
@@ -268,8 +281,9 @@ pub async fn reply(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Extension(admin): Extension<AdminSession>,
     Path(thread): Path<Uuid>,
+    headers: HeaderMap,
     Form(form): Form<DmForm>,
-) -> Result<Redirect, AppError> {
+) -> Result<Response, AppError> {
     let body = validated_body(&form.body)?;
     let mut tx = state.db.begin().await?;
     let updated = sqlx::query("UPDATE conversations SET updated_at=now() WHERE id=$1")
@@ -281,7 +295,11 @@ pub async fn reply(
     }
     insert_message(&mut tx, thread, admin.user_id, &lang, body).await?;
     tx.commit().await?;
-    Ok(Redirect::to(&format!("/admin/messages/{thread}#messages")))
+    if headers.contains_key("hx-request") {
+        let messages = thread_messages(&state, thread, admin.user_id, &lang).await?;
+        return Ok(visitor::no_store(HtmlTemplate(ModuleThreadMessagesBlockTemplate { messages })));
+    }
+    Ok(Redirect::to(&format!("/admin/messages/{thread}#messages")).into_response())
 }
 
 async fn thread_messages(

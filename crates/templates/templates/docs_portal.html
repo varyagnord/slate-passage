@@ -35,9 +35,13 @@
   </article>
 
   <aside class="min-w-0 space-y-6">
-    <nav aria-label="{{ "На этой странице"|tr }}" data-doc-toc hidden>
+    <nav aria-label="{{ "На этой странице"|tr }}" data-doc-toc{% if toc_items.is_empty() %} hidden{% endif %}>
       <h2 class="text-sm font-semibold">{{ "На этой странице"|tr }}</h2>
-      <ul class="mt-2"></ul>
+      <ul class="mt-2">
+        {% for item in toc_items %}
+        <li{% if item.level == 3 %} class="ps-3"{% endif %}><a class="inline-flex min-h-11 items-center text-sm text-(--muted) hover:text-(--accent) hover:underline" href="#{{ item.id }}">{{ item.title }}</a></li>
+        {% endfor %}
+      </ul>
     </nav>
     <div class="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
       <div class="text-xs text-slate-500">{{ "Карточка в маркетплейсе"|tr }}</div>

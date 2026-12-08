@@ -1,0 +1,54 @@
+<article id="elba-doc-{{ item.id }}" class="border-t border-(--border) pt-3">
+  <h3 class="font-semibold">{{ item.title }} · {{ item.buyer }}</h3>
+  <p class="text-sm text-(--muted)">{{ item.kind_label() }} · <span class="break-all">{{ item.number }}</span> · {{ item.status_label() }}</p>
+  {% if !item.detail.is_empty() %}<p class="mt-1 text-sm">{{ item.detail }}</p>{% endif %}
+  {% if item.status == "approval" || item.status=="failed" %}
+  <form method="post" action="/admin/elba/documents/{{ item.id }}"
+        hx-post="/admin/elba/documents/{{ item.id }}"
+        hx-target="#elba-status"
+        hx-swap="innerHTML"
+        hx-disable="find button"
+        hx-status:4xx="target:#elba-status swap:innerHTML"
+        hx-status:5xx="target:#elba-status swap:innerHTML">
+    {% if item.status == "approval" %}<button class="admin-link" name="action" value="approve">Подтвердить создание</button>
+    {% else %}<button class="admin-link" name="action" value="retry">Повторить после исправления</button>{% endif %}
+  </form>
+  {% else if item.status=="review" %}
+  <form method="post" action="/admin/elba/documents/{{ item.id }}"
+        hx-post="/admin/elba/documents/{{ item.id }}"
+        hx-target="#elba-status"
+        hx-swap="innerHTML"
+        hx-disable="find button"
+        hx-status:4xx="target:#elba-status swap:innerHTML"
+        hx-status:5xx="target:#elba-status swap:innerHTML"
+        class="mt-2 flex flex-wrap items-end gap-2">
+    <label class="block text-sm">Идентификатор найденного документа в Эльбе<input class="field-input mt-1" name="provider_id" required maxlength="36"></label>
+    <button class="admin-link" name="action" value="attach">Привязать</button>
+  </form>
+  <form method="post" action="/admin/elba/documents/{{ item.id }}"
+        hx-post="/admin/elba/documents/{{ item.id }}"
+        hx-target="#elba-status"
+        hx-swap="innerHTML"
+        hx-disable="find button"
+        hx-status:4xx="target:#elba-status swap:innerHTML"
+        hx-status:5xx="target:#elba-status swap:innerHTML">
+    <button class="admin-link" name="action" value="retry_checked">Создать заново после проверки отсутствия документа в Эльбе</button>
+  </form>
+  {% else if item.status=="issued" %}
+  <form method="post" enctype="multipart/form-data" action="/admin/elba/documents/{{ item.id }}/pdf" class="mt-2 flex flex-wrap items-end gap-2">
+    <label class="block text-sm">Официальный PDF{% if item.pdf %} · файл уже в кабинете{% endif %}<input class="field-input mt-1" name="pdf" type="file" accept="application/pdf" required></label>
+    <button class="admin-link">Прикрепить к заказу</button>
+  </form>
+  {% endif %}
+  {% if item.kind=="bill" && (item.status=="approval" || item.status=="queued" || item.status=="failed" || item.status=="issued") %}
+  <form method="post" action="/admin/elba/documents/{{ item.id }}/cancel"
+        hx-post="/admin/elba/documents/{{ item.id }}/cancel"
+        hx-target="#elba-status"
+        hx-swap="innerHTML"
+        hx-disable="find button"
+        hx-status:4xx="target:#elba-status swap:innerHTML"
+        hx-status:5xx="target:#elba-status swap:innerHTML">
+    <button class="admin-link">Закрыть неоплаченный счёт</button>
+  </form>
+  {% endif %}
+</article>

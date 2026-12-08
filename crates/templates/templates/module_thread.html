@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ "Сообщения по товару — Мир OpenCart"|tr }}{% endblock %}
+{% block head_scripts %}<script src="{{ "/static/js/htmx.min.js"|asset }}" defer></script><script src="{{ "/static/js/thread-compose.js"|asset }}" defer></script>{% endblock %}
 {% block content %}
 {% if assistant %}<script defer src="{{ "/static/js/writing-editor.js"|asset }}"></script>{% endif %}
 <div class="mx-auto max-w-3xl">
@@ -14,16 +15,29 @@
 
   <section id="messages" class="surface mt-5 space-y-4">
     <h2 class="text-lg font-bold">{{ "Переписка"|tr }}</h2>
-    {% if messages.is_empty() %}<p class="text-sm text-slate-600">{{ "Задайте вопрос о совместимости, установке или лицензии."|tr }}</p>{% endif %}
-    <ol class="space-y-3">
-    {% for m in messages %}
-      <li class="max-w-[90%] rounded-lg p-3 {% if m.own %}ml-auto border border-blue-100 bg-blue-50{% else %}bg-slate-100{% endif %}">
-        <p class="flex flex-wrap justify-between gap-x-4 text-xs text-slate-600"><strong>{{ m.author }}</strong><span>{{ m.written_at }}</span></p>
-        <p class="mt-2 wrap-anywhere whitespace-pre-wrap text-sm">{{ m.body }}</p>
-      </li>
-    {% endfor %}
-    </ol>
-    <form method="post" action="{{ form_action }}" class="space-y-3" {% if assistant %}data-writing-editor data-assistant="{{ form_action }}/assist"{% endif %}>
+    {% block thread_messages %}
+    <div id="thread-messages" class="space-y-4">
+      {% if messages.is_empty() %}<p class="text-sm text-slate-600">{{ "Задайте вопрос о совместимости, установке или лицензии."|tr }}</p>{% endif %}
+      <ol class="space-y-3">
+      {% for m in messages %}
+        <li class="max-w-[90%] rounded-lg p-3 {% if m.own %}ml-auto border border-blue-100 bg-blue-50{% else %}bg-slate-100{% endif %}">
+          <p class="flex flex-wrap justify-between gap-x-4 text-xs text-slate-600"><strong>{{ m.author }}</strong><span>{{ m.written_at }}</span></p>
+          <p class="mt-2 wrap-anywhere whitespace-pre-wrap text-sm">{{ m.body }}</p>
+        </li>
+      {% endfor %}
+      </ol>
+    </div>
+    {% endblock %}
+    <div id="thread-feedback" role="status"></div>
+    <form method="post" action="{{ form_action }}"
+          hx-post="{{ form_action }}"
+          hx-target="#thread-messages"
+          hx-swap="outerMorph transition:true show:bottom"
+          hx-status:4xx="target:#thread-feedback swap:innerHTML"
+          hx-status:5xx="target:#thread-feedback swap:innerHTML"
+          hx-disable="find button"
+          data-thread-compose
+          class="space-y-3" {% if assistant %}data-writing-editor data-assistant="{{ form_action }}/assist"{% endif %}>
       <label for="message-body" class="block text-sm font-medium">{{ "Сообщение"|tr }}</label>
       <textarea id="message-body" name="body" data-writing-input spellcheck="true" maxlength="2000" rows="4" required class="field-input"></textarea>
       {% if assistant %}

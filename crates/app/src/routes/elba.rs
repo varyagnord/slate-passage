@@ -1,11 +1,12 @@
+use askama::Template;
 use axum::{
     Form,
     body::Bytes,
     extract::{Extension, Path, State},
     http::{HeaderMap, header},
-    response::{Redirect, Response},
+    response::{Html, IntoResponse, Redirect, Response},
 };
-use miropencart_templates::{AdminElbaTemplate, ElbaDocumentControl, ElbaModuleControl};
+use miropencart_templates::{AdminElbaTemplate, ElbaDocumentControl, ElbaDocumentRowTemplate, ElbaModuleControl};
 use reqwest::Method;
 use serde::Deserialize;
 use sqlx::types::Json;
@@ -25,20 +26,112 @@ use crate::{
     state::AppState,
 };
 
+#[derive(sqlx::FromRow)]
+struct AdminModuleProfileRow {
+    id: Uuid,
+    title: String,
+    enabled: bool,
+    sku: String,
+    fiscal_ready: bool,
+    is_agent: bool,
+    seller_name: String,
+    seller_inn: String,
+    label: String,
+    vat: String,
+    kind: String,
+}
+
 pub async fn editor(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
 ) -> Result<Response, AppError> {
     let settings = settings_view(&state).await?;
-    let profiles:Vec<(Uuid,String,bool,String,bool,String,String,String)>=sqlx::query_as(
-        "SELECT m.id,m.title,m.checkout_ready,coalesce(m.activation_sku,''),f.seller_id IS NOT NULL AND NOT f.is_agent_sale,
-             coalesce(p.document_label,m.title),coalesce(p.vat,''),coalesce(p.close_kind,'')
-         FROM modules m JOIN users u ON u.id=m.seller_id
-         LEFT JOIN marketplace_seller_fiscal f ON f.seller_id=m.seller_id
-         LEFT JOIN elba_module_profiles p ON p.module_id=m.id
-         WHERE m.status='published' AND NOT m.is_demo AND NOT m.is_free AND u.username='alfa_it'
-         ORDER BY m.title,m.id"
-    ).fetch_all(&state.db).await?;
+    let fiscal_cfg = elba::load_fiscal_config(&state.db).await?;
+    let profiles: Vec<AdminModuleProfileRow> = sqlx::query_as(
+        "WITH seller_cfg AS (
+             SELECT m.id AS module_id,
+                    m.title,
+                    m.checkout_ready,
+                    m.activation_sku,
+                    m.seller_id,
+                    u.username,
+                    coalesce(sp.inn, u.seller_inn, '') AS effective_inn,
+                    coalesce(sp.public_brand_name, sp.legal_name, u.seller_legal_name, u.username) AS seller_name,
+                    sp.legal_type,
+                    sp.selling_state,
+                    (sp.sublicense_b2b_accepted_at IS NOT NULL) AS sublicense_opted_in,
+                    f.seller_id AS fiscal_seller_id,
+                    coalesce(f.is_agent_sale, false) AS fiscal_is_agent,
+                    coalesce(
+                        (SELECT sts.vat_code
+                         FROM seller_tax_schedules sts
+                         WHERE sts.seller_id = m.seller_id AND sts.valid_during @> now()
+                         ORDER BY lower(sts.valid_during) DESC
+                         LIMIT 1),
+                        f.vat_code
+                    ) AS seller_vat,
+                    p.document_label AS profile_label,
+                    p.vat AS profile_vat,
+                    p.close_kind AS profile_close_kind
+             FROM modules m
+             JOIN users u ON u.id = m.seller_id
+             LEFT JOIN marketplace_seller_fiscal f ON f.seller_id = m.seller_id
+             LEFT JOIN seller_profiles sp ON sp.user_id = m.seller_id
+             LEFT JOIN elba_module_profiles p ON p.module_id = m.id
+             WHERE m.status='published' AND NOT m.is_demo AND NOT m.is_free
+         )
+         SELECT module_id AS id,
+                title,
+                checkout_ready AS enabled,
+                coalesce(activation_sku,'') AS sku,
+                (
+                    (fiscal_seller_id IS NOT NULL AND NOT fiscal_is_agent)
+                    OR (
+                        effective_inn ~ '^(\\d{10}|\\d{12})$'
+                        AND coalesce(legal_type, 'ip') <> 'individual_free_only'
+                        AND coalesce(selling_state, 'active') IN ('active', 'grace_period')
+                    )
+                ) AS fiscal_ready,
+                NOT (
+                    NOT fiscal_is_agent
+                    AND (effective_inn = $1 OR (username = 'alfa_it' AND effective_inn = $2))
+                ) AS is_agent,
+                seller_name,
+                effective_inn AS seller_inn,
+                coalesce(profile_label, 'Право использования модуля «' || title || '»') AS label,
+                coalesce(
+                    profile_vat,
+                    CASE
+                        WHEN NOT fiscal_is_agent AND (effective_inn = $1 OR (username = 'alfa_it' AND effective_inn = $2)) THEN
+                            CASE WHEN $3::int IN (5,7,10,20,22) THEN 'nds' || $3::text ELSE 'withoutNds' END
+                        WHEN coalesce(legal_type, '') = 'self_employed_npd' THEN 'withoutNds'
+                        WHEN seller_vat IN (5,7,10,20,22) AND $4 = 'sublicense_direct' AND sublicense_opted_in THEN
+                            CASE WHEN $3::int IN (5,7,10,20,22) THEN 'nds' || $3::text ELSE 'withoutNds' END
+                        WHEN seller_vat IN (5,7,10,20,22) THEN 'nds' || seller_vat::text
+                        ELSE 'withoutNds'
+                    END
+                ) AS vat,
+                coalesce(
+                    profile_close_kind,
+                    CASE
+                        WHEN NOT fiscal_is_agent AND (effective_inn = $1 OR (username = 'alfa_it' AND effective_inn = $2)) THEN
+                            CASE WHEN $3::int IN (5,7,10,20,22) THEN 'upd1' ELSE 'upd2' END
+                        WHEN coalesce(legal_type, '') = 'self_employed_npd' THEN 'upd2'
+                        WHEN seller_vat IN (5,7,10,20,22) AND $4 = 'sublicense_direct' AND sublicense_opted_in THEN
+                            CASE WHEN $3::int IN (5,7,10,20,22) THEN 'upd1' ELSE 'upd2' END
+                        WHEN seller_vat IN (5,7,10,20,22) THEN 'upd1'
+                        ELSE 'upd2'
+                    END
+                ) AS kind
+         FROM seller_cfg
+         ORDER BY is_agent, title, id"
+    )
+    .bind(&fiscal_cfg.issuer_inn)
+    .bind(ISSUER_INN)
+    .bind(fiscal_cfg.direct_vat_code)
+    .bind(&fiscal_cfg.vat_b2b_strategy)
+    .fetch_all(&state.db)
+    .await?;
     let documents:Vec<(Uuid,Uuid,String,String,String,String,String,String,bool)>=sqlx::query_as(
         "SELECT d.id,d.order_id,d.kind,d.document_number,d.status,d.detail,m.title,b.buyer_data->>'name',d.pdf IS NOT NULL
          FROM elba_documents d JOIN business_orders b ON b.order_id=d.order_id
@@ -53,10 +146,19 @@ pub async fn editor(
     )
     .fetch_all(&state.db)
     .await?;
+    let agent_vat_journal_orders: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM order_items i JOIN orders o ON o.id=i.order_id
+         WHERE o.status='paid' AND i.requires_agent_vat_journal",
+    )
+    .fetch_one(&state.db)
+    .await?;
     let (sync,error):(String,String)=sqlx::query_as(
         "SELECT coalesce(to_char(last_sync_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),''),
                 coalesce(last_sync_error,'') FROM elba_settings"
     ).fetch_optional(&state.db).await?.unwrap_or_default();
+    let direct_vat_code = fiscal_cfg
+        .direct_vat_code
+        .map_or_else(|| "none".to_owned(), |v| v.to_string());
     Ok(visitor::no_store(HtmlTemplate(AdminElbaTemplate {
         lang,
         settings,
@@ -64,18 +166,19 @@ pub async fn editor(
         error,
         profiles: profiles
             .into_iter()
-            .map(
-                |(id, title, enabled, sku, fiscal_ready, label, vat, kind)| ElbaModuleControl {
-                    id: id.to_string(),
-                    title,
-                    enabled,
-                    sku,
-                    fiscal_ready,
-                    label,
-                    vat,
-                    kind,
-                },
-            )
+            .map(|row| ElbaModuleControl {
+                id: row.id.to_string(),
+                title: row.title,
+                enabled: row.enabled,
+                sku: row.sku,
+                fiscal_ready: row.fiscal_ready,
+                is_agent: row.is_agent,
+                seller_name: row.seller_name,
+                seller_inn: row.seller_inn,
+                label: row.label,
+                vat: row.vat,
+                kind: row.kind,
+            })
             .collect(),
         documents: documents
             .into_iter()
@@ -107,6 +210,12 @@ pub async fn editor(
             .collect(),
         card_configured: super::cloud_checkout::available(&state),
         activation_configured: marketplace_activation::configured(&state),
+        agent_vat_journal_orders,
+        kkt_taxation_system: fiscal_cfg.kkt_taxation_system,
+        direct_vat_code,
+        vat_b2b_strategy: fiscal_cfg.vat_b2b_strategy,
+        sublicense_extra_fee_pct: format!("{:.1}", f64::from(fiscal_cfg.sublicense_extra_fee_bps) / 100.0),
+        default_agent_fee_pct: format!("{:.1}", f64::from(fiscal_cfg.default_agent_fee_bps) / 100.0),
     })))
 }
 
@@ -124,6 +233,7 @@ async fn settings_view(
         bills: settings.bills.as_str(),
         bank_closing: settings.bank_closing.as_str(),
         card_closing: settings.card_closing.as_str(),
+        allow_agent_vat_b2b: settings.allow_agent_vat_b2b,
         banks: settings
             .banks
             .into_iter()
@@ -187,6 +297,7 @@ pub async fn connect(
         };
         discovered.bank_closing = old.bank_closing;
         discovered.card_closing = old.card_closing;
+        discovered.allow_agent_vat_b2b = old.allow_agent_vat_b2b;
     }
     let mut tx = state.db.begin().await?;
     lock(&mut tx).await?;
@@ -217,6 +328,9 @@ pub struct Policies {
     bills: Mode,
     bank_closing: Mode,
     card_closing: Mode,
+    allow_agent_vat_b2b: Option<String>,
+    vat_b2b_strategy: Option<String>,
+    sublicense_extra_fee_pct: Option<String>,
 }
 
 pub async fn policies(
@@ -224,7 +338,7 @@ pub async fn policies(
     Extension(admin): Extension<AdminSession>,
     headers: HeaderMap,
     Form(form): Form<Policies>,
-) -> Result<Redirect, AppError> {
+) -> Result<Response, AppError> {
     require_fresh(&state, &headers, admin)?;
     let mut tx = state.db.begin().await?;
     lock(&mut tx).await?;
@@ -239,6 +353,36 @@ pub async fn policies(
     settings.bills = form.bills;
     settings.bank_closing = form.bank_closing;
     settings.card_closing = form.card_closing;
+    let strategy = match form.vat_b2b_strategy.as_deref() {
+        Some("sublicense_direct") => "sublicense_direct",
+        Some("agent_vat_journal") => "agent_vat_journal",
+        Some("block_b2b_allow_b2c") => "block_b2b_allow_b2c",
+        _ => {
+            if form.allow_agent_vat_b2b.is_some() {
+                "agent_vat_journal"
+            } else {
+                "sublicense_direct"
+            }
+        }
+    };
+    settings.allow_agent_vat_b2b = strategy == "agent_vat_journal";
+    let extra_fee_bps: i16 = form
+        .sublicense_extra_fee_pct
+        .as_deref()
+        .and_then(|v| v.trim().replace(',', ".").parse::<f64>().ok())
+        .map(|pct| (pct * 100.0).round() as i16)
+        .unwrap_or(500)
+        .clamp(0, 2500);
+    sqlx::query(
+        "UPDATE platform_fiscal_config
+         SET vat_b2b_strategy=$1, sublicense_extra_fee_bps=$2, updated_by=$3, updated_at=now()
+         WHERE singleton",
+    )
+    .bind(strategy)
+    .bind(extra_fee_bps)
+    .bind(admin.user_id)
+    .execute(&mut *tx)
+    .await?;
     let valid_template = |id: &str, kind: &str| {
         id.is_empty()
             || settings
@@ -276,19 +420,26 @@ pub async fn policies(
         .await?;
     audit(&mut tx, admin, None, "policies_updated").await?;
     tx.commit().await?;
-    Ok(Redirect::to("/admin/elba"))
+    if is_hx(&headers) {
+        return Ok(visitor::no_store(Html(status_banner(
+            "Правила создания документов в Эльбе сохранены.",
+        ))));
+    }
+    Ok(Redirect::to("/admin/elba").into_response())
 }
 
 #[derive(Deserialize)]
 pub struct FiscalForm {
     vat: String,
+    kkt_taxation_system: Option<i16>,
+    default_agent_fee_pct: Option<String>,
 }
 pub async fn fiscal(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminSession>,
     headers: HeaderMap,
     Form(form): Form<FiscalForm>,
-) -> Result<Redirect, AppError> {
+) -> Result<Response, AppError> {
     require_fresh(&state, &headers, admin)?;
     let vat = if form.vat == "none" {
         None
@@ -303,23 +454,97 @@ pub async fn fiscal(
                 })?,
         )
     };
+    let sno = form.kkt_taxation_system.unwrap_or(1).clamp(0, 5);
+    let default_fee_bps = form
+        .default_agent_fee_pct
+        .as_deref()
+        .and_then(|v| v.trim().replace(',', ".").parse::<f64>().ok())
+        .map(|pct| (pct * 100.0).round() as i16)
+        .unwrap_or(1500)
+        .clamp(0, 5000);
     let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "UPDATE platform_fiscal_config
+         SET kkt_taxation_system=$1, direct_vat_code=$2, default_agent_fee_bps=$3,
+             updated_by=$4, updated_at=now()
+         WHERE singleton",
+    )
+    .bind(sno)
+    .bind(vat)
+    .bind(default_fee_bps)
+    .bind(admin.user_id)
+    .execute(&mut *tx)
+    .await?;
+    let issuer_inn: String = sqlx::query_scalar(
+        "SELECT issuer_inn FROM platform_fiscal_config WHERE singleton",
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or_else(|| ISSUER_INN.to_owned());
     let changed = sqlx::query(
         "INSERT INTO marketplace_seller_fiscal(seller_id,vat_code,is_agent_sale)
-         SELECT id,$1,false FROM users WHERE username='alfa_it' AND seller_inn=$2
+         SELECT u.id,$1,false
+         FROM users u
+         LEFT JOIN seller_profiles sp ON sp.user_id=u.id
+         WHERE coalesce(sp.inn, u.seller_inn, '')=$2
          ON CONFLICT(seller_id) DO UPDATE SET vat_code=excluded.vat_code,is_agent_sale=false",
     )
     .bind(vat)
-    .bind(ISSUER_INN)
+    .bind(&issuer_inn)
     .execute(&mut *tx)
     .await?
     .rows_affected();
     if changed == 0 {
         return Err(AppError::NotFound);
     }
+    let tax_regime = match vat {
+        Some(5) => "usn_vat_5",
+        Some(7) => "usn_vat_7",
+        Some(20) => "osno_vat_20",
+        Some(22) => "osno_vat_22",
+        _ => "usn_no_vat",
+    };
+    sqlx::query(
+        "UPDATE seller_tax_schedules sts
+         SET valid_during = tstzrange(lower(sts.valid_during), now(), '[)')
+         FROM users u
+         LEFT JOIN seller_profiles sp ON sp.user_id=u.id
+         WHERE sts.seller_id = u.id AND coalesce(sp.inn, u.seller_inn, '')=$1
+           AND upper_inf(sts.valid_during) AND lower(sts.valid_during) < now()",
+    )
+    .bind(&issuer_inn)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM seller_tax_schedules sts
+         USING users u LEFT JOIN seller_profiles sp ON sp.user_id=u.id
+         WHERE sts.seller_id = u.id AND coalesce(sp.inn, u.seller_inn, '')=$1
+           AND lower(sts.valid_during) >= now()",
+    )
+    .bind(&issuer_inn)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO seller_tax_schedules (seller_id, tax_regime, vat_code, valid_during, source, created_by)
+         SELECT u.id, $2, $3, tstzrange(now(), NULL, '[)'), 'admin_fiscal', $4
+         FROM users u
+         LEFT JOIN seller_profiles sp ON sp.user_id=u.id
+         WHERE coalesce(sp.inn, u.seller_inn, '')=$1",
+    )
+    .bind(&issuer_inn)
+    .bind(tax_regime)
+    .bind(vat)
+    .bind(admin.user_id)
+    .execute(&mut *tx)
+    .await?;
     audit(&mut tx, admin, None, "issuer_fiscal_profile_updated").await?;
     tx.commit().await?;
-    Ok(Redirect::to("/admin/elba"))
+    if is_hx(&headers) {
+        return Ok(visitor::no_store(Html(status_banner(
+            "Фискальный профиль и ставка НДС кассы сохранены.",
+        ))));
+    }
+    Ok(Redirect::to("/admin/elba").into_response())
 }
 
 #[derive(Deserialize)]
@@ -338,7 +563,7 @@ pub async fn profile(
     headers: HeaderMap,
     Path(module): Path<Uuid>,
     Form(form): Form<ProfileForm>,
-) -> Result<Redirect, AppError> {
+) -> Result<Response, AppError> {
     require_fresh(&state, &headers, admin)?;
     let label = form.label.trim();
     let sku = form.sku.trim();
@@ -347,7 +572,7 @@ pub async fn profile(
         || label.chars().any(char::is_control)
         || !matches!(
             form.vat.as_str(),
-            "withoutNds" | "nds0" | "nds5" | "nds10" | "nds20" | "nds22"
+            "withoutNds" | "nds0" | "nds5" | "nds7" | "nds10" | "nds20" | "nds22"
         )
         || !matches!(form.close_kind.as_str(), "act" | "upd1" | "upd2")
         || form.close_kind == "upd1" && form.vat == "withoutNds"
@@ -366,17 +591,34 @@ pub async fn profile(
         ));
     }
     let mut tx = state.db.begin().await?;
-    let (protection,fiscal):(String,bool)=sqlx::query_as(
-        "SELECT m.protection_type, EXISTS(SELECT 1 FROM marketplace_seller_fiscal f WHERE f.seller_id=m.seller_id AND NOT f.is_agent_sale)
-         FROM modules m JOIN users u ON u.id=m.seller_id WHERE m.id=$1 AND u.username='alfa_it' AND u.seller_inn=$2
-           AND m.status='published' AND NOT m.is_demo AND NOT m.is_free FOR UPDATE OF m"
-    ).bind(module).bind(ISSUER_INN).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let (protection, fiscal): (String, bool) = sqlx::query_as(
+        "SELECT m.protection_type,
+                (
+                    EXISTS(SELECT 1 FROM marketplace_seller_fiscal f WHERE f.seller_id=m.seller_id AND NOT f.is_agent_sale)
+                    OR EXISTS(
+                        SELECT 1 FROM seller_profiles sp
+                        WHERE sp.user_id=m.seller_id AND sp.inn ~ '^(\\d{10}|\\d{12})$'
+                          AND sp.legal_type <> 'individual_free_only'
+                          AND sp.selling_state IN ('active', 'grace_period')
+                    )
+                    OR EXISTS(
+                        SELECT 1 FROM marketplace_seller_fiscal f JOIN users u ON u.id=f.seller_id
+                        WHERE f.seller_id=m.seller_id AND u.seller_inn ~ '^(\\d{10}|\\d{12})$'
+                    )
+                )
+         FROM modules m
+         WHERE m.id=$1 AND m.status='published' AND NOT m.is_demo AND NOT m.is_free FOR UPDATE OF m",
+    )
+    .bind(module)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     if form.ready.is_some()
         && (!fiscal
             || form.verified_activation.is_none()
             || protection != "none" && (!marketplace_activation::can_deliver(&state, sku)))
     {
-        return Err(AppError::BadRequest("Подтвердите проверку установщика и активации. Для защищённого модуля нужен подключённый сервис выдачи прав и его код.".into()));
+        return Err(AppError::BadRequest("Подтвердите проверку установщика и активации. Для защищённого модуля нужен подключённый сервис выдачи прав и его код, а автор должен иметь подтверждённый ИНН.".into()));
     }
     if sqlx::query_scalar::<_,bool>(
         "SELECT EXISTS(SELECT 1 FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.module_id=$1
@@ -398,7 +640,44 @@ pub async fn profile(
         .await?;
     audit(&mut tx, admin, None, "module_billing_profile_updated").await?;
     tx.commit().await?;
-    Ok(Redirect::to("/admin/elba"))
+    if is_hx(&headers) {
+        let issuer_inn = elba::load_fiscal_config(&state.db).await?.issuer_inn;
+        let (title, enabled, seller_name, seller_inn, is_agent): (String, bool, String, String, bool) = sqlx::query_as(
+            "SELECT m.title, m.checkout_ready,
+                    coalesce(sp.public_brand_name, sp.legal_name, u.seller_legal_name, u.username),
+                    coalesce(sp.inn, u.seller_inn, ''),
+                    NOT (NOT coalesce(f.is_agent_sale, false) AND (coalesce(sp.inn, u.seller_inn, '') = $2 OR (u.username = 'alfa_it' AND coalesce(sp.inn, u.seller_inn, '') = $3)))
+             FROM modules m
+             JOIN users u ON u.id = m.seller_id
+             LEFT JOIN marketplace_seller_fiscal f ON f.seller_id = m.seller_id
+             LEFT JOIN seller_profiles sp ON sp.user_id = m.seller_id
+             WHERE m.id = $1",
+        )
+        .bind(module)
+        .bind(&issuer_inn)
+        .bind(ISSUER_INN)
+        .fetch_one(&state.db)
+        .await?;
+        let role_text = if is_agent {
+            format!("Агент: {seller_name} (ИНН {seller_inn})")
+        } else {
+            "Прямая продажа".to_owned()
+        };
+        let state_text = if enabled {
+            "Продажа включена"
+        } else {
+            "Ожидает проверки"
+        };
+        let html = format!(
+            "<hx-partial hx-target=\"#elba-status\" hx-swap=\"innerHTML\">{}</hx-partial><hx-partial hx-target=\"#elba-module-status-{}\" hx-swap=\"innerMorph\">· {} · {}</hx-partial>",
+            status_banner(&format!("Настройки модуля «{title}» сохранены.")),
+            module,
+            escape_html(&role_text),
+            state_text,
+        );
+        return Ok(visitor::no_store(Html(html)));
+    }
+    Ok(Redirect::to("/admin/elba").into_response())
 }
 
 #[derive(Deserialize)]
@@ -413,7 +692,7 @@ pub async fn action(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Form(form): Form<DocumentAction>,
-) -> Result<Redirect, AppError> {
+) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
     let mut tx = state.db.begin().await?;
     let (order,kind,status,org,number):(Uuid,String,String,String,String)=sqlx::query_as(
@@ -469,7 +748,18 @@ pub async fn action(
     .await?;
     audit(&mut tx, admin, Some(order), activity).await?;
     tx.commit().await?;
-    Ok(Redirect::to("/admin/elba"))
+    if is_hx(&headers) {
+        let row = load_document_row(&state, id).await?;
+        let rendered_row = ElbaDocumentRowTemplate { item: row }.render()?;
+        let html = format!(
+            "<hx-partial hx-target=\"#elba-status\" hx-swap=\"innerHTML\">{}</hx-partial><hx-partial hx-target=\"#elba-doc-{}\" hx-swap=\"outerMorph transition:true\">{}</hx-partial>",
+            status_banner("Состояние документа обновлено."),
+            id,
+            rendered_row,
+        );
+        return Ok(visitor::no_store(Html(html)));
+    }
+    Ok(Redirect::to("/admin/elba").into_response())
 }
 
 pub const PDF_LIMIT: usize = 8 * 1024 * 1024;
@@ -597,13 +887,65 @@ pub struct Recheck {
     approve_late: Option<String>,
 }
 
+fn is_hx(headers: &HeaderMap) -> bool {
+    headers.contains_key("hx-request")
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn status_banner(msg: &str) -> String {
+    format!(
+        "<div role=\"status\" class=\"rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900\">{}</div>",
+        escape_html(msg)
+    )
+}
+
+async fn load_document_row(state: &AppState, id: Uuid) -> Result<ElbaDocumentControl, AppError> {
+    let (id, kind, number, status, detail, title, buyer, pdf): (
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT d.id,d.kind,d.document_number,d.status,d.detail,m.title,b.buyer_data->>'name',d.pdf IS NOT NULL
+         FROM elba_documents d JOIN business_orders b ON b.order_id=d.order_id
+         JOIN order_items i ON i.order_id=d.order_id JOIN modules m ON m.id=i.module_id
+         WHERE d.id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    Ok(ElbaDocumentControl {
+        id: id.to_string(),
+        kind,
+        number,
+        status,
+        detail,
+        title,
+        buyer,
+        pdf,
+    })
+}
+
 pub async fn recheck(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminSession>,
     headers: HeaderMap,
     Path(order): Path<Uuid>,
     Form(form): Form<Recheck>,
-) -> Result<Redirect, AppError> {
+) -> Result<Response, AppError> {
     require_fresh(&state, &headers, admin)?;
     elba::worker::recheck_order(&state, order, form.approve_late.is_some())
         .await
@@ -623,7 +965,28 @@ pub async fn recheck(
     )
     .await?;
     tx.commit().await?;
-    Ok(Redirect::to("/admin/elba"))
+    if is_hx(&headers) {
+        let still_review: bool = sqlx::query_scalar(
+            "SELECT coalesce((SELECT reconciliation='review' FROM business_orders WHERE order_id=$1), false)",
+        )
+        .bind(order)
+        .fetch_one(&state.db)
+        .await?;
+        let html = if still_review {
+            format!(
+                "<hx-partial hx-target=\"#elba-status\" hx-swap=\"innerHTML\">{}</hx-partial>",
+                status_banner("Сверка с Эльбой выполнена."),
+            )
+        } else {
+            format!(
+                "<hx-partial hx-target=\"#elba-status\" hx-swap=\"innerHTML\">{}</hx-partial><hx-partial hx-target=\"#elba-review-{}\" hx-swap=\"delete transition:true\"></hx-partial>",
+                status_banner("Расхождение по заказу закрыто."),
+                order,
+            )
+        };
+        return Ok(visitor::no_store(Html(html)));
+    }
+    Ok(Redirect::to("/admin/elba").into_response())
 }
 
 pub async fn cancel_invoice(
@@ -631,7 +994,7 @@ pub async fn cancel_invoice(
     Extension(admin): Extension<AdminSession>,
     headers: HeaderMap,
     Path(document): Path<Uuid>,
-) -> Result<Redirect, AppError> {
+) -> Result<Response, AppError> {
     require_fresh(&state, &headers, admin)?;
     let mut tx = state.db.begin().await?;
     let (order, amount): (Uuid, i64) = sqlx::query_as(
@@ -684,5 +1047,16 @@ pub async fn cancel_invoice(
         .await?;
     audit(&mut tx, admin, Some(order), "invoice_cancelled").await?;
     tx.commit().await?;
-    Ok(Redirect::to("/admin/elba"))
+    if is_hx(&headers) {
+        let row = load_document_row(&state, document).await?;
+        let rendered_row = ElbaDocumentRowTemplate { item: row }.render()?;
+        let html = format!(
+            "<hx-partial hx-target=\"#elba-status\" hx-swap=\"innerHTML\">{}</hx-partial><hx-partial hx-target=\"#elba-doc-{}\" hx-swap=\"outerMorph transition:true\">{}</hx-partial>",
+            status_banner("Неоплаченный счёт закрыт."),
+            document,
+            rendered_row,
+        );
+        return Ok(visitor::no_store(Html(html)));
+    }
+    Ok(Redirect::to("/admin/elba").into_response())
 }

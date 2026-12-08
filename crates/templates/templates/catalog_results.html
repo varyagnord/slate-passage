@@ -1,0 +1,27 @@
+{% import "module_cards.html" as cards %}
+<div id="catalog-results" class="space-y-6">
+  <form method="get" action="{{ ""|locale_prefix }}/catalog"
+        hx-get="{{ ""|locale_prefix }}/catalog"
+        hx-target="#catalog-results"
+        hx-swap="outerMorph transition:true"
+        hx-push-url="true"
+        hx-disable="find button"
+        hx-status:4xx="target:#catalog-feedback swap:innerHTML push:false"
+        hx-status:5xx="target:#catalog-feedback swap:innerHTML push:false"
+        class="flex flex-wrap items-center gap-2 rounded-xl border border-(--border) bg-(--surface-warm) p-3 text-sm">
+    {% if !search_query.is_empty() %}<input type="hidden" name="q" value="{{ search_query }}">{% endif %}
+    <select name="preset" aria-label="{{ "Фильтры поиска"|tr }}" class="field-input w-auto min-w-44">
+      <option value="" {% if active_preset.is_empty() %}selected{% endif %}>{{ "Все"|tr }}</option>
+      <option value="oc4" {% if active_preset == "oc4" %}selected{% endif %}>OpenCart 4</option>
+      <option value="ocstore3" {% if active_preset == "ocstore3" %}selected{% endif %}>ocStore 3</option>
+      <option value="free" {% if active_preset == "free" %}selected{% endif %}>{{ "Бесплатные"|tr }}</option>
+    </select>
+    <button type="submit" class="admin-link">{{ "Применить"|tr }}</button>
+  </form>
+  <div id="catalog-feedback" role="status"></div>
+  {% if featured_modules.is_empty() %}
+  <p class="text-(--ink-secondary)">{% if search_query.is_empty() %}{{ "В каталоге пока нет модулей."|tr }}{% else %}{{ "По этому запросу ничего не найдено."|tr }}{% endif %}</p>
+  {% else %}
+  {{ cards::module_cards(featured_modules, false, true) }}
+  {% endif %}
+</div>

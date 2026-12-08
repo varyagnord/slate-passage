@@ -70,6 +70,30 @@ pub async fn send_action(
     token: &str,
     lang: &str,
 ) -> anyhow::Result<()> {
+    let mail = Mailbox::new(None, email.parse()?);
+    let (transport, sender, reply_to) = transport(origin)?;
+    let message = account_message(origin, sender, reply_to, mail, action, token, lang)?;
+    transport.send(message).await?;
+    Ok(())
+}
+
+pub async fn send_agreement_code(origin: &Url, email: &str, code: &str) -> anyhow::Result<()> {
+    let (transport, sender, reply_to) = transport(origin)?;
+    let mut message = Message::builder().from(sender).to(email.parse()?)
+        .subject("Подписание заявления · Мир OpenCart")
+        .message_id(Some(format!("<{}@{}>", uuid::Uuid::new_v4(),
+            origin.host_str().context("Нет домена отправителя")?)));
+    if let Some(reply_to) = reply_to {
+        message = message.reply_to(reply_to);
+    }
+    let message = message.body(format!(
+        "Код подтверждения заявления о присоединении: {code}\r\n\r\nВведите его в кабинете автора в течение 10 минут. Если вы ничего не запрашивали, проигнорируйте письмо."
+    ))?;
+    transport.send(message).await?;
+    Ok(())
+}
+
+fn transport(origin: &Url) -> anyhow::Result<(AsyncSmtpTransport<Tokio1Executor>, Mailbox, Option<Mailbox>)> {
     let local = origin.scheme() == "http";
     let host = std::env::var("SMTP_HOST")
         .ok()
@@ -112,9 +136,7 @@ pub async fn send_action(
     let reply_to = std::env::var("SMTP_REPLY_TO").ok()
         .or_else(|| (!local && origin.host_str() == Some("miropencart.ru")).then(|| "Поддержка Мир OpenCart <support@miropencart.ru>".into()))
         .map(|value| value.parse::<Mailbox>()).transpose()?;
-    let message = account_message(origin, sender, reply_to, email.parse()?, action, token, lang)?;
-    transport.build().send(message).await?;
-    Ok(())
+    Ok((transport.build(), sender, reply_to))
 }
 
 #[cfg(test)]

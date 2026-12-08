@@ -55,8 +55,26 @@ pub async fn detect_language_middleware(
 }
 
 const MARKET_INDEX: &[&str] = &["/", "/catalog", "/blog", "/news", "/authors"];
-const LEGAL: &[&str] = &["/legal/offer", "/legal/refund-policy", "/legal/privacy", "/contact-admin"];
+const LEGAL: &[&str] = &[
+    "/legal/offer",
+    "/legal/author-offer",
+    "/legal/author-tax-memo",
+    "/legal/author-tariffs",
+    "/legal/refund-policy",
+    "/legal/privacy",
+    "/contact-admin",
+];
 const AUTH: &[&str] = &["/auth/login", "/auth/register", "/auth/forgot", "/auth/email", "/account"];
+
+fn account_order_route(path: &str) -> bool {
+    let Some(tail) = path.strip_prefix("/account/orders/") else { return false; };
+    let valid_id = |id: &str| id.parse::<uuid::Uuid>().is_ok();
+    match tail.split_once('/') {
+        None => valid_id(tail),
+        Some((order, detail)) => valid_id(order)
+            && detail.strip_prefix("documents/").is_some_and(valid_id),
+    }
+}
 
 fn localized_route(on_docs: bool, path: &str) -> bool {
     if on_docs {
@@ -64,7 +82,8 @@ fn localized_route(on_docs: bool, path: &str) -> bool {
             && !path.contains(['.', '_', '%']) && !path.starts_with("/api/");
     }
     MARKET_INDEX.contains(&path) || LEGAL.contains(&path) || AUTH.contains(&path)
-        || matches!(path, "/forum" | "/docs-portal")
+        || matches!(path, "/forum" | "/docs-portal" | "/seller/agreements")
+        || account_order_route(path)
         || ["/module/", "/catalog/", "/blog/", "/news/", "/forum/"].iter()
             .any(|root| path.strip_prefix(root).is_some_and(|tail| !tail.contains(['/', '.'])))
 }
@@ -113,7 +132,11 @@ pub async fn page(
     signed_in: bool,
 ) -> Result<Page, AppError> {
     let mut output = Page {
-        locale: lang, on_docs, signed_in,
+        locale: lang,
+        on_docs,
+        route: route.to_owned(),
+        active_section: miropencart_templates::locale::section_for_route(on_docs, route).into(),
+        signed_in,
         docs_origin: state.config.docs_origin.as_str().trim_end_matches('/').into(),
         ..Page::default()
     };

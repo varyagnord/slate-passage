@@ -404,15 +404,19 @@ pub async fn save_chat(
 
 pub async fn hide_message(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> Result<Redirect, AppError> {
+) -> Result<Response, AppError> {
     sqlx::query(
         "UPDATE homepage_chat_messages SET is_deleted = true WHERE id = $1 AND archive_id IS NULL",
     )
     .bind(id)
     .execute(&state.db)
     .await?;
-    Ok(Redirect::to("/admin/chat"))
+    if headers.contains_key("hx-request") {
+        return Ok((StatusCode::OK, "").into_response());
+    }
+    Ok(Redirect::to("/admin/chat").into_response())
 }
 
 async fn generation(state: &AppState) -> sqlx::Result<i64> {

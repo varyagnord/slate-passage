@@ -1,6 +1,6 @@
 /// Расчёт финансового сплита маркетплейса «Мир OpenCart» (в копейках, без float!)
-/// Комиссия площадки всегда ровно 15% (1500 bps).
-/// Реферальная выплата (например 5% = 500 bps) берётся из комиссии площадки — продавец всегда получает 85%.
+/// Ставка берётся из снимка тарифа на момент заказа.
+/// Реферальная выплата (например 5% = 500 bps) берётся из комиссии площадки — сумма продавца фиксируется при создании заказа.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommissionSplit {
     pub gross_kopecks: i64,
@@ -16,10 +16,10 @@ pub fn calculate_split(
     referral_reward_bps: i64,
     has_referrer: bool,
 ) -> CommissionSplit {
-    let platform_fee_total = (gross_kopecks * platform_fee_bps) / 10_000;
+    let platform_fee_total = (i128::from(gross_kopecks) * i128::from(platform_fee_bps) / 10_000) as i64;
     let seller_net = gross_kopecks - platform_fee_total;
     let referral_reward = if has_referrer {
-        ((gross_kopecks * referral_reward_bps) / 10_000).min(platform_fee_total)
+        ((i128::from(gross_kopecks) * i128::from(referral_reward_bps) / 10_000) as i64).min(platform_fee_total)
     } else {
         0
     };

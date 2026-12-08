@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{{ "Договор автора"|tr }}{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-3xl space-y-5">
+  <h1 class="text-3xl font-bold">{{ "Договор автора"|tr }}</h1>
+  <p><a class="text-link" href="/legal/author-offer">{{ "Условия для авторов"|tr }}</a></p>
+  {% if let Some(item) = request %}
+  <section class="surface space-y-4">
+    <h2 class="text-xl font-bold">{{ "Заявление о присоединении"|tr }}</h2>
+    <a class="admin-link" href="/seller/agreements/{{ item.id }}/document">{{ "Скачать заявление"|tr }}</a>
+    {% match item.status.as_str() %}
+    {% when "signed" %}<p role="status">{{ "Заявление подписано."|tr }}</p>
+    {% when "pending_manual_review" %}<p role="status">{{ "Заявление на проверке у администрации."|tr }}</p>
+    {% when "rejected" %}<p role="status">{{ "Заявление отклонено. За пояснениями обратитесь в администрацию."|tr }}</p>
+    {% else %}
+    {% if let Some(status) = item.diadoc_status %}
+    <p role="status">
+      {% match status.as_str() %}
+      {% when "approval_required" %}Заявка на отправку через Диадок у администрации.
+      {% when "queued" %}Документ в очереди на отправку.
+      {% when "invitation_sent" %}Проверьте приглашение к сотрудничеству в вашем ЭДО.
+      {% when "recipient_signature" %}Подпишите документ в вашем ЭДО.
+      {% when "manual_roaming" %}Для настройки роуминга обратитесь в администрацию.
+      {% else %}Для проверки отправки обратитесь в администрацию.
+      {% endmatch %}
+    </p>
+    {% endif %}
+    <details>
+      <summary class="cursor-pointer font-semibold">{{ "Подписать кодом из письма"|tr }}</summary>
+      <form class="mt-3 space-y-3" method="post" action="/seller/agreements/{{ item.id }}/code">
+        <input type="hidden" name="document_hash" value="{{ item.document_sha256 }}">
+        <label class="flex items-start gap-2"><input class="mt-1" type="checkbox" name="accepted" value="yes" required>
+          {{ "Я прочитал заявление и приложения, принимаю условия и подтверждаю подпись кодом на мой email."|tr }}
+        </label>
+        <button class="primary-button">{{ "Получить код"|tr }}</button>
+      </form>
+      <form class="mt-3 flex flex-wrap items-end gap-3" method="post" action="/seller/agreements/{{ item.id }}/confirm">
+        <input type="hidden" name="document_hash" value="{{ item.document_sha256 }}">
+        <label>{{ "Код из письма"|tr }} <input class="field-input block" name="code" maxlength="64" autocomplete="one-time-code" required></label>
+        <button class="primary-button">{{ "Подписать заявление"|tr }}</button>
+      </form>
+    </details>
+    <details>
+      <summary class="cursor-pointer font-semibold">{{ "Подписать на бумаге"|tr }}</summary>
+      <p class="mt-2 text-sm">{{ "Скачайте заявление, распечатайте и подпишите. Загрузите скан для проверки администрацией."|tr }}</p>
+      <form class="mt-3 space-y-2" method="post" enctype="multipart/form-data" action="/seller/agreements/{{ item.id }}/scan">
+        <label class="block text-sm">{{ "Скан заявления"|tr }} <input class="block" type="file" name="file" accept=".pdf,.jpg,.jpeg,.png" required></label>
+        <button class="primary-button">{{ "Отправить на проверку"|tr }}</button>
+      </form>
+    </details>
+    {% if cms_ready %}
+    <details>
+      <summary class="cursor-pointer font-semibold">{{ "Загрузить электронную подпись"|tr }}</summary>
+      <p class="mt-2 text-sm">{{ "Подпишите скачанный файл в Госключе или КриптоПро и загрузите файл отделённой подписи."|tr }}</p>
+      <form class="mt-3 space-y-2" method="post" enctype="multipart/form-data" action="/seller/agreements/{{ item.id }}/signature/goskey">
+        <label class="block text-sm">{{ "Файл подписи"|tr }} <input class="block" type="file" name="file" accept=".sig,.p7s,.pem" required></label>
+        <div class="flex flex-wrap gap-2">
+          <button class="primary-button">Госключ</button>
+          <button class="admin-link" formaction="/seller/agreements/{{ item.id }}/signature/cryptopro">КриптоПро</button>
+        </div>
+      </form>
+    </details>
+    {% endif %}
+    {% if diadoc_ready && item.diadoc_status.is_none() %}
+    <details>
+      <summary class="cursor-pointer font-semibold">{{ "Подписать через Диадок"|tr }}</summary>
+      <form class="my-3 space-y-2" method="post" action="/seller/agreements/{{ item.id }}/diadoc">
+        <label class="block text-sm">GUID ящика Диадока <input class="field-input block" name="box_id" maxlength="36" required></label>
+        <button class="primary-button">{{ "Запросить отправку"|tr }}</button>
+      </form>
+    </details>
+    {% endif %}
+    {% endmatch %}
+    <details class="text-sm text-slate-600"><summary>SHA-256</summary><code class="break-all">{{ item.document_sha256 }}</code></details>
+  </section>
+  {% else if profile_ready %}
+  <form method="post" action="/seller/agreements" class="surface">
+    <button class="primary-button">{{ "Подготовить заявление"|tr }}</button>
+  </form>
+  {% else %}
+  <p class="surface">{{ "Чтобы подготовить договор, подтвердите реквизиты у администрации."|tr }} <a class="text-link" href="/contact-admin">{{ "Связаться с администрацией"|tr }}</a></p>
+  {% endif %}
+</div>
+{% endblock %}

@@ -11,7 +11,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use miropencart_templates::{OAuthSettingsTemplate, ProviderSettingsView};
+use miropencart_templates::{OAuthSettingsTemplate, ProviderSettingsView, RussianCaCertView};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -39,6 +39,7 @@ const TTL: Duration = Duration::from_secs(600);
 enum Provider {
     Yandex,
     Vk,
+    Sber,
 }
 
 impl Provider {
@@ -46,6 +47,7 @@ impl Provider {
         match name {
             "yandex" => Ok(Self::Yandex),
             "vk" => Ok(Self::Vk),
+            "sber" => Ok(Self::Sber),
             _ => Err(AppError::NotFound),
         }
     }
@@ -53,12 +55,14 @@ impl Provider {
         match self {
             Self::Yandex => "yandex",
             Self::Vk => "vk",
+            Self::Sber => "sber",
         }
     }
     fn label(self) -> &'static str {
         match self {
             Self::Yandex => "Яндекс ID",
             Self::Vk => "VK ID",
+            Self::Sber => "Сбер ID",
         }
     }
     fn callback(self, state: &AppState) -> Url {
@@ -104,6 +108,11 @@ impl Provider {
                 "https://id.vk.ru/oauth2/auth",
                 "https://id.vk.ru/oauth2/user_info",
             ),
+            Self::Sber => (
+                "https://id.sber.ru/CSAFront/oidc/authorize.do",
+                "https://oauth.sber.ru/ru/prod/tokens/v2/oidc",
+                "https://oauth.sber.ru/ru/prod/sberbankid/v2.1/userinfo",
+            ),
         };
         Ok((
             Url::parse(authorize).map_err(anyhow::Error::from)?,
@@ -118,13 +127,21 @@ struct Config {
     enabled: bool,
     auto_register: bool,
     request_email: bool,
+    request_phone: bool,
+    request_inn: bool,
+    sber_scope_tier: String,
     client_id: String,
     secret_ciphertext: Option<Vec<u8>>,
 }
 
 async fn config(state: &AppState, provider: Provider) -> Result<Config, AppError> {
-    Ok(sqlx::query_as("SELECT enabled,auto_register,request_email,client_id,secret_ciphertext FROM customer_oauth_config WHERE provider=$1")
-        .bind(provider.code()).fetch_one(&state.db).await?)
+    Ok(sqlx::query_as(
+        "SELECT enabled,auto_register,request_email,request_phone,request_inn,sber_scope_tier,client_id,secret_ciphertext
+         FROM customer_oauth_config WHERE provider=$1",
+    )
+    .bind(provider.code())
+    .fetch_one(&state.db)
+    .await?)
 }
 
 fn secret_key() -> Option<[u8; 32]> {
@@ -169,7 +186,7 @@ fn decrypt(value: &[u8], client_id: &str) -> Result<String, AppError> {
     String::from_utf8(secret).map_err(|_| AppError::Forbidden)
 }
 
-pub async fn buttons(state: &AppState, register: bool) -> Result<(bool, bool), AppError> {
+pub async fn buttons(state: &AppState, register: bool) -> Result<(bool, bool, bool), AppError> {
     let uses: Vec<String> = sqlx::query_scalar(
         "SELECT provider FROM customer_oauth_config WHERE enabled AND ($1=false OR auto_register)",
     )
@@ -179,6 +196,7 @@ pub async fn buttons(state: &AppState, register: bool) -> Result<(bool, bool), A
     Ok((
         uses.iter().any(|p| p == "yandex"),
         uses.iter().any(|p| p == "vk"),
+        uses.iter().any(|p| p == "sber") && state.russian_ca.client().await.is_some(),
     ))
 }
 
@@ -190,6 +208,9 @@ fn view(state: &AppState, p: Provider, c: Config) -> ProviderSettingsView {
         enabled: c.enabled,
         auto_register: c.auto_register,
         request_email: c.request_email,
+        request_phone: c.request_phone,
+        request_inn: c.request_inn,
+        sber_scope_tier: c.sber_scope_tier,
         secret_set: c.secret_ciphertext.is_some(),
         callback: p.callback(state).to_string(),
     }
@@ -201,15 +222,37 @@ pub async fn settings(
     Query(query): Query<super::admin::DashboardQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let mut providers = Vec::new();
-    for p in [Provider::Yandex, Provider::Vk] {
+    for p in [Provider::Yandex, Provider::Vk, Provider::Sber] {
         providers.push(view(&state, p, config(&state, p).await?));
     }
+    let ca_certs = state
+        .russian_ca
+        .status_list(&state.db)
+        .await?
+        .into_iter()
+        .map(|cert| RussianCaCertView {
+            id: cert.id,
+            common_name: cert.common_name,
+            sha256_short: cert.sha256.chars().take(16).collect(),
+            updated_at: cert.updated_at,
+            last_checked_at: cert.last_checked_at,
+        })
+        .collect();
     Ok(HtmlTemplate(OAuthSettingsTemplate {
         lang,
         providers,
+        ca_certs,
         saved: query.saved,
         key_ready: secret_key().is_some(),
     }))
+}
+
+pub async fn refresh_russian_ca(State(state): State<AppState>) -> Result<Redirect, AppError> {
+    state.russian_ca.refresh_from_mincifry(&state.db).await.map_err(|error| {
+        tracing::warn!(%error, "Sber ID CA refresh failed");
+        AppError::BadRequest("Не удалось обновить сертификаты Сбер ID. Проверьте конфигурацию на сервере.".into())
+    })?;
+    Ok(Redirect::to("/admin/auth?saved=true"))
 }
 
 #[derive(Deserialize)]
@@ -220,6 +263,10 @@ pub struct SettingsForm {
     enabled: Option<String>,
     auto_register: Option<String>,
     request_email: Option<String>,
+    request_phone: Option<String>,
+    request_inn: Option<String>,
+    #[serde(default)]
+    sber_scope_tier: String,
 }
 
 pub async fn save(
@@ -231,19 +278,28 @@ pub async fn save(
     let id = form.client_id.trim();
     let valid_id = id.len() <= 128
         && id.bytes().all(|b| match provider {
-            Provider::Yandex => b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'),
+            Provider::Yandex | Provider::Sber => b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'),
             Provider::Vk => b.is_ascii_digit(),
         });
     let enabled = form.enabled.is_some();
+    if enabled && provider == Provider::Sber && state.russian_ca.client().await.is_none() {
+        return Err(AppError::BadRequest(
+            "Для Сбер ID подключите клиентский сертификат, цепочку доверия и ключ проверки подписи.".into(),
+        ));
+    }
     if !valid_id || (enabled && id.is_empty()) || form.secret.len() > 512 {
         return Err(AppError::BadRequest(
             "Проверьте ID приложения и секрет.".into(),
         ));
     }
     let mut tx = state.db.begin().await?;
-    let previous:Config=sqlx::query_as(
-        "SELECT enabled,auto_register,request_email,client_id,secret_ciphertext FROM customer_oauth_config WHERE provider=$1 FOR UPDATE"
-    ).bind(provider.code()).fetch_one(&mut *tx).await?;
+    let previous: Config = sqlx::query_as(
+        "SELECT enabled,auto_register,request_email,request_phone,request_inn,sber_scope_tier,client_id,secret_ciphertext
+         FROM customer_oauth_config WHERE provider=$1 FOR UPDATE",
+    )
+    .bind(provider.code())
+    .fetch_one(&mut *tx)
+    .await?;
     if previous.client_id != id {
         let linked: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_accounts WHERE provider=$1)")
@@ -256,22 +312,44 @@ pub async fn save(
             ));
         }
     }
-    let secret = match provider {
-        Provider::Yandex if !form.secret.is_empty() => Some(encrypt(&form.secret, id)?),
-        Provider::Yandex if previous.client_id == id => previous.secret_ciphertext,
-        _ => None,
+    let uses_secret = matches!(provider, Provider::Yandex | Provider::Sber);
+    let secret = if uses_secret && !form.secret.is_empty() {
+        Some(encrypt(&form.secret, id)?)
+    } else if uses_secret && previous.client_id == id {
+        previous.secret_ciphertext
+    } else {
+        None
     };
-    if provider == Provider::Yandex && enabled {
+    if uses_secret && enabled {
         decrypt(
             secret
                 .as_deref()
-                .ok_or_else(|| AppError::BadRequest("Введите секрет Яндекс ID.".into()))?,
+                .ok_or_else(|| AppError::BadRequest(format!("Введите секрет {}.", provider.label())))?,
             id,
         )?;
     }
-    sqlx::query("UPDATE customer_oauth_config SET enabled=$2,auto_register=$3,request_email=$4,client_id=$5,secret_ciphertext=$6 WHERE provider=$1")
-        .bind(provider.code()).bind(enabled).bind(form.auto_register.is_some()).bind(form.request_email.is_some())
-        .bind(id).bind(secret).execute(&mut *tx).await?;
+    let tier = match form.sber_scope_tier.as_str() {
+        "light" => "light",
+        "professional" => "professional",
+        _ => "standard",
+    };
+    sqlx::query(
+        "UPDATE customer_oauth_config
+         SET enabled=$2,auto_register=$3,request_email=$4,request_phone=$5,request_inn=$6,
+             sber_scope_tier=$7,client_id=$8,secret_ciphertext=$9
+         WHERE provider=$1",
+    )
+    .bind(provider.code())
+    .bind(enabled)
+    .bind(form.auto_register.is_some())
+    .bind(form.request_email.is_some())
+    .bind(form.request_phone.is_some())
+    .bind(form.request_inn.is_some())
+    .bind(tier)
+    .bind(id)
+    .bind(secret)
+    .execute(&mut *tx)
+    .await?;
     // In-flight callbacks keep the exact settings used when the browser left the site.
     sqlx::query("DELETE FROM customer_oauth_states WHERE provider=$1")
         .bind(provider.code())
@@ -303,7 +381,7 @@ pub async fn start(
     require_same_origin(&state, &headers)?;
     let provider = Provider::parse(&name)?;
     let cfg = config(&state, provider).await?;
-    if !cfg.enabled {
+    if !cfg.enabled || provider == Provider::Sber && state.russian_ca.client().await.is_none() {
         return Err(AppError::NotFound);
     }
     let (purpose, user) = match form.purpose {
@@ -349,19 +427,49 @@ pub async fn start(
                 "S256"
             },
         );
-    if provider == Provider::Yandex {
-        args.append_pair("scope", "login:info");
-        if cfg.request_email {
-            args.append_pair("optional_scope", "login:email");
+    match provider {
+        Provider::Yandex => {
+            args.append_pair("scope", "login:info");
+            if cfg.request_email {
+                args.append_pair("optional_scope", "login:email");
+            }
+            if purpose == "link" {
+                args.append_pair("force_confirm", "yes");
+            }
         }
-        if purpose == "link" {
-            args.append_pair("force_confirm", "yes");
+        Provider::Vk => {
+            let mut scopes = Vec::new();
+            if cfg.request_email {
+                scopes.push("email");
+            }
+            if cfg.request_phone {
+                scopes.push("phone");
+            }
+            args.append_pair("app_id", &cfg.client_id)
+                .append_pair("scope", &scopes.join(" "));
+            if purpose != "login" {
+                args.append_pair("prompt", "login");
+            }
         }
-    } else {
-        args.append_pair("app_id", &cfg.client_id)
-            .append_pair("scope", if cfg.request_email { "email" } else { "" });
-        if purpose != "login" {
-            args.append_pair("prompt", "login");
+        Provider::Sber => {
+            let mut scopes = vec!["openid"];
+            if cfg.sber_scope_tier != "light" {
+                scopes.push("name");
+            }
+            if cfg.request_email {
+                scopes.push("email");
+            }
+            if cfg.request_phone {
+                scopes.push("mobile");
+            }
+            if cfg.request_inn && cfg.sber_scope_tier == "professional" {
+                scopes.push("inn");
+            }
+            args.append_pair("scope", &scopes.join(" "))
+                .append_pair("nonce", &nonce).append_pair("client_type", "PRIVATE").append_pair("app", "false");
+            if purpose != "login" {
+                args.append_pair("prompt", "login");
+            }
         }
     }
     drop(args);
@@ -389,11 +497,14 @@ struct Profile {
     subject: String,
     name: String,
     email: Option<String>,
+    phone: Option<String>,
+    inn: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Token {
     access_token: String,
+    id_token: Option<String>,
     state: Option<String>,
     user_id: Option<serde_json::Value>,
 }
@@ -405,6 +516,12 @@ struct YandexInfo {
     display_name: Option<String>,
     real_name: Option<String>,
     default_email: Option<String>,
+    default_phone: Option<YandexPhone>,
+}
+
+#[derive(Deserialize)]
+struct YandexPhone {
+    number: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -417,6 +534,17 @@ struct VkUser {
     first_name: Option<String>,
     last_name: Option<String>,
     email: Option<String>,
+    phone: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SberInfo {
+    sub: String,
+    given_name: Option<String>,
+    family_name: Option<String>,
+    email: Option<String>,
+    phone_number: Option<String>,
+    inn: Option<serde_json::Value>,
 }
 
 fn vk_subject(value: &serde_json::Value) -> Option<String> {
@@ -451,36 +579,43 @@ async fn profile(
         ("code_verifier", &flow.verifier),
     ];
     let secret;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .build()?;
-    if p == Provider::Yandex {
-        secret = decrypt(
-            cfg.secret_ciphertext
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("Missing Yandex credentials"))?,
-            &cfg.client_id,
-        )?;
-        form.push(("client_secret", &secret));
+    let client = if p == Provider::Sber {
+        state.russian_ca.client().await.ok_or_else(|| anyhow::anyhow!("Sber mTLS is not configured"))?
     } else {
-        let device = request
-            .device_id
-            .as_deref()
-            .filter(|v| !v.is_empty() && v.len() <= 256)
-            .ok_or_else(|| anyhow::anyhow!("Missing VK device ID"))?;
-        form.push(("device_id", device));
-        form.push(("state", nonce));
+        state.oauth_http.clone()
+    };
+    match p {
+        Provider::Yandex | Provider::Sber => {
+            secret = decrypt(
+                cfg.secret_ciphertext
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Missing provider credentials"))?,
+                &cfg.client_id,
+            )?;
+            form.push(("client_secret", &secret));
+        }
+        Provider::Vk => {
+            let device = request
+                .device_id
+                .as_deref()
+                .filter(|v| !v.is_empty() && v.len() <= 256)
+                .ok_or_else(|| anyhow::anyhow!("Missing VK device ID"))?;
+            form.push(("device_id", device));
+            form.push(("state", nonce));
+        }
     }
-    let token: Token = client
-        .post(token_url)
-        .form(&form)
+    let rq_uid = Uuid::new_v4().simple().to_string();
+    let mut token_req = client.post(token_url).form(&form);
+    if p == Provider::Sber {
+        token_req = token_req.header("RqUID", &rq_uid);
+    }
+    let token: Token = token_req
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
-    let (subject, name, provider_email) = match p {
+    let (subject, name, provider_email, provider_phone, provider_inn) = match p {
         Provider::Yandex => {
             info.query_pairs_mut().append_pair("format", "json");
             let user: YandexInfo = client
@@ -499,6 +634,8 @@ async fn profile(
                 user.id,
                 user.display_name.or(user.real_name).unwrap_or_default(),
                 user.default_email,
+                user.default_phone.and_then(|p| p.number),
+                None,
             )
         }
         Provider::Vk => {
@@ -530,7 +667,39 @@ async fn profile(
                 result.user.first_name.unwrap_or_default(),
                 result.user.last_name.unwrap_or_default()
             );
-            (subject, name, result.user.email)
+            (subject, name, result.user.email, result.user.phone, None)
+        }
+        Provider::Sber => {
+            let subject = crate::services::signature_crypto::sber_subject(
+                token.id_token.as_deref().ok_or_else(|| anyhow::anyhow!("Sber ID token missing"))?,
+                &cfg.client_id, nonce,
+            ).await?;
+            let user: SberInfo = client
+                .get(info)
+                .bearer_auth(&token.access_token)
+                .header("X-Introspect-RqUID", &rq_uid)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            anyhow::ensure!(
+                user.sub == subject,
+                "Sber ID UserInfo subject mismatch"
+            );
+            let name = format!(
+                "{} {}",
+                user.given_name.unwrap_or_default(),
+                user.family_name.unwrap_or_default()
+            );
+            let extracted_inn = user.inn.as_ref().and_then(|val| {
+                val.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| val.get("number").and_then(|v| v.as_str()).map(str::to_owned))
+            }).filter(|digits| {
+                (digits.len() == 10 || digits.len() == 12) && digits.bytes().all(|b| b.is_ascii_digit())
+            });
+            (user.sub, name, user.email, user.phone_number, extracted_inn)
         }
     };
     let name: String = name
@@ -548,10 +717,17 @@ async fn profile(
         .as_deref()
         .filter(|_| cfg.request_email)
         .and_then(mail::email_address);
+    let phone = provider_phone
+        .filter(|_| cfg.request_phone)
+        .map(|s| s.trim().chars().take(32).collect::<String>())
+        .filter(|s| !s.is_empty());
+    let inn = provider_inn.filter(|_| cfg.request_inn);
     Ok(Profile {
         subject,
         name,
         email,
+        phone,
+        inn,
     })
 }
 
@@ -590,6 +766,7 @@ pub async fn callback(
     let mut tx = state.db.begin().await?;
     let unchanged: Option<bool> = sqlx::query_scalar(
         "SELECT enabled AND auto_register=$3 AND request_email=$4 AND secret_ciphertext IS NOT DISTINCT FROM $5
+           AND request_phone=$6 AND request_inn=$7 AND sber_scope_tier=$8
          FROM customer_oauth_config WHERE provider=$1 AND client_id=$2 FOR SHARE",
     )
     .bind(provider.code())
@@ -597,6 +774,9 @@ pub async fn callback(
     .bind(cfg.auto_register)
     .bind(cfg.request_email)
     .bind(cfg.secret_ciphertext.as_deref())
+    .bind(cfg.request_phone)
+    .bind(cfg.request_inn)
+    .bind(&cfg.sber_scope_tier)
     .fetch_optional(&mut *tx)
     .await?;
     if unchanged != Some(true) {
@@ -733,12 +913,15 @@ async fn insert_link(
     profile: &Profile,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO oauth_accounts (user_id,provider,provider_user_id,email) VALUES ($1,$2,$3,$4)",
+        "INSERT INTO oauth_accounts (user_id,provider,provider_user_id,email,phone,provider_inn)
+         VALUES ($1,$2,$3,$4,$5,$6)",
     )
     .bind(id)
     .bind(provider.code())
     .bind(&profile.subject)
     .bind(&profile.email)
+    .bind(&profile.phone)
+    .bind(&profile.inn)
     .execute(&mut **tx)
     .await?;
     Ok(())

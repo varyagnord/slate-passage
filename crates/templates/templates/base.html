@@ -30,21 +30,22 @@
 {% endmacro %}
 {% macro site_nav(marketplace, desktop) %}
 {% let sections = ""|catalog_navigation %}
+{% let page = ""|page %}
 <nav aria-label="{{ "Основная навигация"|tr }}" class="{% if desktop %}header-sections mx-auto hidden max-w-7xl items-center justify-center gap-x-[clamp(0.65rem,2vw,2.2rem)] px-6 lg:flex{% else %}header-menu grid gap-x-4 sm:grid-cols-2{% endif %}">
   {% for link in marketplace|nav_links %}
   {% if link.id == "catalog" && !sections.is_empty() %}
   <div class="catalog-nav">
-    <a href="{{ link.href }}" data-nav-section="{{ link.id }}">{{ link.label }}</a>
+    <a href="{{ link.href }}" data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}</a>
     <details data-catalog-menu>
       <summary aria-label="{{ "Разделы каталога"|tr }}"><span aria-hidden="true"></span></summary>
       <div class="catalog-nav-panel">
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog">{{ "Все модули"|tr }}</a>
-        {% for (slug,title) in sections.iter() %}<a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog/{{ slug }}" data-catalog-section="{{ slug }}">{{ title }}</a>{% endfor %}
+        {% for (slug,title) in sections.iter() %}<a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog/{{ slug }}" data-catalog-section="{{ slug }}"{% if page.is_catalog_section(slug) %} aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}
       </div>
     </details>
   </div>
   {% else %}
-  <a href="{{ link.href }}" data-nav-section="{{ link.id }}">{{ link.label }}</a>
+  <a href="{{ link.href }}" data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}</a>
   {% endif %}
   {% endfor %}
 </nav>
@@ -65,9 +66,7 @@
   <link rel="icon" type="image/svg+xml" sizes="any" href="{{ "/static/brand.svg"|asset }}" />
   <title>{% block title %}Мир OpenCart — Маркетплейс модулей{% endblock %}</title>
   <link rel="stylesheet" href="{{ "/static/css/app.generated.css"|asset }}" />
-  <script src="{{ "/static/js/htmx.min.js"|asset }}" defer></script>
-  <script src="{{ "/static/js/alpine.min.js"|asset }}" defer></script>
-  <script src="{{ "/static/js/account-ui.js"|asset }}" defer></script>
+  {% block head_scripts %}{% endblock %}
   <script src="{{ "/static/js/navigation.js"|asset }}" defer></script>
   <script src="{{ "/static/js/module-search.js"|asset }}" defer></script>
 </head>
@@ -131,6 +130,9 @@
         </details>
         {% endif %}
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/offer" class="hover:text-(--accent)">{{ "Публичная оферта"|tr }}</a>
+        <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/author-offer" class="hover:text-(--accent)">{{ "Агентская оферта для авторов"|tr }}</a>
+        <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/author-tariffs" class="hover:text-(--accent)">{{ "Тарифы для авторов (Прил. № 2)"|tr }}</a>
+        <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/author-tax-memo" class="hover:text-(--accent)">{{ "Налоги и 54-ФЗ (Прил. № 1)"|tr }}</a>
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/refund-policy" class="hover:text-(--accent)">{{ "Правила возврата ПО"|tr }}</a>
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/privacy" class="hover:text-(--accent)">{{ "Политика ПДн (152-ФЗ)"|tr }}</a>
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/contact-admin" class="font-medium text-(--ink-secondary) hover:text-(--accent)">{{ "Связь с администрацией"|tr }}</a>

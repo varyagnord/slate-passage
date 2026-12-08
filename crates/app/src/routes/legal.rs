@@ -57,6 +57,36 @@ pub async fn privacy_policy(
     )
 }
 
+pub async fn author_offer(
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+) -> impl IntoResponse {
+    document(
+        lang,
+        "Агентский договор-оферта для авторов и Сублицензионное соглашение B2B",
+        include_str!("../../../../docs/legal/author-agency-offer.md"),
+    )
+}
+
+pub async fn author_tax_memo(
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+) -> impl IntoResponse {
+    document(
+        lang,
+        "Регламент налогообложения, ККТ (54-ФЗ) и Контур.Эльбы для авторов",
+        include_str!("../../../../docs/legal/author-tax-and-kkt-memo.md"),
+    )
+}
+
+pub async fn author_tariffs(
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+) -> impl IntoResponse {
+    document(
+        lang,
+        "Тарифы и ставки комиссионного и сублицензионного вознаграждения (Приложение № 2)",
+        include_str!("../../../../docs/legal/author-tariffs.md"),
+    )
+}
+
 pub async fn contact_admin_page(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
 ) -> impl IntoResponse {

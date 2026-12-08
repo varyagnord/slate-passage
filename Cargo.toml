@@ -24,7 +24,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false, features = ["ht
 argon2 = { version = "0.6.0", features = ["getrandom"] }
 cookie = "0.19.0-rc.0"
 getrandom = "0.4.3"
-reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls", "http2", "multipart"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls", "http2", "multipart", "query"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 thiserror = "2.0.21"

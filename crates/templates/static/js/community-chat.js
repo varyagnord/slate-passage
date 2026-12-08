@@ -115,7 +115,17 @@
     }
   }
 
+  let pollDelayMs = 10000;
+  let pollTimer = null;
+  let inViewport = !('IntersectionObserver' in window);
+  let hasLoadedOnce = false;
+  const MIN_POLL_MS = 10000;
+  const MAX_POLL_MS = 60000;
+
   async function fetchWindow(direction, cursor, force) {
+    const prevGen = displayed?.generation;
+    const prevLast = displayed ? newestId(displayed) : undefined;
+    const prevCount = displayed?.messages?.length ?? 0;
     const query = direction === 'latest' ? '' : '?' + new URLSearchParams({ [direction]: cursor });
     try {
       const response = await fetch('/chat/window' + query, { headers: { Accept: 'application/json' } });
@@ -124,6 +134,14 @@
 
       if (connectionFailed) status.textContent = '';
       connectionFailed = false;
+      const changed = prevGen !== next.generation
+        || newestId(next) !== prevLast
+        || next.messages.length !== prevCount;
+      if (changed) {
+        pollDelayMs = MIN_POLL_MS;
+      } else if (direction === 'latest' && !force) {
+        pollDelayMs = Math.min(MAX_POLL_MS, Math.round(pollDelayMs * 1.5));
+      }
       if (displayed && displayed.generation !== next.generation) {
         unread = false;
         latestIds.clear();
@@ -142,9 +160,38 @@
       }
     } catch {
       connectionFailed = true;
+      pollDelayMs = Math.min(MAX_POLL_MS, Math.round(pollDelayMs * 1.5));
       if (!displayed) empty.textContent = 'Не удалось загрузить сообщения.';
       status.textContent = 'Связь потеряна. Повторяем загрузку.';
     }
+  }
+
+  function clearPoll() {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function schedulePoll() {
+    clearPoll();
+    if (!inViewport || document.hidden) return;
+    pollTimer = window.setTimeout(async () => {
+      pollTimer = null;
+      if (!inViewport || document.hidden) return;
+      await read('latest', null, false);
+      schedulePoll();
+    }, pollDelayMs);
+  }
+
+  function activateChat() {
+    if (!inViewport || document.hidden) return;
+    pollDelayMs = MIN_POLL_MS;
+    clearPoll();
+    read('latest', null, !hasLoadedOnce).finally(() => {
+      hasLoadedOnce = true;
+      schedulePoll();
+    });
   }
 
   function read(direction = 'latest', cursor = null, force = false) {
@@ -169,7 +216,10 @@
   }
 
   olderButton.addEventListener('click', () => turn('before'));
-  latestButton.addEventListener('click', () => read('latest', null, true));
+  latestButton.addEventListener('click', () => {
+    pollDelayMs = MIN_POLL_MS;
+    read('latest', null, true).finally(schedulePoll);
+  });
   viewport.addEventListener('scroll', () => {
     const currentTop = viewport.scrollTop;
     if (currentTop < previousTop && currentTop <= edge && displayed?.older) {
@@ -226,11 +276,14 @@
       if (response.status === 204) {
         if (input.value.trim() === body) form.reset();
         status.textContent = 'Сообщение отправлено.';
+        pollDelayMs = MIN_POLL_MS;
         if (pending) await pending;
         await read('latest', null, true);
+        schedulePoll();
       } else if (response.status === 409) {
         if (pending) await pending;
         await read();
+        schedulePoll();
       } else {
         status.textContent = response.status === 429
           ? 'Подождите несколько секунд.'
@@ -244,12 +297,37 @@
     }
   });
 
-  window.setInterval(() => {
-    if (!document.hidden) read();
-  }, 10000);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) read();
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(entries => {
+      const visible = entries.some(entry => entry.isIntersecting);
+      if (visible === inViewport) return;
+      inViewport = visible;
+      if (inViewport) {
+        activateChat();
+      } else {
+        clearPoll();
+      }
+    }, { rootMargin: '320px 0px' });
+    observer.observe(panel);
+  } else {
+    activateChat();
+  }
+
+  panel.addEventListener('focusin', () => {
+    if (!inViewport) {
+      inViewport = true;
+      activateChat();
+    }
   });
-  window.addEventListener('online', () => read());
-  read();
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && inViewport) {
+      activateChat();
+    } else if (document.hidden) {
+      clearPoll();
+    }
+  });
+  window.addEventListener('online', () => {
+    if (inViewport && !document.hidden) activateChat();
+  });
 })();

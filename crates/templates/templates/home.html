@@ -1,48 +1,14 @@
 {% extends "base.html" %}
 {% import "breadcrumbs.html" as crumbs %}
 
-{% macro module_cards(modules, warm, is_catalog) %}
-{% let previews = ""|card_previews %}
-<ul class="grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-3">
-  {% for m in modules %}
-  <li {% if previews %}data-card-preview{% endif %} class="group relative flex min-w-0 flex-col overflow-hidden rounded-[0.875rem] border border-(--border) {% if warm %}bg-(--surface-warm){% else %}bg-white{% endif %} focus-within:border-(--accent)">
-    <div data-card-picture class="relative aspect-[4/3] overflow-hidden border-b border-(--border) bg-(--surface-subtle)">
-      {% if let Some(cover) = m.cover_url %}
-      <img data-card-cover src="{{ cover.source }}" {% if !cover.srcset.is_empty() %}srcset="{{ cover.srcset }}"{% endif %} alt="" width="1024" height="768" {% if is_catalog && loop.first %}loading="eager" fetchpriority="high"{% else %}loading="lazy"{% endif %} decoding="async" class="h-full w-full object-cover" />
-      {% if previews %}
-      {% for image in m.preview_images %}<span data-card-frame="{{ image.source }}"{% if !image.srcset.is_empty() %} data-card-srcset="{{ image.srcset }}"{% endif %} hidden></span>{% endfor %}
-      {% if let Some((animation, duration)) = m.preview_animation %}<span data-card-animation="{{ animation }}" data-duration="{{ duration }}" hidden></span>{% endif %}
-      {% endif %}
-      {% endif %}
-    </div>
-    <div class="flex flex-1 flex-col p-5">
-      <p class="truncate text-[0.8125rem] leading-snug text-(--muted) tabular-nums" title="{{ m.builds_label }} · {{ m.php_label }}">{{ m.builds_label }} · {{ m.php_label }}</p>
-      {% if is_catalog %}<h2{% else %}<h3{% endif %} class="mt-2 line-clamp-2 min-h-[2.75rem] text-[1.0625rem] leading-snug font-bold text-(--ink)" title="{{ m.title }}">{{ m.title }}{% if is_catalog %}</h2>{% else %}</h3>{% endif %}
-      <p class="mt-2 text-sm leading-relaxed text-(--ink-secondary)">{{ m.summary }}</p>
-      <p class="mt-3 truncate text-[0.8125rem] text-(--muted)" title="{{ m.category }} · {{ m.author }}">{{ m.category }} · {{ m.author }}</p>
-      <div class="mt-auto pt-5">
-        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-(--border) pt-3">
-          <span class="text-[0.8125rem] text-(--ink-secondary) {% if m.has_reviews() && !m.is_demo %}tabular-nums{% endif %}">{% if m.is_demo %}{{ "Демо"|tr }}{% else if m.has_reviews() %}{{ m.trust_label() }}{% else %}{{ "Новинка"|tr }}{% endif %}</span>
-          <span class="font-bold text-(--ink) tabular-nums">{{ m.price }}</span>
-        </div>
-        <div class="mt-2 flex items-center justify-between gap-x-2 text-sm font-semibold">
-          {% if m.has_docs && "docs"|page_enabled %}
-          <a href="{{ m.docs_url }}" aria-label="{{ "Документация"|tr }} · {{ m.title }}" class="relative z-10 inline-flex min-h-11 items-center rounded-sm text-(--ink-secondary) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Документация"|tr }}</a>
-          {% endif %}
-          <a href="{{ ""|locale_prefix }}/module/{{ m.slug }}" aria-label="{{ "Подробнее"|tr }} · {{ m.title }}" class="ms-auto inline-flex min-h-11 items-center rounded-sm text-(--accent) after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Подробнее →"|tr }}</a>
-        </div>
-      </div>
-    </div>
-  </li>
-  {% endfor %}
-</ul>
-{% endmacro %}
+{% import "module_cards.html" as cards %}
 
 {% block title %}{% if is_catalog %}{{ "Каталог модулей — Мир OpenCart"|tr }}{% else %}Мир OpenCart · {{ "Модули для OpenCart и ocStore"|tr }}{% endif %}{% endblock %}
+{% block head_scripts %}<script src="{{ "/static/js/htmx.min.js"|asset }}" defer></script><script src="{{ "/static/js/hx-preload.min.js"|asset }}" defer></script>{% endblock %}
 {% block breadcrumbs %}{% if is_catalog %}{% if search_query.is_empty() %}{{ crumbs::trail(marketplace, "Каталог"|tr) }}{% else %}{{ crumbs::trail(marketplace, "Поиск"|tr, "Каталог"|tr, "/catalog") }}{% endif %}{% endif %}{% endblock %}
 
 {% block content %}
-{% if ""|card_previews %}<script src="{{ "/static/js/card-preview.js"|asset }}" defer></script>{% endif %}
+{% if ""|card_previews %}<script type="module" src="{{ "/static/js/card-preview.js"|asset }}"></script>{% endif %}
 {% if is_catalog %}
 <div class="mb-7 flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1">
   <h1 class="min-w-0 text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight text-(--ink) wrap-anywhere">{% if search_query.is_empty() %}{{ "Каталог модулей"|tr }}{% else %}{{ "Результаты поиска: «"|tr }}{{ search_query }}»{% endif %}</h1>
@@ -54,11 +20,7 @@
 {% if block.id == "advisor" && advisor %}
   {% include "catalog_advisor.html" %}
 {% else if block.id == "results" %}
-{% if featured_modules.is_empty() %}
-<p class="text-(--ink-secondary)">{% if search_query.is_empty() %}{{ "В каталоге пока нет модулей."|tr }}{% else %}{{ "По этому запросу ничего не найдено."|tr }}{% endif %}</p>
-{% else %}
-{{ module_cards(featured_modules, false, true) }}
-{% endif %}
+{% include "catalog_results.html" %}
 {% endif %}
 {% endfor %}
 {% else %}
@@ -82,14 +44,14 @@
   {% if featured_modules.is_empty() %}
   <p class="text-(--ink-secondary)">{{ "В этой подборке пока нет модулей."|tr }}</p>
   {% else %}
-  {{ module_cards(featured_modules, false, false) }}
+  {{ cards::module_cards(featured_modules, false, false) }}
   {% endif %}
 </section>
 {% else if block.id == "newest" %}
 {% if !newest_modules.is_empty() %}
 <section aria-labelledby="newest-heading" class="mt-16 border-t border-(--border) pt-12">
   <h2 id="newest-heading" class="mb-5 text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Новинки каталога"|tr }}</h2>
-  {{ module_cards(newest_modules, true, false) }}
+  {{ cards::module_cards(newest_modules, true, false) }}
 </section>
 {% endif %}
 {% endif %}

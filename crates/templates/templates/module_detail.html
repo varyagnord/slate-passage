@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "breadcrumbs.html" as crumbs %}
 {% block title %}{{ title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block head_scripts %}<script src="{{ "/static/js/alpine.min.js"|asset }}" defer></script>{% endblock %}
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, title, "Каталог"|tr, "/catalog", category, primary_category_url) }}{% endblock %}
 
 {% block content %}

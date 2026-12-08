@@ -55,9 +55,20 @@ impl IntoResponse for AppError {
             }
         };
 
+        let escaped = msg
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;");
+
         (
             status,
-            Html(format!("<h1>{}</h1><p>{}</p>", status.as_u16(), msg)),
+            Html(format!(
+                "<div class=\"mx-auto max-w-2xl rounded-xl border border-red-200 bg-red-50 p-4 text-red-950\" role=\"alert\"><h1 class=\"text-base font-bold\">Ошибка {}</h1><p class=\"mt-1 text-sm\">{}</p></div>",
+                status.as_u16(),
+                escaped
+            )),
         )
             .into_response()
     }

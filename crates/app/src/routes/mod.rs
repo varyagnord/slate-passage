@@ -25,6 +25,7 @@ mod seller_integrations;
 mod seller_products;
 mod downloads;
 mod elba;
+mod esignature;
 mod session;
 mod visitor;
 mod writing;
@@ -83,6 +84,11 @@ pub fn main_router(state: AppState) -> Router {
             post(admin::toggle_seller_mode),
         )
         .route("/admin/consents", get(admin::consents_journal))
+        .route("/admin/esignature/settings", get(esignature::admin_index))
+        .route("/admin/esignature/profiles", post(esignature::verify_profile))
+        .route("/admin/esignature/scans/{id}", get(esignature::admin_scan).post(esignature::review))
+        .route("/admin/esignature/diadoc/{id}", get(esignature::admin_document)
+            .post(esignature::approve_diadoc).layer(DefaultBodyLimit::max(2_110_000)))
         .route("/admin/chat", get(chat::admin_chat).post(chat::save_chat))
         .route("/admin/chat/{id}/hide", post(chat::hide_message))
         .route("/admin/chat/archive", post(chat::archive))
@@ -112,6 +118,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/security", get(auth::security))
         .route("/admin/security/add-key", post(auth::add_key))
         .route("/admin/auth", get(oauth::settings))
+        .route("/admin/auth/russian-ca/refresh", post(oauth::refresh_russian_ca))
         .route("/admin/auth/{provider}", post(oauth::save))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -143,6 +150,9 @@ pub fn main_router(state: AppState) -> Router {
         .route("/news/rss.xml", get(news::feed))
         .route("/news/{slug}", get(news::detail))
         .route("/legal/offer", get(legal::public_offer))
+        .route("/legal/author-offer", get(legal::author_offer))
+        .route("/legal/author-tax-memo", get(legal::author_tax_memo))
+        .route("/legal/author-tariffs", get(legal::author_tariffs))
         .route("/legal/refund-policy", get(legal::refund_policy))
         .route("/legal/privacy", get(legal::privacy_policy))
         .layer(crate::delivery::public_compression());
@@ -237,6 +247,14 @@ pub fn main_router(state: AppState) -> Router {
         .route("/webhooks/cloudpayments/receipt", post(cloud_checkout::cloud_checks_webhook).layer(DefaultBodyLimit::max(64_000)))
         .route("/webhooks/cloudkassir/receipt", post(cloud_checkout::fiscal_webhook).layer(DefaultBodyLimit::max(64_000)))
         .route("/webhooks/yookassa", post(payments::webhook_unavailable))
+        .route("/seller/agreements", get(esignature::index).post(esignature::create))
+        .route("/seller/agreements/{id}/document", get(esignature::download))
+        .route("/seller/agreements/{id}/scan", post(esignature::upload_scan).layer(DefaultBodyLimit::max(8_400_000)))
+        .route("/seller/agreements/{id}/signature/{kind}", post(esignature::upload_signature).layer(DefaultBodyLimit::max(2_110_000)))
+        .route("/seller/agreements/{id}/diadoc", post(esignature::request_diadoc))
+        .route("/seller/agreements/{id}/code", post(esignature::email_proof).layer(DefaultBodyLimit::max(2048)))
+        .route("/seller/agreements/{id}/confirm", post(esignature::confirm_email_proof).layer(DefaultBodyLimit::max(2048)))
+
         .route("/seller/modules", get(seller_products::list))
         .route("/seller/messages", get(messages::seller_inbox))
         .route("/seller/messages/{thread}", get(messages::seller_thread).post(messages::seller_reply))

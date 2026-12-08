@@ -110,6 +110,12 @@ pub mod filters {
         values: &dyn Values,
     ) -> askama::Result<Vec<super::site::SiteLink>> {
         let layout = layout(values);
+        let page = askama::get_value::<super::locale::Page>(values, "page").ok();
+        let active_section = page.as_ref().map_or("", |p| p.active_section.as_str());
+        let route = page.as_ref().map_or("", |p| p.route.as_str());
+        let on_docs = page.as_ref().is_some_and(|p| p.on_docs);
+        let docs_origin = page.as_ref().map_or("", |p| p.docs_origin.as_str());
+        let lang = language(values);
         Ok(layout
             .menu
             .iter()
@@ -118,20 +124,40 @@ pub mod filters {
                 super::site::MENU
                     .iter()
                     .find(|&&(id, _, _)| id == item.id)
-                    .map(|&(_, default_label, path)| super::site::SiteLink {
-                        id: item.id.clone(),
-                        label: if item.label == default_label { super::locale::translate(language(values), default_label).into() } else { item.label.clone() },
-                        href: if item.id == "docs" {
-                            let host = askama::get_value::<super::locale::Page>(values,"page")
-                                .ok().map_or("",|page| page.docs_origin.as_str());
-                            if host.is_empty() {
-                                super::locale::path(language(values), path)
+                    .map(|&(_, default_label, path)| {
+                        let href = if item.id == "docs" {
+                            if docs_origin.is_empty() {
+                                super::locale::path(lang, path)
                             } else {
-                                format!("{host}{}",super::locale::path(language(values), "/"))
+                                format!("{docs_origin}{}", super::locale::path(lang, "/"))
                             }
                         } else {
-                            format!("{origin}{}", super::locale::path(language(values), path))
-                        },
+                            format!("{origin}{}", super::locale::path(lang, path))
+                        };
+                        let current = if item.id == active_section {
+                            let exact = if item.id == "docs" {
+                                if docs_origin.is_empty() {
+                                    !on_docs && route == path
+                                } else {
+                                    on_docs && route == "/"
+                                }
+                            } else {
+                                !on_docs && route == path
+                            };
+                            if exact { "page" } else { "location" }
+                        } else {
+                            ""
+                        };
+                        super::site::SiteLink {
+                            id: item.id.clone(),
+                            label: if item.label == default_label {
+                                super::locale::translate(lang, default_label).into()
+                            } else {
+                                item.label.clone()
+                            },
+                            href,
+                            current,
+                        }
                     })
             })
             .collect())
@@ -267,8 +293,17 @@ pub struct HomeTemplate {
     pub advisor_php: Vec<String>,
     pub chat_enabled: bool,
     pub search_query: String,
+    pub active_preset: String,
     pub featured_modules: Vec<ModuleCardView>,
     pub newest_modules: Vec<ModuleCardView>,
+}
+
+#[derive(Template)]
+#[template(path = "catalog_results.html")]
+pub struct CatalogResultsBlockTemplate {
+    pub search_query: String,
+    pub active_preset: String,
+    pub featured_modules: Vec<ModuleCardView>,
 }
 
 pub struct AuthorModuleView {
@@ -369,6 +404,13 @@ pub struct DocNavItem {
     pub is_active: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct DocTocItem {
+    pub id: String,
+    pub title: String,
+    pub level: u8,
+}
+
 #[derive(Template)]
 #[template(path = "docs_portal.html")]
 pub struct DocsPortalTemplate {
@@ -382,6 +424,7 @@ pub struct DocsPortalTemplate {
     pub active_slug: String,
     pub active_title: String,
     pub active_html: String,
+    pub toc_items: Vec<DocTocItem>,
     pub nav_items: Vec<DocNavItem>,
     pub docs_ai: bool,
     pub docs_voice: bool,
@@ -528,6 +571,12 @@ pub struct ModuleThreadTemplate {
 }
 
 #[derive(Template)]
+#[template(path = "module_thread.html", block = "thread_messages")]
+pub struct ModuleThreadMessagesBlockTemplate {
+    pub messages: Vec<ThreadMessage>,
+}
+
+#[derive(Template)]
 #[template(path = "seller_inbox.html")]
 pub struct SellerInboxTemplate {
     pub lang: String,
@@ -669,6 +718,7 @@ pub struct CustomerEntryTemplate {
     pub token: String,
     pub yandex: bool,
     pub vk: bool,
+    pub sber: bool,
 }
 
 #[derive(Template)]
@@ -682,8 +732,10 @@ pub struct CustomerAccountTemplate {
     pub fresh: bool,
     pub yandex_enabled: bool,
     pub vk_enabled: bool,
+    pub sber_enabled: bool,
     pub yandex_linked: bool,
     pub vk_linked: bool,
+    pub sber_linked: bool,
     pub note: &'static str,
     pub purchases: Vec<(String, String, &'static str, bool)>,
     pub seller: bool,
@@ -714,8 +766,19 @@ pub struct ProviderSettingsView {
     pub enabled: bool,
     pub auto_register: bool,
     pub request_email: bool,
+    pub request_phone: bool,
+    pub request_inn: bool,
+    pub sber_scope_tier: String,
     pub secret_set: bool,
     pub callback: String,
+}
+
+pub struct RussianCaCertView {
+    pub id: String,
+    pub common_name: String,
+    pub sha256_short: String,
+    pub updated_at: String,
+    pub last_checked_at: String,
 }
 
 #[derive(Template)]
@@ -723,6 +786,7 @@ pub struct ProviderSettingsView {
 pub struct OAuthSettingsTemplate {
     pub lang: String,
     pub providers: Vec<ProviderSettingsView>,
+    pub ca_certs: Vec<RussianCaCertView>,
     pub saved: bool,
     pub key_ready: bool,
 }
@@ -908,12 +972,41 @@ pub struct CloudOrderTemplate {
     pub can_pay: bool,
     pub is_test: bool,
     pub paid: bool,
+    pub live_poll: bool,
     pub qty: i32,
     pub unit: Kopecks,
     pub total: Kopecks,
     pub refunded: Option<Kopecks>,
     pub domains: Vec<String>,
     pub receipts: Vec<(String,String)>,
+    pub receipt_email: String,
+    pub receipt_pending: bool,
+    pub smoke: bool,
+    pub files: Vec<DownloadView>,
+    pub license_status: Option<&'static str>,
+}
+
+#[derive(Template)]
+#[template(path = "cloud_order.html", block = "order_card")]
+pub struct CloudOrderCardBlockTemplate {
+    pub invoice: Option<InvoiceDetails>,
+    pub documents: Vec<(String, &'static str, bool)>,
+    pub id: String,
+    pub slug: String,
+    pub module_id: String,
+    pub title: String,
+    pub status: &'static str,
+    pub activation: &'static str,
+    pub can_pay: bool,
+    pub is_test: bool,
+    pub paid: bool,
+    pub live_poll: bool,
+    pub qty: i32,
+    pub unit: Kopecks,
+    pub total: Kopecks,
+    pub refunded: Option<Kopecks>,
+    pub domains: Vec<String>,
+    pub receipts: Vec<(String, String)>,
     pub receipt_email: String,
     pub receipt_pending: bool,
     pub smoke: bool,
@@ -1004,6 +1097,14 @@ pub struct CatalogSectionTemplate {
 }
 
 #[derive(Template)]
+#[template(path = "catalog_section.html", block = "section_results")]
+pub struct CatalogSectionResultsBlockTemplate {
+    pub items: Vec<ModuleCardView>,
+    pub previous: Option<String>,
+    pub next: Option<String>,
+}
+
+#[derive(Template)]
 #[template(path="admin_elba.html")]
 pub struct AdminElbaTemplate {
     pub lang:String,
@@ -1015,6 +1116,12 @@ pub struct AdminElbaTemplate {
     pub reviews:Vec<(String,String,Kopecks,Kopecks)>,
     pub card_configured:bool,
     pub activation_configured:bool,
+    pub agent_vat_journal_orders:i64,
+    pub kkt_taxation_system:i16,
+    pub direct_vat_code:String,
+    pub vat_b2b_strategy:String,
+    pub sublicense_extra_fee_pct:String,
+    pub default_agent_fee_pct:String,
 }
 
 pub struct ElbaSettingsView {
@@ -1026,6 +1133,7 @@ pub struct ElbaSettingsView {
     pub bills:&'static str,
     pub bank_closing:&'static str,
     pub card_closing:&'static str,
+    pub allow_agent_vat_b2b:bool,
     pub banks:Vec<(String,String,String)>,
     pub templates:Vec<(String,String,String)>,
 }
@@ -1036,6 +1144,9 @@ pub struct ElbaModuleControl {
     pub enabled:bool,
     pub sku:String,
     pub fiscal_ready:bool,
+    pub is_agent:bool,
+    pub seller_name:String,
+    pub seller_inn:String,
     pub label:String,
     pub vat:String,
     pub kind:String,
@@ -1050,6 +1161,12 @@ pub struct ElbaDocumentControl {
     pub title:String,
     pub buyer:String,
     pub pdf:bool,
+}
+
+#[derive(Template)]
+#[template(path = "elba_document_row.html")]
+pub struct ElbaDocumentRowTemplate {
+    pub item: ElbaDocumentControl,
 }
 
 impl ElbaDocumentControl {
@@ -1081,4 +1198,31 @@ pub struct InvoiceDetails {
     pub deadline:String,
     pub show_details:bool,
     pub action:String,
+}
+
+#[derive(Template)]
+#[template(path = "seller_agreement.html")]
+pub struct AgreementPage {
+    pub lang: String,
+    pub profile_ready: bool,
+    pub request: Option<Agreement>,
+    pub cms_ready: bool,
+    pub diadoc_ready: bool,
+}
+
+pub struct Agreement {
+    pub id: String,
+    pub document_sha256: String,
+    pub status: String,
+    pub diadoc_status: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "admin_esignature.html")]
+pub struct AdminPage {
+    pub lang: String,
+    pub scans: Vec<(String,String,String)>,
+    pub dispatches: Vec<(String, String, String, Option<String>)>,
+    pub authors: Vec<(String, String)>,
+    pub diadoc_ready: bool,
 }

@@ -9,7 +9,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, KeyInit, Mac};
-use miropencart_templates::{CheckoutTemplate, CloudOrderTemplate, InvoiceDetails, Kopecks, VolumeDiscountView};
+use miropencart_templates::{CheckoutTemplate, CloudOrderCardBlockTemplate, CloudOrderTemplate, InvoiceDetails, Kopecks, VolumeDiscountView};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -55,7 +55,8 @@ async fn public_card(state: &AppState, product: &Product) -> Result<bool, AppErr
         "cloud_checks" => Ok(product.direct_full_payment()
             && state.config.cloudpayments_live_scope == "public"
             && live_receipt_seen(state).await?),
-        "cloud_kassir_own_kkt" => Ok(secret_ready(&state.config.cloudkassir_api_secret)),
+        "cloud_kassir_own_kkt" => Ok(secret_ready(&state.config.cloudkassir_api_secret)
+            && (product.direct_seller || crate::services::esignature::seller_agreement(&state.db, product.seller_id, false).await?.is_some())),
         _ => Ok(false),
     }
 }
@@ -91,6 +92,7 @@ pub fn available(state: &AppState) -> bool {
 struct Product {
     id: Uuid,
     seller_id: Uuid,
+    category_id: Uuid,
     title: String,
     price_kopecks: i64,
     activation_sku: Option<String>,
@@ -113,11 +115,21 @@ async fn get_product(
     lock: bool,
     allow_draft: bool,
 ) -> Result<Product, AppError> {
-    let source = "SELECT id,seller_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
+    let source = "SELECT id,seller_id,category_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
         coalesce((SELECT collect_domains FROM seller_module_integrations WHERE module_id=modules.id),false) AS collect_domains,
         coalesce((SELECT collect_test_domains FROM seller_module_integrations WHERE module_id=modules.id),false) AS collect_test_domains,
-        EXISTS(SELECT 1 FROM users u WHERE u.id=modules.seller_id AND u.seller_inn='2900000310'
-            AND NOT EXISTS(SELECT 1 FROM marketplace_seller_fiscal f WHERE f.seller_id=u.id AND f.is_agent_sale)) AS direct_seller
+        EXISTS(
+            SELECT 1
+            FROM users u
+            LEFT JOIN marketplace_seller_fiscal f ON f.seller_id = u.id
+            LEFT JOIN seller_profiles sp ON sp.user_id = u.id
+            CROSS JOIN LATERAL (
+                SELECT coalesce((SELECT issuer_inn FROM platform_fiscal_config WHERE singleton), '2900000310') AS inn
+            ) cfg
+            WHERE u.id = modules.seller_id
+              AND coalesce(sp.inn, u.seller_inn) = cfg.inn
+              AND NOT coalesce(f.is_agent_sale, false)
+        ) AS direct_seller
         FROM modules
         WHERE slug=$1 AND (status='published' OR ($2 AND status='draft')) AND NOT is_free AND NOT is_demo AND price_kopecks>0";
     let query = if lock {
@@ -309,10 +321,11 @@ pub async fn submit(
          LEFT JOIN cloudpayments_orders p ON p.order_id=o.id
          WHERE o.buyer_id=$1 AND i.module_id=$2 AND o.status='pending' AND i.qty=$3
            AND coalesce(p.smoke,false)=$5 AND coalesce(p.is_test,b.is_test)=$6
-           AND i.bound_domains=$4 AND (
+           AND i.bound_domains=$4 AND i.license_domains=$7 AND o.provider=$8 AND (
              b.order_id IS NOT NULL OR p.checked_at IS NOT NULL OR p.expires_at>now())
          ORDER BY o.created_at,o.id LIMIT 1"
-    ).bind(buyer.id).bind(product.id).bind(form.quantity).bind(&bound).bind(smoke).bind(test).fetch_optional(&mut *tx).await?;
+    ).bind(buyer.id).bind(product.id).bind(form.quantity).bind(&bound).bind(smoke).bind(test).bind(serde_json::Value::Array(pairs.clone()))
+        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).fetch_optional(&mut *tx).await?;
     if let Some(active)=active {
         return Ok(visitor::no_store(Redirect::to(&format!("/account/orders/{active}"))));
     }
@@ -327,11 +340,102 @@ pub async fn submit(
         Some((buyer.id, test)),
     )
     .await? };
-    let split = crate::services::ledger::calculate_split(quote.total, 1500, 0, false);
+    let fiscal_cfg = elba::load_fiscal_config(&mut *tx).await?;
+    let sale_legal_model = if product.direct_seller {
+        "direct_platform".to_owned()
+    } else if let Some((_, _, billing)) = &company {
+        if billing.sale_legal_model.is_empty() {
+            if billing.is_agent_sale {
+                "agent".to_owned()
+            } else {
+                "direct_platform".to_owned()
+            }
+        } else {
+            billing.sale_legal_model.clone()
+        }
+    } else {
+        "agent".to_owned()
+    };
+
+    let (fee_bps, schedule_id): (i16, Option<Uuid>) = if sale_legal_model == "direct_platform" {
+        (0, None)
+    } else {
+        let sched: Option<(Uuid, i16)> = sqlx::query_as(
+            "SELECT id, fee_bps
+             FROM commission_schedules
+             WHERE effective_period @> now()
+               AND (
+                 (scope_kind = 'module' AND scope_id = $1) OR
+                 (scope_kind = 'seller' AND scope_id = $2) OR
+                 (scope_kind = 'category' AND scope_id = $3) OR
+                 scope_kind = 'global'
+               )
+             ORDER BY scope_priority ASC
+             LIMIT 1",
+        )
+        .bind(product.id)
+        .bind(product.seller_id)
+        .bind(product.category_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (sched_id, base_bps) = match sched {
+            Some((id, bps)) => (Some(id), bps),
+            None => (None, fiscal_cfg.default_agent_fee_bps.clamp(0, 5000)),
+        };
+        let total_bps = if sale_legal_model == "sublicense_platform" {
+            base_bps.saturating_add(fiscal_cfg.sublicense_extra_fee_bps).min(5000)
+        } else {
+            base_bps
+        };
+        (total_bps, sched_id)
+    };
+
+    let split = crate::services::ledger::calculate_split(quote.total, i64::from(fee_bps), 0, false);
+    let buyer_kind = if company.is_some() {
+        "b2b_entity"
+    } else {
+        "b2c_individual"
+    };
+    let seller_agreement_id: Option<Uuid> = if product.direct_seller {
+        None
+    } else {
+        crate::services::esignature::seller_agreement(&mut *tx, product.seller_id, sale_legal_model == "sublicense_platform").await?
+    };
+    if !product.direct_seller && !test && seller_agreement_id.is_none() {
+        return Err(not_available());
+    }
+    let (applied_vat_code, requires_agent_vat_journal) = if sale_legal_model == "direct_platform" {
+        (fiscal_cfg.direct_vat_code, false)
+    } else if let Some((_, _, billing)) = &company {
+        (billing.applied_vat_code, billing.requires_vat_journal)
+    } else {
+        let vat: Option<i32> = sqlx::query_scalar(
+            "SELECT CASE
+                        WHEN sp.legal_type = 'self_employed_npd' THEN NULL
+                        WHEN sts.id IS NOT NULL THEN sts.vat_code
+                        ELSE f.vat_code
+                    END
+             FROM users u
+             LEFT JOIN seller_profiles sp ON sp.user_id = u.id
+             LEFT JOIN marketplace_seller_fiscal f ON f.seller_id = u.id
+             LEFT JOIN seller_tax_schedules sts ON sts.seller_id=u.id AND sts.valid_during @> now()
+             WHERE u.id = $1",
+        )
+        .bind(product.seller_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        // При продаже физлицу по карте счёт-фактура не выставляется (п. 7 ст. 168 НК РФ), журнал с/ф не нужен.
+        (vat, false)
+    };
+
     let fiscal = if is_bank {json!({})} else {receipt(
         &state,
         &mut tx,
         &product,
+        &fiscal_cfg,
+        &sale_legal_model,
+        applied_vat_code,
         email,
         quote.unit,
         form.quantity,
@@ -346,17 +450,18 @@ pub async fn submit(
         receipt["customerInn"]=json!(details.inn);
     }
     sqlx::query(
-        "INSERT INTO orders(id,buyer_id,provider,total_kopecks,fiscal_receipt_status,fiscal_receipt_payload)
-         VALUES ($1,$2,$3,$4,$5,$6)"
+        "INSERT INTO orders(id,buyer_id,provider,buyer_kind,total_kopecks,fiscal_receipt_status,fiscal_receipt_payload)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)"
     ).bind(form.request_id).bind(buyer.id)
-        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(quote.total)
+        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(buyer_kind).bind(quote.total)
         .bind(if is_bank {"not_required"} else {"pending_payment"}).bind(fiscal).execute(&mut *tx).await?;
     sqlx::query(
-        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,bound_domains,license_domains)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"
+        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)"
     ).bind(form.request_id).bind(product.id).bind(product.seller_id).bind(form.quantity).bind(quote.unit)
         .bind(quote.percent).bind(quote.total).bind(split.platform_fee_total_kopecks).bind(split.seller_net_kopecks)
-        .bind(bound).bind(serde_json::Value::Array(pairs)).execute(&mut *tx).await?;
+        .bind(fee_bps).bind(schedule_id).bind(applied_vat_code).bind(requires_agent_vat_journal)
+        .bind(&sale_legal_model).bind(bound).bind(serde_json::Value::Array(pairs)).bind(seller_agreement_id).execute(&mut *tx).await?;
     if !is_bank {
         sqlx::query("INSERT INTO cloudpayments_orders(order_id,is_test,email,promo_id,fiscal_source,terminal_public_id,smoke) VALUES ($1,$2,$3,$4,$5,$6,$7)")
             .bind(form.request_id).bind(test).bind(email).bind(quote.promo)
@@ -416,60 +521,60 @@ async fn receipt(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     product: &Product,
+    fiscal_cfg: &elba::PlatformFiscalConfig,
+    sale_legal_model: &str,
+    vat_code: Option<i32>,
     email: &str,
     unit: i64,
     quantity: i32,
     total: i64,
     test: bool,
 ) -> Result<Value, AppError> {
-    let seller: Option<(
-        Option<i32>,
-        bool,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
-        "SELECT f.vat_code,f.is_agent_sale,u.seller_legal_name,u.seller_inn,u.seller_phone
-         FROM marketplace_seller_fiscal f JOIN users u ON u.id=f.seller_id WHERE f.seller_id=$1",
-    )
-    .bind(product.seller_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let seller: Option<(Option<String>, Option<String>, Option<String>)> = if sale_legal_model == "agent" && !cloud_checks(state) {
+        sqlx::query_as(
+            "SELECT coalesce(sp.legal_name,u.seller_legal_name),coalesce(sp.inn,u.seller_inn),u.seller_phone
+             FROM users u LEFT JOIN seller_profiles sp ON sp.user_id=u.id WHERE u.id=$1",
+        ).bind(product.seller_id).fetch_optional(&mut **tx).await?
+    } else { None };
     let config_error =
         || AppError::BadRequest("Приём платежей для этого продавца ещё не настроен".into());
     let mut item = json!({
-        "label":product.title,"price":decimal(unit),"quantity":quantity,"amount":decimal(total),
-        "vat":null,"method":4,"object":9,"measurementUnit":"шт"
+        "label": format!("Право использования модуля «{}»", product.title).chars().take(128).collect::<String>(),
+        "price": decimal(unit),
+        "quantity": quantity,
+        "amount": decimal(total),
+        "vat": vat_code,
+        "method": 4,
+        "object": 9,
+        "measurementUnit": "шт"
     });
     if cloud_checks(state) {
         if !test && !product.direct_full_payment() {
             return Err(config_error());
         }
-        item["label"] = json!(format!("Право использования модуля «{}»", product.title)
-            .chars().take(128).collect::<String>());
-    } else if let Some((vat, agent, name, inn, phone)) = seller {
-        item["vat"] = json!(vat);
-        if agent {
-            let (Some(name), Some(inn), Some(phone)) = (name, inn, phone) else {
-                return Err(config_error());
-            };
+    } else if sale_legal_model == "agent" {
+        if let Some((Some(name), Some(inn), phone)) = seller {
+            let phone = phone.unwrap_or_default();
             if name.trim().is_empty()
-                || !matches!(inn.len(), 10 | 12)
-                || !inn.bytes().all(|b| b.is_ascii_digit())
-                || phone.is_empty()
+                || crate::services::commission::validate_inn_checksum(&inn).is_err()
+                || (fiscal_cfg.require_purveyor_tags && phone.trim().is_empty())
             {
                 return Err(config_error());
             }
             item["AgentSign"] = json!(6);
             item["PurveyorData"] = json!({"Name":name,"Inn":inn,"Phone":phone});
+        } else if !test {
+            return Err(config_error());
         }
-    } else if !test {
-        return Err(config_error());
     }
     Ok(json!({"cloudpayments":{"customerReceipt":{
-        "Items":[item],"email":email,"isBso":false,"taxationSystem":1,
+        "Items":[item],
+        "email":email,
+        "isBso":false,
+        "taxationSystem": fiscal_cfg.kkt_taxation_system,
         "calculationPlace":state.config.primary_origin.host_str(),
-        "isInternetPayment":true,"russiaTimeZone":2,
+        "isInternetPayment":true,
+        "russiaTimeZone":2,
         "amounts":{"electronic":decimal(total)}
     }}}))
 }
@@ -490,6 +595,7 @@ struct OrderView {
     activation_pending: bool,
     activation_delivered: bool,
     activation_delayed: bool,
+    within_poll_window: bool,
     refunded: i64,
     receipt_email: String,
     smoke: bool,
@@ -512,6 +618,7 @@ pub async fn order(
                 EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.kind='grant' AND a.delivered_at IS NULL) AS activation_pending,
                 EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.kind='grant' AND a.delivered_at IS NOT NULL) AS activation_delivered,
                 EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.delivered_at IS NULL AND a.attempts>=3) AS activation_delayed,
+                coalesce(o.paid_at, o.created_at)>now()-interval '10 minutes' AS within_poll_window,
                 coalesce(p.refunded_kopecks,0) AS refunded,
                 coalesce(p.email,'') AS receipt_email,coalesce(p.smoke,false) AS smoke,
                 o.fiscal_receipt_status AS receipt_status,p.terminal_public_id
@@ -594,7 +701,40 @@ pub async fn order(
         ("refunded",false,_) => Some("Доступ к лицензии закрыт после полного возврата."),
         _ => None,
     };
-    Ok(visitor::no_store(HtmlTemplate(CloudOrderTemplate {
+    let receipt_pending = matches!(row.receipt_status.as_str(), "submitted" | "refund_submitted");
+    let live_poll = row.within_poll_window
+        && ((row.status == "pending" && !row.expires) || row.activation_pending || receipt_pending);
+    let refunded = (row.refunded > 0).then_some(Kopecks(row.refunded));
+    if headers.contains_key("hx-request") {
+        let mut response = visitor::no_store(HtmlTemplate(CloudOrderCardBlockTemplate {
+            invoice,
+            documents,
+            id: id.to_string(),
+            slug: row.slug,
+            module_id: row.module_id.to_string(),
+            title: row.title,
+            status,
+            can_pay,
+            is_test: row.is_test,
+            paid,
+            live_poll,
+            qty: row.qty,
+            unit: Kopecks(row.unit),
+            total: Kopecks(row.total),
+            domains: row.domains,
+            activation,
+            receipts,
+            receipt_email: row.receipt_email,
+            receipt_pending,
+            smoke: row.smoke,
+            files,
+            license_status,
+            refunded,
+        }));
+        crate::delivery::vary_hx_request(&mut response);
+        return Ok(response);
+    }
+    let mut response = visitor::no_store(HtmlTemplate(CloudOrderTemplate {
         lang,
         invoice,
         documents,
@@ -606,6 +746,7 @@ pub async fn order(
         can_pay,
         is_test: row.is_test,
         paid,
+        live_poll,
         qty: row.qty,
         unit: Kopecks(row.unit),
         total: Kopecks(row.total),
@@ -613,12 +754,14 @@ pub async fn order(
         activation,
         receipts,
         receipt_email: row.receipt_email,
-        receipt_pending: matches!(row.receipt_status.as_str(), "submitted" | "refund_submitted"),
+        receipt_pending,
         smoke: row.smoke,
         files,
         license_status,
-        refunded: (row.refunded > 0).then_some(Kopecks(row.refunded)),
-    })))
+        refunded,
+    }));
+    crate::delivery::vary_hx_request(&mut response);
+    Ok(response)
 }
 
 #[derive(sqlx::FromRow)]
@@ -977,9 +1120,16 @@ pub(crate) async fn complete_payment(
              SELECT l.user_id,i.order_id,l.kind,l.amount,now()+make_interval(days=>l.hold),
                     i.id::text || ':' || l.kind
              FROM order_items i CROSS JOIN LATERAL
-              (VALUES (NULL::uuid,'order_gross',i.line_total_kopecks,0),
-                      (NULL::uuid,'platform_fee_15pct',i.platform_fee_kopecks,0),
-                      (i.seller_id,'seller_pending_credit',i.seller_net_kopecks,$2)) l(user_id,kind,amount,hold)
+              (SELECT NULL::uuid AS user_id, 'order_gross' AS kind, i.line_total_kopecks AS amount, 0 AS hold
+               UNION ALL
+               SELECT NULL::uuid, 'direct_sale_revenue', i.line_total_kopecks, 0
+               WHERE i.sale_legal_model = 'direct_platform'
+               UNION ALL
+               SELECT NULL::uuid, CASE WHEN i.sale_legal_model='legacy' THEN 'platform_fee_15pct' ELSE 'platform_fee' END, i.platform_fee_kopecks, 0
+               WHERE i.sale_legal_model <> 'direct_platform'
+               UNION ALL
+               SELECT i.seller_id, 'seller_pending_credit', i.seller_net_kopecks, $2
+               WHERE i.sale_legal_model <> 'direct_platform') l
              WHERE i.order_id=$1 ON CONFLICT(idempotency_key) DO NOTHING"
         ).bind(order_id).bind(hold_days).execute(&mut **tx).await?;
         sqlx::query("UPDATE modules m SET sales_count=sales_count+i.qty FROM order_items i WHERE m.id=i.module_id AND i.order_id=$1")
@@ -1070,19 +1220,55 @@ async fn refund(
         }
     }
     if !order.is_test {
-        // Compute proportional fee from the cumulative refund, so cent rounding is exact on the final refund.
-        let cumulative_fee = |gross: i64| ((i128::from(gross) * 15) / 100) as i64;
-        let seller_refund = amount - (cumulative_fee(sum) - cumulative_fee(order.refunded_kopecks));
-        sqlx::query(
-            "INSERT INTO ledger_entries(user_id,order_id,entry_type,amount_kopecks,idempotency_key)
-             SELECT l.user_id,i.order_id,'refund_debit',l.amount,'cloud-refund:'||$2||':'||l.kind
-             FROM order_items i CROSS JOIN LATERAL (VALUES (i.seller_id,-$3::bigint,'seller'),(NULL::uuid,-$4::bigint,'platform')) l(user_id,amount,kind)
-             WHERE i.order_id=$1 ON CONFLICT (idempotency_key) DO NOTHING"
-        ).bind(order.id).bind(transaction).bind(seller_refund).bind(amount-seller_refund).execute(&mut **tx).await?;
-        crate::services::seller_integrations::record_purchase(tx, order.id,
-            crate::services::seller_integrations::PurchaseEvent::Refunded {
-                reference:transaction, amount, seller_debit:seller_refund, full:sum==order.total_kopecks
-            }).await?;
+        let item_meta: (i16, String, i64, i64) = sqlx::query_as(
+            "SELECT applied_fee_bps,sale_legal_model,line_total_kopecks,platform_fee_kopecks
+             FROM order_items WHERE order_id=$1",
+        )
+        .bind(order.id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let (applied_fee_bps, sale_legal_model, gross, booked_fee) = item_meta;
+        if sale_legal_model == "direct_platform" {
+            sqlx::query(
+                "INSERT INTO ledger_entries(user_id,order_id,entry_type,amount_kopecks,idempotency_key)
+                 VALUES (NULL::uuid,$1,'refund_debit',-$2,'cloud-refund:'||$3||':direct')
+                 ON CONFLICT (idempotency_key) DO NOTHING",
+            )
+            .bind(order.id)
+            .bind(amount)
+            .bind(transaction)
+            .execute(&mut **tx)
+            .await?;
+            crate::services::seller_integrations::record_purchase(
+                tx,
+                order.id,
+                crate::services::seller_integrations::PurchaseEvent::Refunded {
+                    reference: transaction,
+                    amount,
+                    seller_debit: 0,
+                    full: sum == order.total_kopecks,
+                },
+            )
+            .await?;
+        } else {
+            // Compute proportional fee from the cumulative refund using the order's frozen applied_fee_bps.
+            let cumulative_fee =
+                |amount: i64| {
+                    if amount >= gross { booked_fee }
+                    else { (((i128::from(amount) * i128::from(applied_fee_bps)) / 10_000) as i64).min(booked_fee) }
+                };
+            let seller_refund = amount - (cumulative_fee(sum) - cumulative_fee(order.refunded_kopecks));
+            sqlx::query(
+                "INSERT INTO ledger_entries(user_id,order_id,entry_type,amount_kopecks,idempotency_key)
+                 SELECT l.user_id,i.order_id,'refund_debit',l.amount,'cloud-refund:'||$2||':'||l.kind
+                 FROM order_items i CROSS JOIN LATERAL (VALUES (i.seller_id,-$3::bigint,'seller'),(NULL::uuid,-$4::bigint,'platform')) l(user_id,amount,kind)
+                 WHERE i.order_id=$1 ON CONFLICT (idempotency_key) DO NOTHING"
+            ).bind(order.id).bind(transaction).bind(seller_refund).bind(amount-seller_refund).execute(&mut **tx).await?;
+            crate::services::seller_integrations::record_purchase(tx, order.id,
+                crate::services::seller_integrations::PurchaseEvent::Refunded {
+                    reference:transaction, amount, seller_debit:seller_refund, full:sum==order.total_kopecks
+                }).await?;
+        }
     }
     reconcile_receipts(tx,order.id).await?;
     Ok(0)

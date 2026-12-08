@@ -35,6 +35,18 @@ pub async fn static_cache(uri: OriginalUri, request: Request, next: Next) -> Res
     response
 }
 
+pub fn vary_hx_request(response: &mut Response) {
+    let headers = response.headers_mut();
+    let already = headers
+        .get_all(header::VARY)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.split(',').any(|token| token.trim().eq_ignore_ascii_case("hx-request")));
+    if !already {
+        headers.append(header::VARY, HeaderValue::from_static("HX-Request"));
+    }
+}
+
 pub fn page_cache(path: &str, response: &mut Response) {
     let headers = response.headers_mut();
     if !headers.contains_key(header::CACHE_CONTROL) {
@@ -42,6 +54,9 @@ pub fn page_cache(path: &str, response: &mut Response) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(if revalidate {
             "private, no-cache"
         } else { "private, no-store" }));
+    }
+    if path == "/catalog" || path.starts_with("/catalog/") {
+        vary_hx_request(response);
     }
 }
 use tower_http::{

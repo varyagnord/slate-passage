@@ -1,5 +1,6 @@
 {% extends "admin_shell.html" %}
 {% block title %}Финансы · Эльба — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script src="{{ "/static/js/htmx.min.js"|asset }}" defer></script>{% endblock %}
 {% macro modes(name,current,label) %}
 <label class="block text-sm">{{ label }}
 <select name="{{ name }}" class="field-input mt-1">
@@ -10,7 +11,8 @@
 {% endmacro %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold">Финансы · Эльба</h1>
-<p class="mt-2 text-sm text-(--muted)">Документы по собственным продажам ООО «АЛЬФА - ИТ»</p>
+<p class="mt-2 text-sm text-(--muted)">Счета и закрывающие документы по собственным продажам и агентским продажам авторов (НПД, ИП, ООО) от имени ООО «АЛЬФА - ИТ»</p>
+<div id="elba-status" aria-live="polite" class="mt-3 empty:hidden"></div>
 <div class="mt-5 grid gap-4 xl:grid-cols-2">
   <section class="surface space-y-3">
     <h2 class="text-xl font-semibold">Подключение</h2>
@@ -26,12 +28,30 @@
     <h2 class="text-xl font-semibold">Эквайринг и касса</h2>
     <p class="text-sm">CloudPayments · {% if card_configured %}терминал настроен{% else %}ожидает настроек терминала{% endif %}</p>
     <p class="text-sm">Выдача прав · {% if activation_configured %}сервис настроен{% else %}ожидает подключения{% endif %}</p>
-    <form method="post" action="/admin/elba/fiscal" class="space-y-3">
-      <label class="block text-sm">Ставка НДС в кассе для собственных продаж<select name="vat" class="field-input mt-1" required>
-        <option value="">Выберите согласованную ставку</option>
-        <option value="none">Без НДС</option><option value="0">0%</option><option value="5">5%</option><option value="7">7%</option>
-        <option value="10">10%</option><option value="20">20%</option><option value="22">22%</option>
+    <form method="post" action="/admin/elba/fiscal"
+          hx-post="/admin/elba/fiscal"
+          hx-target="#elba-status"
+          hx-swap="innerHTML"
+          hx-disable="find button"
+          hx-status:4xx="target:#elba-status swap:innerHTML"
+          hx-status:5xx="target:#elba-status swap:innerHTML"
+          class="space-y-3">
+      <label class="block text-sm">СНО вашей кассы (тег 1055 ФФД 1.2 · для всех чеков)<select name="kkt_taxation_system" class="field-input mt-1">
+        <option value="1" {% if kkt_taxation_system==1 %}selected{% endif %}>УСН «Доходы» (по умолчанию)</option>
+        <option value="2" {% if kkt_taxation_system==2 %}selected{% endif %}>УСН «Доходы − Расходы»</option>
+        <option value="0" {% if kkt_taxation_system==0 %}selected{% endif %}>ОСНО</option>
       </select></label>
+      <label class="block text-sm">Ставка НДС для собственных модулей ООО «АЛЬФА - ИТ» (без агента)<select name="vat" class="field-input mt-1" required>
+        <option value="">Выберите согласованную ставку</option>
+        <option value="none" {% if direct_vat_code=="none" %}selected{% endif %}>Без НДС (УСН до 20 млн ₽)</option>
+        <option value="0" {% if direct_vat_code=="0" %}selected{% endif %}>0%</option>
+        <option value="5" {% if direct_vat_code=="5" %}selected{% endif %}>5%</option>
+        <option value="7" {% if direct_vat_code=="7" %}selected{% endif %}>7%</option>
+        <option value="10" {% if direct_vat_code=="10" %}selected{% endif %}>10%</option>
+        <option value="20" {% if direct_vat_code=="20" %}selected{% endif %}>20%</option>
+        <option value="22" {% if direct_vat_code=="22" %}selected{% endif %}>22%</option>
+      </select></label>
+      <label class="block text-sm">Базовая комиссия агента, %<input class="field-input mt-1" type="text" name="default_agent_fee_pct" value="{{ default_agent_fee_pct }}"></label>
       <button class="admin-link">Сохранить фискальный профиль</button>
     </form>
   </section>
@@ -39,7 +59,14 @@
 {% if settings.connected %}
 <section class="surface mt-4">
   <h2 class="text-xl font-semibold">Создание документов</h2>
-  <form method="post" action="/admin/elba/policies" class="mt-3 space-y-4">
+  <form method="post" action="/admin/elba/policies"
+        hx-post="/admin/elba/policies"
+        hx-target="#elba-status"
+        hx-swap="innerHTML"
+        hx-disable="find button"
+        hx-status:4xx="target:#elba-status swap:innerHTML"
+        hx-status:5xx="target:#elba-status swap:innerHTML"
+        class="mt-3 space-y-4">
     <div class="grid gap-3 md:grid-cols-3">
       <label class="block text-sm">Расчётный счёт<select name="bank" class="field-input mt-1">
         <option value="">Выберите счёт</option>
@@ -57,6 +84,14 @@
       {{ modes("bank_closing",settings.bank_closing,"Закрывающие после безнала") }}
       {{ modes("card_closing",settings.card_closing,"Закрывающие после оплаты картой") }}
     </div>
+    <div class="grid gap-3 md:grid-cols-2">
+      <label class="block text-sm">B2B-политика Эльбы для сторонних авторов с НДС (5%/7%/20%/22%)<select name="vat_b2b_strategy" class="field-input mt-1">
+        <option value="block_b2b_allow_b2c" {% if vat_b2b_strategy=="block_b2b_allow_b2c" %}selected{% endif %}>Только карты физлиц (B2C) · без Журнала с/ф</option>
+        <option value="sublicense_direct" {% if vat_b2b_strategy=="sublicense_direct" %}selected{% endif %}>Сублицензия от ООО «АЛЬФА - ИТ» (ст. 1238 ГК РФ) · без Журнала с/ф</option>
+        <option value="agent_vat_journal" {% if vat_b2b_strategy=="agent_vat_journal" %}selected{% endif %}>Агентский УПД-1 · Журнал с/ф в 1С/Бухгалтерии ({{ agent_vat_journal_orders }})</option>
+      </select></label>
+      <label class="block text-sm">Доп. комиссия при сублицензии, % (на УСН со 100% цены)<input class="field-input mt-1" type="text" name="sublicense_extra_fee_pct" value="{{ sublicense_extra_fee_pct }}"></label>
+    </div>
     <button class="primary-button">Сохранить правила</button>
   </form>
 </section>
@@ -65,13 +100,20 @@
   <h2 class="text-xl font-semibold">Продажи по модулям</h2>
   {% for item in profiles %}
   <details class="rounded-lg border border-(--border) px-4 py-2">
-    <summary class="cursor-pointer py-2 font-semibold">{{ item.title }} <span class="text-sm font-normal text-(--muted)">· {% if item.enabled %}Продажа включена{% else %}Ожидает проверки{% endif %}</span></summary>
-    <form method="post" action="/admin/elba/modules/{{ item.id }}" class="grid gap-3 py-3 md:grid-cols-2">
+    <summary class="cursor-pointer py-2 font-semibold">{{ item.title }} <span id="elba-module-status-{{ item.id }}" class="text-sm font-normal text-(--muted)">· {% if item.is_agent %}Агент: {{ item.seller_name }} (ИНН {{ item.seller_inn }}){% else %}Прямая продажа{% endif %} · {% if item.enabled %}Продажа включена{% else %}Ожидает проверки{% endif %}</span></summary>
+    <form method="post" action="/admin/elba/modules/{{ item.id }}"
+          hx-post="/admin/elba/modules/{{ item.id }}"
+          hx-target="#elba-status"
+          hx-swap="innerHTML"
+          hx-disable="find button"
+          hx-status:4xx="target:#elba-status swap:innerHTML"
+          hx-status:5xx="target:#elba-status swap:innerHTML"
+          class="grid gap-3 py-3 md:grid-cols-2">
       <label class="block text-sm">Позиция в документах<input name="label" value="{{ item.label }}" class="field-input mt-1" maxlength="160" required></label>
       <label class="block text-sm">Код активации в сервисе лицензий<input name="sku" value="{{ item.sku }}" class="field-input mt-1" maxlength="100"></label>
       <label class="block text-sm">НДС в документах<select name="vat" class="field-input mt-1" required>
         <option value="">Выберите ставку</option>
-        {% for (code,label) in [("withoutNds","Без НДС"),("nds0","0%"),("nds5","5%"),("nds10","10%"),("nds20","20%"),("nds22","22%")] %}<option value="{{ code }}" {% if *code==item.vat.as_str() %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        {% for (code,label) in [("withoutNds","Без НДС"),("nds0","0%"),("nds5","5%"),("nds7","7%"),("nds10","10%"),("nds20","20%"),("nds22","22%")] %}<option value="{{ code }}" {% if *code==item.vat.as_str() %}selected{% endif %}>{{ label }}</option>{% endfor %}
       </select></label>
       <label class="block text-sm">Закрывающий документ<select name="close_kind" class="field-input mt-1" required>
         <option value="">Выберите документ</option>
@@ -90,45 +132,23 @@
 <section class="surface mt-4 space-y-3">
   <h2 class="text-xl font-semibold">Сверка платежей</h2>
   {% for (order,reason,amount,total) in reviews %}
-  <div class="border-t border-(--border) pt-3">
+  <div id="elba-review-{{ order }}" class="border-t border-(--border) pt-3">
     <code class="text-sm break-all">{{ order }}</code>
     <p class="text-sm">{{ reason }} Получено {{ amount }} из {{ total }}.</p>
-    <form method="post" action="/admin/elba/orders/{{ order }}/reconcile"><button class="admin-link">Перепроверить сумму по ленте Эльбы</button> <button class="admin-link" name="approve_late" value="1">Принять просроченный платёж после сверки</button></form>
+    <form method="post" action="/admin/elba/orders/{{ order }}/reconcile"
+          hx-post="/admin/elba/orders/{{ order }}/reconcile"
+          hx-target="#elba-status"
+          hx-swap="innerHTML"
+          hx-disable="find button"
+          hx-status:4xx="target:#elba-status swap:innerHTML"
+          hx-status:5xx="target:#elba-status swap:innerHTML"><button class="admin-link">Перепроверить сумму по ленте Эльбы</button> <button class="admin-link" name="approve_late" value="1">Принять просроченный платёж после сверки</button></form>
   </div>
   {% else %}<p class="text-sm text-(--muted)">Расхождений к проверке нет.</p>{% endfor %}
 </section>
 <section class="surface mt-4 space-y-3" id="documents">
   <h2 class="text-xl font-semibold">Журнал документов</h2>
   {% for item in documents %}
-  <article class="border-t border-(--border) pt-3">
-    <h3 class="font-semibold">{{ item.title }} · {{ item.buyer }}</h3>
-    <p class="text-sm text-(--muted)">{{ item.kind_label() }} · <span class="break-all">{{ item.number }}</span> · {{ item.status_label() }}</p>
-    {% if !item.detail.is_empty() %}<p class="mt-1 text-sm">{{ item.detail }}</p>{% endif %}
-    {% if item.status == "approval" || item.status=="failed" %}
-    <form method="post" action="/admin/elba/documents/{{ item.id }}">
-      {% if item.status == "approval" %}<button class="admin-link" name="action" value="approve">Подтвердить создание</button>
-      {% else %}<button class="admin-link" name="action" value="retry">Повторить после исправления</button>{% endif %}
-    </form>
-    {% else if item.status=="review" %}
-    <form method="post" action="/admin/elba/documents/{{ item.id }}" class="mt-2 flex flex-wrap items-end gap-2">
-      <label class="block text-sm">Идентификатор найденного документа в Эльбе<input class="field-input mt-1" name="provider_id" required maxlength="36"></label>
-      <button class="admin-link" name="action" value="attach">Привязать</button>
-    </form>
-    <form method="post" action="/admin/elba/documents/{{ item.id }}">
-      <button class="admin-link" name="action" value="retry_checked">Создать заново после проверки отсутствия документа в Эльбе</button>
-    </form>
-    {% else if item.status=="issued" %}
-    <form method="post" enctype="multipart/form-data" action="/admin/elba/documents/{{ item.id }}/pdf" class="mt-2 flex flex-wrap items-end gap-2">
-      <label class="block text-sm">Официальный PDF{% if item.pdf %} · файл уже в кабинете{% endif %}<input class="field-input mt-1" name="pdf" type="file" accept="application/pdf" required></label>
-      <button class="admin-link">Прикрепить к заказу</button>
-    </form>
-    {% endif %}
-    {% if item.kind=="bill" && (item.status=="approval" || item.status=="queued" || item.status=="failed" || item.status=="issued") %}
-    <form method="post" action="/admin/elba/documents/{{ item.id }}/cancel">
-      <button class="admin-link">Закрыть неоплаченный счёт</button>
-    </form>
-    {% endif %}
-  </article>
+  {% include "elba_document_row.html" %}
   {% else %}<p class="text-sm text-(--muted)">Документов пока нет.</p>{% endfor %}
 </section>
 {% endblock %}

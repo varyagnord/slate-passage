@@ -1,22 +1,60 @@
 {% extends "admin_shell.html" %}
 {% block title %}Способы входа — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script src="{{ "/static/js/account-ui.js"|asset }}" defer></script>{% endblock %}
 {% block admin_content %}
-<h1 class="text-3xl font-bold tracking-tight">Способы входа клиентов</h1>
-{% if saved %}<p class="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-900" role="status">Настройки сохранены.</p>{% endif %}
-<div class="mt-5 grid gap-5 lg:grid-cols-2">
+<h1 class="text-3xl font-bold tracking-tight">Способы входа ID и сертификаты НУЦ Минцифры</h1>
+{% if saved %}<p class="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-900" role="status">Изменения сохранены.</p>{% endif %}
+
+<section class="surface mt-5 space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h2 class="text-lg font-bold">Сертификаты НУЦ Минцифры РФ (автообновление для Сбер ID)</h2>
+      <p class="mt-1 text-xs text-slate-600">
+        Сбер ID использует отдельное mTLS-подключение. Сертификаты сверяются по закреплённым SHA-256 и обновляются раз в сутки.
+      </p>
+    </div>
+    <form method="post" action="/admin/auth/russian-ca/refresh">
+      <button class="admin-link border border-slate-300">Проверить и обновить сертификаты сейчас</button>
+    </form>
+  </div>
+  {% if ca_certs.is_empty() %}
+  <p class="text-xs text-amber-800">Для подключения требуются клиентский сертификат, отпечатки НУЦ и ключ проверки подписи.</p>
+  {% else %}
+  <div class="grid gap-3 md:grid-cols-2">
+    {% for cert in ca_certs %}
+    <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+      <div class="font-semibold text-slate-900">{{ cert.common_name }}</div>
+      <div class="font-mono text-slate-600">SHA-256: {{ cert.sha256_short }}…</div>
+      <div class="text-slate-600">Проверено: {{ cert.last_checked_at }} МСК · Обновлено: {{ cert.updated_at }} МСК</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+<div class="mt-5 grid gap-5 lg:grid-cols-3">
   {% for p in providers %}
   <section class="surface space-y-4">
     <h2 class="text-xl font-bold">{{ p.label }}</h2>
     <form method="post" action="/admin/auth/{{ p.code }}" class="space-y-4">
-      <label class="block text-sm font-medium">ID приложения
+      <label class="block text-sm font-medium">ID приложения (Client ID)
         <input class="field-input mt-1" name="client_id" value="{{ p.client_id }}" maxlength="128" autocomplete="off" />
       </label>
-      {% if p.code == "yandex" %}
-      <label class="block text-sm font-medium">Секрет приложения
+      {% if p.code == "yandex" || p.code == "sber" %}
+      <label class="block text-sm font-medium">Секрет приложения (Client Secret)
         <input class="field-input mt-1" name="secret" type="password" maxlength="512" autocomplete="new-password"
-          placeholder="{% if p.secret_set %}Секрет сохранён{% else %}Вставьте секрет из кабинета Яндекса{% endif %}" />
+          placeholder="{% if p.secret_set %}Секрет сохранён (AES-256-GCM){% else %}Вставьте секрет из кабинета провайдера{% endif %}" />
       </label>
       {% if !key_ready %}<p class="text-xs text-slate-600">Для хранения секрета задайте AUTH_SETTINGS_KEY на сервере.</p>{% endif %}
+      {% endif %}
+      {% if p.code == "sber" %}
+      <label class="block text-sm font-medium">Пакет прав (Scopes Сбер ID)
+        <select name="sber_scope_tier" class="field-input mt-1">
+          <option value="light" {% if p.sber_scope_tier == "light" %}selected{% endif %}>Лёгкий (openid name email)</option>
+          <option value="standard" {% if p.sber_scope_tier == "standard" %}selected{% endif %}>Стандартный (+ телефон)</option>
+          <option value="professional" {% if p.sber_scope_tier == "professional" %}selected{% endif %}>Профессиональный (+ подтверждённый ИНН)</option>
+        </select>
+      </label>
       {% endif %}
       <div>
         <label for="callback-{{ p.code }}" class="block text-sm font-medium">Callback URL</label>
@@ -25,11 +63,17 @@
           <button type="button" class="admin-link border border-slate-200" data-copy="callback-{{ p.code }}">Копировать</button>
         </div>
       </div>
-      <label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="enabled" {% if p.enabled %}checked{% endif %}> Разрешить вход</label>
-      <label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="auto_register" {% if p.auto_register %}checked{% endif %}> Создавать аккаунт при первом входе</label>
-      <label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="request_email" {% if p.request_email %}checked{% endif %}> Запрашивать email для подстановки</label>
+      <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="enabled" {% if p.enabled %}checked{% endif %}> Разрешить вход</label>
+      <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="auto_register" {% if p.auto_register %}checked{% endif %}> Создавать аккаунт при первом входе</label>
+      <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="request_email" {% if p.request_email %}checked{% endif %}> Запрашивать email для чеков 54-ФЗ</label>
+      <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="request_phone" {% if p.request_phone %}checked{% endif %}> Запрашивать телефон (если разрешено)</label>
+      {% if p.code == "sber" %}
+      <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="request_inn" {% if p.request_inn %}checked{% endif %}> Запрашивать ИНН для автозаполнения Автора</label>
+      {% endif %}
       {% if p.code == "vk" %}
-      <a href="https://github.com/VKCOM/vkid-web-sdk" class="block text-sm font-medium text-blue-700 hover:underline">Документация VK ID</a>
+      <a href="https://id.vk.com/about/business/go" class="block text-sm font-medium text-blue-700 hover:underline">Документация VK ID</a>
+      {% else if p.code == "sber" %}
+      <a href="https://developers.sber.ru/portal/products/sber-id" class="block text-sm font-medium text-blue-700 hover:underline">Документация Сбер ID (Sber Developers)</a>
       {% else %}
       <a href="https://yandex.ru/dev/id/doc/ru/register-auth" class="block text-sm font-medium text-blue-700 hover:underline">Документация Яндекс ID</a>
       {% endif %}

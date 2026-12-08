@@ -487,7 +487,20 @@ h1, h2, h3, h4 {
   clip-path: inset(50%);
   overflow: hidden;
 }
-.voice-composer-wave { flex: 1; display: flex; align-items: center; gap: clamp(2px, 1vw, 6px); color: var(--accent); }
-.voice-composer-wave i { display: block; width: clamp(2px, 1vw, 3px); height: 24px; background: currentColor; border-radius: 2px; transform: scaleY(var(--voice-level, .16)); }
+.voice-composer-wave {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  color: var(--accent);
+  mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 8px), transparent);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 8px), transparent);
+}
+.voice-composer-wave-canvas {
+  display: block;
+  width: 100%;
+  height: 28px;
+}
 .voice-composer-clock { padding-inline: .35rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .voice-composer [hidden] { display: none; }

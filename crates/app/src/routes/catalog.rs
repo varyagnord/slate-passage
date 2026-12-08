@@ -5,7 +5,8 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use miropencart_templates::{
-    AuthorModuleView, AuthorView, AuthorsTemplate, CatalogSectionTemplate, HomeTemplate, Kopecks, ModuleCardView,
+    AuthorModuleView, AuthorView, AuthorsTemplate, CatalogResultsBlockTemplate,
+    CatalogSectionResultsBlockTemplate, CatalogSectionTemplate, HomeTemplate, Kopecks, ModuleCardView,
     ModuleDetailTemplate, ModuleGalleryImage, ReviewView, VideoView, VolumeDiscountView, asset_url,
 };
 use serde::Deserialize;
@@ -47,6 +48,7 @@ pub async fn home(
         advisor_php: vec![],
         chat_enabled: chat.enabled,
         search_query: String::new(),
+        active_preset: String::new(),
         featured_modules,
         newest_modules,
     }))
@@ -57,7 +59,8 @@ pub async fn catalog_list(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Query(params): Query<CatalogQuery>,
     headers: HeaderMap,
-) -> Result<impl IntoResponse, AppError> {
+) -> Result<Response, AppError> {
+    let active_preset: String = super::search::preset(&params.preset).unwrap_or_default().into();
     let search_query = params
         .q
         .as_deref()
@@ -76,6 +79,16 @@ pub async fn catalog_list(
     {
         items = load_module_cards(&state,None,None,24,Some(&params),&lang,Some(&ids)).await?;
     }
+    if headers.contains_key("hx-request") {
+        let mut response = HtmlTemplate(CatalogResultsBlockTemplate {
+            search_query,
+            active_preset,
+            featured_modules: items,
+        })
+        .into_response();
+        crate::delivery::vary_hx_request(&mut response);
+        return Ok(response);
+    }
     let advisor = crate::services::ai_provider::settings(&state)
         .await?
         .advisor;
@@ -93,7 +106,7 @@ pub async fn catalog_list(
     } else {
         (vec![], vec![])
     };
-    Ok(HtmlTemplate(HomeTemplate {
+    let mut response = HtmlTemplate(HomeTemplate {
         lang,
         is_catalog: true,
         advisor,
@@ -101,9 +114,13 @@ pub async fn catalog_list(
         advisor_php,
         chat_enabled: false,
         search_query,
+        active_preset,
         featured_modules: items,
         newest_modules: Vec::new(),
-    }))
+    })
+    .into_response();
+    crate::delivery::vary_hx_request(&mut response);
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -111,7 +128,7 @@ pub struct SectionPage { page: Option<u32> }
 
 pub async fn section(
     State(state): State<AppState>, Extension(ActiveLang(lang)): Extension<ActiveLang>,
-    Path(slug): Path<String>, Query(input): Query<SectionPage>,
+    Path(slug): Path<String>, Query(input): Query<SectionPage>, headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let details: Option<(Uuid,String,String)> = sqlx::query_as(
         "SELECT c.id,coalesce(t.title,c.name_ru),coalesce(t.summary,c.description)
@@ -138,8 +155,28 @@ pub async fn section(
     if items.is_empty() {return Err(AppError::NotFound);}
     let next = (items.len()>24).then(||page_path(page+1));
     items.truncate(24);
-    Ok(HtmlTemplate(CatalogSectionTemplate {lang, name, description, items,
-        previous:(page>1).then(||page_path(page-1)),next}).into_response())
+    let previous = (page>1).then(||page_path(page-1));
+    if headers.contains_key("hx-request") {
+        let mut response = HtmlTemplate(CatalogSectionResultsBlockTemplate {
+            items,
+            previous,
+            next,
+        })
+        .into_response();
+        crate::delivery::vary_hx_request(&mut response);
+        return Ok(response);
+    }
+    let mut response = HtmlTemplate(CatalogSectionTemplate {
+        lang,
+        name,
+        description,
+        items,
+        previous,
+        next,
+    })
+    .into_response();
+    crate::delivery::vary_hx_request(&mut response);
+    Ok(response)
 }
 
 #[derive(sqlx::FromRow)]
