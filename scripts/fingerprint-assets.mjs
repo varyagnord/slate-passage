@@ -1,19 +1,30 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { extname, join, relative, resolve } from 'node:path';
 
 const root = resolve('crates/templates/static');
 const manifest = {};
-const extensions = new Set(['.avif', '.css', '.gif', '.ico', '.js', '.png', '.svg', '.wasm', '.webp', '.woff2']);
+const extensions = new Set(['.avif', '.css', '.gif', '.ico', '.jpeg', '.jpg', '.js', '.png', '.svg', '.wasm', '.webp', '.woff2']);
 const stylesheet = 'css/app.generated.css';
 
 async function publish(path, bytes) {
-  const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 24);
+  const contents = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  const digest = createHash('sha256').update(contents).digest('hex').slice(0, 24);
   const versioned = join('v', digest, path);
   const target = join(root, versioned);
-  await mkdir(join(target, '..'), { recursive: true });
-  try { await writeFile(target, bytes, { flag: 'wx' }); }
-  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  const current = await readFile(target).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!current?.equals(contents)) {
+    await mkdir(join(target, '..'), { recursive: true });
+    const temporary = join(target, '..', `.fingerprint-${randomUUID()}`);
+    try {
+      await writeFile(temporary, contents, { flag: 'wx' });
+      await rename(temporary, target);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  }
   manifest[`/static/${path}`] = `/static/${versioned}`;
 }
 

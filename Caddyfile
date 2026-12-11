@@ -21,10 +21,12 @@ xn--80ajijhifihgw.xn--p1ai, www.xn--80ajijhifihgw.xn--p1ai, www.miropencart.ru {
         header Early-Data 1
         not method GET HEAD OPTIONS
     }
-    respond @early_write 425
+    error @early_write 425
+    import miropencart-recovery.caddy
     reverse_proxy app:8080 {
         header_up Host {host}
         header_up X-Real-IP {remote_host}
+        header_up X-Miro-Request-Id {http.request.uuid}
         transport http {
             dial_timeout 3s
             compression off
@@ -32,12 +34,6 @@ xn--80ajijhifihgw.xn--p1ai, www.xn--80ajijhifihgw.xn--p1ai, www.miropencart.ru {
     }
 }
 
-# Основной маркетплейс
-miropencart.ru {
-    import marketplace_proxy
-}
-
-# Портал документации модулей
-docs.miropencart.ru {
+miropencart.ru, docs.miropencart.ru {
     import marketplace_proxy
 }

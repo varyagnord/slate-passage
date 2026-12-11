@@ -29,7 +29,7 @@
 ## Возможности PostgreSQL 17 и принцип «Единой БД»
 - **SQL/JSON:** `JSON_TABLE()`, `JSON_VALUE()`, `JSON_QUERY()`, `JSON_EXISTS()` + `JSONB` с `GIN`-индексами (TipTap JSON, характеристики, настройки).
 - **`MERGE ... RETURNING`** — атомарные синхронизации справочников и переводов.
-- **Граф совместимостей OpenCart:** таблица рёбер `module_relations` (`requires`, `conflicts_with`, `compatible_with`) + обход через `WITH RECURSIVE` (чистая схема под будущий `SQL/PGQ` в PG 20).
+- **Граф совместимостей OpenCart:** таблица рёбер `module_relations` (`requires`, `conflicts_with`, `recommended_with`) + обход через `WITH RECURSIVE` (чистая схема под будущий `SQL/PGQ` в PG 20).
 - **Полнотекстовый и гибридный поиск:** встроенный FTS (`to_tsvector('russian', ...)` + `to_tsvector('simple', ...)` для мультиязычных названий) + `pg_trgm` (опечатки) + опционально `pgvector` (семантический поиск) и `pg_search` (ParadeDB / Tantivy).
 - **Очереди и реалтайм без Redis:**
   - Фоновые задачи (перевод статей, боты, отправка писем, выдача чеков, снятие холда) — таблица `background_jobs` с `SELECT ... FOR UPDATE SKIP LOCKED`.

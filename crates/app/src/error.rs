@@ -14,6 +14,8 @@ pub enum AppError {
     Forbidden,
     #[error("Некорректные данные: {0}")]
     BadRequest(String),
+    #[error("{1}")]
+    Classified(StatusCode,&'static str,&'static str),
     #[error("Статья уже изменилась в другой вкладке. Скопируйте свой текст, обновите редактор и проверьте новую версию.")]
     EditConflict,
     #[error("Ошибка БД: {0}")]
@@ -26,28 +28,33 @@ pub enum AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        let cause=match &self{
+            Self::Classified(_,_,cause)=>Some(*cause),Self::Database(sqlx::Error::PoolTimedOut)=>Some("db_timeout"),
+            Self::Database(_)=>Some("database"),Self::Template(_)=>Some("template"),_=>None,
+        };
         let (status, msg) = match &self {
+            AppError::Classified(status,message,_) => (*status,(*message).into()),
             AppError::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
             AppError::Forbidden => (StatusCode::FORBIDDEN, self.to_string()),
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m.clone()),
             AppError::EditConflict => (StatusCode::CONFLICT, self.to_string()),
-            AppError::Database(e) => {
-                tracing::error!(error = ?e, "Database error");
+            AppError::Database(_) => {
+                tracing::error!( "Database error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Временная ошибка базы данных".into(),
                 )
             }
-            AppError::Template(e) => {
-                tracing::error!(error = ?e, "Template render error");
+            AppError::Template(_) => {
+                tracing::error!( "Template render error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Ошибка отрисовки страницы".into(),
                 )
             }
-            AppError::Internal(e) => {
-                tracing::error!(error = ?e, "Internal error");
+            AppError::Internal(_) => {
+                tracing::error!( "Internal error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Внутренняя ошибка сервера".into(),
@@ -62,7 +69,7 @@ impl IntoResponse for AppError {
             .replace('"', "&quot;")
             .replace('\'', "&#39;");
 
-        (
+        let mut response=(
             status,
             Html(format!(
                 "<div class=\"mx-auto max-w-2xl rounded-xl border border-red-200 bg-red-50 p-4 text-red-950\" role=\"alert\"><h1 class=\"text-base font-bold\">Ошибка {}</h1><p class=\"mt-1 text-sm\">{}</p></div>",
@@ -70,7 +77,9 @@ impl IntoResponse for AppError {
                 escaped
             )),
         )
-            .into_response()
+            .into_response();
+        if let Some(cause)=cause{response.extensions_mut().insert(crate::monitor::Cause(cause));}
+        response
     }
 }
 
@@ -87,6 +96,7 @@ impl<T: askama::Template> HtmlTemplate<T> {
             layout: &'a miropencart_templates::site::SiteLayout,
             page: &'a miropencart_templates::locale::Page,
             rest: &'a dyn askama::Values,
+            owner: bool,
         }
         impl askama::Values for Scoped<'_> {
             fn get_value<'a>(&'a self, key: &str) -> Option<&'a dyn std::any::Any> {
@@ -94,6 +104,8 @@ impl<T: askama::Template> HtmlTemplate<T> {
                     Some(self.layout)
                 } else if key == "page" {
                     Some(self.page)
+                } else if key == "admin_owner" {
+                    Some(&self.owner)
                 } else {
                     self.rest.get_value(key)
                 }
@@ -103,6 +115,7 @@ impl<T: askama::Template> HtmlTemplate<T> {
             layout: &layout,
             page: &page,
             rest: values,
+            owner: crate::routes::auth::IS_OWNER.try_with(|owner| *owner).unwrap_or_default(),
         };
         Ok(Html(self.0.render_with_values(&scoped)?))
     }

@@ -455,6 +455,7 @@ struct BillingCandidateRow {
     seller_vat: Option<i32>,
     fiscal_is_agent: Option<bool>,
     legal_type: Option<String>,
+    tax_regime: Option<String>,
     selling_state: Option<String>,
     sublicense_opted_in: bool,
     profile_label: Option<String>,
@@ -484,7 +485,7 @@ pub async fn billing_profile(
                 coalesce(sp.legal_name, u.seller_legal_name) AS seller_legal_name,
                 CASE WHEN sts.id IS NOT NULL THEN sts.vat_code ELSE f.vat_code END AS seller_vat,
                 f.is_agent_sale AS fiscal_is_agent,
-                sp.legal_type,
+                sp.legal_type,sp.tax_regime,
                 sp.selling_state,
                 (sp.sublicense_b2b_accepted_at IS NOT NULL) AS sublicense_opted_in,
                 p.document_label AS profile_label,
@@ -536,7 +537,7 @@ pub async fn billing_profile(
     } else {
         "ip"
     });
-    let effective_seller_vat = row.seller_vat;
+    let effective_seller_vat = if row.tax_regime.as_deref()==Some("npd") { None } else { row.seller_vat };
     let strategy = if settings.allow_agent_vat_b2b && cfg.vat_b2b_strategy == "block_b2b_allow_b2c" {
         crate::services::commission::VatB2bStrategy::AgentVatJournal
     } else {

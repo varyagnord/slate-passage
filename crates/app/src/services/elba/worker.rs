@@ -350,7 +350,7 @@ async fn sync(state: &AppState, settings: &Settings, client: &Client) -> anyhow:
         sqlx::query(
             "INSERT INTO elba_bank_updates(organization_id,bill_id,event_id,data)
            VALUES($1,$2,$3,$4) ON CONFLICT(organization_id,bill_id) DO UPDATE SET
-             event_id=excluded.event_id,data=excluded.data,processed=false,retry_after=now()
+             revision=elba_bank_updates.revision+1,event_id=excluded.event_id,data=excluded.data,processed=false,retry_after=now()
            WHERE elba_bank_updates.event_id<excluded.event_id",
         )
         .bind(&settings.organization)
@@ -363,26 +363,34 @@ async fn sync(state: &AppState, settings: &Settings, client: &Client) -> anyhow:
     sqlx::query("UPDATE elba_settings SET news_offset=greatest(news_offset,$1) WHERE config->>'organization'=$2")
         .bind(next).bind(&settings.organization).execute(&mut *tx).await?;
     tx.commit().await?;
-    let pending:Vec<(String,i64,Value)>=sqlx::query_as(
-        "SELECT u.bill_id,u.event_id,u.data FROM elba_bank_updates u
+    // Recover updates acknowledged before a beneficiary credit became visible.
+    sqlx::query("UPDATE elba_bank_updates u SET processed=false,revision=revision+1,retry_after=now()
+        FROM elba_documents d JOIN orders o ON o.id=d.order_id JOIN business_orders b ON b.order_id=o.id
+        JOIN payout_nominal_credits c ON c.order_id=o.id
+        WHERE u.processed AND u.organization_id=$1 AND d.organization_id=u.organization_id AND d.provider_id=u.bill_id
+        AND d.kind='bill' AND o.status='pending' AND b.reconciliation_reason LIKE 'Сверьте поступление%' AND u.retry_after<=now()")
+        .bind(&settings.organization).execute(&state.db).await?;
+    let pending:Vec<(String,i64,Value,i64)>=sqlx::query_as(
+        "SELECT u.bill_id,u.event_id,u.data,u.revision FROM elba_bank_updates u
          JOIN elba_documents d ON d.organization_id=u.organization_id AND d.provider_id=u.bill_id AND d.kind='bill'
          WHERE u.organization_id=$1 AND NOT u.processed AND u.retry_after<=now() AND d.status='issued'
          ORDER BY u.event_id LIMIT 20"
     ).bind(&settings.organization).fetch_all(&state.db).await?;
     let mut had_error = false;
-    for (bill, event, content) in pending {
+    for (bill, event, content, revision) in pending {
         let processed = reconcile(state, settings, client, &bill, &content, false)
             .await
             .is_ok();
         had_error |= !processed;
         sqlx::query(
             "UPDATE elba_bank_updates SET processed=$4,retry_after=now()+interval '60 seconds'
-                      WHERE organization_id=$1 AND bill_id=$2 AND event_id=$3",
+                      WHERE organization_id=$1 AND bill_id=$2 AND event_id=$3 AND revision=$5",
         )
         .bind(&settings.organization)
         .bind(bill)
         .bind(event)
         .bind(processed)
+        .bind(revision)
         .execute(&state.db)
         .await?;
     }
@@ -442,10 +450,20 @@ async fn reconcile(
     let identity_matches = fresh["id"] == bill && fresh["number"] == row.4;
     let amount_matches = expected == Some(row.0) && captured == Some(row.0);
     let paid = fresh["status"] == "paid" && update["billStatus"] == "paid";
+    let awaiting_beneficiary:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM payout_order_routes r WHERE r.order_id=$1 AND r.mode='nominal'
+        AND NOT EXISTS(SELECT FROM payout_nominal_credits c WHERE c.order_id=r.order_id AND c.account_id=r.account_id AND c.beneficiary_ref=r.beneficiary_ref AND c.amount=$2))")
+        .bind(id).bind(row.0).fetch_one(&mut *tx).await?;
     let confirmed =
-        identity_matches && paid && amount_matches && (!row.3 || row.1 == "paid" || approve_late);
-    let (marker, reason) = if confirmed && matches!(row.1.as_str(), "pending" | "paid") {
+        !awaiting_beneficiary && identity_matches && paid && amount_matches && (!row.3 || row.1 == "paid" || approve_late);
+    let needs_npd_statement = row.1=="pending" && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM npd_orders WHERE order_id=$1 AND kind='b2b_entity')")
+        .bind(id).fetch_one(&mut *tx).await?;
+    let (marker, reason) = if confirmed && needs_npd_statement {
+        ("review","Сверьте поступление по счёту и ИНН покупателя в реестре НПД.")
+    } else if confirmed && matches!(row.1.as_str(), "pending" | "paid") {
         ("verified", "")
+    } else if awaiting_beneficiary && paid && amount_matches && identity_matches {
+        ("review","Сверьте поступление с выпиской по номинальному счёту и реестром бенефициара в разделе «Банки и выплаты».")
     } else if identity_matches
         && row.1 == "pending"
         && !row.3
@@ -485,4 +503,36 @@ async fn reconcile(
     }
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod payout_fixture {
+    use super::*;
+    use axum::{Json as Reply, Router, routing::get};
+    // Invoked by the browser harness against its disposable database only.
+    #[tokio::test]
+    #[ignore = "requires check-payouts.mjs fixture"]
+    async fn deliver_bank_news() -> anyhow::Result<()> {
+        let url=std::env::var("PAYOUT_FIXTURE_DATABASE_URL")?;
+        let bill=Uuid::parse_str(&std::env::var("PAYOUT_FIXTURE_BILL")?)?.to_string();
+        let db=sqlx::PgPool::connect(&url).await?;
+        let number:String=sqlx::query_scalar("SELECT document_number FROM elba_documents WHERE organization_id='fixture' AND provider_id=$1").bind(&bill).fetch_one(&db).await?;
+        let mut config=crate::config::AppConfig::from_env()?;
+        config.database_url=url;
+        let state=AppState::new(db,config)?;
+        let news=json!({"news":[{"id":std::env::var("PAYOUT_FIXTURE_EVENT")?.parse::<i64>()?,"newsType":"billPaymentNews",
+            "newsContent":{"billId":bill,"billStatus":"paid","billSum":4000,"relatedPaymentsSum":4000}}]});
+        let detail=json!({"id":bill,"number":number,"status":"paid"});
+        let app=Router::new().route("/v1/organizations/fixture/document-news",get(move ||async move{Reply(news)}))
+            .route("/v1/organizations/fixture/bills/{bill}",get(move ||async move{Reply(detail)}));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let root=format!("http://{}",listener.local_addr()?).parse()?;
+        let server=tokio::spawn(async move{axum::serve(listener,app).await});
+        let client=Client{test:false,root,http:reqwest::Client::builder().no_proxy().build()?,secret:"fixture".into()};
+        let settings=Settings{organization:"fixture".into(),..Default::default()};
+        sync(&state,&settings,&client).await?;
+        sync(&state,&settings,&client).await?;
+        server.abort();
+        Ok(())
+    }
 }

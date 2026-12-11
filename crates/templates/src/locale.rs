@@ -20,6 +20,8 @@ pub struct Page {
     pub route: String,
     pub active_section: String,
     pub docs_origin: String,
+    pub market_origin: String,
+    pub news_feed: bool,
     pub signed_in: bool,
     pub canonical: String,
     pub original: String,
@@ -38,6 +40,8 @@ impl Default for Page {
             route: String::new(),
             active_section: String::new(),
             docs_origin: String::new(),
+            market_origin: String::new(),
+            news_feed: false,
             signed_in: false,
             canonical: String::new(),
             original: String::new(),
@@ -51,6 +55,15 @@ impl Default for Page {
 }
 
 impl Page {
+    pub fn vitals_group(&self) -> &'static str {
+        if self.canonical.is_empty() || self.noindex {return "";}
+        if self.on_docs {return "docs";}
+        match self.route.trim_start_matches('/').split('/').next().unwrap_or("") {
+            "" => "home", "catalog" => "catalog", "module" => "module", "forum" => "forum",
+            "blog" | "news" => "article", _ => "",
+        }
+    }
+
     pub fn is_catalog_section(&self, slug: &str) -> bool {
         !self.on_docs
             && self

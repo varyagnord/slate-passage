@@ -1,11 +1,34 @@
 {
   "$schema": "https://miropencart.ru/schemas/design-tokens.v1.json",
-  "name": "Мир OpenCart — MIF Editorial + Shopify Search + 4:3 Module Cards",
-  "version": "1.1.0",
+  "name": "Мир OpenCart — MIF Editorial + Shopify Search + 4:3 Module Cards + Warm Tech Brandbook",
+  "version": "1.2.0",
   "references": {
     "editorial_rhythm_and_typography": "https://www.mann-ivanov-ferber.ru/",
     "header_search_and_zero_review_pattern": "https://apps.shopify.com/",
-    "card_format": "4:3 OpenCart interface screenshot cards (kept over 64x64 icon-only cards)"
+    "card_format": "4:3 OpenCart interface screenshot cards (kept over 64x64 icon-only cards)",
+    "brandbook_doc": "docs/design/BRANDBOOK-AND-MASCOT.md",
+    "visual_references_dir": "docs/design/references/"
+  },
+  "brand_identity": {
+    "style_name": "Тёплый техно-вектор (Warm Tech Editorial Vector)",
+    "header_logo": {
+      "preset": "living_earth",
+      "label": "Живая Земля",
+      "svg_master": "docs/design/references/logo-planet-living-earth.svg",
+      "visual_reference": "docs/design/references/01-approved-logo-living-earth.jpg",
+      "secondary_helper": "Сова-эксперт (документация и проверки)"
+    },
+    "favicon": {
+      "variant": "v6_sticker",
+      "label": "Вариант №6 (стикер-корзинка Живой Земли с белой обводкой)",
+      "svg_master": "docs/design/references/favicon-living-earth-v6.svg",
+      "visual_reference": "docs/design/references/03-approved-favicon-v6-sheet.jpg"
+    },
+    "article_editorial_style": {
+      "preset": "cobalt_amber_yellow",
+      "label": "Кобальт + Тёплый Янтарь/Жёлтый",
+      "visual_reference": "docs/design/references/02-approved-articles-cobalt-amber.jpg"
+    }
   },
   "colors": {
     "canvas": "#FFFFFF",
@@ -27,6 +50,121 @@
       "danger": "#B91C1C"
     }
   },
+  "admin_theme_presets": [
+    {
+      "id": "living_earth",
+      "name": "Живая Земля",
+      "favorite": true,
+      "role": "Эталон логотипа и живого комьюнити",
+      "tokens": {
+        "canvas": "#FFFFFF",
+        "surface_warm": "#F0FDF4",
+        "accent": "#2563EB",
+        "accent_hover": "#1E40AF",
+        "accent_earth": "#22C55E",
+        "accent_earth_deep": "#15803D",
+        "accent_warm": "#FACC15",
+        "accent_warm_soft": "#FEF9C3",
+        "accent_warm_ink": "#92400E"
+      }
+    },
+    {
+      "id": "cobalt_amber",
+      "name": "Кобальт + Тёплый Янтарь/Жёлтый",
+      "favorite": true,
+      "role": "Эталон статей, иллюстраций и тёплой витрины",
+      "tokens": {
+        "canvas": "#FFFFFF",
+        "surface_warm": "#FFFBEB",
+        "accent": "#2563EB",
+        "accent_hover": "#1E40AF",
+        "accent_warm": "#F59E0B",
+        "accent_warm_soft": "#FEF3C7",
+        "accent_warm_ink": "#92400E"
+      }
+    },
+    {
+      "id": "cobalt_peach",
+      "name": "Кобальт — Персик",
+      "favorite": false,
+      "tokens": {
+        "canvas": "#FFFFFF",
+        "surface_warm": "#FFFDFB",
+        "accent": "#2563EB",
+        "accent_warm": "#FB923C",
+        "accent_warm_soft": "#FFF3E8",
+        "accent_warm_ink": "#9A3412"
+      }
+    },
+    {
+      "id": "emerald_mint",
+      "name": "Изумруд + Мята",
+      "favorite": false,
+      "tokens": {
+        "canvas": "#FFFFFF",
+        "surface_warm": "#ECFDF5",
+        "accent": "#15803D",
+        "accent_warm": "#FB923C",
+        "accent_warm_soft": "#FFF3E8",
+        "accent_warm_ink": "#9A3412"
+      }
+    },
+    {
+      "id": "editorial_classic",
+      "name": "Редакционная классика",
+      "favorite": false,
+      "tokens": {
+        "canvas": "#FFFFFF",
+        "surface_warm": "#FCFBF9",
+        "accent": "#1D4ED8",
+        "accent_warm": "#B45309"
+      }
+    },
+    {
+      "id": "opencart_sky",
+      "name": "OpenCart Sky",
+      "favorite": false,
+      "tokens": {
+        "canvas": "#FFFFFF",
+        "surface_warm": "#F0F9FF",
+        "accent": "#0284C7",
+        "accent_warm": "#38BDF8"
+      }
+    },
+    {
+      "id": "scandi_studio",
+      "name": "Скандинавская студия",
+      "favorite": false,
+      "tokens": {
+        "canvas": "#FAF9F6",
+        "surface_warm": "#F5F3EE",
+        "accent": "#0F766E",
+        "accent_warm": "#D97706"
+      }
+    },
+    {
+      "id": "friendly_indigo",
+      "name": "Дружелюбный индиго",
+      "favorite": false,
+      "tokens": {
+        "canvas": "#FFFFFF",
+        "surface_warm": "#F8FAFC",
+        "accent": "#4F46E5",
+        "accent_warm": "#F97316"
+      }
+    },
+    {
+      "id": "strict_b2b",
+      "name": "Строгий B2B",
+      "favorite": false,
+      "tokens": {
+        "canvas": "#FFFFFF",
+        "surface_warm": "#F8FAFC",
+        "accent": "#1D4ED8",
+        "accent_warm": "#475569"
+      }
+    }
+  ],
   "typography": {
     "display": "\"Onest\", \"Manrope\", system-ui, -apple-system, sans-serif",
     "sans": "\"Onest\", \"Plus Jakarta Sans\", system-ui, -apple-system, sans-serif",

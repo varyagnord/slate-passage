@@ -69,14 +69,33 @@ pub struct SiteGroup {
     pub items: Vec<SiteItem>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardVideoMode { Auto, #[default] Click, Off }
+impl CardVideoMode {
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Auto => "auto", Self::Click => "click", Self::Off => "off" }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SiteLayout {
+    #[serde(skip)]
+    pub brand: crate::brand::Brand,
+    #[serde(skip)]
+    pub brand_revision: i64,
+    #[serde(skip)]
+    pub calendar_day: String,
     #[serde(skip)]
     pub catalog_sections: Vec<(String, String)>,
     #[serde(skip)]
     pub catalog_translations: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    #[serde(skip)]
+    pub menu_translations: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     #[serde(default = "enabled")]
     pub card_previews: bool,
+    #[serde(default)]
+    pub card_video: CardVideoMode,
     pub menu: Vec<SiteItem>,
     pub pages: Vec<SiteItem>,
     pub groups: Vec<SiteGroup>,
@@ -92,9 +111,12 @@ impl Default for SiteLayout {
             enabled,
         };
         Self {
+            brand: Default::default(), brand_revision: 0, calendar_day: String::new(),
             card_previews: true,
+            card_video: Default::default(),
             catalog_sections: Vec::new(),
             catalog_translations: Default::default(),
+            menu_translations: Default::default(),
             menu: MENU
                 .iter()
                 .enumerate()

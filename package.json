@@ -2,19 +2,21 @@
   "name": "miropencart-assets",
   "private": true,
   "scripts": {
-    "build": "node scripts/build-image-editor.mjs && tailwindcss -i crates/templates/static/css/app.css -o crates/templates/static/css/app.generated.css --minify && cp node_modules/htmx.org/dist/htmx.min.js crates/templates/static/js/htmx.min.js && cp node_modules/htmx.org/dist/ext/hx-preload.min.js crates/templates/static/js/hx-preload.min.js && cp node_modules/alpinejs/dist/cdn.min.js crates/templates/static/js/alpine.min.js && node scripts/fingerprint-assets.mjs && npm run assets:precompress",
+    "build": "node scripts/build-image-editor.mjs && esbuild scripts/forum-highlight.mjs --bundle --format=esm --minify --outfile=crates/templates/static/js/forum-highlight.min.js && tailwindcss -i crates/templates/static/css/app.css -o crates/templates/static/css/app.generated.css --minify && cp node_modules/htmx.org/dist/htmx.min.js crates/templates/static/js/htmx.min.js && cp node_modules/htmx.org/dist/ext/hx-preload.min.js crates/templates/static/js/hx-preload.min.js && cp node_modules/alpinejs/dist/cdn.min.js crates/templates/static/js/alpine.min.js && cp node_modules/web-vitals/dist/web-vitals.js crates/templates/static/js/web-vitals.js && node scripts/fingerprint-assets.mjs && npm run assets:precompress",
     "assets:precompress": "node scripts/precompress-assets.mjs",
     "assets:watch": "node scripts/precompress-assets.mjs --watch",
     "assets:bench": "node scripts/bench-compression.mjs"
   },
   "dependencies": {
     "alpinejs": "3.17.6",
-    "htmx.org": "4.0.2"
+    "htmx.org": "4.0.2",
+    "web-vitals": "6.2.3"
   },
   "devDependencies": {
     "@jsquash/avif": "2.1.1",
     "@tailwindcss/cli": "4.3.5",
     "esbuild": "0.28.2",
+    "highlight.js": "11.12.0",
     "konva": "10.13.0",
     "tailwindcss": "4.3.5"
   }

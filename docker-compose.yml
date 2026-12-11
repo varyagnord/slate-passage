@@ -43,6 +43,8 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     environment:
+      MONITOR_DIR: /app/monitor
+      MONITOR_TRUST_PROXY_ID: "1"
       RELEASE_DIR: /app/releases
       ELBA_TEST_MODE: "0" # The production Compose app uses the official Elba endpoint.
     env_file:
@@ -51,8 +53,10 @@ services:
       db:
         condition: service_healthy
     volumes:
+      - monitor_data:/app/monitor
       - ./storage:/app/storage
       - release_data:/app/releases
+      # PKI material and dedicated read-only bank statement token files.
       - ${SIGNING_FILES_DIR:-./storage/signing}:/run/miropencart/signing:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:8080/readyz"]
@@ -63,6 +67,27 @@ services:
     networks:
       - internal
 
+  monitor:
+    build: .
+    command: ["http-monitor"]
+    restart: unless-stopped
+    environment:
+      MONITOR_DIR: /app/monitor
+      MONITOR_EDGE_DIR: /var/log/miro-monitor
+      MONITOR_PROBE_URL: ${MONITOR_PROBE_URL:-https://miropencart.ru/readyz}
+      PRIMARY_ORIGIN: ${PRIMARY_ORIGIN:-https://miropencart.ru}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_TLS: ${SMTP_TLS:-starttls}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+    volumes:
+      - monitor_data:/app/monitor
+      - monitor_edge:/var/log/miro-monitor:ro
+    networks: [internal]
+
   caddy:
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
@@ -72,6 +97,8 @@ services:
       - "443:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./ops/spb/miropencart-recovery.caddy:/etc/caddy/miropencart-recovery.caddy:ro
+      - monitor_edge:/var/log/miro-monitor
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
@@ -102,6 +129,8 @@ services:
       start_period: 1m
 
 volumes:
+  monitor_data:
+  monitor_edge:
   release_data:
   pg_data:
   caddy_data:

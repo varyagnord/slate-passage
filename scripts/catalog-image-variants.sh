@@ -7,9 +7,19 @@ mkdir -p "$products/card"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
-for image in "$products"/*.avif; do
+images=("$products"/*.avif)
+minimum=65536
+qualities=(80 90)
+# Supplying a cover explicitly also benchmarks the lightweight first image.
+if (( $# )); then
+    images=("$@")
+    minimum=1
+    qualities=(60 70 80 90)
+fi
+
+for image in "${images[@]}"; do
     size=$(wc -c < "$image")
-    if (( size < 65536 )); then continue; fi
+    if (( size < minimum )); then continue; fi
     name=${image##*/}
     avifdec -j 2 "$image" "$scratch/source.png" >/dev/null
     width=$(magick identify -format '%w' "$scratch/source.png")
@@ -18,7 +28,7 @@ for image in "$products"/*.avif; do
         rm -f "$variant"
         if (( width <= target )); then continue; fi
         magick "$scratch/source.png" -resize "${target}x" -strip "$scratch/reference.png"
-        for quality in 80 90; do
+        for quality in "${qualities[@]}"; do
             avifenc --jobs 2 --speed 5 --yuv 444 --qcolor "$quality" --qalpha 100 \
                 "$scratch/reference.png" "$scratch/candidate.avif" >/dev/null
             candidate_size=$(wc -c < "$scratch/candidate.avif")

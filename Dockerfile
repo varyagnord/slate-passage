@@ -4,7 +4,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY crates/templates ./crates/templates
-COPY scripts/precompress-assets.mjs scripts/fingerprint-assets.mjs scripts/build-image-editor.mjs scripts/media-editor.mjs scripts/media-avif.mjs scripts/compressible-extensions.txt ./scripts/
+COPY scripts/forum-highlight.mjs scripts/precompress-assets.mjs scripts/fingerprint-assets.mjs scripts/build-image-editor.mjs scripts/media-editor.mjs scripts/media-avif.mjs scripts/compressible-extensions.txt ./scripts/
 RUN npm run build
 
 FROM debian:trixie-slim AS media-tools
@@ -61,6 +61,8 @@ COPY crates ./crates
 COPY migrations ./migrations
 COPY integrations ./integrations
 COPY docs/legal ./docs/legal
+COPY docs/design/design-tokens.json ./docs/design/design-tokens.json
+COPY docs/design/references/logo-planet-living-earth.svg ./docs/design/references/logo-planet-living-earth.svg
 COPY scripts/compressible-extensions.txt ./scripts/
 ENV SQLX_OFFLINE=true
 ARG RUST_FRONTEND_JOBS=0
@@ -81,7 +83,7 @@ ENV OPENSSL_ENGINES=/opt/miro-gost
 COPY --from=media-tools /opt/media/bin/ /usr/local/bin/
 COPY --from=builder /out/miropencart-app /app/miropencart-app
 COPY --from=assets /app/crates/templates/static /app/static
-RUN install -d -o appuser -g appuser /app/storage/public/images /app/storage/incoming /app/releases
+RUN install -d -o appuser -g appuser /app/storage/public/images /app/storage/incoming /app/releases /app/monitor
 ENV STATIC_DIR=/app/static
 ENV MEDIA_DIR=/app/storage/public
 ENV MEDIA_INCOMING_DIR=/app/storage/incoming

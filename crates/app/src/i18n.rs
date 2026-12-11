@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use axum::{
     extract::{Request, State},
-    http::{HeaderValue, Method, Uri, header},
+    http::{HeaderMap, HeaderValue, Method, Uri, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -26,13 +26,13 @@ pub fn detect_from_accept_language(header_value: &str) -> &'static str {
     let mut best = ("ru", 0.0);
     for part in header_value.split(',') {
         let mut segments = part.trim().split(';');
-        let tag = segments.next().unwrap_or("").trim().to_ascii_lowercase();
+        let tag = segments.next().unwrap_or("").trim();
         let primary = tag.split('-').next().unwrap_or("");
         let weight = segments
             .find_map(|s| s.trim().strip_prefix("q="))
             .map_or(1.0, |q| q.parse::<f32>().unwrap_or_default());
         if weight > best.1 && weight <= 1.0
-            && let Some(&(code, _)) = SUPPORTED_LANGS.iter().find(|(code, _)| *code == primary)
+            && let Some(&(code, _)) = SUPPORTED_LANGS.iter().find(|(code, _)| code.eq_ignore_ascii_case(primary))
         {
             best = (code, weight);
         }
@@ -54,7 +54,7 @@ pub async fn detect_language_middleware(
     next.run(req).await
 }
 
-const MARKET_INDEX: &[&str] = &["/", "/catalog", "/blog", "/news", "/authors"];
+const MARKET_INDEX: &[&str] = &["/", "/catalog", "/blog", "/news", "/authors", "/authors/apply", "/forum"];
 const LEGAL: &[&str] = &[
     "/legal/offer",
     "/legal/author-offer",
@@ -64,7 +64,10 @@ const LEGAL: &[&str] = &[
     "/legal/privacy",
     "/contact-admin",
 ];
-const AUTH: &[&str] = &["/auth/login", "/auth/register", "/auth/forgot", "/auth/email", "/account"];
+const AUTH: &[&str] = &[
+    "/auth/login", "/auth/register", "/auth/forgot", "/auth/email",
+    "/auth/email-login", "/auth/social-email", "/auth/email-confirm", "/account",
+];
 
 fn account_order_route(path: &str) -> bool {
     let Some(tail) = path.strip_prefix("/account/orders/") else { return false; };
@@ -83,15 +86,15 @@ fn localized_route(on_docs: bool, path: &str) -> bool {
     }
     MARKET_INDEX.contains(&path) || LEGAL.contains(&path) || AUTH.contains(&path)
         || matches!(path, "/forum" | "/docs-portal" | "/seller/agreements")
+        || path.strip_prefix("/forum/").is_some_and(|tail| tail.split('/').all(|part| !part.is_empty() && part.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'-')) )
+        || path == "/seller/modules" || path == "/seller/messages" || path == "/seller/modules/new"
+        || path.strip_prefix("/seller/modules/").is_some_and(|tail| tail.trim_end_matches("/statistics").parse::<uuid::Uuid>().is_ok())
         || account_order_route(path)
         || ["/module/", "/catalog/", "/blog/", "/news/", "/forum/"].iter()
             .any(|root| path.strip_prefix(root).is_some_and(|tail| !tail.contains(['/', '.'])))
 }
 
 pub fn dissect(on_docs: bool, req: &mut Request) -> Option<String> {
-    if !matches!(*req.method(), Method::GET | Method::HEAD) {
-        return None;
-    }
     let uri = req.uri();
     let request_path = uri.path();
     let segment = request_path.trim_start_matches('/').split('/').next()?;
@@ -100,7 +103,8 @@ pub fn dissect(on_docs: bool, req: &mut Request) -> Option<String> {
     }
     let suffix = &request_path[1 + segment.len()..];
     let route = if suffix.is_empty() { "/" } else { suffix };
-    if !localized_route(on_docs, route) {
+    if !matches!(*req.method(), Method::GET | Method::HEAD) && !(req.method()==Method::POST && !on_docs && route.starts_with("/forum/")) { return None; }
+    if !localized_route(on_docs, route) && !(!on_docs && route == "/news/rss.xml") {
         return None;
     }
     let lang = segment.to_string();
@@ -137,11 +141,20 @@ pub async fn page(
         route: route.to_owned(),
         active_section: miropencart_templates::locale::section_for_route(on_docs, route).into(),
         signed_in,
+        market_origin: state.config.primary_origin.as_str().trim_end_matches('/').into(),
         docs_origin: state.config.docs_origin.as_str().trim_end_matches('/').into(),
         ..Page::default()
     };
-    if !localized_route(on_docs, route) || route == "/auth/email" {
-        output.noindex = route == "/auth/email";
+    if !on_docs && let Some((slug, anchor)) = route.strip_prefix("/module/")
+        .and_then(|path| path.split_once("/reviews/"))
+        && !slug.contains('/') && !anchor.contains('/')
+    {
+        output.canonical = absolute(&state.config.primary_origin, "ru", route);
+        return Ok(output);
+    }
+    let email_token_page = matches!(route, "/auth/email" | "/auth/email-confirm");
+    if !localized_route(on_docs, route) || email_token_page {
+        output.noindex = email_token_page;
         return Ok(output);
     }
     let origin = if on_docs { &state.config.docs_origin } else { &state.config.primary_origin };
@@ -162,24 +175,27 @@ pub async fn page(
         .map(|&(code, label)| LanguageLink { code, label, url: absolute(origin, code, route) }).collect();
 
     output.languages = links.clone();
-    if LEGAL.contains(&route) || route.starts_with("/forum") {
+    if LEGAL.contains(&route) {
         output.languages.clear();
     }
     let dynamic_index = !static_index && (route.starts_with("/module/") || route.starts_with("/catalog/")
-        || route.starts_with("/blog/") || route.starts_with("/news/") || (on_docs && route[1..].contains('/')));
+        || route.starts_with("/forum/") || route.starts_with("/blog/") || route.starts_with("/news/") || (on_docs && route[1..].contains('/')));
     let ready = available(&output.locale);
     if dynamic_index && has_source && !ready || LEGAL.contains(&route) && !ready {
         output.original = absolute(origin, &source_lang, route);
         output.original_language = source_lang.clone();
     }
     let clean_query = query.is_none_or(|value| value.is_empty());
-    output.noindex = (dynamic_index && (!ready || !has_source)) || (AUTH.contains(&route))
-        || (query.is_some() && (route == "/catalog" || on_docs && route == "/"))
+    let catalog_filters = (route == "/catalog" || route.starts_with("/catalog/")) && query.is_some_and(|q|
+        url::form_urlencoded::parse(q.as_bytes()).any(|(key,value)| !value.is_empty() && matches!(key.as_ref(),"q"|"preset"|"free_only"|"build"|"php")));
+    output.noindex = route.starts_with("/seller/") || (dynamic_index && (!ready || !has_source)) || (AUTH.contains(&route))
+        || (route == "/authors/apply" && (signed_in || !clean_query))
+        || (query.is_some() && (catalog_filters || (route.starts_with("/forum") && query.is_some_and(|q|url::form_urlencoded::parse(q.as_bytes()).any(|(k,_)| k=="q"))) || on_docs && route == "/"))
         || (!ready && !static_index);
     if static_index || dynamic_index && has_source {
         let canonical_lang = if ready { &output.locale } else { &source_lang };
         output.canonical = absolute(origin, canonical_lang, route);
-        if route.starts_with("/catalog/") && let Some(value) = query {
+        if (route == "/catalog" || route.starts_with("/catalog/") || route.starts_with("/forum")) && let Some(value) = query {
             if let Some((_, number)) = url::form_urlencoded::parse(value.as_bytes()).find(|(k, _)| k == "page")
                 && number.parse::<u32>().is_ok_and(|page| page > 1)
             {
@@ -194,28 +210,39 @@ pub async fn page(
     Ok(output)
 }
 
-pub async fn sitemap(state: AppState, on_docs: bool) -> Result<impl IntoResponse, AppError> {
+pub async fn sitemap(state: AppState, on_docs: bool, headers: HeaderMap) -> Result<Response, AppError> {
     let (_, layout) = crate::routes::presentation::load(&state).await?;
     let origin = if on_docs { &state.config.docs_origin } else { &state.config.primary_origin };
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT path,source_lang FROM public_locale_sources WHERE on_docs=$1
-         UNION SELECT path,lang FROM public_locale_ready WHERE on_docs=$1 ORDER BY 1,2",
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT path,lang,to_char(lastmod AT TIME ZONE 'UTC','YYYY-MM-DD')
+         FROM public_search_pages WHERE on_docs=$1
+         UNION ALL SELECT '/module/'||slug||'/reviews/'||anchor,'ru',published_on::text
+         FROM public_video_reviews WHERE NOT $1 ORDER BY 1,2",
     ).bind(on_docs).fetch_all(&state.db).await?;
     let mut xml = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#);
     let static_paths = if on_docs { &["/"][..] } else { MARKET_INDEX };
     let enabled = |path: &str| layout.page(if on_docs { "docs" } else {
         path.trim_start_matches('/').split('/').next().unwrap_or("")
     });
-    let mut add = |lang, route| {
+    let mut add = |lang, route, lastmod: Option<&str>| {
         if enabled(route) && is_supported(lang) {
             let item = absolute(origin, lang, route).replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;");
-            let _ = write!(xml,"<url><loc>{item}</loc></url>");
+            let _ = write!(xml,"<url><loc>{item}</loc>");
+            if let Some(date) = lastmod {
+                let _ = write!(xml, "<lastmod>{date}</lastmod>");
+            }
+            xml.push_str("</url>");
         }
     };
-    for &route in static_paths { for &(lang, _) in SUPPORTED_LANGS { add(lang, route); } }
-    for (route, lang) in &rows { add(lang.as_str(), route.as_str()); }
+    for &route in static_paths { for &(lang, _) in SUPPORTED_LANGS { add(lang, route, None); } }
+    for (route, lang, date) in &rows { add(lang.as_str(), route.as_str(), date.as_deref()); }
     xml.push_str("</urlset>");
-    Ok(([(header::CONTENT_TYPE, "application/xml; charset=utf-8")], xml))
+    Ok(crate::delivery::public_document(&headers, "application/xml; charset=utf-8", xml))
+}
+
+/// The proof lives at the market root so it covers published article paths.
+pub async fn indexnow_key(axum::extract::State(state): axum::extract::State<AppState>) -> Result<String, AppError> {
+    crate::services::indexnow::key(&state).await?.ok_or(AppError::NotFound)
 }
 
 pub fn robots(state: AppState, on_docs: bool) -> impl IntoResponse {

@@ -1,6 +1,8 @@
 mod config;
 mod delivery;
 mod error;
+mod recovery;
+mod monitor;
 mod i18n;
 mod routes;
 mod services;
@@ -42,6 +44,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let cfg = AppConfig::from_env()?;
+    if args.as_slice()==["http-monitor"] {return monitor::worker::run(cfg).await;}
     cfg.check_release_storage()?;
 
     let pool = PgPoolOptions::new()
@@ -77,6 +80,11 @@ async fn main() -> anyhow::Result<()> {
             println!("{code}");
             return Ok(());
         }
+        [command, model] if command == "activate-embeddings" => {
+            let state = AppState::new(pool, cfg)?;
+            services::catalog_ai::activate_embeddings(&state, model).await?;
+            return Ok(());
+        }
         [command, model] if command == "configure-easytokens" => {
             use std::io::Read;
             let mut secret = String::new();
@@ -102,23 +110,35 @@ async fn main() -> anyhow::Result<()> {
         ),
     }
 
+    let media_root = tokio::fs::canonicalize(&cfg.media_dir).await?;
     let state = AppState::new(pool, cfg.clone())?;
     miropencart_templates::load_assets(&cfg.static_dir)?;
 
     // Фоновый воркер PostgreSQL SKIP LOCKED: ИИ-переводы блога/чата/ЛС, ИИ-активность, снятие холда
     tokio::spawn(services::ai_service::run_background_worker(state.clone()));
     tokio::spawn(services::public_locales::scheduler(state.clone()));
+    tokio::spawn(services::indexnow::run(state.clone()));
+    tokio::spawn(services::promotion::run(state.clone()));
     tokio::spawn(services::marketplace_activation::run(state.clone()));
+    tokio::spawn(routes::chat_bridge::worker(state.clone()));
+    tokio::spawn(services::payout_npd::run(state.clone()));
+    tokio::spawn(routes::npd::worker(state.clone()));
+    tokio::spawn(routes::payout_statement_sync::worker(state.clone()));
+    tokio::spawn(routes::staff_email::deliver_notices(state.clone()));
     tokio::spawn(services::elba::worker::run(state.clone()));
     tokio::spawn(services::seller_integrations::run(state.clone()));
     tokio::spawn(services::russian_ca::run_auto_updater(state.clone()));
     tokio::spawn(services::esignature::run_diadoc_roaming_autopilot(state.clone()));
+    tokio::spawn(routes::author_applications::deliver_decisions(state.clone()));
+    tokio::spawn(services::video_metadata::run(state.clone()));
     tokio::spawn(services::media::backfill_posters(state.clone()));
+    tokio::spawn(services::media::backfill_filmstrips(state.clone()));
     tokio::spawn(services::media::backfill_catalog_variants(state.clone()));
     if let Some(incoming) = std::env::var_os("MEDIA_INCOMING_DIR") {
         tokio::spawn(services::media::run_imports(state.clone(), incoming.into()));
     }
 
+    let (monitor_stop, monitor_writer) = monitor::start(&state).await?;
     let main_router = routes::main_router(state.clone());
     let docs_router = routes::docs_portal::router(state.clone());
 
@@ -128,12 +148,14 @@ async fn main() -> anyhow::Result<()> {
             .layer(middleware::from_fn(delivery::static_cache)))
         .merge(
             Router::new()
-                .nest_service("/media", delivery::media(&cfg.media_dir))
+                .nest_service("/media", delivery::media(&media_root))
                 .layer(middleware::map_response(delivery::media_cache))
                 .layer(middleware::from_fn_with_state(state.clone(), routes::media::public_media)),
         )
         .layer(middleware::map_response(delivery::asset_vary));
+    tokio::spawn(routes::vitals::flush_periodically());
     let app = Router::new()
+        .route("/api/v1/vitals", axum::routing::post(routes::vitals::receive).layer(axum::extract::DefaultBodyLimit::max(256)))
         .route("/readyz", axum::routing::get(delivery::readiness))
         .merge(routes::media::legacy_covers())
         .merge(file_routes)
@@ -170,6 +192,12 @@ async fn main() -> anyhow::Result<()> {
                     Ok(layout) => layout,
                     Err(error) => return Ok(error.into_response()),
                 };
+                if reading && matches!(path.as_str(), "/robots.txt" | "/sitemap.xml" | "/indexnow-key.txt" | "/news/rss.xml") {
+                    if explicit.is_some() && path == "/news/rss.xml" {
+                        return Ok(axum::response::Redirect::permanent("/news/rss.xml").into_response());
+                    }
+                    return tower::ServiceExt::oneshot(if on_docs { docs_svc } else { main_svc }, req).await;
+                }
                 let check_customer = reading && !on_docs && !path.starts_with("/api/");
                 let customer = if check_customer {
                     match routes::customer::current(&st, req.headers()).await {
@@ -178,7 +206,7 @@ async fn main() -> anyhow::Result<()> {
                     }
                 } else { None };
                 let signed_in = customer.is_some();
-                let page = if reading {
+                let mut page = if reading {
                     match i18n::page(&st, on_docs, &path, req.uri().query(), language, signed_in).await {
                         Ok(page) => page,
                         Err(error) => return Ok(error.into_response()),
@@ -193,6 +221,7 @@ async fn main() -> anyhow::Result<()> {
                         ..Default::default()
                     }
                 };
+                page.news_feed = layout.page("news");
                 let secure = if on_docs { st.config.docs_origin.scheme() == "https" }
                     else { st.config.primary_origin.scheme() == "https" };
                 let private_locale = reading && !on_docs && (path.starts_with("/auth/") || path == "/account");
@@ -221,8 +250,10 @@ async fn main() -> anyhow::Result<()> {
             state.clone(),
             i18n::detect_language_middleware,
         ))
+        .layer(middleware::from_fn_with_state(state.clone(), recovery::browser))
+        .layer(middleware::from_fn_with_state(state.clone(), monitor::observe))
         .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| {
-            tracing::debug_span!("http_request", method = %request.method(), path = request.uri().path())
+            tracing::debug_span!("http_request", method = %request.method())
         }))
         .with_state(state);
 
@@ -237,6 +268,11 @@ async fn main() -> anyhow::Result<()> {
         cfg.primary_origin,
         cfg.docs_origin
     );
-    axum::serve(listener, app).await?;
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    axum::serve(listener, app).with_graceful_shutdown(async move {
+        tokio::select! { _ = terminate.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+    }).await?;
+    let _ = monitor_stop.send(());
+    monitor_writer.await?;
     Ok(())
 }

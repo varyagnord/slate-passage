@@ -18,8 +18,10 @@ https://localhost:8443, https://docs.localhost:8443 {
         header Early-Data 1
         not method GET HEAD OPTIONS
     }
-    respond @early_write 425
+    error @early_write 425
+    import ops/spb/miropencart-recovery.caddy
     reverse_proxy 127.0.0.1:8085 {
+        header_up X-Miro-Request-Id {http.request.uuid}
         transport http {
             dial_timeout 3s
             compression off

@@ -32,3 +32,12 @@ pub mod signature_crypto;
 pub mod oauth_secret;
 
 pub mod sber_identity;
+
+pub mod video_metadata;
+pub mod archive_comparison;
+pub mod payouts;
+pub mod payout_npd;
+pub mod payout_bank;
+
+pub mod indexnow;
+pub mod promotion;
