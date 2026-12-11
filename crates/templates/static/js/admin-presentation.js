@@ -50,6 +50,7 @@ if (editor) {
     button.disabled = true;
     try {
       const layout = {
+        card_video: editor.querySelector('[data-card-video]').value,
         card_previews: editor.querySelector('[data-card-previews]').checked,
         menu: items(menu),
         pages: items(pages),

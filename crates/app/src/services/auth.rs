@@ -167,6 +167,8 @@ pub async fn issue_admin_enrollment(db: &PgPool, username: &str) -> anyhow::Resu
     let user: uuid::Uuid = sqlx::query_scalar(
         "SELECT id FROM users WHERE username=$1 AND role_code='superadmin' AND NOT is_anonymized FOR UPDATE",
     ).bind(username).fetch_optional(&mut *tx).await?.context("Суперадминистратор не найден")?;
+    sqlx::query("DELETE FROM admin_access_grants WHERE user_id=$1")
+        .bind(user).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM admin_key_codes WHERE user_id=$1 AND kind='setup'")
         .bind(user)
         .execute(&mut *tx)

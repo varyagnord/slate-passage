@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Фавиконка Мир OpenCart №6">
+  <!-- White outer sticker halo for clear contrast on dark and light browser tabs -->
+  <g stroke="#FFFFFF" stroke-width="10" stroke-linejoin="round" stroke-linecap="round">
+    <circle cx="34" cy="24" r="16" />
+    <path d="M7 18H14L19 42H51L56 24H16" />
+    <circle cx="24" cy="51" r="4.5" />
+    <circle cx="46" cy="51" r="4.5" />
+  </g>
+
+  <!-- Living Earth sphere peeking out of the cart -->
+  <circle cx="34" cy="24" r="16" fill="#2563EB" stroke="#121212" stroke-width="3.6" />
+  <defs>
+    <clipPath id="fav6-globe-clip">
+      <circle cx="34" cy="24" r="14.2" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#fav6-globe-clip)">
+    <path
+      d="M19 14C24 10 31 11 33 16C34 20 29 24 25 25C22 26 18 21 19 14Z"
+      fill="#22C55E"
+      stroke="#121212"
+      stroke-width="2.2"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M37 11C44 10 50 16 49 23C48 27 42 28 39 24C36 21 34 15 37 11Z"
+      fill="#22C55E"
+      stroke="#121212"
+      stroke-width="2.2"
+      stroke-linejoin="round"
+    />
+  </g>
+
+  <!-- Bold yellow shopping cart body + handle -->
+  <path
+    d="M7 18H14L19 42H51L56 24H16"
+    fill="#FACC15"
+    stroke="#121212"
+    stroke-width="3.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Bottom wheel bar + two solid wheels -->
+  <circle cx="24" cy="51" r="4.5" fill="#FACC15" stroke="#121212" stroke-width="3.4" />
+  <circle cx="46" cy="51" r="4.5" fill="#FACC15" stroke="#121212" stroke-width="3.4" />
+</svg>

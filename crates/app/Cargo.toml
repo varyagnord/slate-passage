@@ -7,6 +7,9 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+ring = "0.17.14"
+ipnet = "2.12.3"
+subtle = "2.6.1"
 miropencart-templates = { path = "../templates" }
 axum.workspace = true
 askama.workspace = true
@@ -43,3 +46,6 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 ssimulacra2 = "0.5.1"
 tempfile = "3.27.0"
 x509-parser = "0.18.1"
+dom_query = { version = "0.30.0", default-features = false }
+
+time = { version = "0.3.55", features = ["macros", "parsing"] }

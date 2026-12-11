@@ -1,0 +1,304 @@
+use crate::{
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    state::AppState,
+};
+use axum::{
+    extract::{Extension, Path, Query, State},
+    http::HeaderMap,
+    response::Response,
+};
+use miropencart_templates::{
+    Kopecks,
+    activity::{Activity, Day, LibraryItem, ModuleRow},
+};
+use serde::Deserialize;
+use time::{Date, Duration, OffsetDateTime};
+use uuid::Uuid;
+
+#[derive(Default, Deserialize)]
+pub struct Period {
+    days: Option<u16>,
+    from: Option<String>,
+    to: Option<String>,
+    page: Option<u32>,
+}
+fn invalid() -> AppError {
+    AppError::BadRequest("Выберите корректный период до 366 дней.".into())
+}
+fn date(text: &str) -> Result<Date, AppError> {
+    let mut parts = text.split('-');
+    let year = parts
+        .next()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    let month = parts
+        .next()
+        .and_then(|v| v.parse::<u8>().ok())
+        .and_then(|v| v.try_into().ok())
+        .ok_or_else(invalid)?;
+    let day = parts
+        .next()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    if parts.next().is_some() || !(2000..=9998).contains(&year) {
+        return Err(invalid());
+    }
+    Date::from_calendar_date(year, month, day).map_err(|_| invalid())
+}
+fn bounds(p: &Period) -> Result<(Date, Date), AppError> {
+    let today = (OffsetDateTime::now_utc() + Duration::hours(3)).date();
+    let (a, b) = match (&p.from, &p.to) {
+        (Some(a), Some(b)) => (date(a)?, date(b)?),
+        (None, None) => {
+            let n = p.days.unwrap_or(30);
+            if !matches!(n, 7 | 30 | 90) {
+                return Err(invalid());
+            }
+            (today - Duration::days(i64::from(n) - 1), today)
+        }
+        _ => return Err(invalid()),
+    };
+    if a > b || (b - a).whole_days() >= 366 {
+        return Err(invalid());
+    }
+    Ok((a, b))
+}
+fn money(value: i64) -> String {
+    match value.cmp(&0) {
+        std::cmp::Ordering::Less => format!("−{}", Kopecks(value.saturating_abs())),
+        std::cmp::Ordering::Equal => "0 ₽".into(),
+        _ => Kopecks(value).to_string(),
+    }
+}
+pub async fn overview(
+    State(s): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    h: HeaderMap,
+    Query(p): Query<Period>,
+) -> Result<Response, AppError> {
+    report(s, lang, h, p, None).await
+}
+pub async fn module(
+    State(s): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(p): Query<Period>,
+) -> Result<Response, AppError> {
+    report(s, lang, h, p, Some(id)).await
+}
+async fn report(
+    s: AppState,
+    lang: String,
+    h: HeaderMap,
+    p: Period,
+    id: Option<Uuid>,
+) -> Result<Response, AppError> {
+    let owner = super::media::seller_id(&s, &h).await?;
+    let (a, b) = bounds(&p)?;
+    let start = a.to_string();
+    let end = b.to_string();
+    let mut tx = s.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let title = if let Some(id) = id {
+        sqlx::query_scalar("SELECT title FROM modules WHERE id=$1 AND seller_id=$2")
+            .bind(id)
+            .bind(owner)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?
+    } else {
+        "Мои модули".to_owned()
+    };
+    let raw:Vec<(Uuid,String,String,bool,i64,i64,i64,i64)>=sqlx::query_as("WITH downloads AS (
+      SELECT module_id,sum(total)::bigint n FROM module_issue_days WHERE seller_id=$1 AND day BETWEEN $2::text::date AND $3::text::date GROUP BY module_id),
+      trade AS(SELECT module_id,count(DISTINCT order_id) FILTER(WHERE kind='sale') orders,sum(qty)::bigint qty,sum(gross)::bigint gross FROM seller_trade_operations
+      WHERE seller_id=$1 AND at>=($2::text::date::timestamp AT TIME ZONE 'Europe/Moscow') AND at<(($3::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow') GROUP BY module_id)
+      SELECT m.id,m.title,m.status,m.is_free,coalesce(d.n,0),coalesce(t.orders,0),coalesce(t.qty,0),coalesce(t.gross,0)
+      FROM modules m LEFT JOIN downloads d ON d.module_id=m.id LEFT JOIN trade t ON t.module_id=m.id WHERE m.seller_id=$1 AND ($4::uuid IS NULL OR m.id=$4) ORDER BY m.updated_at DESC,m.id")
+      .bind(owner).bind(&start).bind(&end).bind(id).fetch_all(&mut *tx).await?;
+    let rows: Vec<_> = raw
+        .into_iter()
+        .map(
+            |(id, title, status, free, downloads, orders, qty, gross)| ModuleRow {
+                id: id.to_string(),
+                title,
+                status: match status.as_str() {
+                    "published" => "Опубликован",
+                    "archived" => "В архиве",
+                    "draft" => "Черновик",
+                    "pending_review" => "На модерации",
+                    _ => "Отклонён",
+                }
+                .into(),
+                free,
+                downloads,
+                orders,
+                qty,
+                gross: money(gross),
+            },
+        )
+        .collect();
+    let (orders,qty,gross,refunds,credit):(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT count(DISTINCT order_id) FILTER(WHERE kind='sale'),coalesce(sum(qty),0)::bigint,coalesce(sum(gross),0)::bigint,coalesce(sum(refund),0)::bigint,coalesce(sum(credit),0)::bigint FROM seller_trade_operations WHERE seller_id=$1 AND ($4::uuid IS NULL OR module_id=$4) AND at>=($2::text::date::timestamp AT TIME ZONE 'Europe/Moscow') AND at<(($3::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow')").bind(owner).bind(&start).bind(&end).bind(id).fetch_one(&mut *tx).await?;
+    let tracking:String=sqlx::query_scalar("SELECT to_char(started_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') FROM download_tracking").fetch_one(&mut *tx).await?;
+    let path = id.map_or("/seller/modules".into(), |id| {
+        format!("/seller/modules/{id}/statistics")
+    });
+    let page = p.page.unwrap_or(1).clamp(1, 100000);
+    let link = |n| format!("{path}?from={start}&to={end}&page={n}#operations");
+    let mut next = String::new();
+    let mut prev = String::new();
+    let mut historic = 0;
+    let (mut versions, mut days, mut operations) = (vec![], vec![], vec![]);
+    if let Some(id) = id {
+        historic = sqlx::query_scalar(
+            "SELECT total FROM previous_paid_downloads WHERE seller_id=$1 AND module_id=$2",
+        )
+        .bind(owner)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(0);
+        versions=sqlx::query_as("SELECT version,label,sum(total)::bigint FROM module_issue_days WHERE seller_id=$1 AND module_id=$2 AND day BETWEEN $3::text::date AND $4::text::date GROUP BY version,label ORDER BY sum(total) DESC,version,label").bind(owner).bind(id).bind(&start).bind(&end).fetch_all(&mut *tx).await?;
+        let timeline:Vec<(String,i64,i64)>=sqlx::query_as("WITH span AS (SELECT ($3::text::date+i) AS day FROM generate_series(0,$4::text::date-$3::text::date) i),
+        d AS (SELECT day,sum(total)::bigint n FROM module_issue_days WHERE seller_id=$1 AND module_id=$2 AND day BETWEEN $3::text::date AND $4::text::date GROUP BY day),
+        t AS (SELECT (at AT TIME ZONE 'Europe/Moscow')::date AS day,count(DISTINCT order_id) n FROM seller_trade_operations WHERE seller_id=$1 AND module_id=$2 AND kind='sale' AND (at AT TIME ZONE 'Europe/Moscow')::date BETWEEN $3::text::date AND $4::text::date GROUP BY 1)
+        SELECT span.day::text,coalesce(d.n,0),coalesce(t.n,0) FROM span LEFT JOIN d USING(day) LEFT JOIN t USING(day) ORDER BY span.day DESC").bind(owner).bind(id).bind(&start).bind(&end).fetch_all(&mut *tx).await?;
+        let peak = timeline
+            .iter()
+            .map(|(_, n, q)| n + q)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        days = timeline
+            .into_iter()
+            .map(|(date, downloads, sales)| Day {
+                date,
+                downloads,
+                sales,
+                width: (downloads + sales) * 100 / peak,
+            })
+            .collect();
+        let data:Vec<(String,String,Uuid,i64,i64,i64,String,i32)>=sqlx::query_as("SELECT to_char(at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),kind,order_id,gross,refund,credit,reference,qty FROM seller_trade_operations WHERE seller_id=$1 AND module_id=$2 AND (at AT TIME ZONE 'Europe/Moscow')::date BETWEEN $3::text::date AND $4::text::date ORDER BY at DESC,reference,kind LIMIT 26 OFFSET $5").bind(owner).bind(id).bind(&start).bind(&end).bind(i64::from(page-1)*25).fetch_all(&mut *tx).await?;
+        if data.len() > 25 {
+            next = link(page + 1);
+        }
+        if page > 1 {
+            prev = link(page - 1);
+        }
+        operations = data
+            .into_iter()
+            .take(25)
+            .map(|(at, kind, order, g, r, c, reference, qty)| {
+                (
+                    at,
+                    if kind == "sale" {
+                        "Продажа"
+                    } else {
+                        "Возврат"
+                    }
+                    .into(),
+                    order.to_string(),
+                    money(g - r),
+                    money(c),
+                    reference,
+                    qty,
+                )
+            })
+            .collect();
+    }
+    tx.commit().await?;
+    let view = Activity {
+        admin:super::auth::admin_session(&s,&h).await?.is_some(),
+        lang,
+        path,
+        title,
+        start,
+        end,
+        id: id.map(|v| v.to_string()).unwrap_or_default(),
+        downloads: rows.iter().map(|r| r.downloads).sum(),
+        rows,
+        orders,
+        qty,
+        gross: money(gross),
+        net: money(gross - refunds),
+        credit: money(credit),
+        refunds: money(refunds),
+        tracking,
+        historic,
+        versions,
+        days,
+        operations,
+        next,
+        prev,
+    };
+    let mut response = if h.get("hx-target").and_then(|v| v.to_str().ok()) == Some("author-report")
+    {
+        super::session::no_store(HtmlTemplate(view.as_report()))
+    } else {
+        super::session::no_store(HtmlTemplate(view))
+    };
+    response.headers_mut().append(
+        axum::http::header::VARY,
+        "HX-Request, HX-Target".parse().unwrap(),
+    );
+    Ok(response)
+}
+
+pub async fn library(
+    s: &AppState,
+    buyer: Uuid,
+    lang: &str,
+    page: u32,
+) -> Result<(Vec<LibraryItem>, bool), AppError> {
+    let rows:Vec<(Uuid,String,String,String,String,String,bool,bool,Option<Uuid>,Option<String>,bool)>=sqlx::query_as("WITH entries AS (
+      SELECT module_id,last_issued at,NULL::uuid ord,false active FROM buyer_free_modules WHERE buyer_id=$1 UNION ALL
+      SELECT i.module_id,o.paid_at,o.id,o.status='paid' FROM orders o JOIN order_items i ON i.order_id=o.id LEFT JOIN cloudpayments_orders c ON c.order_id=o.id LEFT JOIN business_orders b ON b.order_id=o.id WHERE o.buyer_id=$1 AND o.paid_at IS NOT NULL AND o.status IN ('paid','refunded') AND ((o.provider='cloudpayments' AND NOT c.is_test AND NOT c.smoke) OR (o.provider='bank_invoice' AND NOT b.is_test AND b.reconciliation='verified'))),
+      grouped AS (SELECT module_id,max(at) at,bool_or(active) AS active,(array_agg(ord ORDER BY active DESC,at DESC,ord) FILTER(WHERE ord IS NOT NULL))[1] ord FROM entries GROUP BY module_id)
+      SELECT m.id,m.title,m.slug,coalesce(m.cover_url,''),m.current_version,m.status,m.public_archive,m.is_free,g.ord,(SELECT d.slug FROM module_docs_pages d WHERE d.module_id=m.id AND d.is_published ORDER BY d.sort_order,d.id LIMIT 1),((m.status='published' AND m.is_free) OR (g.active AND NOT m.is_free AND (m.status='published' OR (m.status='archived' AND m.public_archive))))
+      FROM grouped g JOIN modules m ON m.id=g.module_id ORDER BY g.at DESC,m.id LIMIT 13 OFFSET $2")
+     .bind(buyer).bind(i64::from(page.saturating_sub(1))*12).fetch_all(&s.db).await?;
+    let more = rows.len() > 12;
+    let accessible: Vec<_> = rows.iter().take(12).filter(|r| r.10).map(|r| r.0).collect();
+    let mut downloads = super::downloads::available_for_modules(s, &accessible).await?;
+    let mut result = vec![];
+    for (id, title, slug, cover, version, status, archived, free, order, doc, _) in
+        rows.into_iter().take(12)
+    {
+        let page = status == "published" || status == "archived" && archived;
+        let files = downloads.remove(&id).unwrap_or_default();
+        let docs = doc
+            .filter(|_| page)
+            .map(|c| {
+                format!(
+                    "{}{}",
+                    s.config.docs_origin.as_str().trim_end_matches('/'),
+                    miropencart_templates::locale::path(lang, &format!("/{slug}/{c}"))
+                )
+            })
+            .unwrap_or_default();
+        result.push(LibraryItem {
+            title,
+            slug,
+            cover,
+            version,
+            status: if status == "archived" {
+                "В архиве"
+            } else if files.is_empty() {
+                "Скачивание недоступно"
+            } else if free {
+                "Бесплатный модуль"
+            } else {
+                "Куплен"
+            },
+            page,
+            docs,
+            order: order.map(|v| v.to_string()).unwrap_or_default(),
+            files,
+        });
+    }
+    Ok((result, more))
+}

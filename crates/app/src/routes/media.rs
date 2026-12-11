@@ -89,20 +89,34 @@ pub async fn upload(
 }
 
 pub(super) async fn seller_id(state: &AppState, headers: &HeaderMap) -> Result<Uuid, AppError> {
-    let customer = customer::current(state, headers)
-        .await?
-        .ok_or(AppError::Unauthorized)?;
+    let id = match super::auth::admin_session(state,headers).await? {
+        Some(admin)=>admin.user_id,
+        None=>customer::current(state,headers).await?.ok_or(AppError::Unauthorized)?.id,
+    };
     let approved: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM users
         WHERE id=$1 AND is_seller AND seller_status='approved' AND NOT is_anonymized)",
     )
-    .bind(customer.id)
+    .bind(id)
     .fetch_one(&state.db)
     .await?;
     if !approved {
         return Err(AppError::Forbidden);
     }
-    Ok(customer.id)
+    Ok(id)
+}
+
+pub async fn upload_chat(State(state):State<AppState>,headers:HeaderMap,bytes:Bytes)->Result<impl IntoResponse,AppError>{
+    super::auth::require_same_origin(&state,&headers)?;
+    let user=super::customer::current(&state,&headers).await?.ok_or(AppError::Unauthorized)?;
+    if !super::chat::home_settings(&state).await?.enabled || !super::presentation::load(&state).await?.1.block("home","chat"){
+        return Err(AppError::NotFound);
+    }
+    if !crate::services::auth::permit(&state.db,"chat-image-user",&user.id.to_string(),5,300).await?
+        || !crate::services::auth::permit(&state.db,"chat-image-global","",30,60).await? {
+        return Err(AppError::Classified(StatusCode::TOO_MANY_REQUESTS,"Попробуйте прикрепить изображение позже.","chat_image_limit"));
+    }
+    upload_for(&state,user.id,bytes,Upload::default()).await
 }
 
 pub async fn upload_seller(
@@ -176,7 +190,7 @@ pub async fn public_media(
     if let Some((id,width)) = media::catalog_preview_location(path) {
         let registered:sqlx::Result<bool> = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1
-             AND CASE WHEN $2=480 THEN catalog_preview_480 ELSE catalog_preview_832 END)",
+             AND CASE $2::int WHEN 480 THEN catalog_preview_480 WHEN 832 THEN catalog_preview_832 ELSE $2=ANY(filmstrip_widths) END)",
         ).bind(id).bind(width as i32).fetch_one(&state.db).await;
         return match registered {
             Ok(true) => {

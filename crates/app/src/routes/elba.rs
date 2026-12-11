@@ -347,6 +347,10 @@ pub async fn policies(
             .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| AppError::BadRequest("Сначала подключите Эльбу.".into()))?;
+    if !settings.test && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM payout_nominal_accounts WHERE organization=$1 AND elba_bank_id=$2)")
+        .bind(&settings.organization).bind(&form.bank).fetch_one(&mut *tx).await? {
+        return Err(AppError::BadRequest("Этот счёт зарегистрирован как номинальный. Для обычных счетов выберите расчётный.".into()));
+    }
     settings.bank_id = form.bank;
     settings.bill_template = form.bill_template;
     settings.act_template = form.act_template;
@@ -842,7 +846,7 @@ fn require_fresh(
     Ok(())
 }
 
-async fn lock(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> sqlx::Result<()> {
+pub(super) async fn lock(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> sqlx::Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(31522829)")
         .execute(&mut **tx)
         .await?;

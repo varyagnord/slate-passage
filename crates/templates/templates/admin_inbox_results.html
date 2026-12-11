@@ -1,0 +1,14 @@
+<section class="surface mt-5" id="admin-inbox-results" aria-label="Диалоги">
+  {% if threads.is_empty() %}<p class="text-sm text-slate-600">{% if unread %}Непрочитанных диалогов нет. <a class="admin-link" href="/admin/messages">Все диалоги</a>{% else %}Здесь появятся вопросы покупателей о модулях.{% endif %}</p>{% endif %}
+  <ul class="divide-y divide-slate-100">
+    {% for thread in threads %}
+    <li>
+      <a href="/admin/messages/{{ thread.id }}" class="block rounded-lg px-3 py-4 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700">
+        <span class="block text-base font-semibold text-blue-800">{{ thread.title }}{% if thread.unread %} <span class="text-xs text-(--muted)">· Новое</span>{% endif %}</span>
+        <span class="mt-1 block text-xs text-slate-600">{{ thread.buyer }} → {{ thread.seller }} · {{ thread.updated_at }}</span>
+        <span class="mt-2 block text-sm text-slate-700 wrap-anywhere">{{ thread.excerpt }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>

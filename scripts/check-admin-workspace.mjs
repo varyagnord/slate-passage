@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+
+export async function checkAdminWorkspace({owner, site, post, sql, mail}) {
+  await owner.goto(site+'/admin');
+  const sidebar = owner.locator('.staff-sidebar');
+  assert.equal(await sidebar.locator('.staff-nav-group').count(),5);
+  assert.equal(await sidebar.locator('[aria-current=page]').getAttribute('href'),'/admin');
+  assert.equal(await owner.locator('#header-module-search').count(),0);
+  assert.match((await owner.request.get(site+'/admin')).headers()['cache-control'],/no-store/);
+  await owner.keyboard.press('Control+k');
+  await owner.locator('#staff-search').fill('договоры');
+  const link = owner.locator('#staff-quick a:visible');
+  assert.equal(await link.count(),1);
+  await owner.keyboard.press('Enter');
+  await owner.waitForURL(site+'/admin/esignature/settings');
+  await owner.getByRole('link',{name:'Журнал согласий'}).click();
+  assert.equal(await sidebar.locator('[aria-current=page]').getAttribute('href'),'/admin/esignature/settings');
+  await owner.locator('#consent-filter').fill('документ');
+  await owner.getByRole('button',{name:'Найти',exact:true}).click();
+  await owner.waitForURL(/consents\?q=/);
+  assert.match(await owner.locator('#admin-consent-results').textContent(),/по этому запросу/);
+  const noJs = await owner.context().browser().newContext({javaScriptEnabled:false,storageState:await owner.context().storageState()});
+  try {
+    const page=await noJs.newPage();
+    await page.goto(site+'/admin/settings');
+    await page.locator('form[action="/admin/settings/seller-mode"] button.primary-button').click();
+    await page.waitForURL(site+'/admin/settings?saved=true');
+    assert.match(await page.getByRole('status').textContent(),/Режим сохранён/);
+  } finally { await noJs.close(); }
+  await owner.goto(site+'/admin/settings');
+  await owner.locator('form[action="/admin/settings/seller-mode"] button.primary-button').click();
+  await owner.getByRole('status').filter({hasText:'Режим сохранён'}).waitFor();
+  await owner.goto(site+'/admin/messages');
+  await owner.getByRole('link',{name:'Непрочитанные',exact:true}).click();
+  await owner.waitForURL(site+'/admin/messages?unread=true');
+  assert.match(await owner.locator('#admin-inbox-results').textContent(),/Непрочитанных/);
+
+  await owner.setViewportSize({width:375,height:812});
+  assert.equal(await sidebar.isVisible(),false);
+  await owner.getByRole('button',{name:'Разделы',exact:true}).click();
+  await owner.locator('#staff-menu[open]').waitFor();
+  await owner.keyboard.press('Escape');
+  assert.equal(await owner.locator('#staff-menu[open]').count(),0);
+  const overflow = await owner.evaluate(() => document.documentElement.scrollWidth > innerWidth
+    ? [...document.querySelectorAll('body *')].filter(el=>el.getBoundingClientRect().right>innerWidth+1).slice(0,8).map(el=>el.tagName+' '+el.className)
+    : []);
+  assert.deepEqual(overflow,[]);
+  await owner.setViewportSize({width:1280,height:800});
+
+  const address='workspace-notices@example.org';
+  assert.equal((await post(owner,'/admin/security/email',{email:address})).status(),303);
+  const items = (await (await fetch(mail+'/api/v1/messages')).json()).messages;
+  const notice = items.find(row=>row.To.some(to=>to.Address===address));
+  assert(notice);
+  const email = await (await fetch(mail+'/api/v1/message/'+notice.ID)).json();
+  const token = email.Text.match(/\/admin\/security\/email\/confirm#([\w-]{43})/)[1];
+  const mailFixture = site.replace('localhost','127.0.0.1')+'/fixture-mail';
+  await owner.route(mailFixture,route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`<a id="fixture-email-link" href="${site}/admin/security/email/confirm#${token}">Открыть письмо</a>`}));
+  await owner.goto(mailFixture);
+  const publicRequest = owner.waitForRequest(request=>request.method()==='GET' && request.url()===site+'/admin/security/email/confirm');
+  await owner.locator('#fixture-email-link').click();
+  assert.equal((await (await publicRequest).allHeaders()).cookie,undefined);
+  await owner.waitForURL(site+'/admin/security/email/confirm');
+  assert.equal(sql('SELECT count(*) FROM staff_notification_email WHERE verified_at IS NOT NULL'),'0');
+  const submitted = owner.waitForResponse(response=>response.request().method()==='POST'
+    && response.url()===site+'/admin/security/email/confirm');
+  await owner.getByRole('button',{name:'Подтвердить адрес'}).click();
+  const result = await submitted;
+  assert.equal(result.status(),303);
+  assert.match(result.headers().location,/email=confirmed/);
+  await owner.waitForURL(site+'/admin/security?email=confirmed#staff-email');
+  const replay=await post(owner,'/admin/security/email/confirm',{token});
+  assert.match(replay.headers().location,/email=expired/);
+  assert.equal(sql("SELECT count(*) FROM staff_notification_email WHERE email='workspace-notices@example.org' AND verified_at IS NOT NULL"),'1');
+  assert.equal(sql("SELECT count(*) FROM users WHERE email='workspace-notices@example.org'"),'0');
+  console.log('PASS admin navigation, mobile drawer, HTMX and independent one-time admin email');
+}

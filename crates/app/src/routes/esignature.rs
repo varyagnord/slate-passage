@@ -59,7 +59,9 @@ pub async fn index(
 
 async fn fresh_seller(state: &AppState, headers: &HeaderMap) -> Result<Uuid, AppError> {
     require_same_origin(state, headers)?;
-    customer::fresh(state, headers).await?;
+    if let Some(admin)=super::auth::admin_session(state,headers).await? {
+        if !admin.fresh {return Err(AppError::Unauthorized);}
+    } else {customer::fresh(state, headers).await?;}
     media::seller_id(state, headers).await
 }
 
@@ -510,10 +512,8 @@ pub async fn email_proof(
             "Подтвердите согласие с заявлением и приложениями.".into(),
         ));
     }
-    let actor = customer::fresh(&state, &headers).await?;
-    let email = actor
-        .email
-        .filter(|_| actor.email_verified)
+    let email=sqlx::query_scalar::<_,String>("SELECT email FROM users WHERE id=$1 AND email IS NOT NULL AND email_verified_at IS NOT NULL")
+        .bind(owner).fetch_optional(&state.db).await?
         .ok_or_else(|| {
             AppError::BadRequest("Подтвердите email в кабинете перед подписанием.".into())
         })?;

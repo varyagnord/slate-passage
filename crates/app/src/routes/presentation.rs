@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
-    sync::Arc,
+    future::Future,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -14,7 +15,6 @@ use miropencart_templates::{
     site::{GROUPS, SiteItem, SiteLayout},
 };
 use serde::Deserialize;
-use tokio::sync::Mutex;
 
 use crate::{
     error::{AppError, HtmlTemplate},
@@ -24,7 +24,89 @@ use crate::{
 
 const KEY: &str = "presentation";
 type Settings = (i64, Arc<SiteLayout>);
-pub type Cache = Mutex<Option<(Instant, Settings)>>;
+const CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub struct Cache {
+    pub layout: Snapshot<Settings>,
+    pub advisor: Snapshot<Arc<AdvisorFilters>>,
+}
+
+struct Cached<T> {
+    generation: u64,
+    value: Option<(Instant, T)>,
+}
+
+pub struct Snapshot<T> {
+    cached: Mutex<Cached<T>>,
+    refresh: tokio::sync::Mutex<()>,
+}
+
+impl<T> Default for Snapshot<T> {
+    fn default() -> Self {
+        Self {
+            cached: Mutex::new(Cached { generation: 0, value: None }),
+            refresh: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+impl<T: Clone> Snapshot<T> {
+    fn fresh(cached: &Cached<T>) -> Option<T> {
+        cached.value.as_ref().filter(|(at, _)| at.elapsed() < CACHE_TTL)
+            .map(|(_, value)| value.clone())
+    }
+
+    async fn get<E, F: Future<Output = Result<T, E>>>(&self, load: impl Fn() -> F) -> Result<T, E> {
+        if let Some(value) = Self::fresh(&self.cached.lock().unwrap_or_else(|err| err.into_inner())) {
+            return Ok(value);
+        }
+        let _refresh = self.refresh.lock().await;
+        loop {
+            let generation = {
+                let cached = self.cached.lock().unwrap_or_else(|err| err.into_inner());
+                if let Some(value) = Self::fresh(&cached) {
+                    return Ok(value);
+                }
+                cached.generation
+            };
+            let value = load().await?;
+            let mut cached = self.cached.lock().unwrap_or_else(|err| err.into_inner());
+            if cached.generation == generation {
+                cached.value = Some((Instant::now(), value.clone()));
+                return Ok(value);
+            }
+        }
+    }
+
+    pub fn invalidate(&self) {
+        let mut cached = self.cached.lock().unwrap_or_else(|err| err.into_inner());
+        cached.generation = cached.generation.wrapping_add(1);
+        cached.value = None;
+    }
+}
+
+pub struct AdvisorFilters {
+    pub builds: Vec<(String, String)>,
+    pub php: Vec<String>,
+}
+
+pub async fn advisor_filters(state: &AppState) -> Result<Arc<AdvisorFilters>, AppError> {
+    state.presentation.advisor.get(|| async {
+        let (builds, php): (sqlx::types::Json<Vec<(String, String)>>, Vec<String>) = sqlx::query_as(
+            "SELECT coalesce((
+                SELECT jsonb_agg(jsonb_build_array(c.code,c.label) ORDER BY c.sort_order,c.code)
+                FROM cms_builds c WHERE EXISTS (
+                    SELECT 1 FROM modules m WHERE m.status='published' AND c.code=ANY(m.compatible_builds)
+                )
+             ), '[]'::jsonb), ARRAY(
+                SELECT DISTINCT unnest(m.compatible_php) AS v
+                FROM modules m WHERE m.status='published' ORDER BY v
+             )"
+        ).fetch_one(&state.db).await?;
+        Ok(Arc::new(AdvisorFilters { builds: builds.0, php }))
+    }).await
+}
 
 tokio::task_local! { pub static CURRENT: Arc<SiteLayout>; }
 
@@ -39,22 +121,23 @@ fn defaults(placement: Option<String>) -> SiteLayout {
 }
 
 pub async fn load(state: &AppState) -> Result<Settings, AppError> {
-    let mut cache = state.presentation.lock().await;
-    if let Some((at, settings)) = cache.as_ref()
-        && at.elapsed() < Duration::from_secs(3)
-    {
-        return Ok(settings.clone());
-    }
+    state.presentation.layout.get(|| load_layout(state)).await
+}
+
+async fn load_layout(state: &AppState) -> Result<Settings, AppError> {
     #[derive(Deserialize)]
     struct Stored {
         revision: i64,
         layout: SiteLayout,
     }
-    let stored: Option<sqlx::types::Json<Stored>> =
-        sqlx::query_scalar("SELECT value FROM site_settings WHERE key=$1")
-            .bind(KEY)
-            .fetch_optional(&state.db)
-            .await?;
+    let (stored, brand, day): (
+        Option<sqlx::types::Json<Stored>>,
+        Option<sqlx::types::Json<super::brand::Change>>,
+        String,
+    ) = sqlx::query_as("SELECT (SELECT value FROM site_settings WHERE key=$1),
+        (SELECT value FROM site_settings WHERE key='brand_theme'),
+        to_char(CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow','MM-DD')")
+        .bind(KEY).fetch_one(&state.db).await?;
     let (revision, mut layout) = if let Some(sqlx::types::Json(stored)) = stored {
         let mut layout = stored.layout;
         let default = SiteLayout::default();
@@ -74,6 +157,11 @@ pub async fn load(state: &AppState) -> Result<Settings, AppError> {
         .flatten();
         (0, defaults(placement))
     };
+    if let Some(sqlx::types::Json(brand)) = brand {
+        layout.brand = brand.theme;
+        layout.brand_revision = brand.revision;
+    }
+    layout.calendar_day = day;
     layout.catalog_sections = super::categories::navigation(state).await?;
     if !layout.catalog_sections.is_empty() {
         let translations: Vec<(String, String, String)> = sqlx::query_as(
@@ -83,9 +171,15 @@ pub async fn load(state: &AppState) -> Result<Settings, AppError> {
             layout.catalog_translations.entry(lang).or_default().insert(slug,label);
         }
     }
-    let settings = (revision, Arc::new(layout));
-    *cache = Some((Instant::now(), settings.clone()));
-    Ok(settings)
+    if revision != 0 {
+        let translations: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT lang,substr(path,8),title FROM public_locale_supplement_ready WHERE NOT on_docs AND path LIKE '/#menu/%'",
+        ).fetch_all(&state.db).await?;
+        for (lang, id, label) in translations {
+            layout.menu_translations.entry(lang).or_default().insert(id,label);
+        }
+    }
+    Ok((revision, Arc::new(layout)))
 }
 
 pub async fn route(
@@ -203,7 +297,7 @@ async fn save_layout(
         )
             .into_response());
     }
-    *state.presentation.lock().await = None;
+    state.presentation.layout.invalidate();
     Ok(Redirect::to("/admin/presentation").into_response())
 }
 
@@ -236,7 +330,41 @@ pub async fn persist_initial(state: &AppState) -> Result<(), AppError> {
         .bind(serde_json::json!({"revision":1,"layout":&*layout}))
         .execute(&state.db)
         .await?;
-        *state.presentation.lock().await = None;
+        state.presentation.layout.invalidate();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{convert::Infallible, sync::atomic::{AtomicUsize, Ordering}};
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn invalidation_discards_a_refresh_already_in_progress() {
+        let snapshot = Snapshot::default();
+        let calls = AtomicUsize::new(0);
+        let started = Notify::new();
+        let finish = Notify::new();
+        let reload = || async {
+            let call = calls.fetch_add(1, Ordering::Relaxed);
+            if call == 0 {
+                started.notify_one();
+                finish.notified().await;
+            }
+            Ok::<_, Infallible>(call)
+        };
+
+        let (first, second) = tokio::join!(snapshot.get(reload), async {
+            started.notified().await;
+            snapshot.invalidate();
+            finish.notify_one();
+            snapshot.get(reload).await
+        });
+
+        assert_eq!(first, Ok(1));
+        assert_eq!(second, Ok(1));
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
 }

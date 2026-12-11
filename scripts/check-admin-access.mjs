@@ -1,0 +1,209 @@
+// Runs against a disposable Docker network and database. Set PLAYWRIGHT_CORE
+// to the installed package path and CHROMIUM to a Chromium executable.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+const name = 'miro-access-' + randomBytes(5).toString('hex');
+const db = name + '-db', smtp = name + '-mail', app = name + '-app';
+const password = () => randomBytes(24).toString('base64url');
+function docker(args, input) {
+  return execFileSync('docker', args, { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+}
+function sql(query) {
+  return docker(['exec', '-i', db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'market'], query);
+}
+async function waitFor(fn) {
+  for (let i = 0; i < 80; i++) {
+    try { if (await fn()) return; } catch {}
+    await sleep(500);
+  }
+  throw Error('Fixture readiness timeout');
+}
+const listener = createServer();
+await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
+const port = listener.address().port;
+await new Promise(resolve => listener.close(resolve));
+const site = 'http://localhost:' + port;
+const list = '/admin/security/administrators';
+let browser;
+async function actor() {
+  const page = await browser.newPage();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {options: {protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}});
+  return page;
+}
+function post(page, path, form) {
+  return page.request.post(site + path, {form, headers:{Origin:site}, maxRedirects:0});
+}
+async function enroll(page, code) {
+  if (code) await page.locator('[name=code]').fill(code);
+  await page.locator('#admin-passkey-form button:not(.staff-help-trigger)').click();
+  await page.locator('#passkey-continue').waitFor();
+  assert.equal(await page.locator('#passkey-codes li').count(), 6);
+  await page.locator('#passkey-continue').click();
+  await page.waitForURL(site+'/admin');
+}
+try {
+  docker(['network','create','--subnet', process.env.TEST_SUBNET || '192.0.2.128/28',name]);
+  docker(['run','-d','--network',name,'--network-alias','db','--name',db,'-e','POSTGRES_DB=market','-e','POSTGRES_PASSWORD=fixture','pgvector/pgvector:0.8.7-pg19-bookworm']);
+  docker(['run','-d','--network',name,'--network-alias','mailpit','--name',smtp,'-p','127.0.0.1::8025','axllent/mailpit:latest']);
+  await waitFor(()=>sql('select 1')==='1');
+  docker(['run','-d','--network',name,'--name',app,...(process.env.TEST_BINARY?['-v',process.env.TEST_BINARY+':/app/miropencart-app:ro']:[]),'-p','127.0.0.1:'+port+':8080','-e','PRIMARY_ORIGIN='+site,'-e','DOCS_ORIGIN=http://docs.localhost:'+port,'-e','DATABASE_URL=postgres://postgres:fixture@db/market','-e','RELEASE_DIR=/app/releases','-e','MONITOR_DIR=/app/monitor','-e','SMTP_HOST=mailpit','-e','SMTP_PORT=1025','-e','SMTP_TLS=local','-e','AUTH_SETTINGS_KEY='+randomBytes(32).toString('base64url'),'-e','PAYOUT_MANUAL_PILOT='+ (process.env.PAYOUT_FIXTURE==='1'?'1':'0'),...(process.env.NPD_FIXTURE==='1'?['-e','NPD_KKT_API_SECRET=npd-kkt-fixture-secret','-e','NPD_ACQUIRING_PUBLIC_ID=npd-cp-fixture','-e','NPD_ACQUIRING_API_SECRET=npd-cp-fixture-secret']:[]),process.env.TEST_IMAGE || 'miropencart:staff-identity']);
+  await waitFor(async ()=>(await fetch(site+'/readyz')).ok);
+  const ownerPass = password();
+  docker(['exec','-i',app,'/app/miropencart-app','set-admin-password','alfa_it'],ownerPass);
+  browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium-browser',args:['--no-sandbox']});
+  const owner = await actor();
+  await owner.goto(site+'/admin/login');
+  await owner.locator('#login').fill('alfa_it');
+  await owner.locator('#password').fill(ownerPass);
+  await owner.locator('form[action="/admin/login"] button:not([type=button])').click();
+  await owner.waitForURL(site+'/admin');
+  const cabinet=await owner.request.get(site+'/seller/modules');
+  assert.equal(cabinet.status(),200);
+  assert.match(await cabinet.text(),/href="\/admin"/);
+  console.log('PASS owner password login and author cabinet');
+  if (process.env.WORKSPACE_FIXTURE==='1') {
+    const {checkAdminWorkspace}=await import('./check-admin-workspace.mjs');
+    await checkAdminWorkspace({owner,site,post,sql,mail:'http://'+docker(['port',smtp,'8025/tcp'])});
+  }
+  if (process.env.PAYOUT_FIXTURE==='1') {
+    const {checkCommunityRouting}=await import('./check-community-routing.mjs');
+    await checkCommunityRouting({owner,site,sql,post});
+    const {checkPayouts}=await import('./check-payouts.mjs');
+    await checkPayouts({owner,ownerPass,site,db,app,post,docker,sql,enroll});
+  } else {
+  await owner.goto(site+'/admin/presentation');
+  const pages=owner.locator('[data-items=pages] > [data-id]');
+  assert.ok(await pages.count() > 0);
+  await owner.locator('[data-tab=menu]').click();
+  assert.ok(await owner.locator('[data-panel=menu]').isVisible());
+  await owner.goto(site+list);
+  await owner.locator('#invite summary').click();
+  await owner.locator('[name=login]').fill('fixture_staff');
+  await owner.locator('#invite [name=mode]').selectOption('password');
+  const help=owner.locator('#invite .staff-help-trigger').first();
+  await help.hover();
+  await owner.locator('#staff-help-panel:popover-open').waitFor();
+  await help.click();
+  assert.equal(await help.getAttribute('aria-expanded'),'true');
+  await owner.keyboard.press('Escape');
+  await owner.locator('#staff-help-panel:popover-open').waitFor({state:'hidden'});
+  sql("update admin_sessions set password_at=now()-interval '11 minutes'");
+  await owner.locator('#invite [value=copy]').click();
+  await owner.locator('#staff-confirm-password input').fill(ownerPass);
+  await owner.locator('#staff-confirm-password [value=ok]').click();
+  const link = await owner.locator('[data-access-secret]').inputValue();
+  const staff = await actor();
+  await staff.goto(link);
+  assert.equal(sql('select count(*) from admin_access_grants'), '1');
+  const firstPass = password();
+  await staff.locator('[name=password]').fill(firstPass);
+  await staff.locator('[name=confirm]').fill(firstPass);
+  await staff.locator('[data-accept-access] button.primary-button').click();
+  await staff.waitForURL(site+'/admin');
+  const form = {token:new URL(link).hash.slice(1),password:firstPass,confirm:firstPass};
+  assert.equal((await post(staff,'/admin/access',form)).status(),410);
+  assert.equal((await staff.request.get(site+list)).status(),403);
+  const ownerId = sql("select id from users where username='alfa_it'");
+  assert.equal((await post(owner,list+'/'+ownerId,{action:'fee',percent:'0'})).status(),403);
+  console.log('PASS fresh inline confirmation, single-use invitation and owner-only management');
+  const id = sql("select id from users where username='fixture_staff'");
+  const change = data => post(owner,list+'/'+id,data);
+  assert.equal((await staff.request.get(site+'/seller/modules')).status(),200);
+  const ownCabinet=await (await staff.request.get(site+'/seller/modules')).text();
+  assert.ok(!ownCabinet.includes('tbank-opencart'));
+  assert.equal((await post(staff,list+'/'+id,{action:'fee',percent:'0'})).status(),403);
+  for (const [percent,expected] of [['7,25',725],['0',0],['',null]]) {
+    assert.equal((await change({action:'fee',percent})).status(),303);
+    assert.equal(sql("select coalesce(staff_fee_bps::text,'none') from users where id='"+id+"'"),String(expected??'none'));
+    if(expected!==null) {
+      const finance=await (await staff.request.get(site+'/seller/finance')).json();
+      assert.equal(finance.commission_bps,expected);
+      assert.equal(finance.sublicense_extra_bps,0);
+    }
+  }
+  assert.equal((await change({action:'fee',percent:'50.01'})).status(),400);
+  console.log('PASS staff author cabinet, owner-only fees, zero fee and tariff reset');
+  const result = await change({action:'issue',delivery:'mail',email:'staff@example.org'});
+  assert.match(await result.text(),/Письмо передано/);
+  const mail = 'http://'+docker(['port',smtp,'8025/tcp']);
+  const messages = await (await fetch(mail+'/api/v1/messages')).json();
+  const message = await (await fetch(mail+'/api/v1/message/'+messages.messages[0].ID)).json();
+  const token = message.Text.match(/\/admin\/access#([\w-]{43})/)[1];
+  const next = password(), recover = {token,password:next,confirm:next};
+  const recipient = await actor();
+  const attempts = await Promise.all([post(recipient,'/admin/access',recover),post(recipient,'/admin/access',recover)]);
+  assert.deepEqual(attempts.map(r=>r.status()).sort(),[303,410]);
+  assert.equal((await staff.request.get(site+'/admin',{maxRedirects:0})).status(),303);
+  console.log('PASS SMTP recovery and concurrent single use');
+  const expiredGrant = await change({action:'issue',delivery:'copy'});
+  const extract = async response => (await response.text()).match(/data-access-secret[^>]+value="([^"]+)"/)[1];
+  const expiredToken = new URL(await extract(expiredGrant)).hash.slice(1);
+  sql("update admin_access_grants set expires_at=now()-interval '1 second'");
+  assert.equal((await post(staff,'/admin/access',{...recover,token:expiredToken})).status(),410);
+  const grant = await change({action:'issue',delivery:'copy'});
+  const revokedToken = new URL(await extract(grant)).hash.slice(1);
+  assert.equal((await change({action:'revoke'})).status(),303);
+  assert.equal((await post(staff,'/admin/access',{...recover,token:revokedToken})).status(),410);
+  const mode = await change({action:'mode',mode:'key'});
+  const setup = await extract(mode);
+  const login = await post(staff,'/admin/login',{login:'fixture_staff',password:next});
+  assert.equal(login.headers().location,'/admin/passkey');
+  await staff.goto(site+'/admin/passkey');
+  await enroll(staff,setup);
+  const recovery = await change({action:'issue',delivery:'copy'});
+  await recipient.goto(await extract(recovery));
+  const recoveredPass = password();
+  await recipient.locator('[name=password]').fill(recoveredPass);
+  await recipient.locator('[name=confirm]').fill(recoveredPass);
+  await recipient.locator('[data-accept-access] button.primary-button').click();
+  await recipient.waitForURL(site+'/admin/passkey');
+  assert.equal((await staff.request.get(site+'/admin',{maxRedirects:0})).status(),200);
+  await enroll(recipient);
+  assert.equal((await staff.request.get(site+'/admin',{maxRedirects:0})).status(),303);
+  assert.equal(sql("select count(*) from user_passkeys where user_id='"+id+"'"),'1');
+  console.log('PASS expiry, revocation, key requirement and completed recovery revokes old sessions');
+  sql("insert into users(username,display_name,email,ref_code) values('customer_fixture','Buyer','buyer@example.org','test-customer')");
+  for (const fields of [{login:'Customer_Fixture'}, {login:'new_staff',email:'BUYER@example.org'}]) {
+    const collision = await post(owner,list,{mode:'key',delivery:'copy',...fields});
+    assert.equal(collision.status(),400);
+  }
+  const keyInvite = await post(owner,list,{login:'key_staff',mode:'key',delivery:'copy'});
+  const newStaff = await actor();
+  await newStaff.goto(await extract(keyInvite));
+  const keyPassword = password();
+  await newStaff.locator('[name=password]').fill(keyPassword);
+  await newStaff.locator('[name=confirm]').fill(keyPassword);
+  await newStaff.locator('[data-accept-access] button.primary-button').click();
+  await newStaff.waitForURL(site+'/admin/passkey');
+  assert.equal(sql("select password_hash is null from users where username='key_staff'"),'t');
+  await enroll(newStaff);
+  assert.equal(sql("select admin_password_only from users where username='key_staff'"),'f');
+  console.log('PASS key-based invitation and existing customer protection');
+  docker(['stop',smtp]);
+  const failure = await change({action:'issue',delivery:'mail',email:'staff@example.org'});
+  assert.match(await failure.text(),/Отправить письмо не удалось/);
+  assert.equal(sql('select count(*) from admin_access_grants'),'0');
+  assert.equal(sql("select count(*) from admin_access_events where action='mail_failed'"),'1');
+  console.log('PASS mail failure invalidation and audit');
+  }
+  await browser.close(); browser = undefined;
+} catch(error) {
+  if(process.env.PAYOUT_FIXTURE==='1'){
+    // Only error headlines from the disposable database, never SQL parameters.
+    const result=await import('node:child_process').then(({spawnSync})=>spawnSync('docker',['logs',db],{encoding:'utf8'}));
+    console.error((result.stderr||'').split('\n').filter(line=>line.includes('ERROR:')).slice(-6).join('\n'));
+  }
+  throw error;
+} finally {
+  if (browser) await browser.close();
+  for (const n of [app,smtp,db]) { try { docker(['rm','-fv',n]); } catch {} }
+  try { docker(['network','rm',name]); } catch {}
+}

@@ -9,36 +9,11 @@ use serde::Serialize;
 use super::catalog::CatalogQuery;
 use crate::{error::AppError, i18n::ActiveLang, state::AppState};
 
-pub(super) fn variants(query: &str) -> Vec<String> {
-    let source = query.trim().to_lowercase();
-    let alias = (source.contains("тинькоф") && !source.contains("тинькофф"))
-        .then(|| source.replace("тинькоф", "тинькофф"));
-    let mut variants = vec![source.clone()];
-    const EN: &str = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.";
-    const RU: &str = "ёйцукенгшщзхъфывапролджэячсмитьбю";
-    let cyrillic = source
-        .chars()
-        .any(|character| ('а'..='я').contains(&character) || character == 'ё');
-    let (keys, letters) = if cyrillic { (RU, EN) } else { (EN, RU) };
-    let corrected: String = source
-        .chars()
-        .map(|character| {
-            keys.chars()
-                .zip(letters.chars())
-                .find_map(|(key, letter)| (key == character).then_some(letter))
-                .unwrap_or(character)
-        })
-        .collect();
-    if corrected != source {
-        variants.push(corrected);
-    }
-    variants.extend(alias);
-    variants
-}
+pub(super) use crate::services::catalog_ai::variants;
 
 #[derive(Serialize, sqlx::FromRow)]
-struct Suggestion {
-    slug: String,
+pub(super) struct Suggestion {
+    pub(super) slug: String,
     title: String,
     summary: String,
     cover_url: Option<String>,
@@ -61,7 +36,7 @@ pub(super) async fn suggest(
     Ok(([(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Json(results)))
 }
 
-fn search_terms(query: &CatalogQuery) -> Vec<String> {
+pub(super) fn search_terms(query: &CatalogQuery) -> Vec<String> {
     let term: String = query
         .q
         .as_deref()
@@ -73,7 +48,7 @@ fn search_terms(query: &CatalogQuery) -> Vec<String> {
     if term.chars().count() < 2 { Vec::new() } else { variants(&term) }
 }
 
-async fn module_results(
+pub(super) async fn module_results(
     state: &AppState, locale: &str, query: &CatalogQuery, terms: &[String], limit: i32,
 ) -> Result<Vec<Suggestion>, AppError> {
     if terms.is_empty() { return Ok(Vec::new()); }
@@ -150,6 +125,22 @@ pub(super) async fn suggest_all(
     Query(query): Query<CatalogQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let terms = search_terms(&query);
+    if query.context.as_deref()==Some("forum") {
+        let enabled=super::presentation::CURRENT.try_with(|l|l.page("forum")).unwrap_or(true);
+        let mut topics=Vec::new();
+        if enabled && !terms.is_empty() {
+            let hits:Vec<(String,String,String)>=sqlx::query_as("SELECT '/forum/'||c.slug||'/'||t.slug,coalesce(l.title,t.title),c.title
+            FROM forum_topics t JOIN forum_categories c ON c.id=t.category_id
+            LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path='/forum/'||c.slug||'/'||t.slug AND l.lang=$2
+            WHERE NOT t.hidden AND EXISTS(SELECT 1 FROM unnest($1::text[]) q WHERE t.search_doc @@ websearch_to_tsquery('simple',q)
+            OR word_similarity(q,coalesce(l.title,t.title))>=0.45
+            OR EXISTS(SELECT 1 FROM forum_posts p WHERE p.topic_id=t.id AND NOT p.hidden AND p.search_doc @@ websearch_to_tsquery('simple',q)))
+            ORDER BY t.is_pinned DESC,t.last_post_at DESC,t.id LIMIT 5")
+            .bind(&terms).bind(&locale).fetch_all(&state.db).await?;
+            topics=hits.into_iter().map(|(url,title,module)|serde_json::json!({"url":miropencart_templates::locale::path(&locale,&url),"title":title,"module":module})).collect();
+        }
+        return Ok(([(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Json(serde_json::json!({"topics":topics,"modules":[],"docs":[]}))));
+    }
     let (modules, mut docs) = tokio::try_join!(
         module_results(&state, &locale, &query, &terms, 4),
         document_results(&state, &query, &terms, &locale),
@@ -179,57 +170,77 @@ pub(super) async fn suggest_all(
         Json(serde_json::json!({"modules":modules, "docs":docs}))))
 }
 
-pub(super) async fn semantic(
+type VectorCache = std::collections::VecDeque<([u8; 32], std::time::Instant, String)>;
+
+async fn query_embedding(
     state: &AppState,
+    provider: &crate::services::ai_provider::Provider,
     query: &str,
-    filters: &CatalogQuery,
-    buyer: uuid::Uuid,
-) -> Option<Vec<uuid::Uuid>> {
-    use crate::services::{ai_provider, docs_ai};
-    let provider = ai_provider::Provider::load(state).await.ok()?;
-    if !provider.settings.vector || !docs_ai::available(state).await.ok()? {
-        return None;
-    }
-    let available: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM module_doc_embeddings WHERE model=$1 LIMIT 1)",
-    )
-    .bind(&provider.settings.embedding_model)
-    .fetch_one(&state.db)
-    .await
-    .ok()?;
-    if !available
-        || !ai_provider::reserve(state, &provider.settings, Some(buyer), 500)
-            .await
-            .ok()?
+    headers: &axum::http::HeaderMap,
+) -> Option<String> {
+    use crate::services::{ai_provider, auth};
+    use sha2::{Digest, Sha256};
+    use std::{sync::{LazyLock, Mutex}, time::{Duration, Instant}};
+
+    static CACHE: LazyLock<Mutex<VectorCache>> = LazyLock::new(Mutex::default);
+    static IN_FLIGHT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let query = query.trim().to_lowercase();
+    let key: [u8; 32] = Sha256::digest(format!("{}\0{query}", provider.settings.embedding_model)).into();
     {
+        let cache = CACHE.lock().ok()?;
+        if let Some((_, _, vector)) = cache.iter().find(|(k, t, _)| k == &key && t.elapsed() < Duration::from_secs(600)) {
+            return Some(vector.clone());
+        }
+    }
+    let _slot = IN_FLIGHT.try_acquire().ok()?;
+    let buyer = super::customer::current(state, headers).await.ok()?.map(|u| u.id);
+    if buyer.is_none() {
+        let address = (std::env::var("TRUST_PROXY_REAL_IP").as_deref() == Ok("1"))
+            .then(|| headers.get("x-real-ip")?.to_str().ok()?.parse::<std::net::IpAddr>().ok())
+            .flatten().map(|ip| ip.to_canonical().to_string()).unwrap_or_default();
+        if !auth::permit(&state.db, "semantic-search-source", &address, 12, 60).await.ok()?
+            || !auth::permit(&state.db, "semantic-search-total", "", 60, 60).await.ok()? {
+            return None;
+        }
+    }
+    if !ai_provider::reserve(state, &provider.settings, buyer, 500).await.ok()? {
         return None;
     }
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        provider.embeddings(
-            &format!("catalog-search:{}", uuid::Uuid::now_v7()),
-            &[query.to_owned()],
-        ),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    let vector = serde_json::to_string(result.first()?).ok()?;
-    sqlx::query_scalar(
-        "WITH candidates AS (
-           SELECT p.module_id, min(CASE WHEN vector_dims(e.vector_data)=vector_dims($2::text::vector)
-             THEN e.vector_data <=> $2::text::vector ELSE 1.0 END) AS distance
-           FROM module_doc_embeddings e JOIN module_docs_pages p ON p.id=e.page_id AND p.is_published
-           JOIN module_doc_chunks c ON c.page_id=p.id AND c.position=e.position AND md5(c.body)=e.content_hash
-           JOIN modules m ON m.id=p.module_id AND m.status='published'
-           WHERE e.model=$1 AND ($3::text IS NULL OR $3=ANY(m.compatible_builds))
-             AND ($4::text IS NULL OR $4=ANY(m.compatible_php)) AND (NOT $5::boolean OR m.is_free)
-             AND catalog_search_preset(m.compatible_builds,m.is_free,$6)
-           GROUP BY p.module_id
-         )
-         SELECT module_id FROM candidates WHERE distance<0.58 ORDER BY distance,module_id LIMIT 10",
-    ).bind(&provider.settings.embedding_model).bind(vector).bind(&filters.build).bind(&filters.php)
-        .bind(filters.free_only.unwrap_or(false)).bind(preset(&filters.preset)).fetch_all(&state.db).await.ok()
+    let embeddings = tokio::time::timeout(Duration::from_secs(2),
+        provider.embeddings(&format!("catalog-search:{}", uuid::Uuid::now_v7()), &[query])
+    ).await.ok()?.ok()?;
+    let vector = serde_json::to_string(embeddings.first()?).ok()?;
+    let mut cache = CACHE.lock().ok()?;
+    if cache.len() >= 256 { cache.pop_front(); }
+    cache.push_back((key, Instant::now(), vector.clone()));
+    Some(vector)
+}
+
+pub(super) async fn semantic(
+    state: &AppState, query: &str, filters: &CatalogQuery, headers: &axum::http::HeaderMap,
+) -> Option<Vec<uuid::Uuid>> {
+    use crate::services::{ai_provider, catalog_ai};
+    let provider = ai_provider::Provider::load(state).await.ok()?;
+    if !provider.settings.vector || !catalog_ai::available(state).await.ok()? { return None; }
+    let vector = query_embedding(state, &provider, query, headers).await?;
+    let sql = format!("WITH hits AS (
+        SELECT m.id, CASE WHEN vector_dims(e.embedding)=vector_dims($2::text::vector)
+            THEN e.embedding <=> $2::text::vector ELSE 1.0 END AS distance
+        FROM modules m JOIN catalog_embeddings e ON e.module_id=m.id
+        WHERE m.status='published' AND e.model=$1 AND e.content_hash=md5({})
+        UNION ALL
+        SELECT p.module_id, CASE WHEN vector_dims(e.vector_data)=vector_dims($2::text::vector)
+            THEN e.vector_data <=> $2::text::vector ELSE 1.0 END
+        FROM module_doc_embeddings e JOIN module_docs_pages p ON p.id=e.page_id AND p.is_published
+        JOIN module_doc_chunks c ON c.page_id=p.id AND c.position=e.position AND md5(c.body)=e.content_hash
+        WHERE e.model=$1
+    ) SELECT m.id FROM hits h JOIN modules m ON m.id=h.id WHERE m.status='published' AND h.distance<0.58
+       AND ($3::text IS NULL OR $3=ANY(m.compatible_builds)) AND ($4::text IS NULL OR $4=ANY(m.compatible_php))
+       AND (NOT $5::boolean OR m.is_free) AND catalog_search_preset(m.compatible_builds,m.is_free,$6)
+       GROUP BY m.id ORDER BY min(h.distance),m.id LIMIT 10", catalog_ai::CONTENT);
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(&provider.settings.embedding_model).bind(vector)
+        .bind(&filters.build).bind(&filters.php).bind(filters.free_only.unwrap_or(false))
+        .bind(preset(&filters.preset)).fetch_all(&state.db).await.ok()
 }
 
 #[cfg(test)]

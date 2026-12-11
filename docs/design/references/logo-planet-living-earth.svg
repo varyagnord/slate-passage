@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="Мир OpenCart — Планетка Живая Земля">
+  <!-- Back half of tilted orbital ring -->
+  <path
+    d="M18 78C10 62 31 38 64 26C97 14 118 22 114 38"
+    stroke="var(--ink, #121212)"
+    stroke-width="11"
+    stroke-linecap="round"
+  />
+  <path
+    d="M18 78C10 62 31 38 64 26C97 14 118 22 114 38"
+    stroke="var(--accent-warm, #FACC15)"
+    stroke-width="5.5"
+    stroke-linecap="round"
+  />
+
+  <!-- Planet ocean base -->
+  <circle
+    cx="64"
+    cy="64"
+    r="38"
+    fill="var(--accent, #2563EB)"
+    stroke="var(--ink, #121212)"
+    stroke-width="4.5"
+  />
+
+  <!-- Stylized green continents clipped cleanly to sphere -->
+  <defs>
+    <clipPath id="earth-globe-clip">
+      <circle cx="64" cy="64" r="35.8" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#earth-globe-clip)">
+    <!-- North-west continent -->
+    <path
+      d="M27 42C36 33 50 32 56 38C60 42 54 50 47 52C42 53 41 59 45 64C48 68 41 75 35 72C28 69 24 53 27 42Z"
+      fill="var(--accent-earth, #22C55E)"
+      stroke="var(--ink, #121212)"
+      stroke-width="2.6"
+      stroke-linejoin="round"
+    />
+    <!-- North-east continent -->
+    <path
+      d="M72 30C84 28 97 38 99 51C101 60 91 65 83 62C77 60 76 52 80 47C83 43 74 37 72 30Z"
+      fill="var(--accent-earth, #22C55E)"
+      stroke="var(--ink, #121212)"
+      stroke-width="2.6"
+      stroke-linejoin="round"
+    />
+    <!-- South-east island -->
+    <path
+      d="M76 74C84 71 95 76 93 86C91 93 78 96 72 89C68 84 70 76 76 74Z"
+      fill="var(--accent-earth, #22C55E)"
+      stroke="var(--ink, #121212)"
+      stroke-width="2.6"
+      stroke-linejoin="round"
+    />
+  </g>
+
+  <!-- Friendly face -->
+  <circle cx="53.5" cy="57" r="3.4" fill="var(--ink, #121212)" />
+  <circle cx="74.5" cy="57" r="3.4" fill="var(--ink, #121212)" />
+  <path
+    d="M57 65.5C60 69.5 68 69.5 71 65.5"
+    stroke="var(--ink, #121212)"
+    stroke-width="3.6"
+    stroke-linecap="round"
+  />
+
+  <!-- Front half of tilted orbital ring -->
+  <path
+    d="M114 38C121 53 102 78 69 91C36 104 16 96 18 78"
+    stroke="var(--ink, #121212)"
+    stroke-width="11"
+    stroke-linecap="round"
+  />
+  <path
+    d="M114 38C121 53 102 78 69 91C36 104 16 96 18 78"
+    stroke="var(--accent-warm, #FACC15)"
+    stroke-width="5.5"
+    stroke-linecap="round"
+  />
+
+  <!-- Mini shopping basket riding on front orbit -->
+  <g transform="translate(55, 76)">
+    <path
+      d="M4 8L9 1M19 8L14 1"
+      stroke="var(--ink, #121212)"
+      stroke-width="3"
+      stroke-linecap="round"
+    />
+    <path
+      d="M1 8H22L19.5 21H3.5L1 8Z"
+      fill="var(--accent-warm, #FACC15)"
+      stroke="var(--ink, #121212)"
+      stroke-width="3"
+      stroke-linejoin="round"
+    />
+    <path d="M8 11.5V17.5M11.5 11.5V17.5M15 11.5V17.5" stroke="var(--ink, #121212)" stroke-width="2" stroke-linecap="round" />
+  </g>
+</svg>
