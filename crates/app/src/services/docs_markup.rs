@@ -22,6 +22,10 @@ pub fn answer(source: &str) -> String {
 }
 
 pub fn prepare_doc_headings(source: &str) -> (String, Vec<DocTocItem>) {
+    prepare_headings(source, "")
+}
+
+pub fn prepare_headings(source: &str, prefix: &str) -> (String, Vec<DocTocItem>) {
     let mut used = collect_existing_ids(source);
     let mut toc = Vec::new();
     let mut out = String::with_capacity(source.len() + 256);
@@ -71,7 +75,7 @@ pub fn prepare_doc_headings(source: &str) -> (String, Vec<DocTocItem>) {
         let final_id = if let Some(existing) = &existing_id {
             existing.clone()
         } else {
-            let stem = slugify_heading(&title);
+            let stem = format!("{prefix}{}", slugify_heading(&title));
             let mut candidate = stem.clone();
             let mut suffix = 2usize;
             while used.contains(&candidate) {
@@ -189,6 +193,15 @@ fn parse_quoted_or_bare(input: &str) -> Option<String> {
             .unwrap_or(trimmed.len());
         Some(trimmed[..end].to_owned())
     }
+}
+
+pub fn snippet(html: &str) -> String {
+    let paragraph = html.split("<p>").skip(1).filter_map(|s| s.split_once("</p>"))
+        .map(|(body,_)|extract_plain_text(body)).find(|text| !text.is_empty())
+        .unwrap_or_else(||extract_plain_text(html));
+    if paragraph.chars().count() <= 180 {return paragraph;}
+    let prefix: String = paragraph.chars().take(179).collect();
+    format!("{}…", prefix.rsplit_once(' ').map_or(prefix.as_str(),|(s,_)|s))
 }
 
 fn extract_plain_text(inner: &str) -> String {

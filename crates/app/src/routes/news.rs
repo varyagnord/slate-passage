@@ -1,7 +1,7 @@
 use axum::{
     Form,
     extract::{Extension, Path, Query, State},
-    http::header,
+    http::HeaderMap,
     response::{IntoResponse, Redirect},
 };
 use miropencart_templates::{AdminNewsTemplate, NewsItem, NewsTemplate};
@@ -58,7 +58,7 @@ async fn published(state: &AppState, lang: &str) -> Result<Vec<NewsItem>, AppErr
                 to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS date,
                 to_char(published_at AT TIME ZONE 'UTC','Dy, DD Mon YYYY HH24:MI:SS') AS rss_date
          FROM site_news n LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/news/'||n.slug AND t.lang=$1
-         WHERE published_at IS NOT NULL AND ($1='ru' OR t.lang IS NOT NULL) ORDER BY published_at DESC,n.id DESC LIMIT 100",
+         WHERE published_at<=now() AND ($1='ru' OR t.lang IS NOT NULL) ORDER BY published_at DESC,n.id DESC LIMIT 100",
     ).bind(lang).fetch_all(&state.db).await?.into_iter().map(NewsItem::from).collect())
 }
 
@@ -71,13 +71,14 @@ pub async fn detail(
         "SELECT n.id::text AS id,n.slug,coalesce(t.title,n.title) AS title,coalesce(t.summary,n.excerpt) AS excerpt,'' AS content_md,coalesce(t.body_html,n.content_html) AS content_html,
                 to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS date,'' AS rss_date
          FROM site_news n LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/news/'||n.slug AND t.lang=$2
-         WHERE n.slug=$1 AND published_at IS NOT NULL",
-    ).bind(slug).bind(&lang).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
+         WHERE n.slug=$1 AND published_at<=now()",
+    ).bind(&slug).bind(&lang).fetch_optional(&state.db).await?;
+    let Some(item)=item else{return crate::recovery::historical(&state,false,&format!("/news/{slug}"),&lang).await;};
     Ok(HtmlTemplate(NewsTemplate {
         lang,
         items: vec![NewsItem::from(item)],
         article: true,
-    }))
+    }).into_response())
 }
 
 fn xml(value: &str) -> String {
@@ -89,7 +90,7 @@ fn xml(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-pub async fn feed(State(state): State<AppState>) -> Result<impl IntoResponse, AppError> {
+pub async fn feed(State(state): State<AppState>, headers: HeaderMap) -> Result<impl IntoResponse, AppError> {
     let base = state.config.primary_origin.as_str();
     let mut body = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>Новости Мира OpenCart</title><link>{}news</link><description>Изменения маркетплейса</description>",
@@ -107,10 +108,7 @@ pub async fn feed(State(state): State<AppState>) -> Result<impl IntoResponse, Ap
         );
     }
     body.push_str("</channel></rss>");
-    Ok((
-        [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")],
-        body,
-    ))
+    Ok(crate::delivery::public_document(&headers, "application/rss+xml; charset=utf-8", body))
 }
 
 #[derive(Deserialize)]

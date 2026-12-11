@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "identity_controls.html" as identity %}
 {% block title %}Вход администратора — Мир OpenCart{% endblock %}
 {% block account %}{% endblock %}
 
@@ -23,5 +24,8 @@
       Войти
     </button>
   </form>
+  <div class="mt-4 grid gap-2">
+    {% for p in providers %}{% if p.enabled %}{{ identity::button(p.code.as_str(),"admin_login") }}{% endif %}{% endfor %}
+  </div>
 </section>
 {% endblock %}

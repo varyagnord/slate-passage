@@ -149,7 +149,7 @@ pub async fn save_doc_page(
     Ok(Redirect::to(&format!("{path}?page={}",form.slug)))
 }
 
-pub async fn finance_dashboard(State(state): State<AppState>) -> Result<impl IntoResponse, AppError> {
+pub async fn finance_dashboard(State(state): State<AppState>,headers:HeaderMap) -> Result<impl IntoResponse, AppError> {
     let fiscal_cfg = crate::services::elba::load_fiscal_config(&state.db).await?;
     let global_bps: Option<i16> = sqlx::query_scalar(
         "SELECT fee_bps
@@ -161,20 +161,23 @@ pub async fn finance_dashboard(State(state): State<AppState>) -> Result<impl Int
     .fetch_optional(&state.db)
     .await?;
 
-    let fee_bps = i64::from(global_bps.unwrap_or(fiscal_cfg.default_agent_fee_bps)).clamp(0, 5000);
+    let personal=if let Some(admin)=super::auth::admin_session(&state,&headers).await? {
+        sqlx::query_scalar::<_,Option<i16>>("SELECT staff_fee_bps FROM users WHERE id=$1").bind(admin.user_id).fetch_one(&state.db).await?
+    } else {None};
+    let fee_bps = i64::from(personal.or(global_bps).unwrap_or(fiscal_cfg.default_agent_fee_bps)).clamp(0, 5000);
     let commission_percent = (fee_bps as f64) / 100.0;
     let seller_share_percent = ((10_000 - fee_bps) as f64) / 100.0;
 
-    Ok(Json(serde_json::json!({
+    Ok(super::session::no_store(Json(serde_json::json!({
         "commission_bps": fee_bps,
         "commission_percent": commission_percent,
         "seller_share_percent": seller_share_percent,
-        "sublicense_extra_bps": fiscal_cfg.sublicense_extra_fee_bps,
+        "sublicense_extra_bps": if personal.is_some(){0}else{fiscal_cfg.sublicense_extra_fee_bps},
         "vat_b2b_strategy": fiscal_cfg.vat_b2b_strategy,
         "hold_days": state.config.default_hold_days.clamp(0, 365),
         "author_offer_version": "2.0",
         "author_offer_url": "/legal/author-offer",
         "author_tax_memo_url": "/legal/author-tax-memo",
         "author_tariffs_url": "/legal/author-tariffs"
-    })))
+    }))))
 }

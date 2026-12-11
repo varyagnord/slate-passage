@@ -1,0 +1,5 @@
+<a class="gallery-thumb video-thumb" data-gallery-video="{{ video.anchor }}" href="{{ video.original_url }}" aria-label="{{ "Видеообзор"|tr }} · {% if video.title.is_empty() %}{{ video.provider }}{% else %}{{ video.title }}{% endif %}">
+  <small>{{ video.provider }}</small>
+  {% if !video.thumbnail.is_empty() %}<img src="{{ video.filmstrip_thumbnail() }}" alt="" loading="lazy" fetchpriority="low" decoding="async" referrerpolicy="no-referrer">{% endif %}
+  <span aria-hidden="true">▶</span>
+</a>

@@ -568,6 +568,8 @@ pub fn catalog_preview_location(path: &str) -> Option<(Uuid, u32)> {
     let (id, suffix) = path.strip_prefix("/media/images/")?.split_once("-card-")?;
     let id = Uuid::parse_str(id).ok()?;
     let width = match suffix {
+        "216.avif" => 216,
+        "324.avif" => 324,
         "480.avif" => 480,
         "832.avif" => 832,
         _ => return None,
@@ -580,7 +582,7 @@ async fn make_catalog_variant(root: &Path, directory: &Path, id: Uuid, width: u3
     let mut resize = magick();
     resize.arg(frame(root,0)).args(["-resize",&format!("{width}x"),"-strip"]).arg(&reference);
     process(resize).await?;
-    for quality in [82,90,95] {
+    for quality in if width <= 324 {[65,82,95]} else {[82,90,95]} {
         let candidate = root.join(format!("card-{width}-{quality}.avif"));
         let decoded = root.join(format!("card-{width}-{quality}.png"));
         let mut encode = program("avifenc");
@@ -608,6 +610,43 @@ async fn make_catalog_variant(root: &Path, directory: &Path, id: Uuid, width: u3
         return Ok(true);
     }
     Ok(false)
+}
+
+async fn make_filmstrip(root: &Path, directory: &Path, id: Uuid, width: u32, size: i64) -> anyhow::Result<Vec<i32>> {
+    let mut available = Vec::new();
+    for target in [216, 324] {
+        if width > target && make_catalog_variant(root,directory,id,target,size).await? {
+            available.push(target as i32);
+        }
+    }
+    Ok(available)
+}
+
+pub async fn backfill_filmstrips(state: AppState) {
+    let directory = state.config.media_dir.join("images");
+    let mut after = Uuid::nil();
+    loop {
+        let rows = sqlx::query_as::<_, (Uuid,String,i64)>(
+            "SELECT id,extension,size_bytes FROM media_images WHERE filmstrip_widths IS NULL AND id>$1 AND width>216 ORDER BY id LIMIT 32"
+        ).bind(after).fetch_all(&state.db).await;
+        let rows = match rows { Ok(rows) => rows, Err(error) => {tracing::warn!(%error,"Filmstrip backfill query failed");return;} };
+        if rows.is_empty() {return;}
+        for (id,ext,size) in rows {
+            after = id;
+            let result = async {
+                let _slot = state.media_jobs.acquire().await?;
+                let root = Workspace::new()?;
+                let bytes = fs::read(directory.join(format!("{id}.{ext}"))).await?;
+                ensure!(bytes.len() <= MAX_INPUT, "Изображение слишком велико");
+                let info = normalize(&root.0,&bytes,Format::from_bytes(&bytes)?).await?;
+                let widths = make_filmstrip(&root.0,&directory,id,info.width,size).await?;
+                sqlx::query("UPDATE media_images SET filmstrip_widths=$2 WHERE id=$1")
+                    .bind(id).bind(widths).execute(&state.db).await?;
+                Ok::<_,anyhow::Error>(())
+            }.await;
+            if let Err(error) = result {tracing::warn!(%id,%error,"Filmstrip generation failed");}
+        }
+    }
 }
 
 async fn make_catalog_variants(root: &Path, directory: &Path, id: Uuid, width: u32, size: i64, frames: usize) -> anyhow::Result<(bool,bool)> {
@@ -814,13 +853,17 @@ async fn convert(
                 (false,false,false)
             }
         };
+        let filmstrip = match make_filmstrip(&root.0,&dir,id,metadata.width,size).await {
+            Ok(widths) => Some(widths),
+            Err(error) => {tracing::warn!(%id,%error,"Filmstrip generation deferred");None}
+        };
         sqlx::query("INSERT INTO media_images(id,uploaded_by,width,height,frame_count,size_bytes,min_quality,
                      extension,source_sha256,source_photo,original_kept,poster_ready,duration_ms,
-                     catalog_preview_480,catalog_preview_832,catalog_preview_checked)
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)")
+                     catalog_preview_480,catalog_preview_832,catalog_preview_checked,filmstrip_widths)
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)")
             .bind(id).bind(user).bind(dimensions.0).bind(dimensions.1).bind(dimensions.2)
             .bind(size).bind(score).bind(extension).bind(digest.as_slice()).bind(photo).bind(original_kept)
-            .bind(poster_ready).bind(duration).bind(small).bind(large).bind(preview_checked)
+            .bind(poster_ready).bind(duration).bind(small).bind(large).bind(preview_checked).bind(filmstrip)
             .execute(&mut *transaction).await?;
         Ok::<_, anyhow::Error>(())
     }.await;
@@ -828,7 +871,7 @@ async fn convert(
         let _ = fs::remove_file(&pending).await;
         let _ = fs::remove_file(&path).await;
         let _ = fs::remove_file(dir.join(format!("{id}-poster.avif"))).await;
-        for width in [480,832] { let _ = fs::remove_file(dir.join(format!("{id}-card-{width}.avif"))).await; }
+        for width in [216,324,480,832] { let _ = fs::remove_file(dir.join(format!("{id}-card-{width}.avif"))).await; }
         return Err(error);
     }
     transaction.commit().await?;

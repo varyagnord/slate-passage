@@ -1,24 +1,38 @@
 {% extends "base.html" %}
+{% import "social_metadata.html" as preview %}
 {% import "breadcrumbs.html" as crumbs %}
-{% block title %}{{ title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
-{% block head_scripts %}<script src="{{ "/static/js/alpine.min.js"|asset }}" defer></script>{% endblock %}
+{% block seo %}<meta name="description" content="{{ summary }}">{% if !page.noindex && !product_json.is_empty() %}<script type="application/ld+json">{{ product_json|safe }}</script>{% endif %}{% endblock %}
+{% block social %}{{ preview::card(page, search_title, summary, social_image, "website") }}{% endblock %}
+{% block title %}{{ search_title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, title, "Каталог"|tr, "/catalog", category, primary_category_url) }}{% endblock %}
 
 {% block content %}
-<div class="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-x-8" x-data="{ section: 'overview' }" x-init="section = $el.querySelector('[data-module-tab]')?.dataset.moduleTab ?? 'overview'">
-  <div class="min-w-0 lg:col-span-8">
-    <p class="mb-2 text-sm text-(--muted)">{{ category }}</p>
-    <h1 class="text-3xl font-bold tracking-tight text-(--ink) sm:text-4xl">{{ title }}</h1>
-    <p class="mt-3 max-w-3xl text-base leading-relaxed text-(--ink-secondary)">{{ summary }}</p>
+{% let software = !page.noindex && !product_json.is_empty() %}
+<div{% if software %} itemscope itemtype="https://schema.org/SoftwareApplication" itemid="{{ software_identity }}"{% endif %} class="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-x-8" data-module-detail>
+  <div class="min-w-0 lg:col-start-1 lg:col-span-8 lg:row-start-1">
+    <p class="mb-2 text-sm text-(--muted)"{% if software %} itemprop="applicationSubCategory"{% endif %}>{{ category }}</p>
+    <h1 class="text-3xl font-bold tracking-tight text-(--ink) sm:text-4xl"{% if software %} itemprop="name"{% endif %}>{{ title }}</h1>
+    <p class="mt-3 max-w-3xl text-base leading-relaxed text-(--ink-secondary)"{% if software %} itemprop="description"{% endif %}>{{ summary }}</p>
     <p class="mt-3 text-sm text-(--muted)">
-      {{ author_name }} · <span class="tabular-nums">v{{ version }}</span>{% if !is_demo %}{% if reviews_count > 0 %} · <span class="tabular-nums">★ {{ rating }} ({{ reviews_count }})</span>{% else %} {{ "· Проверенный релиз"|tr }}{% endif %}{% endif %}
+      {{ author_name }} · <span class="tabular-nums">v<span{% if software %} itemprop="softwareVersion"{% endif %}>{{ version }}</span></span>{% if !is_demo %}{% if reviews_count > 0 %} · <span class="tabular-nums">★ {{ rating }} ({{ reviews_count }})</span>{% endif %}{% endif %}
     </p>
-    {% include "module_gallery.html" %}
+    {% if !compatibility.is_empty() %}
+    <p class="mt-2 text-sm text-(--muted)">{{ compatibility }}</p>
+    {% endif %}
+    {% if !is_demo %}
+    <p class="mt-2 text-sm text-(--muted)">{{ "Обновлено"|tr }} <time datetime="{{ updated_iso }}"{% if software %} itemprop="dateModified"{% endif %}>{{ updated_label }}</time></p>
+    {% endif %}
   </div>
 
-  <aside class="min-w-0 space-y-4 lg:sticky lg:top-32 lg:col-span-4 lg:row-span-2 lg:self-start" aria-label="{{ "Цена и документация"|tr }}">
-    <section class="space-y-4 rounded-xl border border-(--border) bg-white p-5 sm:p-6">
-      <div>
+  <aside class="min-w-0 space-y-4 lg:sticky lg:top-32 lg:col-start-9 lg:col-span-4 lg:row-start-1 {% if !images.is_empty() || !gallery_videos.is_empty() %}lg:row-span-3{% else %}lg:row-span-2{% endif %} lg:self-start" aria-label="{{ "Цена и документация"|tr }}">
+    <section class="ym-hide-content space-y-4 rounded-xl border border-(--border) bg-white p-5 sm:p-6">
+      <div{% if software && offer_price.is_some() %} itemprop="offers" itemscope itemtype="https://schema.org/Offer" itemid="{{ software_identity }}-offer"{% endif %}>
+        {% if software %}
+          {% if let Some(value) = offer_price %}
+          <meta itemprop="price" content="{{ value }}">
+          <meta itemprop="priceCurrency" content="RUB">
+          {% endif %}
+        {% endif %}
         {% if is_demo %}
         <p class="mb-1 text-xs font-medium text-(--muted)">{{ "Демонстрационная карточка"|tr }}</p>
         {% endif %}
@@ -55,28 +69,76 @@
       <p class="text-sm text-(--muted)">{{ "Архив для скачивания пока недоступен."|tr }}</p>
       {% endif %}
       <a href="/messages/module/{{ id }}" class="flex min-h-11 items-center justify-center rounded-lg border border-(--border) px-4 py-2 text-center text-sm font-medium text-(--ink) hover:bg-(--surface-subtle) focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Написать продавцу"|tr }}</a>
-      {% if docs_pages_count > 0 && "docs"|page_enabled %}
-      <a href="{{ docs_url }}" class="block py-1 text-sm font-semibold text-(--accent) hover:underline">{{ "Открыть документацию →"|tr }}</a>
+      {% if has_docs && "docs"|page_enabled %}
+      <a href="{{ docs_url }}" data-promotion-documentation class="block py-1 text-sm font-semibold text-(--accent) hover:underline">{{ "Открыть документацию →"|tr }}</a>
       {% endif %}
     </section>
   </aside>
 
-  <div class="min-w-0 lg:col-span-8">
-    <div role="group" aria-label="{{ "Разделы карточки"|tr }}" class="grid grid-cols-2 gap-1 rounded-xl border border-(--border) bg-(--surface-subtle) p-1 sm:flex sm:flex-wrap">
+  {% if !images.is_empty() || !gallery_videos.is_empty() %}
+  <div class="min-w-0 lg:col-start-1 lg:col-span-8 lg:row-start-2">
+    {% include "module_gallery.html" %}
+  </div>
+  {% endif %}
+
+  <div data-module-panels class="min-w-0 lg:col-start-1 lg:col-span-8 {% if !images.is_empty() || !gallery_videos.is_empty() %}lg:row-start-3{% else %}lg:row-start-2{% endif %}">
+    <nav aria-label="{{ "Разделы карточки"|tr }}" class="grid grid-cols-2 gap-1 rounded-xl border border-(--border) bg-(--surface-subtle) p-1 sm:flex sm:flex-wrap">
       {% for block in "module"|site_blocks %}
       {% if block.id != "history" || !changelog_html.is_empty() %}
-      <button type="button" data-module-tab="{{ block.id }}" @click="section = '{{ block.id }}'" :aria-pressed="section === '{{ block.id }}'" class="module-tab">{{ block.label }}{% if block.id == "reviews" && reviews_count > 0 %} <span class="tabular-nums">({{ reviews_count }})</span>{% endif %}</button>
+      <a href="#section-{{ block.id }}" data-module-tab="{{ block.id }}"{% if default_pane == block.id %} aria-current="location"{% endif %} class="module-tab">{{ block.label|tr }}{% if block.id == "reviews" && reviews_count > 0 %} <span class="tabular-nums">({{ reviews_count }})</span>{% endif %}</a>
       {% endif %}
       {% endfor %}
-    </div>
+      {% if let Some(video) = videos.first() %}
+      <a href="#{{ video.anchor }}" data-module-tab="videos" class="module-tab">{{ "Видеообзоры"|tr }}{% if videos.len() > 1 %} ({{ videos.len() }}){% endif %}</a>
+      {% endif %}
+    </nav>
 
-    <section x-show="section === 'overview'" class="prose mt-4 rounded-xl border border-(--border) bg-white p-5 leading-relaxed text-(--ink-secondary) sm:p-6">
+    <section id="section-overview" data-pane="overview"{% if default_pane == "overview" %} data-default-pane{% endif %} class="prose mt-4 rounded-xl border border-(--border) bg-white p-5 leading-relaxed text-(--ink-secondary) sm:p-6">
+      {% if toc_items.len() > 1 || !faq.is_empty() %}
+        <nav class="not-prose mb-4 border-b border-(--border) pb-3" aria-label="{{ "На этой странице"|tr }}">
+        <p class="text-sm font-semibold text-(--muted)">{{ "На этой странице"|tr }}</p>
+        <ul class="m-0 flex list-none flex-wrap gap-x-4 p-0 text-sm">
+          {% for item in toc_items %}{% if item.level == 2 %}
+          <li><a class="admin-link inline-flex min-h-11 items-center" href="#{{ item.id }}">{{ item.title }}</a></li>
+          {% endif %}{% endfor %}
+          {% if !faq.is_empty() %}<li><a class="admin-link inline-flex min-h-11 items-center" href="#product-questions">{{ "Вопросы и ответы"|tr }}</a></li>{% endif %}
+        </ul>
+      </nav>
+      {% endif %}
       {{ description_html|safe }}
-
+      {% if !faq.is_empty() %}
+      <section id="product-questions" class="mt-6 border-t border-(--border) pt-3">
+        <h2>{{ "Вопросы и ответы"|tr }}</h2>
+        {% for (question, answer) in faq %}
+        <details class="border-b border-(--border) last:border-0">
+          <summary class="min-h-11 cursor-pointer py-3 font-semibold">{{ question }}</summary>
+          <p class="whitespace-pre-line">{{ answer }}</p>
+        </details>
+        {% endfor %}
+      </section>
+      {% endif %}
     </section>
 
+    {% if !videos.is_empty() %}
+    <section data-pane="videos" class="mt-4 space-y-4">
+      {% for video in videos %}
+      <article id="{{ video.anchor }}" data-video-review data-ratio="{{ video.aspect_ratio }}" data-provider="{{ video.provider }}" data-original="{{ video.original_url }}" data-embed="{{ video.embed_url }}" {% if video.rutube %}data-rutube{% endif %} class="surface scroll-mt-36">
+        <h2 class="mb-3 text-lg font-bold">{% if video.title.is_empty() %}{{ "Видеообзор"|tr }} · {{ title }}{% if videos.len() > 1 %} ({{ loop.index }}){% endif %}{% else %}{{ video.title }}{% endif %}</h2>
+        <div class="relative aspect-video overflow-hidden rounded-lg bg-(--surface-subtle)" data-video-stage>
+          <a href="{{ video.original_url }}" data-video-open class="absolute inset-0 grid place-items-center">{% if !video.thumbnail.is_empty() %}<img class="absolute inset-0 h-full w-full object-contain" src="{{ video.thumbnail }}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="">{% endif %}<span class="review-play" aria-label="{{ "Смотреть видео"|tr }}">▶</span><span class="review-provider">{{ video.provider }}</span></a>
+        </div>
+        {% if video.published_on.is_some() && !video.thumbnail.is_empty() && !is_demo %}
+        <a class="admin-link mt-2 inline-flex items-center" href="/module/{{ slug }}/reviews/{{ video.anchor }}">{{ "Открыть видеообзор"|tr }}</a>
+        {% endif %}
+        <p data-video-status role="status" hidden class="mt-2 text-sm">{{ "Плеер недоступен"|tr }}</p>
+      </article>
+      {% endfor %}
+    </section>
+    <script type="module" src="{{ "/static/js/video-review.js"|asset }}" fetchpriority="low"></script>
+    {% endif %}
+
     {% if "specs"|module_section %}
-    <section x-show="section === 'specs'" class="mt-4 rounded-xl border border-(--border) bg-white p-5 text-sm sm:p-6">
+    <section id="section-specs" data-pane="specs"{% if default_pane == "specs" %} data-default-pane{% endif %} class="mt-4 rounded-xl border border-(--border) bg-white p-5 text-sm sm:p-6">
       <h2 class="mb-4 text-lg font-bold text-(--ink)">{{ "Совместимость и лицензия"|tr }}</h2>
       <dl class="divide-y divide-(--border)">
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Сборки"|tr }}</dt><dd class="text-(--ink)">{{ builds|join(", ") }}</dd></div>
@@ -88,11 +150,63 @@
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Способ получения"|tr }}</dt><dd class="text-(--ink)">{{ download_source|download_label }}</dd></div>
         {% endif %}
       </dl>
+      {% if !compatibility_filters.is_empty() %}
+      <details class="mt-4 border-t border-(--border) pt-2" data-compatibility>
+        <summary class="min-h-11 cursor-pointer py-3 font-semibold">{{ "Проверить совместимость"|tr }}</summary>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label>{{ "Сборки"|tr }}
+            <select class="field-input mt-1" data-compatibility-build>
+              <option value="">{{ "Выберите сборку"|tr }}</option>
+              {% for (code, label, supported) in compatibility_filters %}
+              <option value="{{ code }}" data-supported="{{ supported }}">{{ label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          {% if !compatibility_php.is_empty() %}
+          <label>{{ "Версии PHP"|tr }}
+            <select class="field-input mt-1" data-compatibility-php>
+              <option value="">{{ "Любая версия"|tr }}</option>
+              {% for (version, supported) in compatibility_php %}
+              <option value="{{ version }}" data-supported="{{ supported }}">{{ version }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          {% endif %}
+        </div>
+        <p data-compatibility-result data-supported="{{ "Выбранные параметры указаны в списке совместимости."|tr }}"
+          data-unlisted="{{ "Этой конфигурации нет в списке совместимых. Уточните у автора."|tr }}" class="mt-3 text-(--ink-secondary)" role="status"></p>
+        {% if has_docs && "docs"|page_enabled %}
+        <a class="admin-link min-h-11 inline-flex items-center" data-promotion-documentation href="{{ docs_url }}">{{ "Открыть документацию →"|tr }}</a>
+        {% endif %}
+      </details>
+      {% endif %}
+      {% if !relations.is_empty() %}
+      <h3 class="mt-4 font-bold">{{ "Совместная работа модулей"|tr }}</h3>
+      <ul class="mt-2 space-y-2">{% for (slug,title,kind,note) in relations %}<li>
+        {% if kind=="requires" %}{{ "Требуется"|tr }}{% else if kind=="conflicts_with" %}{{ "Несовместим с"|tr }}{% else if kind=="indirect" %}{{ "Требуется через зависимость"|tr }}{% else %}{{ "Работает вместе с"|tr }}{% endif %}
+        <a class="admin-link" href="/module/{{ slug }}">{{ title }}</a>{% if !note.is_empty() %} · {{ note }}{% endif %}
+      </li>{% endfor %}</ul>{% endif %}
     </section>
     {% endif %}
 
     {% if "reviews"|module_section %}
-    <section x-show="section === 'reviews'" class="mt-4 space-y-4">
+    <section id="section-reviews" data-pane="reviews"{% if default_pane == "reviews" %} data-default-pane{% endif %} class="ym-hide-content mt-4 space-y-4">
+      {% if can_review %}
+      <details class="rounded-xl border border-(--border) bg-white px-5">
+        <summary class="min-h-11 cursor-pointer py-3 font-semibold">{{ "Оставить отзыв"|tr }}</summary>
+        <form method="post" action="/module/{{ slug }}/reviews" class="space-y-3 pb-5">
+          <label class="block">{{ "Оценка"|tr }}
+            <select name="rating" class="field-input mt-1 max-w-36" required>
+              <option value="">—</option><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option>
+            </select>
+          </label>
+          <label class="block">{{ "Ваш отзыв"|tr }}
+            <textarea name="body" class="field-input mt-1" rows="4" minlength="5" maxlength="2000" required></textarea>
+          </label>
+          <button type="submit" class="primary-button">{{ "Опубликовать отзыв"|tr }}</button>
+        </form>
+      </details>
+      {% endif %}
       {% block reviews_list %}
       {% if reviews.is_empty() %}
       <p class="rounded-xl border border-(--border) bg-white p-5 text-sm text-(--muted)">{{ "Отзывы пока не добавлены."|tr }}</p>
@@ -100,8 +214,8 @@
       {% for rev in reviews %}
       <article class="rounded-xl border border-(--border) bg-white p-5 sm:p-6">
         <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-          <span class="font-semibold text-(--ink)">{{ rev.author }}{% if is_demo %} <span class="font-normal text-(--muted)">{{ "· Пример отзыва"|tr }}</span>{% else if rev.verified %} <span class="font-normal text-(--muted)">{{ "· Подтверждённая покупка"|tr }}</span>{% endif %}</span>
-          <span class="font-semibold tabular-nums text-amber-800">★ {{ rev.stars }}/5</span>
+          <span class="font-semibold text-(--ink)">{{ rev.author }}{% if is_demo %} <span class="font-normal text-(--muted)">{{ "· Пример отзыва"|tr }}</span>{% else if rev.verified %} <span class="font-normal text-(--muted)">{{ "· Подтверждённая покупка"|tr }}</span>{% else if rev.free %} <span class="font-normal text-(--muted)">{{ "· Файл получен на площадке"|tr }}</span>{% endif %}{% if let Some(version) = rev.reviewed_version %} <span class="font-normal text-(--muted)">· v{{ version }}</span>{% endif %}</span>
+          <span class="font-semibold tabular-nums text-(--rating-ink)">★ {{ rev.stars }}/5</span>
         </div>
         <p class="mt-3 text-sm leading-relaxed text-(--ink-secondary)">{{ rev.body }}</p>
         {% if let Some(reply) = rev.seller_reply %}
@@ -110,6 +224,17 @@
           <p>{{ reply }}</p>
         </div>
         {% endif %}
+        {% if can_reply %}
+        <details class="mt-3">
+          <summary class="min-h-11 cursor-pointer py-2">{{ "Ответ автора"|tr }}</summary>
+          <form method="post" action="/module/{{ slug }}/reviews/{{ rev.id }}/reply" class="space-y-3">
+            <label class="block">{{ "Ответ автора"|tr }}
+              <textarea name="reply" class="field-input mt-1" rows="3" maxlength="2000" required>{% if let Some(reply) = rev.seller_reply %}{{ reply }}{% endif %}</textarea>
+            </label>
+            <button type="submit" class="primary-button">{{ "Сохранить"|tr }}</button>
+          </form>
+        </details>
+        {% endif %}
       </article>
       {% endfor %}
       {% endblock %}
@@ -117,7 +242,7 @@
     {% endif %}
 
     {% if !changelog_html.is_empty() && "history"|module_section %}
-    <section x-show="section === 'history'" class="prose mt-4 rounded-xl border border-(--border) bg-white p-5 leading-relaxed text-(--ink-secondary) sm:p-6">
+    <section id="section-history" data-pane="history"{% if default_pane == "history" %} data-default-pane{% endif %} class="prose mt-4 rounded-xl border border-(--border) bg-white p-5 leading-relaxed text-(--ink-secondary) sm:p-6">
       <h2>{{ "История версий"|tr }}</h2>
       {{ changelog_html|safe }}
     </section>

@@ -46,37 +46,49 @@ const RELEASE_FILES: &str = "
 pub async fn available(
     state: &AppState,
     module: Uuid,
-    slug: &str,
     free: bool,
     buyer: Option<Uuid>,
 ) -> Result<Vec<DownloadView>, AppError> {
     if !free && entitled(state, module, buyer).await?.is_none() {
         return Ok(Vec::new());
     }
-    let sql = format!(
-        "SELECT id,version,label,storage_key,filename,size,checksum FROM ({RELEASE_FILES}) files
-        WHERE module_id=$1 ORDER BY created_at DESC,version DESC,label LIMIT 100"
-    );
-    let files: Vec<ReleaseFile> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(module)
-        .fetch_all(&state.db)
-        .await?;
-    let mut links = Vec::new();
-    for file in files {
-        if storage_metadata(state, &file).await.is_some() {
-            links.push(DownloadView {
-                href: format!("/module/{slug}/download/{}", file.id),
-                label: file.label,
-                version: file.version,
-                filename: file.filename,
-                size: format!("{:.1} МиБ", file.size as f64 / 1048576.),
-            });
-        }
+    Ok(available_for_modules(state, &[module]).await?.remove(&module).unwrap_or_default())
+}
+
+/// Callers select only modules the visitor may download. The download route
+/// always validates ownership again at the time of the request.
+pub(super) async fn available_for_modules(
+    state: &AppState, modules: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid,Vec<DownloadView>>, AppError> {
+    use futures_util::{stream, StreamExt};
+    #[derive(sqlx::FromRow)]
+    struct LibraryFile {
+        module_id:Uuid, slug:String,
+        #[sqlx(flatten)]
+        file:ReleaseFile,
+    }
+    let mut links=std::collections::HashMap::new();
+    if modules.is_empty(){return Ok(links)}
+    let sql = format!("SELECT m.id AS module_id,m.slug,f.* FROM modules m CROSS JOIN LATERAL
+        (SELECT id,version,label,storage_key,filename,size,checksum,created_at FROM ({RELEASE_FILES}) files
+        WHERE module_id=m.id ORDER BY created_at DESC,version DESC,label,id LIMIT 100) f
+        WHERE m.id=ANY($1) ORDER BY m.id,f.created_at DESC,f.version DESC,f.label,f.id");
+    let files: Vec<LibraryFile> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(modules).fetch_all(&state.db).await?;
+    let mut checked=stream::iter(files).map(|row|async move{
+        let file=row.file;
+        storage_metadata(state,&file).await?;
+        Some((row.module_id,DownloadView{
+            href:format!("/module/{}/download/{}",row.slug,file.id),label:file.label,version:file.version,
+            filename:file.filename,size_bytes:file.size,size:format!("{:.1} MiB",file.size as f64/1048576.),
+        }))
+    }).buffered(8);
+    while let Some(row)=checked.next().await {
+        if let Some((id,file))=row {links.entry(id).or_insert_with(Vec::new).push(file);}
     }
     Ok(links)
 }
 
-async fn entitled(
+pub(super) async fn entitled(
     state: &AppState,
     module: Uuid,
     buyer: Option<Uuid>,
@@ -144,11 +156,12 @@ pub(super) async fn verify_current_release(state:&AppState,id:Uuid)->Result<bool
 pub async fn download(
     State(state): State<AppState>,
     Path((slug, id)): Path<(String, Uuid)>,
+    method: axum::http::Method,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let buyer = customer::current(&state, &headers).await?.map(|user| user.id);
-    let (module, free): (Uuid, bool) = sqlx::query_as(
-        "SELECT id,is_free FROM modules m WHERE slug=$1 AND (status='published' OR
+    let (module, free, seller, commercial): (Uuid, bool, Uuid, bool) = sqlx::query_as(
+        "SELECT id,is_free,seller_id,NOT is_demo AND status<>'draft' FROM modules m WHERE slug=$1 AND (status='published' OR (status='archived' AND public_archive AND NOT is_free) OR
          (status='draft' AND NOT is_free AND EXISTS (
             SELECT 1 FROM order_items i JOIN orders o ON o.id=i.order_id
             JOIN cloudpayments_orders p ON p.order_id=o.id
@@ -174,28 +187,49 @@ pub async fn download(
         .fetch_optional(&state.db)
         .await?
         .ok_or(AppError::NotFound)?;
-    let path = storage_metadata(&state, &file)
-        .await
-        .ok_or(AppError::NotFound)?;
-    let opened = fs::File::open(path).await.map_err(|_| AppError::NotFound)?;
-    if let Some(item) = entitlement {
-        let changed = sqlx::query(
-            "UPDATE order_items i SET downloads_count=downloads_count+1,first_downloaded_at=coalesce(first_downloaded_at,now())
-             FROM orders o WHERE i.id=$1 AND o.id=i.order_id AND o.status='paid'"
-        ).bind(item).execute(&state.db).await?;
-        if changed.rows_affected() == 0 {
-            return Err(AppError::NotFound);
+    let missing=||AppError::Classified(StatusCode::NOT_FOUND,"Ресурс не найден","release_missing");
+    let path=storage_metadata(&state,&file).await.ok_or_else(missing)?;
+    let mut opened = fs::File::open(path).await.map_err(|_|missing())?;
+    let body = if method == axum::http::Method::HEAD {
+        Body::empty()
+    } else {
+        let mut first = vec![0;65536];
+        let count = opened.read(&mut first).await.map_err(|_|missing())?;
+        if count == 0 {return Err(missing());}
+        first.truncate(count);
+        let mut tx = state.db.begin().await?;
+        let mut include = commercial;
+        if let Some(item) = entitlement {
+            let smoke: Option<bool> = sqlx::query_scalar("UPDATE order_items i SET downloads_count=downloads_count+1,first_downloaded_at=coalesce(first_downloaded_at,now()),last_downloaded_version=$2
+                FROM orders o WHERE i.id=$1 AND o.id=i.order_id AND o.status='paid'
+                RETURNING coalesce((SELECT smoke FROM cloudpayments_orders WHERE order_id=o.id),false)")
+                .bind(item).bind(&file.version).fetch_optional(&mut *tx).await?;
+            include &= !smoke.ok_or(AppError::NotFound)?;
         }
-    }
-    let body = Body::from_stream(futures_util::stream::try_unfold(
-        opened,
-        |mut file| async move {
-            let mut bytes = vec![0; 65536];
-            let count = file.read(&mut bytes).await?;
-            bytes.truncate(count);
-            Ok::<_, io::Error>((count != 0).then_some((Bytes::from(bytes), file)))
-        },
-    ));
+        let issue_id = Uuid::now_v7();
+        if include {
+            sqlx::query("INSERT INTO module_file_issues(id,module_id,seller_id,file_id,version,label,free) VALUES($1,$2,$3,$4,$5,$6,$7)")
+                .bind(issue_id).bind(module).bind(seller).bind(file.id).bind(&file.version).bind(&file.label).bind(free).execute(&mut *tx).await?;
+            if free && let Some(buyer) = buyer {
+                sqlx::query("INSERT INTO buyer_free_modules(buyer_id,module_id,last_version) VALUES($1,$2,$3)
+                    ON CONFLICT(buyer_id,module_id) DO UPDATE SET last_issued=excluded.last_issued,last_version=excluded.last_version")
+                    .bind(buyer).bind(module).bind(&file.version).execute(&mut *tx).await?;
+            }
+        }
+        tx.commit().await?;
+        if free && include && let Ok(Some(visitor)) = super::promotion::visitor(&state,&headers).await {
+            let _ = crate::services::promotion::measurement::free_issue(&state,visitor,module,issue_id).await;
+        }
+        use futures_util::StreamExt;
+        let head = futures_util::stream::once(async {Ok::<_,io::Error>(Bytes::from(first))});
+        let tail = futures_util::stream::try_unfold(opened, |mut file| async move {
+            let mut bytes=vec![0;65536];
+            let n=file.read(&mut bytes).await?;
+            bytes.truncate(n);
+            Ok::<_,io::Error>((n!=0).then_some((Bytes::from(bytes),file)))
+        });
+        Body::from_stream(head.chain(tail))
+    };
     Ok(visitor::no_store((
         [
             (header::CONTENT_TYPE, "application/zip".into()),

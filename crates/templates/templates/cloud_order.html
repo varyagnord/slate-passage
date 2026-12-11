@@ -76,6 +76,9 @@
       {% for file in files %}<a class="admin-link inline-flex min-h-11 items-center" href="{{ file.href }}">{{ "Скачать"|tr }} {{ file.label }} · {{ file.version }}</a>{% endfor %}
     </section>
     {% endif %}
+    {% if let Some(url) = review_url %}
+      <a class="admin-link" href="{{ url }}">{{ "Оставить отзыв"|tr }}</a>
+    {% endif %}
     {% if paid && !smoke %}
       <a class="admin-link" href="/messages/module/{{ module_id }}#messages">{{ "Переписка по покупке"|tr }}</a>
     {% else if !smoke %}

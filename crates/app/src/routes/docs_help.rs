@@ -151,7 +151,11 @@ async fn answer(
     .await
     .map_err(|_| unavailable)?;
     if !allowed {
-        return Err("Достигнут лимит вопросов. Попробуйте завтра.");
+        return Err(if provider.settings.request_limits_enabled() {
+            "Достигнут лимит вопросов. Попробуйте завтра."
+        } else {
+            "Дневной бюджет ИИ исчерпан. Попробуйте завтра."
+        });
     }
     let request = Uuid::new_v4();
     let question = match input {

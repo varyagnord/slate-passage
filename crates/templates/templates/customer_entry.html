@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "identity_controls.html" as identity %}
 {% macro password_field(id, name, label) %}
 <div>
   <label for="{{ id }}" class="block text-sm font-medium">{{ label }}</label>
@@ -32,6 +33,35 @@
     <a class="admin-link" href="{{ ""|locale_prefix }}/auth/register">{{ "Создать аккаунт"|tr }}</a>
     <a class="admin-link" href="{{ ""|locale_prefix }}/auth/forgot">{{ "Восстановить пароль"|tr }}</a>
   </div>
+  {% if email_links %}
+  <a class="admin-link mt-2 text-sm" href="{{ ""|locale_prefix }}/auth/email-login">{{ "Войти без пароля"|tr }}</a>
+  {% endif %}
+  {% else if mode == "email_login" || mode == "social_email" || mode == "social_sent" %}
+  <h1 class="text-2xl font-bold tracking-tight">
+    {% if mode == "email_login" %}{{ "Войти без пароля"|tr }}{% else %}{{ "Подтвердите почту"|tr }}{% endif %}
+  </h1>
+  {% if !note.is_empty() %}
+  <p role="status" class="mt-4 rounded-lg bg-blue-50 p-3 text-sm text-blue-950">{{ note|tr }}</p>
+  {% endif %}
+  <form method="post" action="{% if mode == "email_login" %}/auth/email-login{% else %}/auth/social-email{% endif %}" class="mt-5 space-y-4">
+    <label class="block text-sm font-medium">Email
+      <input class="field-input mt-1.5" name="email" type="email" autocomplete="email" maxlength="254" value="{{ email }}" required />
+    </label>
+    <button class="primary-button w-full">{{ "Отправить ссылку"|tr }}</button>
+  </form>
+  <a class="admin-link mt-3" href="{{ ""|locale_prefix }}/auth/login">{{ "Вернуться ко входу"|tr }}</a>
+  {% else if mode == "email_confirm" %}
+  <h1 class="text-2xl font-bold tracking-tight">{{ "Продолжить вход"|tr }}</h1>
+  <p class="mt-4 break-words text-sm text-slate-700">Email <strong>{{ email }}</strong></p>
+  <form method="post" action="/auth/email-confirm" class="mt-5">
+    <input type="hidden" name="token" value="{{ token }}" />
+    <button class="primary-button w-full">{{ "Войти"|tr }}</button>
+  </form>
+  <a class="admin-link mt-3" href="{{ ""|locale_prefix }}/auth/login">{{ "Вернуться ко входу"|tr }}</a>
+  {% else if mode == "email_expired" %}
+  <h1 class="text-2xl font-bold tracking-tight">{{ "Вход без пароля"|tr }}</h1>
+  <p class="mt-3 text-slate-700" role="status">{{ note|tr }}</p>
+  <a class="admin-link mt-3" href="{{ ""|locale_prefix }}/auth/email-login">{{ "Запросить новую ссылку"|tr }}</a>
   {% else if mode == "register" %}
   <h1 class="text-2xl font-bold tracking-tight">{{ "Создать аккаунт"|tr }}</h1>
   <form method="post" action="/auth/register" class="mt-5 space-y-4">
@@ -78,32 +108,11 @@
   {% endif %}
 
   {% if yandex || vk || sber %}
-  <div class="mt-4 grid gap-2 border-t border-slate-200 pt-4">
-    <p class="text-center text-xs text-slate-500">{{ "или войти быстро без пароля"|tr }}</p>
-    {% if yandex %}
-    <form method="post" action="/auth/yandex"><input type="hidden" name="purpose" value="login">
-      <button class="admin-link w-full justify-center gap-2.5 border border-slate-200 bg-white">
-        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#FC3F1D"/><path d="M13.68 18.25h2.06V5.75h-3.11c-2.99 0-4.63 1.56-4.63 3.87 0 1.85.87 2.94 2.41 3.91l-2.75 4.72h2.27l2.58-4.46-.95-.63c-1.15-.76-1.69-1.45-1.69-2.72 0-1.31.92-2.22 2.66-2.22h1.15v10.03Z" fill="#FFF"/></svg>
-        <span>{{ "Войти с Яндекс ID"|tr }}</span>
-      </button>
-    </form>
-    {% endif %}
-    {% if vk %}
-    <form method="post" action="/auth/vk"><input type="hidden" name="purpose" value="login">
-      <button class="admin-link w-full justify-center gap-2.5 border border-slate-200 bg-white">
-        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="6" fill="#0077FF"/><path d="M12.78 16.5c-4.57 0-7.18-3.13-7.29-8.33h2.29c.08 3.82 1.76 5.44 3.1 5.77V8.17h2.16v3.29c1.32-.14 2.71-1.64 3.18-3.29h2.16c-.36 2.03-1.87 3.53-2.94 4.15 1.07.5 2.79 1.81 3.45 4.18h-2.37c-.51-1.58-1.78-2.8-3.48-2.97v2.97h-.26Z" fill="#FFF"/></svg>
-        <span>{{ "Войти с VK ID"|tr }}</span>
-      </button>
-    </form>
-    {% endif %}
-    {% if sber %}
-    <form method="post" action="/auth/sber"><input type="hidden" name="purpose" value="login">
-      <button class="admin-link w-full justify-center gap-2.5 border border-slate-200 bg-white">
-        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" stroke="#21A038" stroke-width="2.4"/><path d="M8.1 12.1 11.1 14.9 18.8 8.3" fill="none" stroke="#21A038" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span>{{ "Войти по Сбер ID"|tr }}</span>
-      </button>
-    </form>
-    {% endif %}
+  <div class="identity-auth-options" role="group" aria-labelledby="identity-login-label">
+    <p id="identity-login-label">{{ "Войти с помощью"|tr }}</p>
+    {% if yandex %}{{ identity::button("yandex", "login") }}{% endif %}
+    {% if vk %}{{ identity::button("vk", "login") }}{% endif %}
+    {% if sber %}{{ identity::button("sber", "login") }}{% endif %}
   </div>
   {% endif %}
 </section>

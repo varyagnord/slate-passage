@@ -148,7 +148,7 @@ async fn save(
             .execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    *state.presentation.lock().await = None;
+    state.presentation.layout.invalidate();
     Ok(Redirect::to("/admin/categories"))
 }
 

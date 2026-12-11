@@ -1,45 +1,35 @@
 {% extends "admin_shell.html" %}
-{% block title %}Управление площадкой — Мир OpenCart{% endblock %}
-
+{% block title %}Обзор площадки — Мир OpenCart{% endblock %}
 {% block admin_content %}
-<div class="mx-auto max-w-3xl space-y-6">
-  <h1 class="text-3xl font-bold tracking-tight text-slate-900">Управление площадкой</h1>
-  <section class="rounded-xl border border-slate-200 bg-white p-6">
-    <h2 class="text-lg font-semibold text-slate-900">Регистрация продавцов</h2>
-    <form method="post" action="/admin/settings/seller-mode" class="mt-4 space-y-4">
-      <div>
-        <label for="mode" class="block text-sm font-medium text-slate-800">Режим одобрения</label>
-        <select id="mode" name="mode" class="mt-1.5 min-h-11 w-full max-w-sm rounded-lg border border-slate-300 bg-white px-3 text-sm focus-visible:outline-2 focus-visible:outline-blue-700">
-          <option value="manual_approval" {% if seller_mode == "manual_approval" %}selected{% endif %}>Ручное одобрение</option>
-          <option value="auto_approve" {% if seller_mode == "auto_approve" %}selected{% endif %}>Автоматическое одобрение</option>
-        </select>
-      </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <button class="min-h-11 cursor-pointer rounded-lg bg-[#1D4ED8] px-4 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">Сохранить</button>
-        {% if saved %}
-        <p role="status" class="text-sm text-green-800">Режим сохранён.</p>
-        {% endif %}
-      </div>
-    </form>
+<h1 class="text-3xl font-bold tracking-tight">Обзор площадки</h1>
+<div class="staff-kpis mt-6">
+  <article class="surface"><h2 class="text-sm text-(--muted)">Продажи за 30 дней</h2><p class="mt-2 text-2xl font-bold tabular-nums">{% if sales.0==0 %}0 ₽{% else %}{{ sales }}{% endif %}</p></article>
+  <article class="surface"><h2 class="text-sm text-(--muted)">Оплаченные заказы за 30 дней</h2><p class="mt-2 text-2xl font-bold tabular-nums">{{ orders }}</p></article>
+  {% if staff_owner %}<article class="surface"><h2 class="text-sm text-(--muted)">Доступно к выплате</h2><p class="mt-2 text-2xl font-bold tabular-nums">{% if payable.0==0 %}0 ₽{% else %}{{ payable }}{% endif %}</p></article>{% endif %}
+  <article class="surface">
+    <h2 class="text-sm font-bold">Состояние сервисов</h2>
+    <ul class="mt-2 grid gap-2 text-sm">
+      {% if !health.is_empty() %}<li><a href="/admin/health">{{ health }}</a></li>{% endif %}
+      <li><a href="/admin/payments">Эквайринг и касса{% if !acquiring_ready %} · терминал отключён{% else if receipts>0 %} · есть задержки чеков{% else %} · терминал настроен{% endif %}</a></li>
+      {% if staff_owner %}<li><a href="/admin/payouts#settlements">Выписка{% if let Some(at) = bank_at %} · {{ at }} МСК{% else %} пока не загружена{% endif %}</a></li>{% endif %}
+    </ul>
+  </article>
+</div>
+<div class="staff-dashboard-grid mt-6">
+  <section class="surface"><h2 class="text-lg font-bold">Требует внимания</h2>
+    {% if applications==0 && receipts==0 && (pending_payouts==0 || !staff_owner) && unread==0 %}<p class="mt-3 text-sm text-(--muted)">Новых задач нет.</p>{% endif %}
+    <ul class="mt-2 divide-y divide-(--border)">
+      {% if applications>0 %}<li><a class="staff-nav-link justify-between" href="/admin/authors/applications">Заявки авторов <strong>{{ applications }}</strong></a></li>{% endif %}
+      {% if receipts>0 %}<li><a class="staff-nav-link justify-between" href="/admin/payments#pending-receipts">Задержанные чеки <strong>{{ receipts }}</strong></a></li>{% endif %}
+      {% if staff_owner && pending_payouts>0 %}<li><a class="staff-nav-link justify-between" href="/admin/payouts#settlements">Незакрытые выплаты <strong>{{ pending_payouts }}</strong></a></li>{% endif %}
+      {% if unread>0 %}<li><a class="staff-nav-link justify-between" href="/admin/messages?unread=true">Непрочитанные диалоги <strong>{{ unread }}</strong></a></li>{% endif %}
+    </ul>
   </section>
-  <section id="consents" class="rounded-xl border border-slate-200 bg-white p-6">
-    <h2 class="text-lg font-semibold text-slate-900">Журнал согласий</h2>
-    {% if consent_rows.is_empty() %}
-    <p class="mt-3 text-sm text-slate-600">Записей пока нет.</p>
-    {% else %}
-    <div class="mt-4 overflow-x-auto">
-      <table class="w-full text-left text-sm">
-        <thead class="border-b border-slate-200 text-slate-600">
-          <tr><th scope="col" class="py-2 pr-4">Документ</th><th scope="col" class="py-2 pr-4">Версия</th><th scope="col" class="py-2">Дата</th></tr>
-        </thead>
-        <tbody class="divide-y divide-slate-100">
-          {% for row in consent_rows %}
-          <tr><td class="py-2 pr-4">{{ row.document }}</td><td class="py-2 pr-4">{{ row.version }}</td><td class="py-2 whitespace-nowrap tabular-nums">{{ row.accepted_at }}</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% endif %}
+  <section class="surface"><h2 class="text-lg font-bold">Последние события</h2>
+    {% if events.is_empty() %}<p class="mt-3 text-sm text-(--muted)">Здесь появятся оплаты, заявки и системные уведомления.</p>{% endif %}
+    <ul class="mt-2 divide-y divide-(--border)">
+    {% for (label,time,href) in events %}<li><a class="staff-nav-link justify-between gap-3" href="{{ href }}">{{ label }}<span class="shrink-0 text-xs text-(--muted)">{{ time }} МСК</span></a></li>{% endfor %}
+    </ul>
   </section>
 </div>
 {% endblock %}

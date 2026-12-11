@@ -34,6 +34,13 @@
   </div>
 </form>
 {% endmacro %}
+{% macro faq_row(question, answer) %}
+<li class="grid gap-3 rounded-lg border border-(--border) p-4">
+  <label class="block">{{ "Вопрос"|tr }}<input class="field-input mt-1" data-faq-question maxlength="160" value="{{ question }}"></label>
+  <label class="block">{{ "Ответ"|tr }}<textarea class="field-input mt-1" data-faq-answer rows="3" maxlength="2000">{{ answer }}</textarea></label>
+  <button class="admin-link justify-self-start" type="button" data-faq-remove>{{ "Удалить вопрос"|tr }}</button>
+</li>
+{% endmacro %}
 {% block content %}
 <section class="mx-auto max-w-4xl space-y-5">
   <a class="admin-link" href="{{ prefix }}">Мои модули</a>
@@ -43,7 +50,7 @@
     <a class="admin-link" href="#pricing">Скидки и промокоды</a>
     <a class="admin-link" href="#gallery">Галерея</a>
     <a class="admin-link" href="#releases">Файлы</a>
-    <a class="admin-link" href="{{ prefix }}/{{ item.id }}/docs">Документация</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/integrations">Интеграции</a>
+    <a class="admin-link" href="{{ prefix }}/{{ item.id }}/docs">Документация</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/integrations">Интеграции</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/alternatives">Аналоги и замены</a>
   </nav>
   {% endif %}
   <form method="post" class="surface space-y-4">
@@ -64,10 +71,48 @@
     </fieldset>
     <script defer src="{{ "/static/js/product-sections.js"|asset }}"></script>
     <label class="block">Краткое описание<textarea class="field-input mt-1" name="summary" rows="2" maxlength="400" required>{{ item.summary }}</textarea></label>
+    <details class="rounded-lg border border-(--border) px-4 py-2">
+      <summary class="min-h-11 cursor-pointer py-3 font-semibold">В поиске и на витрине</summary>
+      <div class="space-y-3 pb-3">
+        <p class="text-sm text-(--muted)">Поля относятся к исходному языку карточки. Описание также появится во вступлении карточки. Пустые поля подставят название и краткое описание модуля.</p>
+        <label class="block">Поисковый заголовок<input class="field-input mt-1" name="search_title" value="{{ item.search_title }}" maxlength="160"></label>
+        <label class="block">Поисковое описание<textarea class="field-input mt-1" name="search_description" rows="2" maxlength="400">{{ item.search_description }}</textarea></label>
+        {% if prefix == "/admin/modules" %}
+        <label class="block">Подборка на главной
+          <select class="field-input mt-1" name="featured">
+            <option value="false"{% if !item.featured %} selected{% endif %}>Скрыть из рекомендаций</option>
+            <option value="true"{% if item.featured %} selected{% endif %}>Показывать в рекомендациях</option>
+          </select>
+        </label>
+        {% endif %}
+      </div>
+    </details>
     <label class="block">Описание (HTML)<textarea class="field-input mt-1" id="product-html" data-editor-kind="html" name="content" rows="12" maxlength="60000" required>{{ item.content }}</textarea></label>
+    <details class="rounded-lg border border-(--border) px-4 py-2" data-product-faq>
+      <summary class="min-h-11 cursor-pointer py-3 font-semibold">{{ "Вопросы и ответы"|tr }}</summary>
+      <p class="mb-3 text-sm text-(--muted)">{{ "До 12 вопросов. Переводы появятся автоматически."|tr }}</p>
+      <fieldset disabled data-faq-fields class="space-y-3 pb-3">
+        <legend class="sr-only">{{ "Вопросы и ответы"|tr }}</legend>
+        <ol class="space-y-3" data-faq-list>
+          {% for (question, answer) in item.faq %}{% call faq_row(question, answer) %}{% endcall %}{% endfor %}
+        </ol>
+        <template data-faq-row>{% call faq_row("", "") %}{% endcall %}</template>
+        <button class="admin-link" type="button" data-faq-add>{{ "Добавить вопрос"|tr }}</button>
+      </fieldset>
+      <noscript><p class="pb-3 text-sm">{{ "Для редактирования вопросов включите JavaScript."|tr }}</p></noscript>
+    </details>
+    <script type="module" src="{{ "/static/js/product-faq.js"|asset }}"></script>
+    <details data-insert-video data-lookup="{{ prefix }}/video-preview">
+      <summary class="admin-link cursor-pointer">Вставить видео</summary>
+      <label class="block">Ссылка на ролик<input class="field-input" type="text" inputmode="url" data-inline-url placeholder="https://rutube.ru/video/…"></label>
+      <button type="button" class="admin-link" data-insert-at-cursor>Вставить в описание</button>
+      <p class="text-sm text-(--muted)">Ролик появится здесь, в галерее и во вкладке «Видеообзоры». Можно также вставить ссылку отдельной строкой прямо в текст.</p>
+      <div class="flex items-center gap-2 text-sm" data-inline-preview aria-live="polite"></div>
+    </details>
+    <script type="module" src="{{ "/static/js/product-video-editor.js"|asset }}"></script>
     {% if prefix == "/admin/modules" %}{% let media_action = "/admin/media/upload" %}{% let media_insert = "product-html" %}{% include "media_uploader.html" %}
     {% else %}{% let media_action = "/seller/media" %}{% let media_insert = "product-html" %}{% include "media_uploader.html" %}{% endif %}
-    <label class="block">Ссылка на обзор<input class="field-input mt-1" type="url" name="video_url" maxlength="600" value="{{ item.video_url }}" placeholder="https://rutube.ru/video/…"></label>
+    {% if item.id.is_empty() %}<label class="block">Ссылка на обзор<input class="field-input mt-1" type="url" name="video_url" maxlength="600" value="{{ item.video_url }}" placeholder="https://rutube.ru/video/…"></label>{% endif %}
     <button class="primary-button">{% if item.id.is_empty() %}Создать черновик{% else %}Сохранить карточку{% endif %}</button>
   </form>
   {% if !item.id.is_empty() %}
@@ -75,12 +120,31 @@
     <h2 class="text-xl font-bold">Галерея карточки</h2>
     <p class="text-sm text-(--muted)">Поставьте первым скриншот, который лучше всего показывает модуль в работе.</p>
     <form method="post" action="{{ prefix }}/{{ item.id }}/gallery" data-gallery-form>
+      <input type="hidden" name="revision" value="{{ item.gallery_revision }}">
+      <input type="hidden" name="card_cover" value="{{ item.card_cover }}">
+      <h3 class="font-semibold">Обложка в каталоге</h3>
+      <img data-cover-preview data-default="{{ item.default_cover }}" {% if !item.card_cover.is_empty() %}src="{{ item.card_cover }}"{% else if !item.default_cover.is_empty() %}src="{{ item.default_cover }}"{% endif %} alt="" class="aspect-[4/3] w-full max-w-80 rounded-lg bg-(--surface-subtle) object-contain">
+      <button type="button" class="admin-link" data-reset-cover>Вернуть основную обложку</button>
+      <h3 class="mt-4 font-semibold">Скриншоты</h3>
       <ol data-gallery-rows class="divide-y divide-(--border)">
-        {% for (url, alt) in item.gallery %}<li data-image="{{ url }}" data-alt="{{ alt }}"></li>{% endfor %}
+        {% for (url, alt, crop) in item.gallery %}<li data-image="{{ url }}" data-alt="{{ alt }}" data-crop="{{ crop }}"></li>{% endfor %}
       </ol>
+      <h3 class="mt-4 font-semibold">Видеообзоры</h3>
+      <p class="text-sm text-(--muted)">Добавленный здесь ролик появится во вкладке «Видеообзоры». Отметьте «Показать в галерее», чтобы добавить его к скриншотам.</p>
+      <input type="hidden" name="featured_video" value="{{ item.featured_video }}">
+      {% if !item.inline_videos.is_empty() %}
+      <p class="text-sm font-semibold">Из описания</p>
+      {% for url in item.inline_videos %}<div class="flex flex-wrap items-center gap-2" data-inline-entry="{{ url }}"><a href="{{ url }}" target="_blank" rel="noopener">{{ url }}</a><button type="button" class="admin-link" data-inline-primary>Сделать главным</button></div>{% endfor %}
+      {% endif %}
+      <ol data-gallery-videos>{% for (url,title,visible) in item.videos %}<li data-url="{{ url }}" data-title="{{ title }}" data-in-gallery="{{ visible }}"></li>{% endfor %}</ol>
+      <button type="button" class="admin-link" data-add-video>Добавить обзор</button>
+      <input type="hidden" name="videos">
       <input type="hidden" name="gallery">
       <button class="primary-button mt-3" data-gallery-save disabled>Сохранить галерею</button>
     </form>
+    <label class="block text-sm">Добавить изображение в
+      <select class="field-input" data-upload-kind><option value="gallery">Скриншоты</option><option value="cover">Обложку каталога</option></select>
+    </label>
     {% let media_insert = "" %}
     {% if prefix == "/admin/modules" %}{% let media_action = "/admin/media/upload" %}{% include "media_uploader.html" %}
     {% else %}{% let media_action = "/seller/media" %}{% include "media_uploader.html" %}{% endif %}

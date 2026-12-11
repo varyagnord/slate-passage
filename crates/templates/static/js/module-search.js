@@ -2,16 +2,13 @@
 
 const pendingModuleQueries = new Map();
 const recentModuleQueries = new Map();
-function moduleQuery(query, preset, language) {
-  const key = JSON.stringify([query, preset, language]);
-  const recent = recentModuleQueries.get(key);
-  if (recent && performance.now() < recent.expires) {
-    return {promise: Promise.resolve(recent.results), cancel() {}};
-  }
+function moduleQuery(query, preset, language, context) {
+  const key = JSON.stringify([query, preset, language, context]);
   let pending = pendingModuleQueries.get(key);
   if (!pending) {
     const endpoint = new URL('/api/v1/search/suggestions', location.origin);
     endpoint.searchParams.set('q', query);
+    if (context) endpoint.searchParams.set('context',context);
     if (preset) endpoint.searchParams.set('preset', preset);
     const controller = new AbortController();
     const entry = { controller, users: new Set() };
@@ -43,11 +40,12 @@ function moduleQuery(query, preset, language) {
   };
 }
 
-const forms = [...document.querySelectorAll('[data-module-search]')];
+const initializedSearchForms = new WeakSet();
 const number = new Intl.NumberFormat(document.documentElement.lang || 'ru', {
   style: 'currency', currency: 'RUB', minimumFractionDigits: 0, maximumFractionDigits: 2,
 });
-for (const form of forms) {
+function initializeSearch(form) {
+  initializedSearchForms.add(form);
   const {q: input, preset} = form.elements;
   const labels = form.dataset;
   const panel = form.querySelector('[data-search-panel]');
@@ -57,14 +55,15 @@ for (const form of forms) {
   const filters = panel.querySelector('[data-search-filters]');
   const clear = form.querySelector('[data-search-clear]');
   const shortcut = form.querySelector('[data-search-shortcut]');
-  const catalog = new URL(form.action);
+  const context = labels.searchContext || '';
+  const catalog = new URL(labels.searchMarket || form.action);
   let timer, current, active = -1;
   let rows = [];
 
   const query = new URLSearchParams(location.search);
   if (location.origin === catalog.origin && location.pathname === catalog.pathname) {
     input.value = query.get('q')?.slice(0, 120) ?? '';
-    const candidate = [...filters.children].find(button => button.dataset.preset === query.get('preset'));
+    const candidate = [...(filters?.children ?? [])].find(button => button.dataset.preset === query.get('preset'));
     if (candidate) choose(candidate);
   }
   updateControls();
@@ -76,7 +75,7 @@ for (const form of forms) {
   }
 
   function updateControls() {
-    clear.hidden = !input.value;
+    if (clear) clear.hidden = !input.value;
     if (shortcut) shortcut.hidden = !!input.value;
     more.hidden = [...input.value.trim()].length < 2;
   }
@@ -106,11 +105,14 @@ for (const form of forms) {
   }
 
   function show(results, message) {
+    list.removeAttribute('aria-busy');
     list.replaceChildren();
     rows = [];
     select(-1);
+    if (context === 'docs') addGroup(labels.searchDocumentation, results.docs ?? [], true);
     addGroup(labels.searchModules, results.modules ?? [], false);
-    addGroup(labels.searchDocumentation, results.docs ?? [], true);
+    if (context !== 'docs') addGroup(labels.searchDocumentation, results.docs ?? [], true);
+    if (context === 'forum') addGroup(labels.searchForum, results.topics ?? [], true);
     const docsOnly = !results.modules?.length && results.docs?.length;
     if (docsOnly) more.setAttribute('formaction', form.dataset.searchDocs);
     else more.removeAttribute('formaction');
@@ -173,17 +175,24 @@ for (const form of forms) {
   function schedule() {
     cancel();
     updateControls();
-    show({}, '');
     const query = input.value.trim();
-    const filter = preset.value;
-    if ([...query].length < 2) return;
+    const filter = preset?.value || '';
+    if ([...query].length < 2) {if(context) close(); else show({}, '');return;}
+    const display = items => show(items, items.modules.length || items.docs.length || items.topics?.length ? '' : labels.searchEmpty);
+    const cached = recentModuleQueries.get(JSON.stringify([query, filter, labels.searchLanguage, context]));
+    if (cached && performance.now() < cached.expires) {display(cached.results);return;}
+    select(-1);
+    panel.hidden = false;
+    list.setAttribute('aria-busy','true');
+    more.removeAttribute('formaction');
+    more.textContent = labels.searchAll;
     timer = setTimeout(async () => {
-      const request = moduleQuery(query, filter, labels.searchLanguage);
+      const request = moduleQuery(query, filter, labels.searchLanguage, context);
       current = request;
       try {
         const items = await request.promise;
-        if (current === request && input.value.trim() === query && preset.value === filter) {
-          show(items, items.modules.length || items.docs.length ? '' : labels.searchEmpty);
+        if (current === request && input.value.trim() === query && (preset?.value || '') === filter) {
+          display(items);
         }
       } catch {
         if (current === request) show({}, labels.searchError);
@@ -194,14 +203,14 @@ for (const form of forms) {
     }, 120);
   }
 
-  filters.addEventListener('click', (event) => {
+  filters?.addEventListener('click', (event) => {
     const button = event.target.closest('button');
     if (!button) return;
     choose(button);
     if (document.activeElement === input) schedule();
     else input.focus();
   });
-  clear.addEventListener('click', () => {
+  clear?.addEventListener('click', () => {
     input.value = '';
     if (document.activeElement === input) schedule();
     else input.focus();
@@ -232,15 +241,27 @@ for (const form of forms) {
   form.addEventListener('focusout', (event) => {
     if (!form.contains(event.relatedTarget)) close();
   });
-  document.addEventListener('pointerdown', (event) => {
-    if (!form.contains(event.target)) close();
-  });
+  form.addEventListener('search-close', close);
+  if (document.activeElement === input) schedule();
 }
+function prepareSearch(event) {
+  const form = event.target.closest?.('[data-module-search]');
+  if (form && !initializedSearchForms.has(form)) initializeSearch(form);
+}
+document.addEventListener('focus',prepareSearch,true);
+document.addEventListener('pointerdown',event=>{
+  prepareSearch(event);
+  document.querySelectorAll('[data-module-search]').forEach(form=>{
+    if (!form.contains(event.target)) form.dispatchEvent(new Event('search-close'));
+  });
+});
+document.querySelectorAll('[data-module-search]').forEach(initializeSearch);
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== '/' || event.defaultPrevented || event.isComposing || event.repeat ||
       event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
       event.target.closest('input, textarea, select, [contenteditable], [role="textbox"], dialog[open]')) return;
+  const forms = [...document.querySelectorAll('[data-module-search]')];
   const visible = forms.find(form => form.getClientRects().length);
   const form = visible ?? forms.find(form => form.closest('details')?.getClientRects().length);
   if (!form) return;

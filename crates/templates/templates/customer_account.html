@@ -1,18 +1,25 @@
 {% extends "base.html" %}
+{% import "identity_controls.html" as identity %}
 {% block title %}{{ "Кабинет — Мир OpenCart"|tr }}{% endblock %}
 {% block account %}
 <form method="post" action="/auth/logout"><button class="admin-link">{{ "Выйти"|tr }}</button></form>
 {% endblock %}
 {% block content %}
 <div class="mx-auto max-w-3xl space-y-5">
-  <h1 class="text-3xl font-bold tracking-tight">{{ "Кабинет"|tr }}</h1>
-  <p class="text-slate-700">{{ display_name }}</p>
+  <header class="rounded-(--brand-radius) border border-(--border) bg-(--surface-warm) p-5"><h1 class="text-3xl font-bold tracking-tight">{{ "Кабинет"|tr }}</h1>
+  <p class="mt-1 text-(--ink-secondary)">{{ display_name }}</p></header>
   {% if !note.is_empty() %}<p class="rounded-lg bg-blue-50 p-3 text-sm text-blue-950" role="status">{{ note|tr }}</p>{% endif %}
   {% if let Some(slug) = checkout %}<a class="primary-button" href="/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }}</a>{% endif %}
-  {% if seller %}<a class="admin-link" href="/seller/modules">{{ "Мои модули"|tr }}</a>
-  <a class="admin-link" href="/seller/agreements">{{ "Договор автора"|tr }}</a>{% endif %}
-  {% if !purchases.is_empty() %}
-  <section class="surface">
+  {% if seller %}<a class="admin-link" href="{{ "/seller/modules"|local_path }}">{{ "Кабинет автора"|tr }}</a>
+  <a class="admin-link" href="/seller/agreements">{{ "Договор автора"|tr }}</a>{% else %}<a class="admin-link" href="{{ ""|locale_prefix }}/authors/apply">{{ "Стать автором"|tr }}</a>{% endif %}
+  <section id="library" class="surface"><h2 class="text-xl font-bold">{{ "Мои модули"|tr }}</h2>
+  <ul class="divide-y">{% for item in library %}<li class="flex gap-4 py-4">{% if !item.cover.is_empty() %}<img class="h-14 w-16 rounded object-contain" src="{{ item.cover }}" width="64" height="56" loading="lazy" alt="">{% endif %}<div class="min-w-0">
+  <strong>{% if item.page %}<a href="{{ ""|locale_prefix }}/module/{{ item.slug }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}</strong><p>{{ item.status|tr }} · v{{ item.version }}</p>
+  {% if item.files.len()==1 %}{% for f in item.files %}<a class="primary-button" href="{{ f.href }}">{{ "Скачать"|tr }} · {{ f.version }}</a>{% endfor %}{% else if !item.files.is_empty() %}<details><summary class="admin-link cursor-pointer">{{ "Выбрать сборку"|tr }}</summary>{% for f in item.files %}<a class="admin-link" href="{{ f.href }}">{{ f.label }} · {{ f.version }} · {{ f.size }}</a>{% endfor %}</details>{% endif %}
+  {% if !item.docs.is_empty() %}<a class="admin-link" href="{{ item.docs }}">{{ "Документация"|tr }}</a>{% endif %}{% if !item.order.is_empty() %}<a class="admin-link" href="{{ ""|locale_prefix }}/account/orders/{{ item.order }}">{{ "Открыть заказ"|tr }}</a>{% endif %}</div></li>{% else %}<li class="py-3">{{ "Здесь появятся купленные модули и бесплатные файлы, которые вы скачали после входа."|tr }}</li>{% endfor %}</ul>
+  {% if library_page>1 %}<a class="admin-link" href="?library_page={{ library_page-1 }}&amp;orders_page={{ orders_page }}#library">← {{ "Назад"|tr }}</a>{% endif %}{% if library_more %}<a class="admin-link" href="?library_page={{ library_page+1 }}&amp;orders_page={{ orders_page }}#library">{{ "Дальше"|tr }} →</a>{% endif %}</section>
+  {% if !purchases.is_empty() || orders_page>1 %}
+  <section class="surface" id="orders">
     <h2 class="text-lg font-bold">{{ "Мои заказы"|tr }}</h2>
     <ul class="mt-2 divide-y divide-slate-200">
       {% for (id,title,status,sandbox) in purchases %}
@@ -20,36 +27,19 @@
         <span class="text-sm text-slate-600">{{ status|tr }}{% if *sandbox %} {{ "· тест"|tr }}{% endif %}</span></a></li>
       {% endfor %}
     </ul>
-  </section>
-  {% endif %}
-  {% if !fresh %}
-  <section class="surface">
-    <h2 class="text-lg font-bold">{{ "Подтвердите личность для изменения способов входа"|tr }}</h2>
-    <div class="mt-4 flex flex-wrap gap-3">
-      {% if has_password %}
-      <form method="post" action="/account/confirm" class="flex flex-wrap items-end gap-3">
-        <label class="block text-sm font-medium">{{ "Текущий пароль"|tr }}
-          <input class="field-input mt-1" name="password" type="password" autocomplete="current-password" required />
-        </label>
-        <button class="primary-button">{{ "Подтвердить"|tr }}</button>
-      </form>
-      {% endif %}
-      {% if yandex_linked && yandex_enabled %}
-      <form method="post" action="/auth/yandex"><input type="hidden" name="purpose" value="reauth"><button class="admin-link">{{ "Подтвердить через Яндекс ID"|tr }}</button></form>
-      {% endif %}
-      {% if vk_linked && vk_enabled %}
-      <form method="post" action="/auth/vk"><input type="hidden" name="purpose" value="reauth"><button class="admin-link">{{ "Подтвердить через VK ID"|tr }}</button></form>
-      {% endif %}
-      {% if sber_linked && sber_enabled %}
-      <form method="post" action="/auth/sber"><input type="hidden" name="purpose" value="reauth"><button class="admin-link">{{ "Подтвердить через Сбер ID"|tr }}</button></form>
-      {% endif %}
-    </div>
+    {% if orders_page>1 %}<a class="admin-link" href="?orders_page={{ orders_page-1 }}&amp;library_page={{ library_page }}#orders">← {{ "Назад"|tr }}</a>{% endif %}{% if orders_more %}<a class="admin-link" href="?orders_page={{ orders_page+1 }}&amp;library_page={{ library_page }}#orders">{{ "Дальше"|tr }} →</a>{% endif %}
   </section>
   {% endif %}
   <section class="surface space-y-3">
-    <h2 class="text-lg font-bold">{{ "Email и пароль"|tr }}</h2>
+    <h2 class="text-lg font-bold">{{ "Почта аккаунта"|tr }}</h2>
     {% if verified %}
-    <p class="text-sm text-slate-700">{{ email }} {{ "· подтверждён"|tr }}</p>
+    <p class="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-slate-700"><span class="break-all font-medium">{{ email }}</span><span class="identity-status identity-status-connected">{{ "Почта подтверждена"|tr }}</span></p>
+    {% if !has_password %}
+    <form method="post" action="/auth/forgot">
+      <input type="hidden" name="email" value="{{ email }}" />
+      <button class="admin-link">{{ "Установите пароль"|tr }}</button>
+    </form>
+    {% endif %}
     {% else %}
     <p class="text-sm text-slate-700">{{ "Подтвердите email, чтобы также входить с паролем."|tr }}</p>
     {% if fresh %}
@@ -63,26 +53,13 @@
     {% endif %}
   </section>
   {% if yandex_enabled || vk_enabled || sber_enabled || yandex_linked || vk_linked || sber_linked %}
-  <section class="surface space-y-3">
-    <h2 class="text-lg font-bold">{{ "Привязанные способы входа"|tr }}</h2>
-    {% if yandex_linked %}
-    <p class="text-sm">{{ "Яндекс ID · привязан"|tr }}{% if !yandex_enabled %} {{ "· вход отключён"|tr }}{% endif %}</p>
-    {% if fresh %}<form method="post" action="/account/oauth/yandex/unlink"><button class="admin-link">{{ "Отвязать Яндекс ID"|tr }}</button></form>{% endif %}
-    {% else if yandex_enabled && fresh %}
-    <form method="post" action="/auth/yandex"><input type="hidden" name="purpose" value="link"><button class="admin-link">{{ "Привязать Яндекс ID"|tr }}</button></form>
-    {% endif %}
-    {% if vk_linked %}
-    <p class="text-sm">{{ "VK ID · привязан"|tr }}{% if !vk_enabled %} {{ "· вход отключён"|tr }}{% endif %}</p>
-    {% if fresh %}<form method="post" action="/account/oauth/vk/unlink"><button class="admin-link">{{ "Отвязать VK ID"|tr }}</button></form>{% endif %}
-    {% else if vk_enabled && fresh %}
-    <form method="post" action="/auth/vk"><input type="hidden" name="purpose" value="link"><button class="admin-link">{{ "Привязать VK ID"|tr }}</button></form>
-    {% endif %}
-    {% if sber_linked %}
-    <p class="text-sm">{{ "Сбер ID · привязан"|tr }}{% if !sber_enabled %} {{ "· вход отключён"|tr }}{% endif %}</p>
-    {% if fresh %}<form method="post" action="/account/oauth/sber/unlink"><button class="admin-link">{{ "Отвязать Сбер ID"|tr }}</button></form>{% endif %}
-    {% else if sber_enabled && fresh %}
-    <form method="post" action="/auth/sber"><input type="hidden" name="purpose" value="link"><button class="admin-link">{{ "Привязать Сбер ID"|tr }}</button></form>
-    {% endif %}
+  <section class="surface" aria-labelledby="identity-account-label">
+    <h2 id="identity-account-label" class="text-lg font-bold">{{ "Способы входа"|tr }}</h2>
+    <ul class="identity-account-list">
+      {{ identity::account_row("yandex", "Яндекс ID", yandex_enabled, yandex_linked, fresh, provider_status[0]) }}
+      {{ identity::account_row("vk", "VK ID", vk_enabled, vk_linked, fresh, provider_status[1]) }}
+      {{ identity::account_row("sber", "Сбер ID", sber_enabled, sber_linked, fresh, provider_status[2]) }}
+    </ul>
   </section>
   {% endif %}
 </div>

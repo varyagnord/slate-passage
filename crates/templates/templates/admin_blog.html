@@ -2,6 +2,7 @@
 {% block title %}Публикация статьи — Мир OpenCart{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">{% if post_id.is_empty() %}Новая статья{% else %}Редактировать статью{% endif %}</h1>
+{% include "brand_guide.html" %}
 <a class="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-blue-700 hover:underline" href="/blog">Открыть блог →</a>
 <script defer src="{{ "/static/js/writing-editor.js"|asset }}"></script>
 {% if !posts.is_empty() %}

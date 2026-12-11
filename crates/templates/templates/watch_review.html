@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% import "social_metadata.html" as preview %}
+{% import "breadcrumbs.html" as crumbs %}
+{% block title %}{{ title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block social %}{{ preview::card(page, title, description, video.thumbnail, "video.other") }}{% endblock %}
+{% block seo %}
+<meta name="description" content="{{ description }}">
+<script type="application/ld+json">{{ structured_data|safe }}</script>
+{% endblock %}
+{% block content %}
+<article class="mx-auto max-w-4xl" data-video-review data-ratio="{{ video.aspect_ratio }}" data-provider="{{ video.provider }}" data-original="{{ video.original_url }}" data-embed="{{ video.embed_url }}" {% if video.rutube %}data-rutube{% endif %}>
+  <h1 class="mb-5 text-3xl font-bold tracking-tight">{{ title }}</h1>
+  <div class="relative aspect-video overflow-hidden rounded-xl bg-(--surface-subtle)" data-video-stage>
+    <a href="{{ video.original_url }}" class="absolute inset-0 grid place-items-center" data-video-open aria-label="{{ "Смотреть видео"|tr }}">
+      <img class="absolute inset-0 h-full w-full object-contain" src="{{ video.thumbnail }}" alt="" referrerpolicy="no-referrer" fetchpriority="high">
+      <span class="review-play" aria-hidden="true">▶</span>
+      <span class="review-provider">{{ video.provider }}</span>
+    </a>
+  </div>
+  <p data-video-status role="status" hidden class="mt-2 text-sm">{{ "Плеер недоступен"|tr }}</p>
+  <p class="mt-4 leading-relaxed text-(--ink-secondary)">{{ description }}</p>
+  <a class="admin-link mt-4 inline-flex items-center" href="{{ "/module"|local_path }}/{{ slug }}">{{ "Перейти к модулю"|tr }} · {{ module_title }}</a>
+</article>
+<script type="module" src="{{ "/static/js/video-review.js"|asset }}"></script>
+{% endblock %}

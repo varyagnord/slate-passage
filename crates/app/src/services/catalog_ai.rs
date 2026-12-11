@@ -25,6 +25,33 @@ const SELECT: &str = "SELECT m.slug,m.title,m.short_summary,module_public_unit_p
              WHERE d.module_id=m.id AND d.is_published ORDER BY sort_order,id LIMIT 3) x),'') AS doc_excerpt
     FROM modules m";
 
+pub fn variants(query: &str) -> Vec<String> {
+    let source = query.trim().to_lowercase();
+    let alias = (source.contains("тинькоф") && !source.contains("тинькофф"))
+        .then(|| source.replace("тинькоф", "тинькофф"));
+    let mut variants = vec![source.clone()];
+    const EN: &str = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.";
+    const RU: &str = "ёйцукенгшщзхъфывапролджэячсмитьбю";
+    let cyrillic = source
+        .chars()
+        .any(|character| ('а'..='я').contains(&character) || character == 'ё');
+    let (keys, letters) = if cyrillic { (RU, EN) } else { (EN, RU) };
+    let corrected: String = source
+        .chars()
+        .map(|character| {
+            keys.chars()
+                .zip(letters.chars())
+                .find_map(|(key, letter)| (key == character).then_some(letter))
+                .unwrap_or(character)
+        })
+        .collect();
+    if corrected != source {
+        variants.push(corrected);
+    }
+    variants.extend(alias);
+    variants
+}
+
 pub fn terms(query: &str) -> Vec<&str> {
     query
         .split(|c: char| !c.is_alphanumeric())
@@ -59,26 +86,13 @@ pub async fn lexical(
     build: &str,
     php: &str,
 ) -> Result<Vec<Candidate>, AppError> {
-    let words = terms(question);
-    if words.is_empty() {
-        return Ok(vec![]);
-    }
     let sql = format!("{SELECT}
-        JOIN categories c ON c.id=m.category_id
-        CROSS JOIN LATERAL (
-          SELECT to_tsvector('russian',m.title || ' ' || m.short_summary || ' ' || c.name_ru
-             || ' ' || coalesce((SELECT string_agg(d.title,' ') FROM module_docs_pages d WHERE d.is_published AND d.module_id=m.id),''))
-             AS document, websearch_to_tsquery('russian',$3) AS needle
-        ) fulltext
-        CROSS JOIN LATERAL (SELECT max(word_similarity(term,m.title || ' ' || m.short_summary)) AS similarity FROM unnest($4::text[]) term) fuzz
-        WHERE m.status='published' AND $1=ANY(m.compatible_builds) AND $2=ANY(m.compatible_php)
-          AND (fulltext.document @@ fulltext.needle OR fuzz.similarity >= 0.47)
-        ORDER BY ts_rank_cd(fulltext.document,fulltext.needle) + fuzz.similarity * 0.3 DESC,m.slug LIMIT 8");
+        JOIN catalog_search_matches($1,'ru',$2,$3,false,8) hit ON hit.module_id=m.id
+        ORDER BY hit.rank DESC,m.slug");
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(variants(question))
         .bind(build)
         .bind(php)
-        .bind(words.join(" OR "))
-        .bind(&words)
         .fetch_all(&state.db)
         .await?)
 }
@@ -118,7 +132,7 @@ pub async fn prepare(state: &AppState) -> Result<(), AppError> {
     Ok(())
 }
 
-const CONTENT: &str = "concat_ws(E'\n', m.title, m.short_summary, array_to_string(m.compatible_builds,' '),
+pub(crate) const CONTENT: &str = "concat_ws(E'\n', m.title, m.short_summary, array_to_string(m.compatible_builds,' '),
   array_to_string(m.compatible_php,' '), coalesce((
       SELECT string_agg(d.title || ' ' || left(regexp_replace(d.content_html,'<[^>]*>',' ','g'),1200),
                         E'\n' ORDER BY d.sort_order,d.id)
@@ -165,6 +179,10 @@ pub async fn index(state: &AppState, job_id: Uuid) -> anyhow::Result<()> {
     if !provider.settings.vector || !available(state).await? {
         return Ok(());
     }
+    index_with(state, job_id, &provider).await
+}
+
+async fn index_with(state: &AppState, job_id: Uuid, provider: &Provider) -> anyhow::Result<()> {
     let sql = format!(
         "SELECT m.id, {CONTENT} AS content, md5({CONTENT}) AS hash
         FROM modules m LEFT JOIN catalog_embeddings e ON m.id=e.module_id AND e.model=$1
@@ -196,6 +214,33 @@ pub async fn index(state: &AppState, job_id: Uuid) -> anyhow::Result<()> {
         .execute(&state.db)
         .await?;
     }
+    Ok(())
+}
+
+/// Build the candidate model alongside the active one. Switch only on complete coverage.
+pub async fn activate_embeddings(state: &AppState, model: &str) -> anyhow::Result<()> {
+    let mut provider = Provider::load(state).await?;
+    provider.settings.embedding_model = model.to_owned();
+    let job = Uuid::now_v7();
+    let probe = provider.embeddings(&format!("{job}:probe"), &["Проверка размерности".into()]).await?;
+    let dims = i32::try_from(probe[0].len())?;
+    prepare(state).await?;
+    super::docs_ai::prepare(state).await?;
+    index_with(state, job, &provider).await?;
+    loop {
+        let processed = super::docs_ai::index_batch(state, Uuid::now_v7(), None, &provider).await?;
+        if processed < 300 { break; }
+    }
+    let sql = format!("UPDATE ai_settings SET settings=settings || jsonb_build_object('vector',true,'embedding_model',$1::text)
+        WHERE singleton AND EXISTS(SELECT FROM modules WHERE status='published')
+        AND NOT EXISTS(SELECT FROM modules m LEFT JOIN catalog_embeddings e ON e.module_id=m.id AND e.model=$1
+           WHERE m.status='published' AND (e.content_hash IS DISTINCT FROM md5({CONTENT}) OR vector_dims(e.embedding)<>$2))
+        AND NOT EXISTS(SELECT FROM module_doc_chunks c JOIN module_docs_pages p ON p.id=c.page_id
+           JOIN modules m ON m.id=p.module_id LEFT JOIN module_doc_embeddings e ON e.page_id=c.page_id AND e.position=c.position AND e.model=$1
+           WHERE p.is_published AND m.status='published' AND (e.content_hash IS DISTINCT FROM md5(c.body) OR vector_dims(e.vector_data)<>$2))");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(model).bind(dims).execute(&state.db).await?;
+    anyhow::ensure!(rows.rows_affected()==1,"Индекс не полностью покрывает актуальные материалы");
+    println!("Модель {model} готова, размерность {dims}");
     Ok(())
 }
 

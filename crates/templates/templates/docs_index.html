@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "breadcrumbs.html" as crumbs %}
+{% block seo %}<meta name="description" content="{{ "Документация модулей"|tr }}. {% for m in modules.iter().take(3) %}{{ m.title }}. {% endfor %}">{% endblock %}
 {% block title %}{{ "Документация модулей — Мир OpenCart"|tr }}{% endblock %}
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, "Документация"|tr) }}{% endblock %}
 {% block content %}
@@ -24,7 +25,7 @@
   <ul class="mt-9 divide-y divide-(--border) border-y border-(--border)">
     {% for module in modules %}
     <li class="py-4">
-      <h2 class="text-xl font-semibold"><a class="inline-flex min-h-11 items-center text-(--ink) hover:text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/{{ module.slug }}">{{ module.title }}</a></h2>
+      <h2 class="text-xl font-semibold"><a class="inline-flex min-h-11 items-center text-(--ink) hover:text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/{{ module.slug }}/{{ module.chapter }}">{{ module.title }}</a></h2>
       <p class="text-sm text-(--muted)">{{ "Разделов"|tr }} {{ module.sections }}{% for build in module.builds %} · {{ build }}{% endfor %}</p>
       {% if !module.matching.is_empty() %}
       <ul class="mt-2">

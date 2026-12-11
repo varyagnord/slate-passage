@@ -1,29 +1,75 @@
-{% extends "base.html" %}
-{% block account %}
-<form method="post" action="/admin/logout">
-  <button class="min-h-11 cursor-pointer rounded-lg px-4 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-700">Выйти</button>
-</form>
-{% endblock %}
-
-{% block content %}
-<div class="mx-auto max-w-5xl">
-  <nav aria-label="Управление площадкой" class="mb-6 flex flex-wrap gap-1 border-b border-slate-200 pb-2 text-sm">
-    <a class="admin-link" href="/admin">Обзор</a>
-    <a class="admin-link" href="/admin/media">Медиа</a>
-    <a class="admin-link" href="/admin/ai">ИИ и EasyTokens</a>
-    <a class="admin-link" href="/admin/presentation">Витрина</a>
-    <a class="admin-link" href="/admin/chat">Чат сообщества</a>
-    <a class="admin-link" href="/admin/messages">Сообщения</a>
-    <a class="admin-link" href="/admin/payments">Эквайринг и чеки</a>
-    <a class="admin-link" href="/admin/elba">Финансы · Эльба</a>
-    <a class="admin-link" href="/admin/blog">Блог</a>
-    <a class="admin-link" href="/admin/modules">Мои модули</a>
-    <a class="admin-link" href="/admin/categories">Разделы каталога</a>
-    <a class="admin-link" href="/admin/news">Новости сайта</a>
-    <a class="admin-link" href="/admin/esignature/settings">Договоры авторов</a>
-    <a class="admin-link" href="/admin/auth">Способы входа</a>
-    <a class="admin-link" href="/admin/security">Безопасность</a>
-  </nav>
-  {% block admin_content %}{% endblock %}
-</div>
-{% endblock %}
+{% let page = ""|page %}
+{% let staff_owner = ""|admin_owner %}
+{% let section = page.route|admin_section %}
+{% let staff_nav_groups = ""|admin_groups %}
+<!doctype html>
+<html lang="ru" style="{{ ""|brand_style }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>{% block title %}Управление площадкой — Мир OpenCart{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ "/static/brand.svg"|asset }}">
+  <link rel="stylesheet" href="{{ "/static/css/app.generated.css"|asset }}">
+  <script defer src="{{ "/static/js/admin-workspace.js"|asset }}"></script>
+  <script defer src="{{ "/static/js/admin-help.js"|asset }}"></script>
+  {% block head_scripts %}{% endblock %}
+</head>
+<body class="staff-workspace">
+  <a class="staff-skip" href="#admin-main">К содержанию</a>
+  <header class="staff-topbar">
+    <button class="staff-menu-button" type="button" commandfor="staff-menu" command="show-modal">Разделы</button>
+    <nav class="staff-crumbs" aria-label="Хлебные крошки">
+      <a href="/admin">Админка</a>
+      {% if !section.is_empty() && section!="/admin" %}
+      <span aria-hidden="true">/</span><span class="staff-crumb-group">{{ page.route|admin_group }}</span>
+      <span aria-hidden="true">/</span><a href="{{ section }}"{% if page.route==section %} aria-current="page"{% endif %}>{{ page.route|admin_label }}</a>
+      {% endif %}
+    </nav>
+    <div class="staff-top-actions">
+      <button class="admin-link staff-quick-button" type="button" commandfor="staff-quick" command="show-modal"><span class="staff-search-long">Быстрый переход</span><span class="staff-search-short">Поиск</span> <kbd>Ctrl K</kbd></button>
+      {% if staff_owner %}<details class="relative" id="owner-bell" hidden>
+        <summary aria-label="Уведомления владельца" class="admin-link cursor-pointer"><span class="staff-search-long">Уведомления</span><span class="staff-search-short">События</span> <span data-count></span></summary>
+        <section class="staff-top-popover surface" aria-label="Уведомления"><strong>Уведомления</strong><ul data-items></ul><button class="admin-link" type="button" data-sound>Включить звук</button></section>
+      </details>{% endif %}
+      <a class="admin-link staff-site-link" href="/">Открыть сайт ↗</a>
+      <details class="relative staff-account">
+        <summary class="admin-link cursor-pointer">Аккаунт</summary>
+        <div class="staff-top-popover surface"><a class="admin-link" href="/seller/modules">Кабинет автора</a><a class="admin-link" href="/admin/security">Безопасность</a>
+          <form method="post" action="/admin/logout"><button class="admin-link">Выйти</button></form>
+        </div>
+      </details>
+    </div>
+  </header>
+  <aside class="staff-sidebar">
+    <a class="staff-brand" href="/admin"><img src="{{ "/static/brand.svg"|asset }}" width="36" height="36" alt=""> <span>Мир OpenCart<small>Управление площадкой</small></span></a>
+    <nav aria-label="Управление площадкой">
+      {% for group in staff_nav_groups %}
+      <section class="staff-nav-group"><h2>{{ group.label }}</h2>
+        {% for link in group.links %}{% if staff_owner || link.path != "/admin/payouts" %}<a class="staff-nav-link" href="{{ link.path }}"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
+      </section>
+      {% endfor %}
+    </nav>
+  </aside>
+  <dialog id="staff-menu" class="staff-drawer" aria-labelledby="staff-menu-heading">
+    <div class="staff-dialog-head"><h2 id="staff-menu-heading">Разделы админки</h2><form method="dialog"><button class="admin-link" autofocus>Закрыть</button></form></div>
+    {% for group in staff_nav_groups %}<section class="staff-nav-group"><h3>{{ group.label }}</h3>
+      {% for link in group.links %}{% if staff_owner || link.path != "/admin/payouts" %}<a class="staff-nav-link" href="{{ link.path }}"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
+    </section>{% endfor %}
+    <a class="admin-link" href="/">Открыть сайт ↗</a>
+  </dialog>
+  <dialog id="staff-quick" class="staff-quick" aria-labelledby="staff-quick-heading">
+    <div class="staff-dialog-head"><h2 id="staff-quick-heading">Быстрый переход</h2><form method="dialog"><button class="admin-link">Закрыть</button></form></div>
+    <label class="sr-only" for="staff-search">Название раздела</label>
+    <input id="staff-search" class="field-input" type="search" placeholder="Например, выплаты" autofocus>
+    <div class="staff-quick-links">
+      {% for group in staff_nav_groups %}{% for link in group.links %}{% if staff_owner || link.path != "/admin/payouts" %}<a class="staff-nav-link" data-group="{{ group.label }}" href="{{ link.path }}">{{ link.label }}</a>{% endif %}{% endfor %}{% endfor %}
+    </div>
+    <p id="staff-search-empty" hidden role="status">Такого раздела нет.</p>
+  </dialog>
+  <main class="staff-main" id="admin-main" tabindex="-1">
+    <div class="staff-content">{% block admin_content %}{% endblock %}</div>
+  </main>
+  {% if staff_owner %}<script defer src="{{ "/static/js/owner-notices.js"|asset }}"></script>{% endif %}
+</body>
+</html>

@@ -2,6 +2,24 @@
 {% block title %}Эквайринг и чеки — Мир OpenCart{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Эквайринг и чеки</h1>
+<section id="acquiring" class="surface mt-5 space-y-3"><h2 class="text-lg font-bold">Провайдеры оплаты</h2>
+<p class="text-sm">Выберите способы оплаты и основной терминал для новых заказов. Уже выставленные ссылки сохраняют своего провайдера.</p>
+<form action="/admin/payments/acquiring" method="post" class="space-y-3"><input type="hidden" name="revision" value="{{ route_revision }}">
+<table class="w-full text-left text-sm"><thead><tr><th>Терминал</th><th>Основной</th><th>Карты</th><th>СБП</th></tr></thead><tbody>
+{% for (p,card,sbp,priority) in acquiring %}<tr><th>{% if p=="cloudpayments" %}CloudPayments{% else if p=="tochka" %}Точка{% else %}Т-Банк{% endif %}</th>
+<td><label class="inline-flex min-h-11 items-center"><input type="radio" name="primary" value="{{ p }}" aria-label="Основной терминал {{ p }}" {% if *priority==1 %}checked{% endif %}></label></td>
+<td><label class="inline-flex min-h-11 items-center"><input type="checkbox" name="{{ p }}_card" aria-label="Карты через {{ p }}" {% if card %}checked{% endif %}></label></td>
+<td>{% if p!="cloudpayments" %}<label class="inline-flex min-h-11 items-center"><input type="checkbox" name="{{ p }}_sbp" aria-label="СБП через {{ p }}" {% if sbp %}checked{% endif %}></label>{% else %}—{% endif %}</td></tr>{% endfor %}
+</tbody></table><p class="text-sm">Для Т-Банка нужен проверенный терминал с кассой. Для Точки дополнительно требуется касса с предметом расчёта «предоставление РИД». До проверки можно сохранить выбор.</p>
+<button class="primary-button">Сохранить выбор</button></form></section>
+<details id="bank-test" class="surface mt-5"><summary class="cursor-pointer font-bold">Проверить тестовое подключение</summary>
+<form method="post" action="/admin/payments/acquiring/test" class="mt-3 space-y-3">
+<label class="block">Банк <select class="field-input" name="provider"><option value="tochka">Точка · публичная песочница</option><option value="tbank">Т-Банк · терминал DEMO</option></select></label>
+<label class="block">Способ оплаты <select class="field-input" name="method"><option value="card">Карта</option><option value="sbp">СБП</option></select></label>
+<button class="primary-button">Проверить создание ссылки и статус</button></form>
+{% for (p,rail,result,time) in trials %}<p class="mt-2 text-sm"><strong>{{ time }} · {{ p }} · {{ rail }}</strong> · {{ result }}</p>{% endfor %}</details>
+{% if !bank_events.is_empty() %}<section class="surface mt-5"><h2 class="font-bold">Последние банковские уведомления</h2>
+{% for (stream,kind,id,date) in bank_events %}<p>{{ date }} · {{ stream }} · {{ kind }} · {{ id }}</p>{% endfor %}</section>{% endif %}
 <section class="surface mt-5 space-y-4">
   <h2 class="text-lg font-bold">CloudPayments</h2>
   <a class="admin-link text-sm" href="/admin/payments/refunds">Возврат по номеру заказа</a>
@@ -14,7 +32,7 @@
     <div><dt>Ждут подтверждения чека</dt><dd class="font-semibold">{{ pending_receipts }} из {{ cloud_orders }}</dd></div>
   </dl>
   {% if !pending_orders.is_empty() %}
-  <h3 class="font-semibold text-sm">Чек ожидается больше 10 минут</h3>
+  <h3 id="pending-receipts" class="font-semibold text-sm">Чек ожидается больше 10 минут</h3>
   <ul class="divide-y divide-(--border) text-sm">
     {% for (id,title,total) in pending_orders %}<li class="py-2 break-words"><span class="font-medium">{{ title }} · {{ total }}</span><br><span class="text-(--muted)">{{ id }}</span></li>{% endfor %}
   </ul>

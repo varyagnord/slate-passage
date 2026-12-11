@@ -175,7 +175,11 @@ impl Changes {
             content: self.description_html.unwrap_or(current.description_html),
             category_id: self.category_id.unwrap_or(current.category_id),
             price: seller_products::rubles(self.price_kopecks.unwrap_or(current.price_kopecks)),
-            video_url: self.video_url.unwrap_or(current.video_url),
+            video_url: self.video_url,
+            search_title: None,
+            search_description: None,
+            faq: None,
+            featured: None,
         }
     }
 }
@@ -274,6 +278,8 @@ pub(super) async fn patch(
     let response = json!(card(&mut tx, &token, false).await?);
     save_result(&mut tx, &token, "edit", key, &hash, &response).await?;
     tx.commit().await?;
+    state.presentation.layout.invalidate();
+    state.presentation.advisor.invalidate();
     Ok(respond(StatusCode::OK, response))
 }
 

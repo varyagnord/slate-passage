@@ -2,8 +2,19 @@
 {% block title %}Способы входа — Мир OpenCart{% endblock %}
 {% block head_scripts %}<script src="{{ "/static/js/account-ui.js"|asset }}" defer></script>{% endblock %}
 {% block admin_content %}
-<h1 class="text-3xl font-bold tracking-tight">Способы входа ID и сертификаты НУЦ Минцифры</h1>
+<h1 class="text-3xl font-bold tracking-tight">Способы входа</h1>
 {% if saved %}<p class="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-900" role="status">Изменения сохранены.</p>{% endif %}
+
+<section class="surface mt-5 space-y-4">
+  <h2 class="text-lg font-bold">Вход без пароля</h2>
+  <form method="post" action="/admin/auth/email-domains" class="space-y-3">
+    <input type="hidden" name="revision" value="{{ email_domains_revision }}">
+    <label for="email-domains" class="block text-sm font-medium">Разрешённые почтовые домены</label>
+    <textarea id="email-domains" name="domains" rows="8" class="field-input font-mono" maxlength="15000" spellcheck="false" aria-describedby="email-domains-help">{{ email_domains }}</textarea>
+    <p id="email-domains-help" class="text-sm text-slate-600">Указывайте по одному домену на строку, например yandex.ru. Очистите список, чтобы выключить вход по ссылке.</p>
+    <button class="primary-button">Сохранить список</button>
+  </form>
+</section>
 
 <section class="surface mt-5 space-y-4">
   <div class="flex flex-wrap items-center justify-between gap-3">
@@ -83,7 +94,10 @@
       </div>
       <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="enabled" {% if p.enabled %}checked{% endif %}> Разрешить вход</label>
       <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="auto_register" {% if p.auto_register %}checked{% endif %}> Создавать аккаунт при первом входе</label>
-      <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="request_email" {% if p.request_email %}checked{% endif %}> Запрашивать email для чеков 54-ФЗ</label>
+      <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="request_email" {% if p.request_email %}checked{% endif %}> Запрашивать email для входа и подтверждений</label>
+      {% if p.code == "yandex" %}
+      <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="trust_native_email" {% if p.trust_native_email %}checked{% endif %}> Автоматически привязывать вход для почты Яндекса, совпадающей с логином</label>
+      {% endif %}
       <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="request_phone" {% if p.request_phone %}checked{% endif %}> Запрашивать телефон (если разрешено)</label>
       {% if p.code == "sber" %}
       <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="request_inn" {% if p.request_inn %}checked{% endif %}> Запрашивать ИНН для автозаполнения Автора</label>

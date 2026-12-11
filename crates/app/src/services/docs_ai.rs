@@ -165,6 +165,15 @@ pub async fn index(state: &AppState, job_id: Uuid, payload: &Value) -> anyhow::R
         .as_str()
         .map(Uuid::parse_str)
         .transpose()?;
+    let count=index_batch(state,job_id,module,&provider).await?;
+    if count == 300 {
+        sqlx::query("INSERT INTO background_jobs(job_type,payload) VALUES ('index_docs',$1) ON CONFLICT DO NOTHING")
+            .bind(payload).execute(&state.db).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn index_batch(state: &AppState, job_id: Uuid, module: Option<Uuid>, provider: &Provider) -> anyhow::Result<usize> {
     let rows: Vec<(Uuid, i32, String, String)> = sqlx::query_as(
         "SELECT p.id,c.position,c.body,md5(c.body)
          FROM module_doc_chunks c JOIN module_docs_pages p ON p.id=c.page_id
@@ -195,11 +204,7 @@ pub async fn index(state: &AppState, job_id: Uuid, payload: &Value) -> anyhow::R
                 .bind(json!(vector).to_string()).execute(&state.db).await?;
         }
     }
-    if rows.len() == 300 {
-        sqlx::query("INSERT INTO background_jobs(job_type,payload) VALUES ('index_docs',$1) ON CONFLICT DO NOTHING")
-            .bind(payload).execute(&state.db).await?;
-    }
-    Ok(())
+    Ok(rows.len())
 }
 
 #[cfg(test)]

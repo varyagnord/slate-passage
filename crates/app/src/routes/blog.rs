@@ -59,11 +59,11 @@ pub async fn detail(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Path(slug): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
-    let article: Article = sqlx::query_as(
+    let article: Option<Article> = sqlx::query_as(
         "SELECT coalesce(t_req.lang,t_src.lang) AS article_lang,
                 coalesce(t_req.title,t_src.title) AS title,
-                coalesce(t_req.excerpt,t_src.excerpt) AS excerpt,
-                coalesce(t_req.content_html,t_src.content_html) AS content,
+                coalesce(t_req.summary,t_src.excerpt) AS excerpt,
+                coalesce(t_req.body_html,t_src.content_html) AS content,
                 to_char(p.published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS published,
                 u.display_name AS author
          FROM blog_posts p JOIN users u ON u.id=p.author_id
@@ -74,8 +74,8 @@ pub async fn detail(
     .bind(&slug)
     .bind(&lang)
     .fetch_optional(&state.db)
-    .await?
-    .ok_or(AppError::NotFound)?;
+    .await?;
+    let Some(article)=article else{return crate::recovery::historical(&state,false,&format!("/blog/{slug}"),&lang).await;};
     Ok(HtmlTemplate(BlogArticleTemplate {
         lang,
         article_lang: article.article_lang,
@@ -84,7 +84,7 @@ pub async fn detail(
         content: ammonia::clean(&article.content),
         published: article.published,
         author: article.author,
-    }))
+    }).into_response())
 }
 
 #[derive(Deserialize)]

@@ -9,6 +9,15 @@
     <p class="mt-1 text-sm text-slate-600">{{ unit_price }} {{ "за лицензию"|tr }}</p>
     {% if demo || test %}<p class="mt-4 rounded-lg bg-blue-50 p-3 text-sm text-blue-950">{{ "Это тестовый заказ. Списаний и доступа к платным файлам не будет."|tr }}</p>{% endif %}
     {% if smoke %}<p class="mt-4 text-sm text-(--muted)">{{ "Закрытая проверка. Оплата настоящая, к оплате"|tr }} {{ unit_price }}.</p>{% endif %}
+    {% if !demo && !test %}
+    <div class="mt-4 border-t border-(--border) pt-3 text-sm text-(--muted)">
+      <p>{{ "Организатор площадки"|tr }} · ООО «АЛЬФА - ИТ» · {{ "ИНН"|tr }} 2900000310</p>
+      <div class="mt-1 flex flex-wrap gap-x-4">
+        <a class="admin-link inline-flex min-h-11 items-center" href="{{ ""|locale_prefix }}/legal/offer">{{ "Публичная оферта"|tr }}</a>
+        <a class="admin-link inline-flex min-h-11 items-center" href="{{ ""|locale_prefix }}/contact-admin">{{ "Связь с администрацией"|tr }}</a>
+      </div>
+    </div>
+    {% endif %}
     {% if !smoke && !discounts.is_empty() %}
     <ul class="mt-4 space-y-1 text-sm text-slate-600">
       {% for discount in discounts %}<li>{{ "От"|tr }} {{ discount.min_qty }} {{ "лицензий · скидка"|tr }} {{ discount.discount_percent }}%</li>{% endfor %}

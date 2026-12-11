@@ -3,7 +3,7 @@ use axum::{
     extract::{DefaultBodyLimit, Extension, Path, Query, RawQuery, Request, State},
     http::{Method, StatusCode},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{ IntoResponse, Redirect, Response},
     routing::{get,post},
 };
 use miropencart_templates::{DocDirectoryItem, DocNavItem, DocsIndexTemplate, DocsPortalTemplate};
@@ -19,10 +19,14 @@ use crate::{
 /// Роутер поддомена docs.miropencart.ru
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/api/v1/promotion/config", get(super::promotion::config))
+        .route("/api/v1/promotion/choice", post(super::promotion::choice).layer(axum::extract::DefaultBodyLimit::max(2048)))
+        .route("/api/v1/promotion/attribution", post(super::promotion::capture).layer(axum::extract::DefaultBodyLimit::max(2048)))
         .route("/api/v1/catalog/suggestions", get(super::search::suggest))
         .route("/api/v1/search/suggestions", get(super::search::suggest_all))
         .route("/", get(docs_index))
-        .route("/sitemap.xml", get(|State(state)| crate::i18n::sitemap(state, true)))
+        .route("/indexnow-key.txt", get(crate::i18n::indexnow_key))
+        .route("/sitemap.xml", get(|State(state), headers| crate::i18n::sitemap(state, true, headers)))
         .route("/robots.txt", get(|State(state)| async { crate::i18n::robots(state, true) }))
         .route("/docs-portal", get(docs_index))
         .route("/{module_slug}", get(module_docs_home))
@@ -110,8 +114,37 @@ async fn docs_index(
            SELECT 1 FROM module_docs_pages d WHERE d.module_id=m.id AND d.is_published)
          ORDER BY label, b.build"
     ).fetch_all(&state.db).await?;
-    let rows = sqlx::query_as::<_, (String, String, Vec<String>, i64, Vec<String>, Vec<String>)>(
-        "WITH search AS (SELECT websearch_to_tsquery(CASE WHEN $6='ru' THEN 'russian'::regconfig ELSE 'simple'::regconfig END, $1) AS terms),
+    let rows = sqlx::query_as::<_, (String, String, Vec<String>, i64, Vec<String>, Vec<String>, String)>(
+        "WITH search AS (SELECT websearch_to_tsquery('russian',$1) AS russian,websearch_to_tsquery('simple',$1) AS simple),
+         hits AS MATERIALIZED (
+           SELECT d.module_id,d.title,d.slug,d.sort_order,
+                  ts_rank_cd(to_tsvector('russian',d.title||' '||d.content_html),s.russian)
+                  + CASE WHEN strpos(lower(d.title),lower($1))>0 THEN 1 ELSE 0 END AS rank
+           FROM module_docs_pages d CROSS JOIN search s
+           WHERE $6='ru' AND $1<>'' AND d.is_published
+             AND to_tsvector('russian',d.title||' '||d.content_html) @@ s.russian
+           UNION ALL
+           SELECT d.module_id,d.title,d.slug,d.sort_order,1::real
+           FROM module_docs_pages d CROSS JOIN search s
+           WHERE $6='ru' AND $1<>'' AND d.is_published AND strpos(lower(d.title),lower($1))>0
+             AND NOT (to_tsvector('russian',d.title||' '||d.content_html) @@ s.russian)
+           UNION ALL
+           SELECT d.module_id,t.title,d.slug,d.sort_order,
+                  ts_rank_cd(to_tsvector('simple',t.title||' '||t.body_html),s.simple)
+                  + CASE WHEN strpos(lower(t.title),lower($1))>0 THEN 1 ELSE 0 END AS rank
+           FROM module_docs_pages d JOIN modules m ON m.id=d.module_id
+           JOIN public_locale_ready t ON t.on_docs AND t.path='/'||m.slug||'/'||d.slug AND t.lang=$6
+           CROSS JOIN search s
+           WHERE $6<>'ru' AND $1<>'' AND d.is_published AND m.status='published'
+             AND (strpos(lower(t.title),lower($1))>0 OR to_tsvector('simple',t.title||' '||t.body_html) @@ s.simple)
+         ),
+         ranked_hits AS (
+           SELECT *,row_number() OVER (PARTITION BY module_id ORDER BY rank DESC,sort_order,slug) AS position FROM hits
+         ),
+         grouped_hits AS (
+           SELECT module_id,array_agg(title ORDER BY position) AS titles,array_agg(slug ORDER BY position) AS slugs
+           FROM ranked_hits WHERE position<=3 GROUP BY module_id
+         ),
          documented AS (
            SELECT m.id, m.slug, coalesce(t.title,m.title) AS title, m.compatible_builds, count(d.id) AS sections
            FROM modules m JOIN module_docs_pages d ON d.module_id=m.id AND d.is_published
@@ -127,23 +160,8 @@ async fn docs_index(
                   WITH ORDINALITY AS b(code,position) LEFT JOIN cms_builds c ON c.code=b.code
                   ORDER BY b.position
                 ),m.sections,
-                coalesce(h.titles, ARRAY[]::text[]),coalesce(h.slugs, ARRAY[]::text[])
-         FROM documented m CROSS JOIN search s
-         LEFT JOIN LATERAL (
-           SELECT array_agg(title ORDER BY rank DESC, sort_order,slug) AS titles,
-                  array_agg(slug ORDER BY rank DESC, sort_order,slug) AS slugs
-           FROM (
-             SELECT coalesce(dt.title,d.title) AS title,d.slug,d.sort_order,
-                    ts_rank_cd(to_tsvector(CASE WHEN $6='ru' THEN 'russian'::regconfig ELSE 'simple'::regconfig END,coalesce(dt.title,d.title) || ' ' || coalesce(dt.body_html,d.content_html)),s.terms)
-                      + CASE WHEN strpos(lower(coalesce(dt.title,d.title)),lower($1))>0 THEN 1 ELSE 0 END AS rank
-             FROM module_docs_pages d
-             LEFT JOIN public_locale_ready dt ON dt.on_docs AND dt.path='/'||m.slug||'/'||d.slug AND dt.lang=$6
-             WHERE ($6='ru' OR dt.lang IS NOT NULL) AND $1<>'' AND d.module_id=m.id AND d.is_published
-               AND (strpos(lower(coalesce(dt.title,d.title)),lower($1))>0
-                    OR to_tsvector(CASE WHEN $6='ru' THEN 'russian'::regconfig ELSE 'simple'::regconfig END,coalesce(dt.title,d.title) || ' ' || coalesce(dt.body_html,d.content_html)) @@ s.terms)
-             ORDER BY rank DESC,d.sort_order,d.slug LIMIT 3
-           ) matches
-         ) h ON true
+                coalesce(h.titles, ARRAY[]::text[]),coalesce(h.slugs, ARRAY[]::text[]),first_docs_chapter(m.id,m.slug,$6)
+         FROM documented m LEFT JOIN grouped_hits h ON h.module_id=m.id
          WHERE $1='' OR strpos(lower(m.title),lower($1))>0 OR h.slugs IS NOT NULL
          ORDER BY CASE WHEN $1<>'' AND strpos(lower(m.title),lower($1))>0 THEN 0 ELSE 1 END,
                   lower(m.title),m.slug
@@ -153,8 +171,8 @@ async fn docs_index(
     .bind(i64::from(page - 1) * PAGE_SIZE as i64).bind(super::search::preset(&input.preset)).bind(&lang).fetch_all(&state.db).await?;
     let next = (rows.len() > PAGE_SIZE && page < 1000).then_some(page + 1);
     let modules = rows.into_iter().take(PAGE_SIZE).map(
-        |(slug,title,builds,sections,matching_titles,matching_slugs)| DocDirectoryItem {
-            slug,title,builds,sections,matching: matching_slugs.into_iter().zip(matching_titles).collect(),
+        |(slug,title,builds,sections,matching_titles,matching_slugs,chapter)| DocDirectoryItem {
+            slug,title,builds,sections,chapter,matching: matching_slugs.into_iter().zip(matching_titles).collect(),
         },
     ).collect();
     let marketplace = state.config.primary_origin.as_str().trim_end_matches('/').to_owned();
@@ -189,14 +207,17 @@ async fn render_module_doc(
     let module_row: Option<(Uuid, String, String)> = sqlx::query_as(
         "SELECT m.id,coalesce(t.title,m.title),m.current_version FROM modules m
          LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/module/'||m.slug AND t.lang=$2
-         WHERE m.slug=$1 AND m.status='published'",
+         WHERE m.slug=$1 AND (m.status='published' OR (m.status='archived' AND m.public_archive))",
     )
     .bind(module_slug)
     .bind(&lang)
     .fetch_optional(&state.db)
     .await?;
 
-    let (module_id, module_title, module_version) = module_row.ok_or(AppError::NotFound)?;
+    let Some((module_id, module_title, module_version)) = module_row else {
+        let old = page_slug.as_ref().map_or_else(|| format!("/{module_slug}"), |p|format!("/{module_slug}/{p}"));
+        return crate::recovery::historical(state,true,&old,&lang).await;
+    };
 
     let pages: Vec<(String, String, String, bool)> = sqlx::query_as(
         "SELECT d.slug,coalesce(t.title,d.title),coalesce(t.body_html,d.content_html), t.lang IS NOT NULL
@@ -219,11 +240,15 @@ async fn render_module_doc(
         None => pages.first(),
     };
     if page_slug.is_some() && active.is_none() {
-        let body = format!(
-            "<main><h1>Раздел не найден</h1><p><a href=\"/{module_slug}\">Открыть руководство модуля</a></p></main>",
-            module_slug = url::form_urlencoded::byte_serialize(module_slug.as_bytes()).collect::<String>()
-        );
-        return Ok((StatusCode::NOT_FOUND, Html(body)).into_response());
+        let old = format!("/{module_slug}/{}",page_slug.as_deref().unwrap_or_default());
+        let mut response = match crate::recovery::historical(state,true,&old,&lang).await {
+            Err(AppError::NotFound) => StatusCode::NOT_FOUND.into_response(), other => return other,
+        };
+        let links = pages.iter().filter(|p|lang=="ru" || p.3).take(4).map(|p| miropencart_templates::recovery::Link {
+            url: miropencart_templates::locale::path(&lang,&format!("/{module_slug}/{}",p.0)), label:p.1.clone()
+        }).collect();
+        response.extensions_mut().insert(crate::recovery::Nearby(links));
+        return Ok(response);
     }
 
     let (active_slug, active_title, active_html, translated) = active.cloned().unwrap_or_else(|| {
@@ -256,12 +281,13 @@ async fn render_module_doc(
         main_site_url: format!("{}{}", state.config.primary_origin.as_str().trim_end_matches('/'), miropencart_templates::locale::path(&lang,&format!("/module/{module_slug}"))),
         lang,
         module_slug: module_slug.to_string(),
-        module_docs_path: format!("/{module_slug}"),
+        module_docs_path: pages.iter().find(|p|p.3).or_else(||pages.first()).map_or_else(||format!("/{module_slug}"),|p|format!("/{module_slug}/{}",p.0)),
         module_index: page_slug.is_none(),
         module_title,
         module_version,
         active_slug: active_slug.clone(),
         active_title,
+        snippet: crate::services::docs_markup::snippet(&active_html),
         active_html,
         toc_items,
         nav_items: pages

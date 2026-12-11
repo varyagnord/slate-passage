@@ -3,12 +3,14 @@
 
 {% import "module_cards.html" as cards %}
 
-{% block title %}{% if is_catalog %}{{ "Каталог модулей — Мир OpenCart"|tr }}{% else %}Мир OpenCart · {{ "Модули для OpenCart и ocStore"|tr }}{% endif %}{% endblock %}
-{% block head_scripts %}<script src="{{ "/static/js/htmx.min.js"|asset }}" defer></script><script src="{{ "/static/js/hx-preload.min.js"|asset }}" defer></script>{% endblock %}
+{% block seo %}<meta name="description" content="{% if is_catalog %}{{ "Выберите модули для OpenCart и ocStore по задаче и совместимости. В каталоге есть бесплатные установщики, цены и инструкции."|tr }}{% else %}{{ "Модули для OpenCart и ocStore. Проверьте совместимость, посмотрите скриншоты и откройте инструкцию перед установкой."|tr }}{% endif %}">{% endblock %}
+{% block title %}{% if is_catalog %}{{ "Каталог модулей OpenCart и ocStore — Мир OpenCart"|tr }}{% else %}{{ "Модули OpenCart и ocStore с инструкциями — Мир OpenCart"|tr }}{% endif %}{% endblock %}
+{% block head_scripts %}{% if is_catalog %}<script src="{{ "/static/js/htmx.min.js"|asset }}" defer fetchpriority="low"></script>{% endif %}{% endblock %}
 {% block breadcrumbs %}{% if is_catalog %}{% if search_query.is_empty() %}{{ crumbs::trail(marketplace, "Каталог"|tr) }}{% else %}{{ crumbs::trail(marketplace, "Поиск"|tr, "Каталог"|tr, "/catalog") }}{% endif %}{% endif %}{% endblock %}
 
+{% block before_footer %}{% include "author_invite.html" %}{% endblock %}
 {% block content %}
-{% if ""|card_previews %}<script type="module" src="{{ "/static/js/card-preview.js"|asset }}"></script>{% endif %}
+{% if ""|card_previews %}<span hidden data-card-preview-src="{{ "/static/js/card-preview.js"|asset }}"></span>{% endif %}
 {% if is_catalog %}
 <div class="mb-7 flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1">
   <h1 class="min-w-0 text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight text-(--ink) wrap-anywhere">{% if search_query.is_empty() %}{{ "Каталог модулей"|tr }}{% else %}{{ "Результаты поиска: «"|tr }}{{ search_query }}»{% endif %}</h1>
@@ -27,7 +29,8 @@
 <div class="space-y-10">
 {% for block in "home"|site_blocks %}
 {% if block.id == "hero" %}
-<section class="mb-10 border-b border-(--border) pt-5 pb-10 sm:pt-8 sm:pb-12">
+<section class="brand-hero mb-10 border-b border-(--border) pt-5 pb-10 sm:pt-8 sm:pb-12">
+  <img src="{{ "/static/brand/community.avif"|asset }}" width="306" height="219" alt="" class="brand-community" fetchpriority="low" decoding="async">
   <h1 class="max-w-[22ch] text-[clamp(2rem,3.6vw,3rem)] leading-[1.1] font-extrabold tracking-tight text-(--ink)">
     {{ "Модули для OpenCart и ocStore"|tr }}
   </h1>
@@ -35,23 +38,19 @@
 </section>
 {% else if block.id == "chat" && chat_enabled %}
 <div>{% include "chat_widget.html" %}</div>
-{% else if block.id == "featured" %}
+{% else if block.id == "featured" && !featured_modules.is_empty() %}
 <section aria-labelledby="featured-heading">
   <div class="mb-5 flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
     <h2 id="featured-heading" class="text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Рекомендуемые модули"|tr }}</h2>
     <a href="{{ ""|locale_prefix }}/catalog" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Все модули →"|tr }}</a>
   </div>
-  {% if featured_modules.is_empty() %}
-  <p class="text-(--ink-secondary)">{{ "В этой подборке пока нет модулей."|tr }}</p>
-  {% else %}
-  {{ cards::module_cards(featured_modules, false, false) }}
-  {% endif %}
+  {{ cards::module_cards(featured_modules, false, false, first_images == "featured") }}
 </section>
 {% else if block.id == "newest" %}
 {% if !newest_modules.is_empty() %}
-<section aria-labelledby="newest-heading" class="mt-16 border-t border-(--border) pt-12">
+<section aria-labelledby="newest-heading">
   <h2 id="newest-heading" class="mb-5 text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Новинки каталога"|tr }}</h2>
-  {{ cards::module_cards(newest_modules, true, false) }}
+  {{ cards::module_cards(newest_modules, true, false, first_images == "newest") }}
 </section>
 {% endif %}
 {% endif %}

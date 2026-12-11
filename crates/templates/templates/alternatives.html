@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}{{ "Аналоги и замены"|tr }}{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-3xl space-y-6"><h1 class="text-3xl font-bold">{{ "Аналоги и замены"|tr }}</h1>
+{% if action.is_empty() %}<form action="/admin/alternatives" method="post" class="surface space-y-3"><label class="flex items-center gap-2"><input type="checkbox" name="enabled"{% if automatic %} checked{% endif %}>Автоматически подбирать аналоги</label><p>Проверенные совпадения появляются в публичном архиве. Преемника подтверждает администратор.</p><button class="primary-button">Сохранить</button></form>
+{% if !pending.is_empty() %}<section class="surface"><h2 class="font-bold">Требуют проверки</h2>{% for (id,target_id,source,target,quote) in pending %}<p><a class="admin-link" href="/admin/modules/{{ id }}/alternatives">{{ source }} → {{ target }}</a> {{ quote }}</p><form method="post" class="flex flex-wrap gap-3" action="/admin/modules/{{ id }}/alternatives"><input type="hidden" name="target" value="{{ target_id }}"><button class="admin-link" name="action" value="pin">Закрепить аналог</button><button class="admin-link" name="action" value="exclude">Исключить</button></form>{% endfor %}</section>{% endif %}<ul>{% for (id,name) in modules %}<li><a class="admin-link" href="/admin/modules/{{ id }}/alternatives">{{ name }}</a></li>{% endfor %}</ul>
+{% else %}<h2 class="text-xl font-bold">{{ title }}</h2>
+{% if admin && needs_review %}<form method="post" action="{{ action }}" class="rounded-xl border p-5"><p>История публикации не подтверждена. Проверьте прежнюю публичную карточку перед открытием архива.</p><button class="admin-link" name="action" value="verify_archive">Подтвердить прежнюю публикацию и открыть архив</button></form>{% endif %}
+<form method="post" action="{{ action }}" class="space-y-3 rounded-xl border p-5"><h3 class="font-bold">Подбор по задаче и интеграции</h3><p>Модули с общей задачей и совместимыми сборками могут появиться в архивной карточке. Используйте одинаковое название задачи для аналогов.</p>
+<label class="block">Задача<input class="field-input" name="task" maxlength="100" value="{{ task }}" placeholder="search-index"></label>
+<label class="block">Интеграция<input class="field-input" name="integration" maxlength="100" value="{{ integration }}" placeholder="IndexNow"></label>
+<button name="action" value="profile" class="primary-button">Сохранить</button></form>
+{% if !proposal.is_empty() %}<p>Предложенный преемник · {{ proposal }}</p>{% endif %}
+{% if !modules.is_empty() %}<form method="post" action="{{ action }}" class="space-y-3 rounded-xl border p-5">
+<label class="block">Модуль<select class="field-input" name="target" required><option value="">Выберите модуль</option>{% for (id,name) in modules %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
+{% if admin %}<label class="block">Решение<select class="field-input" name="action"><option value="successor">Подтвердить преемника</option><option value="pin">Закрепить аналог</option><option value="exclude">Исключить</option><option value="reset">Вернуть автоматический подбор</option></select></label>
+<label class="block">Чем отличается (по желанию)<input class="field-input" name="explanation" maxlength="350"></label><button class="primary-button">Применить</button>
+{% else %}<button class="primary-button" name="action" value="propose">Предложить преемника</button>{% endif %}</form>{% endif %}
+{% if !rules.is_empty() %}<ul>{% for (name,decision,reason) in rules %}<li>{{ name }} · {% if decision=="successor" %}Преемник{% else if decision=="pin" %}Закреплён{% else %}Исключён{% endif %} {{ reason }}</li>{% endfor %}</ul>{% endif %}
+<section class="surface space-y-3"><h2 class="font-bold">Совместная работа модулей</h2>
+{% if !modules.is_empty() %}<form method="post" action="{{ action }}" class="space-y-2">
+<label>Модуль<select name="target" class="field-input" required><option value="">Выберите модуль</option>{% for (id,name) in modules %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
+<label>Тип связи<select name="relation" class="field-input"><option value="requires">Требуется для работы</option><option value="conflicts_with">Несовместим</option><option value="recommended_with">Работает вместе</option></select></label>
+<label>Пояснение<input class="field-input" name="explanation" maxlength="350"></label>
+<button name="action" value="relation" class="primary-button">{% if admin %}Опубликовать связь{% else %}Предложить связь{% endif %}</button></form>{% endif %}
+{% for (id,name,kind,note,is_pending) in relations %}<form method="post" action="{{ action }}" class="border-t py-2">
+<input type="hidden" name="target" value="{{ id }}"><input type="hidden" name="relation" value="{{ kind }}"><input type="hidden" name="explanation" value="{{ note }}">
+<strong>{{ name }}</strong> · {% if kind=="requires" %}Требуется для работы{% else if kind=="conflicts_with" %}Несовместим{% else %}Работает вместе{% endif %}
+{% if !note.is_empty() %} · {{ note }}{% endif %}{% if is_pending %} · На проверке{% endif %}
+{% if admin %}{% if is_pending %}<button class="admin-link" name="action" value="relation">Подтвердить</button> <button class="admin-link" name="action" value="dismiss_relation">Отклонить</button>{% else %}<button class="admin-link" name="action" value="remove_relation">Снять связь</button>{% endif %}{% endif %}</form>{% endfor %}</section>
+<h3 class="font-bold">Что увидит покупатель</h3>{% if preview.is_empty() %}<p>Подходящих замен пока нет.</p>{% else %}<ul>{% for a in preview %}<li><a class="admin-link" href="{{ a.url }}">{{ a.name }}</a> · {{ a.reason }} · {{ a.common }} · {{ a.difference }}</li>{% endfor %}</ul>{% endif %}{% endif %}</section>
+{% endblock %}

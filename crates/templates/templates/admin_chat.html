@@ -25,6 +25,19 @@
     {% if saved %}<p role="status" class="text-sm text-green-800">Настройки чата сохранены.</p>{% endif %}
   </form>
 </section>
+{% if is_owner %}<section id="messengers" class="surface mt-5 space-y-3"><h2 class="text-lg font-bold">Группы сообщества</h2>
+{% for (p,destination,enabled,has_token,generation,errors) in bridges %}<details class="rounded-lg border p-3"><summary class="cursor-pointer font-semibold">{% if p=="telegram" %}Telegram{% else %}MAX{% endif %} · {% if enabled %}Подключён{% else %}Выключен{% endif %}</summary>
+<form method="post" action="/admin/chat/messengers/{{ p }}" class="mt-4 space-y-3"><input type="hidden" name="generation" value="{{ generation }}">
+<label class="block">{% if p=="telegram" %}Ссылка или ID группы Telegram{% else %}Числовой ID беседы MAX{% endif %}<input name="destination" class="field-input" value="{{ destination }}" maxlength="180"></label>
+<label class="block">Токен бота<input name="token" class="field-input" type="password" maxlength="512" autocomplete="new-password" placeholder="{% if has_token %}Токен сохранён{% endif %}"></label>
+<p class="text-sm">{% if p=="telegram" %}Добавьте отдельного бота в группу. Чтобы он получал обычные сообщения, отключите режим приватности через BotFather или назначьте бота администратором.{% else %}Добавьте бота в беседу и разрешите ему читать и отправлять сообщения.{% endif %} После подключения новые сообщения увидят участники сообщества.</p>
+{% if *errors>0 %}<p role="status">Доставок для сверки · {{ errors }}</p>{% endif %}
+<button name="action" value="connect" class="primary-button">Подключить группу</button>
+<button name="action" value="draft" class="admin-link">{% if enabled %}Отключить{% else %}Сохранить без подключения{% endif %}</button></form></details>{% endfor %}
+{% for (id,p,state,body) in delivery_issues %}<form method="post" action="/admin/chat/messengers/{{ p }}/{{ id }}/retry" class="border-t py-2">
+<p>{{ p }} · {{ body }}</p>{% if state=="unconfirmed" %}<label><input type="checkbox" name="checked" required> Проверил группу. Сообщение ещё не доставлено.</label>{% endif %}
+<button class="admin-link">Повторить отправку</button></form>{% endfor %}</section>{% endif %}
+
 <section class="surface mt-5">
   <h2 class="mb-4 text-lg font-bold">Последние сообщения</h2>
   {% if messages.is_empty() %}<p class="text-sm text-slate-600">Журнал пока пуст.</p>{% endif %}

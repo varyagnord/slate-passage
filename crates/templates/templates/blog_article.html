@@ -1,5 +1,8 @@
 {% extends "base.html" %}
+{% import "social_metadata.html" as preview %}
 {% import "breadcrumbs.html" as crumbs %}
+{% block seo %}<meta name="description" content="{{ excerpt }}">{% endblock %}
+{% block social %}{{ preview::card(page, title, excerpt, "", "article") }}{% endblock %}
 {% block title %}{{ title }} {{ "— Блог Мир OpenCart"|tr }}{% endblock %}
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, title, "Блог"|tr, "/blog") }}{% endblock %}
 {% block content %}

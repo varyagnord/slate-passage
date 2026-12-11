@@ -1,4 +1,7 @@
 {% extends "base.html" %}
+{% import "social_metadata.html" as preview %}
+{% block seo %}<meta name="description" content="{% if article %}{% for item in items %}{{ item.excerpt }}{% endfor %}{% else %}{{ "Новости сайта"|tr }}. {% for item in items.iter().take(2) %}{{ item.title }}. {% endfor %}{% endif %}">{% endblock %}
+{% block social %}{% if article %}{% for item in items %}{{ preview::card(page, item.title, item.excerpt, "", "article") }}{% endfor %}{% else %}{{ preview::card(page, "Новости сайта"|tr, "Изменения маркетплейса"|tr, "", "website") }}{% endif %}{% endblock %}
 {% block title %}{% if article %}{% for item in items %}{{ item.title }}{% endfor %}{% else %}{{ "Новости сайта"|tr }}{% endif %} {{ "— Мир OpenCart"|tr }}{% endblock %}
 {% block content %}
 <section class="mx-auto max-w-4xl space-y-5">
@@ -7,7 +10,7 @@
   {% else %}
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h1 class="text-3xl font-bold">{{ "Новости сайта"|tr }}</h1>
-    <a class="admin-link" href="{{ ""|locale_prefix }}/news/rss.xml">{{ "Подписаться по RSS"|tr }}</a>
+    <a class="admin-link" href="/news/rss.xml">{{ "Подписаться по RSS"|tr }}</a>
   </div>
   {% endif %}
   {% for item in items %}

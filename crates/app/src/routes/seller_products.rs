@@ -9,7 +9,7 @@ use miropencart_templates::{
     SellerProductTemplate,
 };
 use serde::Deserialize;
-use sqlx::{Postgres, Transaction};
+use sqlx::{Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
 use super::auth::{AdminSession, require_same_origin};
@@ -19,6 +19,9 @@ use crate::{
     services::{pricing, video_embed::parse_video_embed},
     state::AppState,
 };
+
+const MAX_FAQ_PAIRS: usize = 12;
+type Faq = Vec<(String, String)>;
 
 pub async fn list(
     State(state): State<AppState>,
@@ -129,7 +132,7 @@ async fn editor(
     id: Uuid,
     preview_input: Option<(i32, String)>,
 ) -> Result<axum::response::Response, AppError> {
-    let (slug, title, summary, content, video, price, category, gallery): (
+    let (slug, title, summary, content, cover, price, category, gallery, search_title, search_description, faq, featured): (
         String,
         String,
         String,
@@ -138,10 +141,16 @@ async fn editor(
         i64,
         String,
         serde_json::Value,
+        String,
+        String,
+        Json<Faq>,
+        bool,
     ) = sqlx::query_as(
-        "SELECT slug,title,short_summary,description_html,
-                coalesce(gallery_media->0->>'source_url',''),price_kopecks,category_id::text,gallery_media
-            FROM modules WHERE id=$1 AND seller_id=$2",
+        "SELECT m.slug,m.title,m.short_summary,m.description_html,
+                coalesce(m.cover_url,''),m.price_kopecks,m.category_id::text,m.gallery_media,
+                coalesce(e.search_title,''),coalesce(e.search_description,''),coalesce(e.faq,'[]'::jsonb),m.is_featured
+            FROM modules m LEFT JOIN module_editorial e ON e.module_id=m.id AND e.lang=m.source_lang
+            WHERE m.id=$1 AND m.seller_id=$2",
     )
     .bind(id)
     .bind(owner)
@@ -166,6 +175,10 @@ async fn editor(
             categories: categories(state).await?,
             extra_categories: sqlx::query_scalar("SELECT category_id::text FROM module_extra_categories WHERE module_id=$1").bind(id).fetch_all(&state.db).await?,
             item: SellerProduct {
+                search_title,
+                search_description,
+                faq: faq.0,
+                featured,
                 id: id.to_string(),
                 slug,
                 title,
@@ -173,10 +186,16 @@ async fn editor(
                 gallery: gallery.as_array().into_iter().flatten().filter_map(|entry| {
                     if entry["type"] != "image" { return None; }
                     let url = entry["url"].as_str()?.to_owned();
-                    Some((url, entry["alt"].as_str().unwrap_or_default().to_owned()))
+                    Some((url, entry["alt"].as_str().unwrap_or_default().to_owned(), entry.get("crop").filter(|c|c.is_array()).map_or_else(String::new, ToString::to_string)))
                 }).collect(),
+                inline_videos:crate::services::video_embed::description(&content).1,
+                featured_video:gallery.as_array().into_iter().flatten().find(|e|e["type"]=="featured_video").and_then(|e|e["url"].as_str()).unwrap_or_default().into(),
                 content,
-                video_url: video,
+                video_url: String::new(),
+                default_cover: super::catalog::card_cover(&serde_json::Value::Null, Some(&cover)).unwrap_or_default().into(),
+                card_cover: gallery.as_array().into_iter().flatten().find(|e|e["type"]=="card_cover").and_then(|e| e["url"].as_str()).unwrap_or_default().into(),
+                gallery_revision: gallery_revision(&gallery),
+                videos: gallery.as_array().into_iter().flatten().filter(|e| e["type"]=="embed").filter_map(|e| Some((e["source_url"].as_str()?.into(), e["title"].as_str().unwrap_or_default().into(),e["in_gallery"].as_bool().unwrap_or(true)))).collect(),
                 price: rubles(price),
                 category_id: category,
             },
@@ -191,12 +210,26 @@ async fn editor(
 #[derive(Deserialize)]
 pub struct GalleryForm {
     gallery: String,
+    revision: Option<String>,
+    videos: Option<String>,
+    featured_video: Option<String>,
+    card_cover: Option<String>,
 }
+
+fn gallery_revision(value: &serde_json::Value) -> String {
+    use sha2::{Digest, Sha256};
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(value.to_string()))
+}
+
+#[derive(Deserialize)]
+struct GalleryVideo { url: String, title: String, in_gallery: Option<bool> }
 
 #[derive(Deserialize)]
 struct GalleryEntry {
     url: String,
     alt: String,
+    crop: Option<[u16; 4]>,
 }
 
 pub async fn save_gallery(
@@ -218,17 +251,54 @@ pub async fn save_gallery(
     let current: serde_json::Value = sqlx::query_scalar(
         "SELECT gallery_media FROM modules WHERE id=$1 AND seller_id=$2 FOR UPDATE",
     ).bind(id).bind(owner).fetch_optional(&mut *transaction).await?.ok_or(AppError::NotFound)?;
-    let mut gallery: Vec<_> = current.as_array().into_iter().flatten()
-        .filter(|entry| entry["type"] != "image").cloned().collect();
-    for entry in &entries {
-        if !super::catalog::gallery_images(&current).any(|url| url == entry.url) {
-            let (image, extension) = crate::services::media::image_location(&entry.url).ok_or_else(invalid)?;
+    if form.revision.as_ref().is_some_and(|r| r != &gallery_revision(&current)) {
+        return Err(AppError::EditConflict);
+    }
+    let old = current.as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut gallery: Vec<_> = old.iter().filter(|e| match e["type"].as_str() {
+        Some("image") => false,
+        Some("embed") => form.videos.is_none(),
+        Some("featured_video") => form.featured_video.is_none(),
+        Some("card_cover") => form.card_cover.is_none(),
+        _ => true,
+    }).cloned().collect();
+    if let Some(raw) = &form.videos {
+        let videos: Vec<GalleryVideo> = serde_json::from_str(raw).map_err(|_| invalid())?;
+        let mut seen = std::collections::HashSet::new();
+        if videos.len() > 12 { return Err(invalid()); }
+        for item in videos {
+            let video = parse_video_embed(&item.url).ok_or_else(|| AppError::BadRequest("Проверьте ссылку на видеообзор".into()))?;
+            if item.url.len() > 600 || item.title.chars().count() > 160 || !seen.insert(video.embed_url) { return Err(invalid()); }
+            gallery.push(serde_json::json!({"type":"embed","source_url":video.original_url,"title":item.title.trim(),"in_gallery":item.in_gallery.unwrap_or_else(|| old.iter().any(|e|e["source_url"]==item.url && e["in_gallery"].as_bool().unwrap_or(true)))}));
+        }
+    }
+    if let Some(url) = form.featured_video.as_ref().filter(|s|!s.is_empty()) {
+        let video=parse_video_embed(url).ok_or_else(invalid)?;
+        gallery.push(serde_json::json!({"type":"featured_video","url":video.original_url}));
+    }
+    let custom_cover = form.card_cover.as_deref().filter(|url| !url.is_empty());
+    let mut checked = std::collections::HashSet::new();
+    for url in entries.iter().map(|e|e.url.as_str()).chain(custom_cover) {
+        if checked.insert(url) && !old.iter().any(|e| matches!(e["type"].as_str(),Some("card_cover"|"image")) && e["url"] == url) {
+            let (image, extension) = crate::services::media::image_location(url).ok_or_else(invalid)?;
             let owned: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1 AND extension=$2 AND uploaded_by=$3)",
             ).bind(image).bind(extension).bind(owner).fetch_one(&mut *transaction).await?;
             if !owned { return Err(invalid()); }
         }
-        gallery.push(serde_json::json!({"type":"image","url":entry.url,"alt":entry.alt.trim()}));
+    }
+    if let Some(url) = custom_cover {
+        gallery.push(serde_json::json!({"type":"card_cover","url":url}));
+    }
+    for entry in &entries {
+        let mut image = serde_json::json!({"type":"image","url":entry.url,"alt":entry.alt.trim()});
+        if let Some([x,y,w,h]) = entry.crop {
+            if w == 0 || h == 0 || u32::from(x)+u32::from(w)>100 || u32::from(y)+u32::from(h)>100 { return Err(invalid()); }
+            image["crop"] = serde_json::json!([x,y,w,h]);
+        } else if form.revision.is_none() && let Some(crop) = old.iter().find(|e|e["type"]=="image" && e["url"]==entry.url).and_then(|e|e.get("crop")) {
+            image["crop"] = crop.clone();
+        }
+        gallery.push(image);
     }
     sqlx::query("UPDATE modules SET gallery_media=$2,updated_at=now() WHERE id=$1")
         .bind(id).bind(serde_json::Value::Array(gallery)).execute(&mut *transaction).await?;
@@ -318,7 +388,37 @@ pub struct ProductForm {
     #[serde(default)]
     pub(super) extra_categories: Option<String>,
     pub(super) price: String,
-    pub(super) video_url: String,
+    pub(super) video_url: Option<String>,
+    pub(super) search_title: Option<String>,
+    pub(super) search_description: Option<String>,
+    pub(super) faq: Option<String>,
+    pub(super) featured: Option<bool>,
+}
+
+fn parse_faq(input: &str) -> Result<Json<Faq>, AppError> {
+    let invalid = || AppError::BadRequest("Проверьте вопросы и ответы. Можно добавить до 12 пар.".into());
+    let pairs: Faq = serde_json::from_str(input).map_err(|_| invalid())?;
+    if pairs.len() > MAX_FAQ_PAIRS {
+        return Err(invalid());
+    }
+    let mut faq = Vec::with_capacity(pairs.len());
+    for (question, answer) in &pairs {
+        let question = question.trim();
+        let answer = answer.trim();
+        if question.is_empty() && answer.is_empty() {
+            continue;
+        }
+        if question.is_empty() || answer.is_empty() {
+            return Err(AppError::BadRequest("Заполните и вопрос, и ответ.".into()));
+        }
+        if question.chars().count() > 160 || answer.chars().count() > 2_000
+            || question.chars().any(char::is_control) || answer.contains('\0')
+        {
+            return Err(AppError::BadRequest("Вопрос должен вмещаться в 160 символов, ответ — в 2 000.".into()));
+        }
+        faq.push((question.to_owned(), answer.to_owned()));
+    }
+    Ok(Json(faq))
 }
 
 struct ValidProduct<'a> {
@@ -329,6 +429,8 @@ struct ValidProduct<'a> {
     category_id: Uuid,
     price: i64,
     video: Option<&'a str>,
+    edit_video: bool,
+    description_videos: Vec<String>,
 }
 
 fn validate(form: &ProductForm) -> Result<ValidProduct<'_>, AppError> {
@@ -356,20 +458,21 @@ fn validate(form: &ProductForm) -> Result<ValidProduct<'_>, AppError> {
             "Проверьте название, адрес, анонс и описание".into(),
         ));
     }
-    let video = if form.video_url.trim().is_empty() {
+    let video = if form.video_url.as_deref().unwrap_or_default().trim().is_empty() {
         None
     } else {
-        let url = form.video_url.trim();
+        let url = form.video_url.as_deref().unwrap_or_default().trim();
         parse_video_embed(url).ok_or_else(|| {
             AppError::BadRequest("Укажите ссылку на видео поддерживаемого сервиса".into())
         })?;
         Some(url)
     };
-    let content = super::media::clean_editor_html(&form.content);
+    let (marked,description_videos) = crate::services::video_embed::description(&form.content);
+    let content = super::media::clean_editor_html(&marked);
     if content.trim().is_empty() {
         return Err(AppError::BadRequest("Добавьте описание модуля".into()));
     }
-    Ok(ValidProduct { slug, title, summary, content, category_id:form.category_id, price, video })
+    Ok(ValidProduct { slug, title, summary, content, category_id:form.category_id, price, video, description_videos, edit_video: form.video_url.is_some() })
 }
 
 async fn update_product(
@@ -377,14 +480,21 @@ async fn update_product(
 ) -> Result<(), AppError> {
     let changed = sqlx::query(
             "UPDATE modules SET title=$3,short_summary=$4,description_html=$5,category_id=$6,
-                price_kopecks=$7,is_free=$7=0,
-                gallery_media=(CASE WHEN $8::text IS NULL THEN '[]'::jsonb
-                    ELSE jsonb_build_array(jsonb_build_object('type','embed','source_url',$8::text)) END)
-                    || jsonb_path_query_array(gallery_media,'$[*] ? (@.type != \"embed\")'),
+                price_kopecks=$7,is_free=$7=0,description_videos=$10,
+                gallery_media=CASE WHEN NOT $9 OR $8::text IS NOT DISTINCT FROM
+                    (jsonb_path_query_first(gallery_media,'$[*] ? (@.type == \"embed\").source_url') #>> '{}')
+                    THEN gallery_media ELSE
+                    (CASE WHEN $8::text IS NULL THEN '[]'::jsonb
+                     ELSE jsonb_build_array(jsonb_build_object('type','embed','source_url',$8::text)) END)
+                    || COALESCE((SELECT jsonb_agg(entry ORDER BY pos)
+                       FROM jsonb_array_elements(gallery_media) WITH ORDINALITY AS g(entry,pos)
+                       WHERE pos IS DISTINCT FROM (SELECT min(n) FROM jsonb_array_elements(gallery_media) WITH ORDINALITY AS v(e,n) WHERE e->>'type'='embed')
+                         AND NOT (entry->>'type'='embed' AND entry->>'source_url' IS NOT DISTINCT FROM $8::text)), '[]'::jsonb)
+                    END,
                 updated_at=now()
              WHERE id=$1 AND seller_id=$2",
     ).bind(id).bind(owner).bind(product.title).bind(product.summary).bind(&product.content)
-        .bind(product.category_id).bind(product.price).bind(product.video).execute(conn).await?;
+        .bind(product.category_id).bind(product.price).bind(product.video).bind(product.edit_video).bind(&product.description_videos).execute(conn).await?;
     if changed.rows_affected()!=1 {
         return Err(AppError::NotFound);
     }
@@ -428,23 +538,48 @@ async fn save(
     let product = validate(&form)?;
     let primary = product.category_id;
     let extras = form.extra_categories.as_deref().map(parse_extra_categories).transpose()?;
+    let faq = form.faq.as_deref().map(parse_faq).transpose()?;
     let mut tx = state.db.begin().await?;
     ensure_category(&mut tx, primary).await?;
     if let Some(extras) = &extras {
         for &category in extras {ensure_category(&mut tx,category).await?;}
+    }
+    let search_title = form.search_title.as_deref().map(str::trim);
+    let search_description = form.search_description.as_deref().map(str::trim);
+    if search_title.is_some_and(|s| s.chars().count() > 160)
+        || search_description.is_some_and(|s| s.chars().count() > 400)
+    {
+        return Err(AppError::BadRequest("Сократите поисковый заголовок или описание.".into()));
     }
     let id = if let Some(id) = id {
         update_product(&mut *tx, id, owner, product).await?;
         id
     } else {
         sqlx::query_scalar(
-            "INSERT INTO modules(seller_id,category_id,slug,title,short_summary,description_html,price_kopecks,is_free,status,gallery_media)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$7=0,'draft',
-                CASE WHEN $8::text IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(jsonb_build_object('type','embed','source_url',$8::text)) END)
+            "INSERT INTO modules(seller_id,category_id,slug,title,short_summary,description_html,price_kopecks,is_free,status,description_videos,gallery_media)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$7=0,'draft',$9,
+                CASE WHEN $8::text IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(jsonb_build_object('type','embed','source_url',$8::text,'in_gallery',false)) END)
              ON CONFLICT (slug) DO NOTHING RETURNING id",
-        ).bind(owner).bind(product.category_id).bind(product.slug).bind(product.title).bind(product.summary).bind(&product.content).bind(product.price).bind(product.video)
+        ).bind(owner).bind(product.category_id).bind(product.slug).bind(product.title).bind(product.summary).bind(&product.content).bind(product.price).bind(product.video).bind(&product.description_videos)
         .fetch_optional(&mut *tx).await?.ok_or_else(|| AppError::BadRequest("Этот адрес модуля уже занят".into()))?
     };
+    if search_title.is_some() || search_description.is_some() || faq.is_some() {
+        sqlx::query(
+            "INSERT INTO module_editorial(module_id,lang,search_title,search_description,faq)
+             SELECT id,source_lang,coalesce($2,''),coalesce($3,''),coalesce($4,'[]'::jsonb) FROM modules WHERE id=$1
+             ON CONFLICT(module_id,lang) DO UPDATE SET
+               search_title=coalesce($2,module_editorial.search_title),
+               search_description=coalesce($3,module_editorial.search_description),
+               faq=coalesce($4,module_editorial.faq),updated_at=now()
+             WHERE (module_editorial.search_title,module_editorial.search_description,module_editorial.faq) IS DISTINCT FROM
+               (coalesce($2,module_editorial.search_title),coalesce($3,module_editorial.search_description),coalesce($4,module_editorial.faq))",
+        )
+        .bind(id).bind(search_title).bind(search_description).bind(faq).execute(&mut *tx).await?;
+    }
+    if prefix == "/admin/modules" && let Some(featured) = form.featured {
+        sqlx::query("UPDATE modules SET is_featured=$2 WHERE id=$1 AND seller_id=$3 AND is_featured<>$2")
+            .bind(id).bind(featured).bind(owner).execute(&mut *tx).await?;
+    }
     if let Some(mut extras) = extras {
         extras.retain(|category| *category != primary);
         sqlx::query("DELETE FROM module_extra_categories WHERE module_id=$1 AND NOT(category_id=ANY($2))")
@@ -455,7 +590,8 @@ async fn save(
         sqlx::query("DELETE FROM module_extra_categories WHERE module_id=$1 AND category_id=$2").bind(id).bind(primary).execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    *state.presentation.lock().await = None;
+    state.presentation.layout.invalidate();
+    state.presentation.advisor.invalidate();
     Ok(Redirect::to(&format!("{prefix}/{id}")))
 }
 
@@ -697,4 +833,21 @@ mod tests {
         assert_eq!(amount("-1"), None);
         assert_eq!(amount("9.001"), None);
     }
+}
+
+#[derive(Deserialize)]
+pub struct VideoLookup { url: String }
+
+pub async fn video_lookup(
+    State(state): State<AppState>, admin: Option<Extension<AdminSession>>,
+    headers: HeaderMap, Form(form): Form<VideoLookup>,
+) -> Result<axum::Json<serde_json::Value>, AppError> {
+    require_same_origin(&state,&headers)?;
+    let (owner,_) = actor(&state,&headers,admin).await?;
+    let video = parse_video_embed(&form.url).ok_or_else(|| AppError::BadRequest("Укажите ссылку на поддерживаемый видеохостинг".into()))?;
+    if !crate::services::auth::permit(&state.db,"video-metadata",&owner.to_string(),60,60).await? {
+        return Err(AppError::BadRequest("Попробуйте через минуту".into()));
+    }
+    let meta = crate::services::video_metadata::editor(&state,&video).await?;
+    Ok(axum::Json(serde_json::json!({"url":video.original_url,"title":meta.title,"thumbnail":meta.thumbnail,"provider":video.provider.label()})))
 }

@@ -1,3 +1,5 @@
+pub mod admin_nav;
+pub mod promotion;
 use askama::{FastWritable, Template, Values};
 use std::fmt;
 
@@ -57,6 +59,31 @@ impl fmt::Display for Kopecks {
 /// Современные кастомные фильтры Askama 0.15/0.16+ с #[askama::filter_fn] и &dyn Values
 pub mod filters {
     #[askama::filter_fn]
+    pub fn admin_owner(_: &str, values: &dyn Values) -> askama::Result<bool> {
+        Ok(askama::get_value::<bool>(values,"admin_owner").is_ok_and(|owner| *owner))
+    }
+
+    #[askama::filter_fn]
+    pub fn admin_groups(_: &str, _: &dyn Values) -> askama::Result<&'static [super::admin_nav::Group]> {
+        Ok(super::admin_nav::GROUPS)
+    }
+
+    #[askama::filter_fn]
+    pub fn admin_group(route: &str, _: &dyn Values) -> askama::Result<&'static str> {
+        Ok(super::admin_nav::current(route).map_or("", |(group, _)| group.label))
+    }
+
+    #[askama::filter_fn]
+    pub fn admin_section(route: &str, _: &dyn Values) -> askama::Result<&'static str> {
+        Ok(super::admin_nav::current(route).map_or("", |(_, section)| section.path))
+    }
+
+    #[askama::filter_fn]
+    pub fn admin_label(route: &str, _: &dyn Values) -> askama::Result<&'static str> {
+        Ok(super::admin_nav::current(route).map_or("", |(_, section)| section.label))
+    }
+
+    #[askama::filter_fn]
     pub fn asset(value: &str, _: &dyn askama::Values) -> askama::Result<String> {
         Ok(super::asset_url(value).to_owned())
     }
@@ -97,6 +124,22 @@ pub mod filters {
         askama::get_value::<super::site::SiteLayout>(values, "site_layout")
             .cloned()
             .unwrap_or_default()
+    }
+
+    #[askama::filter_fn]
+    pub fn brand_style(_: &str, values: &dyn Values) -> askama::Result<String> {
+        Ok(askama::get_value::<super::site::SiteLayout>(values, "site_layout")
+            .map(|layout| layout.brand.style()).unwrap_or_default())
+    }
+    #[askama::filter_fn]
+    pub fn brand_mark(_: &str, values: &dyn Values) -> askama::Result<(String,bool)> {
+        let docs = askama::get_value::<super::locale::Page>(values,"page").is_ok_and(|p|p.on_docs);
+        Ok(askama::get_value::<super::site::SiteLayout>(values, "site_layout")
+            .map(|l|(l.brand.logo_url(docs,&l.calendar_day),l.brand.tint)).unwrap_or_default())
+    }
+    #[askama::filter_fn]
+    pub fn planet(_: &str, _: &dyn Values) -> askama::Result<&'static str> {
+        Ok(super::brand::MASTER)
     }
 
     #[askama::filter_fn]
@@ -152,8 +195,11 @@ pub mod filters {
                             id: item.id.clone(),
                             label: if item.label == default_label {
                                 super::locale::translate(lang, default_label).into()
-                            } else {
+                            } else if lang == "ru" {
                                 item.label.clone()
+                            } else {
+                                layout.menu_translations.get(lang).and_then(|items| items.get(&item.id))
+                                    .cloned().unwrap_or_else(|| super::locale::translate(lang, default_label).into())
                             },
                             href,
                             current,
@@ -205,32 +251,32 @@ pub mod filters {
     }
 
     #[askama::filter_fn]
-    pub fn protection_label(code: &str, _values: &dyn Values) -> askama::Result<&'static str> {
-        Ok(match code {
+    pub fn protection_label(code: &str, values: &dyn Values) -> askama::Result<&'static str> {
+        Ok(super::locale::translate(language(values), match code {
             "none" => "Без обфускации",
             "ioncube" => "ionCube Loader",
             "license_key" => "Лицензионный ключ",
             "domain_bound" => "Привязка к домену",
             _ => "Защита автора",
-        })
+        }))
     }
 
     #[askama::filter_fn]
-    pub fn download_label(code: &str, _values: &dyn Values) -> askama::Result<&'static str> {
-        Ok(match code {
+    pub fn download_label(code: &str, values: &dyn Values) -> askama::Result<&'static str> {
+        Ok(super::locale::translate(language(values), match code {
             "local_archive" => "Скачивание с miropencart.ru (.ocmod.zip)",
             "external_url" => "Скачивание с сайта разработчика",
             _ => "Цифровая доставка",
-        })
+        }))
     }
 
     #[askama::filter_fn]
-    pub fn license_label(code: &str, _values: &dyn Values) -> askama::Result<&'static str> {
-        Ok(match code {
+    pub fn license_label(code: &str, values: &dyn Values) -> askama::Result<&'static str> {
+        Ok(super::locale::translate(language(values), match code {
             "single_domain" => "На один домен",
             "freeware" => "Бесплатная",
             _ => "Условия автора",
-        })
+        }))
     }
 }
 
@@ -238,6 +284,7 @@ pub mod filters {
 pub struct CardImage {
     pub source: String,
     pub srcset: String,
+    pub crop: String,
 }
 
 #[derive(Debug, Clone)]
@@ -248,6 +295,8 @@ pub struct ModuleCardView {
     pub author: String,
     pub cover_url: Option<CardImage>,
     pub preview_images: Vec<CardImage>,
+    pub video: Option<VideoView>,
+    pub video_mode: &'static str,
     pub preview_animation: Option<(String, i32)>,
     pub is_demo: bool,
     pub category: String,
@@ -286,6 +335,7 @@ impl ModuleCardView {
 #[derive(Template)]
 #[template(path = "home.html")]
 pub struct HomeTemplate {
+    pub first_images: String,
     pub lang: String,
     pub is_catalog: bool,
     pub advisor: bool,
@@ -294,6 +344,8 @@ pub struct HomeTemplate {
     pub chat_enabled: bool,
     pub search_query: String,
     pub active_preset: String,
+    pub previous: Option<String>,
+    pub next: Option<String>,
     pub featured_modules: Vec<ModuleCardView>,
     pub newest_modules: Vec<ModuleCardView>,
 }
@@ -303,6 +355,8 @@ pub struct HomeTemplate {
 pub struct CatalogResultsBlockTemplate {
     pub search_query: String,
     pub active_preset: String,
+    pub previous: Option<String>,
+    pub next: Option<String>,
     pub featured_modules: Vec<ModuleCardView>,
 }
 
@@ -338,11 +392,28 @@ pub struct ReviewView {
     pub body: String,
     pub verified: bool,
     pub seller_reply: Option<String>,
+    pub free: bool,
+    pub reviewed_version: Option<String>,
 }
 
 #[derive(Template)]
 #[template(path = "module_detail.html")]
 pub struct ModuleDetailTemplate {
+    pub search_title: String,
+    pub updated_iso: String,
+    pub updated_label: String,
+    pub faq: Vec<(String, String)>,
+    pub toc_items: Vec<DocTocItem>,
+    pub can_review: bool,
+    pub can_reply: bool,
+    pub compatibility_filters: Vec<(String, String, bool)>,
+    pub compatibility_php: Vec<(String, bool)>,
+    pub default_pane: String,
+    pub relations:Vec<(String,String,String,String)>,
+    pub product_json: String,
+    pub software_identity: String,
+    pub offer_price: Option<String>,
+    pub social_image: String,
     pub lang: String,
     pub id: String,
     pub slug: String,
@@ -360,8 +431,10 @@ pub struct ModuleDetailTemplate {
     pub base_price: Option<Kopecks>,
     pub downloads: Vec<DownloadView>,
     pub images: Vec<ModuleGalleryImage>,
-    pub video: Option<VideoView>,
+    pub videos: Vec<VideoView>,
+    pub gallery_videos: Vec<VideoView>,
     pub builds: Vec<String>,
+    pub compatibility: String,
     pub php_versions: Vec<String>,
     pub protection: String,
     pub download_source: String,
@@ -370,31 +443,53 @@ pub struct ModuleDetailTemplate {
     pub rating: f64,
     pub reviews_count: i32,
     pub docs_url: String,
-    pub docs_pages_count: i64,
+    pub has_docs: bool,
     pub volume_discounts: Vec<VolumeDiscountView>,
     pub reviews: Vec<ReviewView>,
 }
 
+#[derive(Template)]
+#[template(path = "watch_review.html")]
+pub struct WatchReview {
+    pub lang: &'static str,
+    pub slug: String,
+    pub title: String,
+    pub module_title: String,
+    pub description: String,
+    pub video: VideoView,
+    pub structured_data: String,
+}
+
 pub struct ModuleGalleryImage {
+    pub stage: String,
+    pub stage_srcset: String,
+    pub srcset: String,
     pub url: String,
     pub thumbnail: String,
     pub caption: String,
 }
 
+#[derive(Debug, Clone)]
 pub struct VideoView {
+    pub aspect_ratio: f64,
+    pub thumbnail: String,
+    pub provider: &'static str,
+    pub in_gallery: bool,
+    pub anchor: String,
+    pub published_on: Option<String>,
+    pub description: String,
+    pub title: String,
     pub embed_url: String,
     pub original_url: String,
-    pub poster_url: Option<String>,
     pub rutube: bool,
 }
 
-/// Современный HTMX-рендер только блока отзывов без дублирования шаблона (Askama block = "...")
-#[derive(Template)]
-#[template(path = "module_detail.html", block = "reviews_list")]
-pub struct ModuleReviewsBlockTemplate {
-    pub slug: String,
-    pub is_demo: bool,
-    pub reviews: Vec<ReviewView>,
+impl VideoView {
+    pub fn filmstrip_thumbnail(&self) -> String {
+        if self.rutube && !self.thumbnail.is_empty() && !self.thumbnail.contains('?') {
+            format!("{}?size=s",self.thumbnail)
+        } else { self.thumbnail.clone() }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -424,6 +519,7 @@ pub struct DocsPortalTemplate {
     pub active_slug: String,
     pub active_title: String,
     pub active_html: String,
+    pub snippet: String,
     pub toc_items: Vec<DocTocItem>,
     pub nav_items: Vec<DocNavItem>,
     pub docs_ai: bool,
@@ -432,6 +528,7 @@ pub struct DocsPortalTemplate {
 }
 
 pub struct DocDirectoryItem {
+    pub chapter: String,
     pub slug: String,
     pub title: String,
     pub builds: Vec<String>,
@@ -467,19 +564,7 @@ pub struct SellerEditorTemplate {
     pub markdown: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct ForumCategoryView {
-    pub slug: String,
-    pub title: String,
-    pub description: String,
-}
-
-#[derive(Template)]
-#[template(path = "forum.html")]
-pub struct ForumTemplate {
-    pub lang: String,
-    pub categories: Vec<ForumCategoryView>,
-}
+pub mod forum;
 
 #[derive(Template)]
 #[template(path = "legal_page.html")]
@@ -490,9 +575,12 @@ pub struct LegalPageTemplate {
     pub document_heading: bool,
 }
 
+pub struct StaffProvider { pub status: &'static str, pub code: String, pub name: String, pub enabled: bool, pub linked: bool }
+
 #[derive(Template)]
-#[template(path = "login.html")]
+#[template(path="login.html")]
 pub struct LoginTemplate {
+    pub providers:Vec<StaffProvider>,
     pub lang: String,
     pub login: String,
     pub invalid_credentials: bool,
@@ -501,10 +589,51 @@ pub struct LoginTemplate {
 #[derive(Template)]
 #[template(path = "admin.html")]
 pub struct AdminTemplate {
-    pub lang: String,
+    pub health: String,
+    pub sales: Kopecks,
+    pub orders: i64,
+    pub payable: Kopecks,
+    pub applications: i64,
+    pub receipts: i64,
+    pub pending_payouts: i64,
+    pub unread: i64,
+    pub bank_at: Option<String>,
+    pub events: Vec<(String, String, String)>,
+    pub acquiring_ready: bool,
+}
+
+#[derive(Template)]
+#[template(path = "admin_general_settings.html")]
+pub struct AdminGeneralSettings {
     pub seller_mode: String,
     pub saved: bool,
+}
+
+#[derive(Template)]
+#[template(path = "admin_search_settings.html")]
+pub struct AdminSearchSettings {
+    pub alice: bool,
+    pub indexnow: bool,
+    pub webhook: String,
+    pub queue: i64,
+    pub last_accepted: Option<String>,
+    pub last_error: Option<String>,
+    pub saved: bool,
+}
+
+#[derive(Template)]
+#[template(path = "admin_consents.html")]
+pub struct AdminConsents {
+    pub view: ConsentResults,
+}
+
+#[derive(Template)]
+#[template(path = "admin_consents_results.html")]
+pub struct ConsentResults {
     pub consent_rows: Vec<ConsentView>,
+    pub previous: Option<String>,
+    pub next: Option<String>,
+    pub q: String,
 }
 
 pub struct ConsentView {
@@ -521,6 +650,7 @@ pub struct ChatFeedTemplate {
 }
 
 pub struct CommunityMessage {
+    pub attachment: Option<String>,
     pub id: String,
     pub author: String,
     pub body: String,
@@ -531,6 +661,9 @@ pub struct CommunityMessage {
 #[derive(Template)]
 #[template(path = "admin_chat.html")]
 pub struct AdminChatTemplate {
+    pub delivery_issues:Vec<(String,String,String,String)>,
+    pub is_owner: bool,
+    pub bridges: Vec<(String,String,bool,bool,String,i64)>,
     pub lang: String,
     pub saved: bool,
     pub enabled: bool,
@@ -541,6 +674,7 @@ pub struct AdminChatTemplate {
 }
 
 pub struct ThreadSummary {
+    pub unread: bool,
     pub id: String,
     pub title: String,
     pub buyer: String,
@@ -552,6 +686,7 @@ pub struct ThreadSummary {
 #[derive(Template)]
 #[template(path = "admin_inbox.html")]
 pub struct AdminInboxTemplate {
+    pub unread: bool,
     pub lang: String,
     pub threads: Vec<ThreadSummary>,
 }
@@ -677,6 +812,10 @@ pub struct CheckoutResultTemplate {
 #[derive(Template)]
 #[template(path = "admin_payments.html")]
 pub struct AdminPaymentsTemplate {
+    pub trials:Vec<(String,String,String,String)>,
+    pub acquiring: Vec<(String,bool,bool,i16)>,
+    pub route_revision: i64,
+    pub bank_events: Vec<(String,String,String,String)>,
     pub lang: String,
     pub checkout_enabled: bool,
     pub receipt_enabled: bool,
@@ -719,6 +858,7 @@ pub struct CustomerEntryTemplate {
     pub yandex: bool,
     pub vk: bool,
     pub sber: bool,
+    pub email_links: bool,
 }
 
 #[derive(Template)]
@@ -733,10 +873,13 @@ pub struct CustomerAccountTemplate {
     pub yandex_enabled: bool,
     pub vk_enabled: bool,
     pub sber_enabled: bool,
+    pub provider_status: [&'static str; 3],
     pub yandex_linked: bool,
     pub vk_linked: bool,
     pub sber_linked: bool,
     pub note: &'static str,
+    pub library: Vec<activity::LibraryItem>,
+    pub orders_page:u32,pub library_page:u32,pub orders_more:bool,pub library_more:bool,
     pub purchases: Vec<(String, String, &'static str, bool)>,
     pub seller: bool,
     pub checkout: Option<String>,
@@ -745,6 +888,7 @@ pub struct CustomerAccountTemplate {
 #[derive(Template)]
 #[template(path = "admin_passkey.html")]
 pub struct AdminPasskeyTemplate {
+    pub owner: bool,
     pub lang: String,
     pub has_key: bool,
     pub adding: bool,
@@ -753,6 +897,10 @@ pub struct AdminPasskeyTemplate {
 #[derive(Template)]
 #[template(path = "admin_security.html")]
 pub struct AdminSecurityTemplate {
+    pub notification_email: Option<String>,
+    pub email_status: String,
+    pub password_only:bool, pub providers:Vec<StaffProvider>,
+    pub owner: bool,
     pub lang: String,
     pub key_count: i64,
     pub remaining_codes: i64,
@@ -768,6 +916,7 @@ pub struct ProviderSettingsView {
     pub request_email: bool,
     pub request_phone: bool,
     pub request_inn: bool,
+    pub trust_native_email: bool,
     pub sber_scope_tier: String,
     pub secret_set: bool,
     pub callback: String,
@@ -791,10 +940,24 @@ pub struct OAuthSettingsTemplate {
     pub sber_ready: bool,
     pub saved: bool,
     pub key_ready: bool,
+    pub email_domains: String,
+    pub email_domains_revision: i64,
 }
 
 pub mod locale;
 pub mod site;
+pub mod brand;
+
+#[derive(Template)]
+#[template(path = "admin_brand.html")]
+pub struct BrandTemplate {
+    pub lang: String,
+    pub revision: i64,
+    pub brand: brand::Brand,
+    pub presets: &'static [brand::Preset],
+    pub looks: &'static [(&'static str,&'static str)],
+    pub master: String,
+}
 
 #[derive(Template)]
 #[template(path = "admin_presentation.html")]
@@ -823,6 +986,7 @@ pub struct AiSettingsView {
     pub embedding_model: String,
     pub daily_requests: i32,
     pub daily_tokens: i64,
+    pub max_daily_tokens: i64,
     pub output_tokens: i32,
     pub docs: bool,
     pub docs_voice: bool,
@@ -901,11 +1065,21 @@ pub struct SellerModulesTemplate {
 
 #[derive(Default)]
 pub struct SellerProduct {
+    pub search_title: String,
+    pub search_description: String,
+    pub faq: Vec<(String, String)>,
+    pub featured: bool,
     pub id: String,
     pub slug: String,
     pub title: String,
     pub summary: String,
-    pub gallery: Vec<(String, String)>,
+    pub gallery: Vec<(String, String, String)>,
+    pub gallery_revision: String,
+    pub videos: Vec<(String,String,bool)>,
+    pub inline_videos: Vec<String>,
+    pub featured_video: String,
+    pub card_cover: String,
+    pub default_cover: String,
     pub content: String,
     pub video_url: String,
     pub price: String,
@@ -956,12 +1130,14 @@ pub struct DownloadView {
     pub label: String,
     pub filename: String,
     pub size: String,
+    pub size_bytes: i64,
 }
 
 
 #[derive(Template)]
 #[template(path = "cloud_order.html")]
 pub struct CloudOrderTemplate {
+    pub review_url: Option<String>,
     pub invoice: Option<InvoiceDetails>,
     pub documents: Vec<(String, &'static str, bool)>,
     pub lang: String,
@@ -991,6 +1167,7 @@ pub struct CloudOrderTemplate {
 #[derive(Template)]
 #[template(path = "cloud_order.html", block = "order_card")]
 pub struct CloudOrderCardBlockTemplate {
+    pub review_url: Option<String>,
     pub invoice: Option<InvoiceDetails>,
     pub documents: Vec<(String, &'static str, bool)>,
     pub id: String,
@@ -1227,4 +1404,119 @@ pub struct AdminPage {
     pub dispatches: Vec<(String, String, String, Option<String>)>,
     pub authors: Vec<(String, String)>,
     pub diadoc_ready: bool,
+}
+
+#[cfg(test)]
+mod gallery_editor_tests {
+    use super::*;
+
+    #[test]
+    fn gallery_forms_submit_to_the_author_or_admin_route() {
+        for prefix in ["/seller/modules", "/admin/modules"] {
+            let editor = SellerProductTemplate {
+                lang: "ru".into(),
+                item: SellerProduct { id: "example".into(), ..Default::default() },
+                prefix, categories: vec![], extra_categories: vec![], volume: vec![],
+                promotions: vec![], coupons: vec![], preview: None,
+            };
+            let html = editor.render().expect("seller gallery");
+            assert!(html.contains(&format!("action=\"{prefix}/example/gallery\"")));
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "author_application.html")]
+pub struct AuthorApplicationTemplate {
+    pub lang: String,
+    pub status: String,
+    pub name: String,
+    pub proposal: String,
+    pub feedback: String,
+}
+pub struct ApplicationRow {
+    pub id: String,
+    pub name: String,
+    pub account: String,
+    pub proposal: String,
+    pub date: String,
+}
+#[derive(Template)]
+#[template(path = "admin_applications.html")]
+pub struct AdminApplicationsTemplate {
+    pub lang: String,
+    pub rows: Vec<ApplicationRow>,
+}
+pub mod recovery;
+pub mod monitor;
+pub mod activity;
+
+pub struct StaffAccessRow {
+    pub id:String,pub name:String,pub email:String,pub owner:bool,pub password_only:bool,
+    pub active:bool,pub key:bool,pub outstanding:bool,pub fee:String,
+}
+#[derive(Template)]
+#[template(path="admin_access_list.html")]
+pub struct AdminAccessList{pub lang:String,pub rows:Vec<StaffAccessRow>}
+#[derive(Template)]
+#[template(path="admin_access_result.html")]
+pub struct AdminAccessResult{pub lang:String,pub title:String,pub note:String,pub secret:String,pub label:String}
+#[derive(Template)]
+#[template(path="admin_access_accept.html")]
+pub struct AdminAccessAccept{pub lang:String}
+
+#[derive(Template)]
+#[template(path="staff_oauth_result.html")]
+pub struct StaffOAuthResult {pub lang:String,pub heading:String,pub message:String,pub token:String,pub destination:String}
+
+pub struct Policy {
+    pub mode:String,pub bank:String,pub rev:i64,pub start:String,pub min_business:i64,pub min_tochka:i64,pub min_tbank:i64,pub account:String,
+}
+pub struct BalanceRow {pub transmitted:String,pub waiting:String,pub seller:String,pub mode:String,pub source:String,pub held:String,pub mature:String,pub booked:String,pub sent:String,pub review:i64,pub lines:i64}
+pub struct TrialRow {pub id:String,pub bank:String,pub rail:String,pub position:i16,pub amount:String,pub state:String,pub label:String}
+#[derive(Template)]
+#[template(path="admin_payouts.html")]
+pub struct BankPayouts {pub statement_sync: Vec<(String,String,String,String)>,pub incidents:Vec<(String,String,String)>,pub unmatched:Vec<(String,String,String)>,pub coverage:Vec<(String,String,String,String,i64,bool)>,pub diagnostics:(String,i64,i64,i64),pub reports:Vec<(String,String,String,String,String)>,pub report_lines:Vec<(String,String,String,String)>,pub lang:String,pub bank_tochka:bool,pub bank_tbank:bool,pub banks:Vec<(String,String)>,pub sellers:Vec<(String,String)>,pub checks:Vec<(String,String,String)>,pub instructions:Vec<InstructionRow>,pub pilot:bool,pub policy:Policy,pub balances:Vec<BalanceRow>,pub accounts:Vec<(String,String,String)>,pub rows:Vec<TrialRow>,pub request_id:String}
+#[derive(Template)]
+#[template(path="author_payouts.html")]
+pub struct AuthorPayouts {pub reasons:Vec<(String,String,String)>,pub reports:Vec<(String,String,String,String,String)>,pub report_lines:Vec<(String,String,String,String)>,pub lang:String,pub instructions:Vec<InstructionRow>,pub policy:Policy,pub balances:Vec<BalanceRow>}
+
+pub struct InstructionRow{pub needs_approval:bool,pub has_archive:bool,pub bank_reference:String,pub mask:String,pub id:String,pub order:String,pub seller:String,pub mode:String,pub bank:String,pub amount:String,pub state:String,pub label:String}
+
+#[derive(Template)]
+#[template(path = "admin_email_confirm.html")]
+pub struct StaffEmailConfirm { pub token: String }
+
+#[derive(Template)]
+#[template(path = "admin_inbox_results.html")]
+pub struct AdminInboxBlock { pub threads: Vec<ThreadSummary>, pub unread: bool }
+
+#[derive(Template)]
+#[template(path = "admin_npd_register.html")]
+pub struct AdminNpdRegister {
+    pub pilot: Option<(String,String,String)>,
+    pub modules: Vec<(String,String)>,
+    pub summaries: Vec<(String,i16,String,i64,i64,i64,i64,i64,i64)>,
+    pub events: Vec<(String,String,i16,String,String,String,i64,String,String)>,
+    pub postings: Vec<(String,String,String,i64,String,String)>,
+    pub kkt: bool,
+    pub acquiring: bool,
+}
+
+#[derive(Template)]
+#[template(path = "author_npd_register.html")]
+pub struct AuthorNpdRegister {
+    pub lang: String,
+    pub summaries: Vec<(String,i16,String,i64,i64,i64,i64,i64,i64)>,
+    pub events: Vec<(String,String,i16,String,String,String,i64,String,String)>,
+    pub drafts: Vec<(String,String,i64,i64)>,
+    pub legacy: i64,
+}
+
+fn npd_money(value: &i64) -> String {
+    match value {
+        0 => "0 ₽".into(),
+        ..0 => format!("−{}", Kopecks(value.saturating_abs())),
+        _ => Kopecks(*value).to_string(),
+    }
 }

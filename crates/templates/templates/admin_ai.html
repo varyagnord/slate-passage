@@ -35,8 +35,8 @@
   </label>
   <label class="block text-sm">Модель распознавания EasyTokens<input class="field-input mt-2" name="audio_model" value="{{ settings.audio_model }}" maxlength="120"></label>
   <div class="grid gap-4 sm:grid-cols-3">
-    <label class="block text-sm">Запросов в сутки<input class="field-input mt-2" type="number" name="daily_requests" min="1" max="1000" required value="{{ settings.daily_requests }}"></label>
-    <label class="block text-sm">Дневной бюджет токенов<input class="field-input mt-2" type="number" name="daily_tokens" min="512" max="2000000" required value="{{ settings.daily_tokens }}"></label>
+    <label class="block text-sm">Запросов в сутки<input class="field-input mt-2" type="number" name="daily_requests" aria-describedby="ai-request-limit-help" min="0" max="1000" required value="{{ settings.daily_requests }}"><small id="ai-request-limit-help">0 — без ограничения количества запросов.</small></label>
+    <label class="block text-sm">Дневной бюджет токенов<input class="field-input mt-2" type="number" name="daily_tokens" min="512" max="{{ settings.max_daily_tokens }}" required value="{{ settings.daily_tokens }}"></label>
     <label class="block text-sm">Токенов на ответ<input class="field-input mt-2" type="number" name="output_tokens" min="256" max="4000" required value="{{ settings.output_tokens }}"></label>
   </div>
   <button class="primary-button">Сохранить</button>

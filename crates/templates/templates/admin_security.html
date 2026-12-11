@@ -1,14 +1,51 @@
 {% extends "admin_shell.html" %}
+{% import "identity_controls.html" as identity %}
 {% block title %}Безопасность админки — Мир OpenCart{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight">Безопасность админки</h1>
-<section class="surface mt-5 space-y-4">
-  <p class="text-sm text-slate-700">Ключей доступа · {{ key_count }}</p>
-  <p class="text-sm text-slate-700">Резервных кодов осталось · {{ remaining_codes }}</p>
-  {% if can_add %}
-  <form method="post" action="/admin/security/add-key"><button class="primary-button">Добавить резервный ключ</button></form>
-  {% else %}
-  <p class="text-sm text-slate-600">Для добавления ключа выйдите и подтвердите вход паролем и Passkey заново.</p>
+{% if owner %}<a class="primary-button my-4" href="/admin/security/administrators">Администраторы</a>{% endif %}
+<section id="staff-email" class="surface mt-5 space-y-4">
+  <div class="staff-settings-row">
+    <div><h2 class="text-lg font-bold">Почта для уведомлений</h2>
+      <p class="mt-1 text-sm text-(--muted)">Адрес для сообщений админки. Можно использовать ту же почту, что и в кабинете покупателя.</p>
+      {% if let Some(email) = notification_email %}<p class="mt-2 break-all text-sm">Подтверждена · {{ email }}</p>{% endif %}
+    </div>
+    {% if can_add %}<form method="post" action="/admin/security/email" class="grid gap-3">
+      <label for="staff-notification-address">Новый адрес</label>
+      <input id="staff-notification-address" name="email" type="email" autocomplete="email" maxlength="254" class="field-input" required>
+      <button class="primary-button justify-self-start">Отправить ссылку</button>
+    </form>{% else %}<p>Подтвердите вход в разделе ниже, чтобы указать новый адрес.</p>{% endif %}
+  </div>
+  {% if email_status=="pending" %}<p role="status">Откройте письмо и подтвердите адрес в админке.</p>
+  {% else if email_status=="confirmed" %}<p role="status">Почта подтверждена.</p>
+  {% else if email_status=="expired" %}<p role="status">Запросите новую ссылку. Эта уже недействительна.</p>{% endif %}
+</section>
+<section class="surface mt-5 space-y-3">
+  <h2 class="text-xl font-bold">Мои способы входа</h2>
+  <p>{% if password_only %}Можно войти по паролю или через подключённый сервис.{% else %}После пароля или соцвхода потребуется ваш ключ доступа.{% endif %}</p>
+  {% if !can_add %}
+  {% if password_only %}
+  <form method="post" action="/admin/security/password" class="grid max-w-md gap-2">
+    <label>Для изменения способов входа подтвердите пароль<input class="field-input" type="password" name="password" autocomplete="current-password" required></label>
+    <button class="primary-button">Подтвердить пароль</button>
+  </form>
+  {% else %}<form method="post" action="/admin/security/verify"><button class="primary-button">Подтвердить ключом</button></form>{% endif %}
   {% endif %}
+  <ul class="divide-y">
+  {% for p in providers %}
+    <li class="identity-account-row">{{ identity::mark(p.code.as_str()) }}
+      <div><strong>{{ p.name }}</strong><p class="identity-status">{% if p.linked %}Подключён{% else if p.enabled %}Доступен для подключения{% endif %}</p>{% if !p.enabled %}<p class="identity-status">{{ p.status }}</p>{% endif %}</div>
+      {% if can_add %}
+      {% if p.linked %}<form method="post" action="/admin/security/social/{{ p.code }}/unlink"><button class="identity-account-action">Отвязать</button></form>
+      {% else if p.enabled %}<form method="post" action="/auth/{{ p.code }}"><button name="purpose" value="admin_link" class="identity-account-action">Привязать</button></form>{% endif %}
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+<section class="surface mt-5 space-y-4">
+  <h2 class="text-xl font-bold">Ключи доступа</h2>
+  <p>Подключено ключей · {{ key_count }}. Резервных кодов · {{ remaining_codes }}.</p>
+  {% if can_add %}<form method="post" action="/admin/security/add-key"><button class="admin-link">{% if key_count==0 %}Добавить ключ{% else %}Добавить резервный ключ{% endif %}</button></form>{% endif %}
 </section>
 {% endblock %}

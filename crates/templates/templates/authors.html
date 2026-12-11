@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 {% import "breadcrumbs.html" as crumbs %}
+{% block seo %}<meta name="description" content="{{ "Авторы модулей"|tr }}. {% for a in authors.iter().take(3) %}{{ a.name }}. {% endfor %}">{% endblock %}
 {% block title %}{{ "Авторы модулей — Мир OpenCart"|tr }}{% endblock %}
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, "Авторы"|tr) }}{% endblock %}
+{% block before_footer %}{% include "author_invite.html" %}{% endblock %}
 {% block content %}
 <h1 class="text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight">{{ "Авторы модулей"|tr }}</h1>
 {% if authors.is_empty() %}

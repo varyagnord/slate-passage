@@ -29,6 +29,8 @@ use crate::{
     state::AppState,
 };
 
+const MAX_DAILY_TOKENS: i64 = 10_000_000;
+
 pub async fn editor(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
@@ -70,6 +72,7 @@ fn settings_view(settings: Settings) -> miropencart_templates::AiSettingsView {
         embedding_model: settings.embedding_model,
         daily_requests: settings.daily_requests,
         daily_tokens: settings.daily_tokens,
+        max_daily_tokens: MAX_DAILY_TOKENS,
         output_tokens: settings.output_tokens,
     }
 }
@@ -136,8 +139,8 @@ pub async fn save(
         || !model_ok(&settings.embedding_model)
         || (enabled && settings.model.is_empty())
         || (settings.vector && settings.embedding_model.is_empty())
-        || !(1..=1000).contains(&settings.daily_requests)
-        || !(512..=2_000_000).contains(&settings.daily_tokens)
+        || !(0..=1000).contains(&settings.daily_requests)
+        || !(512..=MAX_DAILY_TOKENS).contains(&settings.daily_tokens)
         || !(256..=4000).contains(&settings.output_tokens)
         || key.len() > 4096
         || key.chars().any(char::is_whitespace)

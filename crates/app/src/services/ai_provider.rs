@@ -40,6 +40,12 @@ pub struct Settings {
     pub output_tokens: i32,
 }
 
+impl Settings {
+    pub fn request_limits_enabled(&self) -> bool {
+        self.daily_requests > 0
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -272,8 +278,9 @@ pub async fn reserve(
              SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$3 WHERE $3<=$4
              ON CONFLICT (day,scope) DO UPDATE SET requests=ai_daily_usage.requests+1,
                  token_budget=ai_daily_usage.token_budget+excluded.token_budget
-             WHERE ai_daily_usage.requests < $2 AND ai_daily_usage.token_budget+excluded.token_budget <= $4"
-        ).bind(scope).bind(request_limit).bind(cost).bind(settings.daily_tokens).execute(&mut *tx).await?.rows_affected();
+             WHERE ($2::int IS NULL OR ai_daily_usage.requests < $2)
+               AND ai_daily_usage.token_budget+excluded.token_budget <= $4"
+        ).bind(scope).bind(settings.request_limits_enabled().then_some(request_limit)).bind(cost).bind(settings.daily_tokens).execute(&mut *tx).await?.rows_affected();
         if count == 0 {
             return Ok(false);
         }
@@ -292,6 +299,32 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL; uses only a connection-local temporary table"]
+    async fn unlimited_requests_still_enforce_the_shared_token_budget() {
+        dotenvy::dotenv().ok();
+        let config = crate::config::AppConfig::from_env().unwrap();
+        let db = sqlx::postgres::PgPoolOptions::new().max_connections(1)
+            .connect(&config.database_url).await.unwrap();
+        sqlx::query("CREATE TEMP TABLE ai_daily_usage (
+            day date, scope text, requests int NOT NULL, token_budget bigint NOT NULL,
+            PRIMARY KEY(day,scope))").execute(&db).await.unwrap();
+        let state = AppState::new(db, config).unwrap();
+        let visitor = Uuid::now_v7();
+        let mut settings = Settings { daily_tokens: 10_000_000, ..Settings::default() };
+        sqlx::query("INSERT INTO ai_daily_usage SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,
+            scope, count, 9999998 FROM (VALUES ('global',80),($1,8)) AS previous(scope,count)")
+            .bind(visitor.to_string()).execute(&state.db).await.unwrap();
+        assert!(!reserve(&state, &settings, Some(visitor), 1).await.unwrap());
+        settings.daily_requests = 0;
+        assert!(reserve(&state, &settings, Some(visitor), 2).await.unwrap());
+        assert!(!reserve(&state, &settings, Some(Uuid::now_v7()), 1).await.unwrap());
+        let rows: Vec<(i32,i64)> = sqlx::query_as(
+            "SELECT requests, token_budget FROM ai_daily_usage ORDER BY requests")
+            .fetch_all(&state.db).await.unwrap();
+        assert_eq!(rows, vec![(9, 10_000_000), (81, 10_000_000)]);
+    }
 
     #[tokio::test]
     async fn verifies_local_model_and_sends_one_idempotent_request() {

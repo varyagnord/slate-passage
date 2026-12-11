@@ -124,7 +124,7 @@ pub async fn blog(
         + input.before.len() as i64
         + i64::from(provider.settings.output_tokens)
         + 300;
-    if !permit(
+    if provider.settings.request_limits_enabled() && !permit(
         &state.db,
         "blog-writing",
         &admin.user_id.to_string(),
@@ -236,7 +236,9 @@ pub(super) async fn conversation(
 ) -> Result<Response, AppError> {
     let provider = PrivateRoute::configured().ok_or(AppError::NotFound)?;
     input.validate(2_000)?;
-    if !permit(&state.db, "dm-writing", &who.to_string(), 30, 3600).await? {
+    if ai_provider::settings(state).await?.request_limits_enabled()
+        && !permit(&state.db, "dm-writing", &who.to_string(), 30, 3600).await?
+    {
         return Err(AppError::BadRequest(
             "Лимит ИИ исчерпан. Можно продолжить вручную.".into(),
         ));

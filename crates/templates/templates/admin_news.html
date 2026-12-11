@@ -2,6 +2,7 @@
 {% block title %}Новости сайта — Администрирование{% endblock %}
 {% block admin_content %}
 <h1 class="text-2xl font-bold">Новости сайта</h1>
+{% include "brand_guide.html" %}
 <div class="mt-4 grid gap-5 lg:grid-cols-[minmax(12rem,1fr)_minmax(0,3fr)]">
   <aside class="surface self-start space-y-2">
     <a href="/admin/news" class="admin-link">Новая новость</a>

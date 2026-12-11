@@ -1,12 +1,10 @@
 for (const gallery of document.querySelectorAll('[data-module-gallery]')) {
   const photo = gallery.querySelector('[data-gallery-photo]');
-  const video = gallery.querySelector('[data-gallery-video]');
   const open = gallery.querySelector('[data-gallery-open]');
   const dialog = gallery.querySelector('[data-gallery-dialog]');
   if (!photo || !dialog || typeof dialog.showModal !== 'function') continue;
 
-  const items = [...gallery.querySelectorAll('[data-gallery-item]')];
-  const frames = items.filter(item => !item.hasAttribute('data-video'));
+  const frames = [...gallery.querySelectorAll('[data-gallery-item]')];
   const stage = gallery.querySelector('[data-gallery-image]');
   const caption = gallery.querySelector('[data-gallery-caption]');
   const full = gallery.querySelector('[data-gallery-full]');
@@ -18,16 +16,13 @@ for (const gallery of document.querySelectorAll('[data-module-gallery]')) {
     current = index;
     const frame = frames[current];
     if (!frame) return;
-    if (video && !video.hidden) {
-      video.dispatchEvent(new Event('gallery:hide'));
-      video.hidden = true;
-    }
-    photo.hidden = false;
+    if (frame.dataset.stageSrcset) stage.srcset = frame.dataset.stageSrcset;
+    else stage.removeAttribute('srcset');
     stage.src = frame.dataset.preview;
     stage.alt = frame.dataset.caption;
     caption.textContent = frame.dataset.caption;
     open.href = frame.href;
-    for (const item of items) item.setAttribute('aria-current', String(item === frame));
+    for (const item of frames) item.setAttribute('aria-current', String(item === frame));
     if (scroll) frame.scrollIntoView({block: 'nearest', inline: 'nearest'});
   }
 
@@ -44,17 +39,10 @@ for (const gallery of document.querySelectorAll('[data-module-gallery]')) {
     expand();
   }
 
-  for (const item of items) item.addEventListener('click', event => {
+  for (const item of frames) item.addEventListener('click', event => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    if (item.hasAttribute('data-video') && video) {
-      photo.hidden = true;
-      video.hidden = false;
-      video.dispatchEvent(new Event('gallery:show'));
-      for (const candidate of items) candidate.setAttribute('aria-current', String(candidate === item));
-    } else {
-      select(frames.indexOf(item));
-    }
+    select(frames.indexOf(item));
   });
 
   open.addEventListener('click', event => {

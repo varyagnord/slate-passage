@@ -7,7 +7,7 @@
   {% if has_key && !adding %}
   <p class="mt-3 text-sm text-slate-600">Подтвердите вход зарегистрированным Passkey.</p>
   {% else if !adding %}
-  <p class="mt-3 text-sm text-slate-600">Введите одноразовый код с сервера для привязки первого ключа.</p>
+  <p class="mt-3 text-sm text-slate-600">{% if owner %}Введите одноразовый код с сервера для первого ключа владельца.{% else %}Введите код привязки, полученный у владельца площадки.{% endif %}</p>
   {% endif %}
   <form id="admin-passkey-form" class="mt-5 space-y-4">
     {% if !adding %}
@@ -20,7 +20,7 @@
         </label>
       </details>
       {% else %}
-      <label class="block text-sm font-medium">Код с сервера
+      <label class="block text-sm font-medium">Код привязки
         <input class="field-input mt-1" name="code" maxlength="43" autocomplete="off" required />
       </label>
       {% endif %}

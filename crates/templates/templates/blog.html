@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "breadcrumbs.html" as crumbs %}
+{% block seo %}<meta name="description" content="{{ "Блог"|tr }}. {% for post in posts.iter().take(2) %}{{ post.title }}. {% endfor %}">{% endblock %}
 {% block title %}{{ "Блог — Мир OpenCart"|tr }}{% endblock %}
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, "Блог"|tr) }}{% endblock %}
 {% block content %}

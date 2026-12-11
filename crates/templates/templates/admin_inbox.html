@@ -1,19 +1,11 @@
 {% extends "admin_shell.html" %}
 {% block title %}Сообщения по товарам — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/htmx.min.js"|asset }}"></script>{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Сообщения по товарам</h1>
-<section class="surface mt-5">
-  {% if threads.is_empty() %}<p class="text-sm text-slate-600">Диалогов пока нет.</p>{% endif %}
-  <ul class="divide-y divide-slate-100">
-    {% for thread in threads %}
-    <li>
-      <a href="/admin/messages/{{ thread.id }}" class="block rounded-lg px-3 py-4 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700">
-        <span class="block text-base font-semibold text-blue-800">{{ thread.title }}</span>
-        <span class="mt-1 block text-xs text-slate-600">{{ thread.buyer }} → {{ thread.seller }} · {{ thread.updated_at }}</span>
-        <span class="mt-2 block text-sm text-slate-700 wrap-anywhere">{{ thread.excerpt }}</span>
-      </a>
-    </li>
-    {% endfor %}
-  </ul>
-</section>
+<div class="mt-4 flex gap-2" aria-label="Фильтр диалогов">
+  <a class="admin-link" href="/admin/messages" hx-get="/admin/messages" hx-select="#admin-inbox-results" hx-target="#admin-inbox-results" hx-swap="outerMorph" hx-push-url="true">Все</a>
+  <a class="admin-link" href="/admin/messages?unread=true" hx-get="/admin/messages?unread=true" hx-select="#admin-inbox-results" hx-target="#admin-inbox-results" hx-swap="outerMorph" hx-push-url="true">Непрочитанные</a>
+</div>
+{% include "admin_inbox_results.html" %}
 {% endblock %}

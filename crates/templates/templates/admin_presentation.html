@@ -14,6 +14,13 @@
         <input type="checkbox" data-card-previews {% if layout.card_previews %}checked{% endif %}>
         Превью карточек при наведении
       </label>
+      <label class="block">Видеообзор в карточке каталога
+        <select class="field-input" data-card-video>
+          <option value="auto" {% if layout.card_video.as_str() == "auto" %}selected{% endif %}>Автоматически без звука</option>
+          <option value="click" {% if layout.card_video.as_str() == "click" %}selected{% endif %}>Плеер по наведению, запуск по нажатию</option>
+          <option value="off" {% if layout.card_video.as_str() == "off" %}selected{% endif %}>Выключено</option>
+        </select>
+      </label>
     </section>
     <section class="surface" data-items="pages">
       <h2 class="text-lg font-bold">Доступность разделов</h2>

@@ -1,7 +1,10 @@
 use std::{
+    future::Future,
     io,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
+    task::{Context, Poll},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -47,6 +50,36 @@ pub fn vary_hx_request(response: &mut Response) {
     }
 }
 
+pub fn public_document(
+    headers: &axum::http::HeaderMap,
+    content_type: &'static str,
+    body: String,
+) -> Response {
+    use axum::{http::{StatusCode, header}, response::IntoResponse};
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
+
+    // Weak validators identify the XML across gzip, Brotli and Zstandard.
+    let etag = format!("W/\"{}\"", URL_SAFE_NO_PAD.encode(Sha256::digest(body.as_bytes())));
+    let unchanged = headers.get_all(header::IF_NONE_MATCH).iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|value| value == "*" || value.strip_prefix("W/").unwrap_or(value) == &etag[2..]);
+    let mut response = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(header::CONTENT_TYPE, content_type)], body).into_response()
+    };
+    if let Ok(value) = header::HeaderValue::from_str(&etag) {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+    response.headers_mut().insert(header::CACHE_CONTROL,
+        header::HeaderValue::from_static("public, max-age=0, must-revalidate"));
+    response.headers_mut().insert(header::VARY, header::HeaderValue::from_static("Accept-Encoding"));
+    response
+}
+
 pub fn page_cache(path: &str, response: &mut Response) {
     let headers = response.headers_mut();
     if !headers.contains_key(header::CACHE_CONTROL) {
@@ -55,10 +88,11 @@ pub fn page_cache(path: &str, response: &mut Response) {
             "private, no-cache"
         } else { "private, no-store" }));
     }
-    if path == "/catalog" || path.starts_with("/catalog/") {
+    if path == "/catalog" || path.starts_with("/catalog/") || path.starts_with("/forum/") {
         vary_hx_request(response);
     }
 }
+use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 use tower_http::{
     compression::{
         CompressionLayer, CompressionLevel, Predicate,
@@ -147,7 +181,7 @@ impl FreshSidecars {
             return Ok(path);
         };
         let resolved = tokio::fs::canonicalize(path).await?;
-        if resolved.starts_with(tokio::fs::canonicalize(root).await?) {
+        if resolved.starts_with(root) {
             Ok(resolved)
         } else {
             Err(io::Error::from(io::ErrorKind::NotFound))
@@ -169,10 +203,47 @@ impl FreshSidecars {
     }
 }
 
+pub struct OpenedFile {
+    file: <TokioBackend as Backend>::File,
+    checked_metadata: Option<std::fs::Metadata>,
+}
+
+impl AsyncRead for OpenedFile {
+    fn poll_read(
+        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().file).poll_read(cx, buf)
+    }
+}
+
+impl AsyncSeek for OpenedFile {
+    fn start_seek(self: Pin<&mut Self>, position: io::SeekFrom) -> io::Result<()> {
+        Pin::new(&mut self.get_mut().file).start_seek(position)
+    }
+
+    fn poll_complete(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        Pin::new(&mut self.get_mut().file).poll_complete(cx)
+    }
+}
+
+impl File for OpenedFile {
+    type Metadata = std::fs::Metadata;
+    type MetadataFuture<'a> = Pin<Box<dyn Future<Output = io::Result<Self::Metadata>> + Send + 'a>>;
+
+    fn metadata(&self) -> Self::MetadataFuture<'_> {
+        Box::pin(async {
+            match &self.checked_metadata {
+                Some(metadata) => Ok(metadata.clone()),
+                None => self.file.metadata().await,
+            }
+        })
+    }
+}
+
 impl Backend for FreshSidecars {
-    type File = <TokioBackend as Backend>::File;
+    type File = OpenedFile;
     type Metadata = <TokioBackend as Backend>::Metadata;
-    type OpenFuture = <TokioBackend as Backend>::OpenFuture;
+    type OpenFuture = Pin<Box<dyn Future<Output = io::Result<OpenedFile>> + Send>>;
     type MetadataFuture = <TokioBackend as Backend>::MetadataFuture;
 
     fn open(&self, path: PathBuf) -> Self::OpenFuture {
@@ -181,10 +252,14 @@ impl Backend for FreshSidecars {
             let source = Self::source(&path);
             let file = TokioBackend.open(backend.resolve(path).await?).await?;
             // Check the opened file so a concurrent atomic replacement can't mix builds.
-            if let Some(source) = source {
-                backend.check(source, &file.metadata().await?).await?;
-            }
-            Ok(file)
+            let checked_metadata = if let Some(source) = source {
+                let metadata = file.metadata().await?;
+                backend.check(source, &metadata).await?;
+                Some(metadata)
+            } else {
+                None
+            };
+            Ok(OpenedFile { file, checked_metadata })
         })
     }
 

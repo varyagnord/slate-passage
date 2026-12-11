@@ -24,4 +24,9 @@
   {% else %}
   {{ cards::module_cards(featured_modules, false, true) }}
   {% endif %}
+  {% if previous.is_some() || next.is_some() %}
+  <nav class="mt-6 flex gap-4" aria-label="{{ "Страницы каталога"|tr }}">
+    {% if let Some(url) = previous %}<a class="admin-link" href="{{ url }}">← {{ "Назад"|tr }}</a>{% endif %}
+    {% if let Some(url) = next %}<a class="admin-link" href="{{ url }}">{{ "Далее"|tr }} →</a>{% endif %}
+  </nav>{% endif %}
 </div>

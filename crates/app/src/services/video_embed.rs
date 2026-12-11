@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-/// 5 поддерживаемых видеохостингов: Rutube, YouTube, VK Video, Дзен, Vimeo
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoProvider {
     Rutube,
@@ -12,6 +11,18 @@ pub enum VideoProvider {
     Vimeo,
 }
 
+impl VideoProvider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rutube => "RUTUBE",
+            Self::YouTube => "YouTube",
+            Self::VkVideo => "VK Видео",
+            Self::Dzen => "Дзен",
+            Self::Vimeo => "Vimeo",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SafeVideoEmbed {
     pub provider: VideoProvider,
@@ -19,92 +30,249 @@ pub struct SafeVideoEmbed {
     pub original_url: String,
 }
 
-/// Безопасный серверный парсер URL видео — запрещает произвольные iframe
-pub fn parse_video_embed(raw_url: &str) -> Option<SafeVideoEmbed> {
-    let url = Url::parse(raw_url.trim()).ok()?;
-    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty()
-        || url.password().is_some() || url.port().is_some() {
+/// Construct both public URLs from an allowlisted provider and its validated video ID.
+pub fn parse_video_embed(raw: &str) -> Option<SafeVideoEmbed> {
+    if raw.len() > 600 || raw.trim().contains(char::is_whitespace) {
         return None;
     }
-    let host = url.host_str()?.to_ascii_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host);
-
-    // 1. Rutube
-    if host == "rutube.ru" {
-        let segments: Vec<&str> = url.path_segments()?.filter(|segment| !segment.is_empty()).collect();
-        if let ["video", id] | ["play", "embed", id] = segments.as_slice() {
-            if id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Some(SafeVideoEmbed {
-                    provider: VideoProvider::Rutube,
-                    embed_url: format!("https://rutube.ru/play/embed/{id}"),
-                    original_url: format!("https://rutube.ru/video/{id}/"),
-                });
-            }
-        }
+    let url = Url::parse(raw.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
     }
+    let host = url.host_str()?.trim_start_matches("www.");
+    let segments: Vec<_> = url.path().trim_matches('/').split('/').collect();
+    let param = |name| {
+        url.query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    };
+    let (provider, embed_url, original_url) = match host {
+        "rutube.ru" => {
+            let (["video", id] | ["play", "embed", id]) = segments.as_slice() else {
+                return None;
+            };
+            if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            (
+                VideoProvider::Rutube,
+                format!("https://rutube.ru/play/embed/{id}"),
+                format!("https://rutube.ru/video/{id}/"),
+            )
+        }
+        "youtube.com" | "m.youtube.com" | "youtu.be" | "youtube-nocookie.com" => {
+            let id = match segments.as_slice() {
+                [id] if host == "youtu.be" => id.to_string(),
+                ["watch"] => param("v")?,
+                ["embed" | "shorts" | "live", id] => id.to_string(),
+                _ => return None,
+            };
+            if id.len() != 11
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return None;
+            }
+            (
+                VideoProvider::YouTube,
+                format!("https://www.youtube-nocookie.com/embed/{id}"),
+                format!("https://www.youtube.com/watch?v={id}"),
+            )
+        }
+        "vk.com" | "vk.ru" | "vkvideo.ru" => {
+            let (owner, id) = if segments == ["video_ext.php"] {
+                (param("oid")?, param("id")?)
+            } else {
+                let [path] = segments.as_slice() else {
+                    return None;
+                };
+                let (owner, id) = path.strip_prefix("video")?.split_once('_')?;
+                (owner.to_string(), id.to_string())
+            };
+            let owner = owner.parse::<i64>().ok()?;
+            let id = id.parse::<u64>().ok()?;
+            (
+                VideoProvider::VkVideo,
+                format!("https://vk.com/video_ext.php?oid={owner}&id={id}&hd=2"),
+                format!("https://vkvideo.ru/video{owner}_{id}"),
+            )
+        }
+        "dzen.ru" => {
+            let (["video", "watch", id] | ["embed", id]) = segments.as_slice() else {
+                return None;
+            };
+            if id.len() < 8 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return None;
+            }
+            (
+                VideoProvider::Dzen,
+                format!("https://dzen.ru/embed/{id}"),
+                format!("https://dzen.ru/video/watch/{id}"),
+            )
+        }
+        "vimeo.com" | "player.vimeo.com" => {
+            let id = *segments.last()?;
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (
+                VideoProvider::Vimeo,
+                format!("https://player.vimeo.com/video/{id}?dnt=1"),
+                format!("https://vimeo.com/{id}"),
+            )
+        }
+        _ => return None,
+    };
+    Some(SafeVideoEmbed {
+        provider,
+        embed_url,
+        original_url,
+    })
+}
 
-    // 2. YouTube (privacy-enhanced youtube-nocookie)
-    if host == "youtube.com" || host == "m.youtube.com" || host == "youtu.be" {
-        let video_id = if host == "youtu.be" {
-            url.path().trim_matches('/').to_string()
-        } else {
-            url.query_pairs()
-                .find(|(k, _)| k == "v")
-                .map(|(_, v)| v.to_string())
-                .unwrap_or_default()
+/// Turn intentional embeds into ordinary working links before Ammonia strips iframes.
+/// The marker survives sanitizing and re-editing; prose links and code samples stay intact.
+pub fn description(input: &str) -> (String, Vec<String>) {
+    if !input.contains("://") {
+        return (input.into(), vec![]);
+    }
+    let doc = dom_query::Document::fragment(input);
+    let mut urls = Vec::new();
+    let mut found = false;
+    for node in doc.root().descendants() {
+        let name = node.node_name().unwrap_or_default();
+        if node.ancestors_it(None).any(|p| {
+            matches!(
+                p.node_name().as_deref(),
+                Some(
+                    "code" | "pre" | "script" | "style" | "textarea" | "iframe" | "a" | "template"
+                )
+            )
+        }) {
+            continue;
+        }
+        let parent = node.parent();
+        let block_parent = parent.as_ref().is_some_and(|p| {
+            matches!(
+                p.node_name().as_deref(),
+                Some("p" | "html" | "div" | "li" | "section" | "article" | "blockquote")
+            )
+        });
+        let alone = || {
+            block_parent && {
+                parent.as_ref().is_some_and(|p| {
+                    p.children()
+                        .iter()
+                        .all(|s| s.id == node.id || (s.is_text() && s.text().trim().is_empty()))
+                })
+            }
         };
-        if !video_id.is_empty() && video_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            return Some(SafeVideoEmbed {
-                provider: VideoProvider::YouTube,
-                embed_url: format!("https://www.youtube-nocookie.com/embed/{video_id}"),
-                original_url: raw_url.to_string(),
-            });
-        }
-    }
-
-    // 3. VK Video (vk.com/video-123_456 | vkvideo.ru/video-123_456)
-    if host == "vk.com" || host == "vkvideo.ru" {
-        let path = url.path().trim_matches('/');
-        if let Some(ids) = path.strip_prefix("video") {
-            let mut parts = ids.split('_');
-            if let (Some(oid), Some(id)) = (parts.next(), parts.next()) {
-                if oid.parse::<i64>().is_ok() && id.parse::<i64>().is_ok() {
-                    return Some(SafeVideoEmbed {
-                        provider: VideoProvider::VkVideo,
-                        embed_url: format!("https://vk.com/video_ext.php?oid={oid}&id={id}&hd=2"),
-                        original_url: raw_url.to_string(),
-                    });
+        let raw = match name.as_ref() {
+            "iframe" => node.attr("src").map(|v| v.to_string()),
+            "a" if node.attr("title").as_deref() == Some("module-video") || alone() => {
+                node.attr("href").map(|v| v.to_string())
+            }
+            _ if node.is_text() && block_parent => {
+                let text = node.text();
+                let mut lines = Vec::new();
+                let mut changed = false;
+                for line in text.split('\n') {
+                    if let Some(video) = parse_video_embed(line.trim()) {
+                        lines.push(mark_video(&video, &mut urls));
+                        changed = true;
+                    } else {
+                        lines.push(ammonia::clean_text(line));
+                    }
                 }
+                if changed {
+                    node.replace_with_html(lines.join("\n"));
+                    found = true;
+                }
+                None
             }
+            _ => None,
+        };
+        if let Some(video) = raw.as_deref().and_then(parse_video_embed) {
+            node.replace_with_html(mark_video(&video, &mut urls));
+            found = true;
         }
     }
+    if found {
+        (doc.select_single("html").inner_html().to_string(), urls)
+    } else {
+        (input.into(), urls)
+    }
+}
 
-    // 4. Дзен (dzen.ru/video/watch/<id>)
-    if host == "dzen.ru" {
-        let segments: Vec<&str> = url.path_segments()?.collect();
-        if segments.len() >= 3 && segments[0] == "video" && segments[1] == "watch" {
-            let id = segments[2];
-            if id.chars().all(|c| c.is_ascii_alphanumeric()) && id.len() >= 8 {
-                return Some(SafeVideoEmbed {
-                    provider: VideoProvider::Dzen,
-                    embed_url: format!("https://dzen.ru/embed/{id}"),
-                    original_url: raw_url.to_string(),
-                });
-            }
+fn mark_video(video: &SafeVideoEmbed, urls: &mut Vec<String>) -> String {
+    if !urls.contains(&video.original_url) {
+        urls.push(video.original_url.clone());
+    }
+    let url = ammonia::clean_text(&video.original_url);
+    format!("<a title=\"module-video\" href=\"{url}\">{url}</a>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const URL: &str = "https://rutube.ru/video/0c4eedeadebaf64bc65afc19aeb83431/";
+    #[test]
+    fn intentional_video_blocks_survive_sanitizing_and_reediting() {
+        let input = format!(
+            "<p>Intro</p><iframe src='{URL}' onload='x()'></iframe><p>{URL}</p><p><a href='{URL}'>Review</a></p>"
+        );
+        let (body, urls) = description(&input);
+        assert_eq!(urls, [URL]);
+        let clean = ammonia::clean(&body);
+        assert!(!clean.contains("iframe") && !clean.contains("onload"));
+        assert_eq!(clean.matches("title=\"module-video\"").count(), 3);
+        assert_eq!(description(&clean).1, [URL]);
+        assert!(clean.contains("<p>Intro</p>"));
+    }
+    #[test]
+    fn prose_and_code_samples_stay_in_place() {
+        let input = format!(
+            "<p>See <a href='{URL}'>the manual</a> and <b><a href='{URL}'>this</a></b> or <em>{URL}</em>.</p><pre>{URL}</pre>"
+        );
+        assert_eq!(description(&input), (input, vec![]));
+        let input = format!("Before\n{URL}\nAfter");
+        let (body, urls) = description(&input);
+        assert_eq!(urls, [URL]);
+        assert!(body.contains("Before") && body.contains("After"));
+    }
+    #[test]
+    fn supported_player_and_share_urls_canonicalize_together() {
+        for (src, embed) in [
+            (
+                "https://vkvideo.ru/video-23_45",
+                "https://vk.com/video_ext.php?oid=-23&id=45",
+            ),
+            (
+                "https://youtu.be/abcdefghijk",
+                "https://www.youtube-nocookie.com/embed/abcdefghijk",
+            ),
+            (
+                "https://vimeo.com/24680",
+                "https://player.vimeo.com/video/24680",
+            ),
+            (
+                "https://dzen.ru/video/watch/abcdefgh",
+                "https://dzen.ru/embed/abcdefgh",
+            ),
+            (
+                URL,
+                "https://rutube.ru/play/embed/0c4eedeadebaf64bc65afc19aeb83431",
+            ),
+        ] {
+            assert_eq!(
+                parse_video_embed(src).unwrap(),
+                parse_video_embed(embed).unwrap()
+            );
         }
     }
-
-    // 5. Vimeo (популярный западный видеохостинг без рекламы)
-    if host == "vimeo.com" || host == "player.vimeo.com" {
-        let id = url.path_segments()?.last()?;
-        if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
-            return Some(SafeVideoEmbed {
-                provider: VideoProvider::Vimeo,
-                embed_url: format!("https://player.vimeo.com/video/{id}?dnt=1"),
-                original_url: raw_url.to_string(),
-            });
-        }
-    }
-
-    None
 }

@@ -1,16 +1,25 @@
-{% macro module_cards(modules, warm, is_catalog) %}
+{% macro module_cards(modules, warm, is_catalog, priority = false) %}
 {% let previews = ""|card_previews %}
 <ul class="grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-3">
   {% for m in modules %}
-  <li {% if previews %}data-card-preview{% endif %} class="group relative flex min-w-0 flex-col overflow-hidden rounded-[0.875rem] border border-(--border) {% if warm %}bg-(--surface-warm){% else %}bg-white{% endif %} focus-within:border-(--accent)">
-    <div data-card-picture class="relative aspect-[4/3] overflow-hidden border-b border-(--border) bg-(--surface-subtle)">
+  <li {% if previews %}data-card-preview{% endif %} class="group relative flex min-w-0 flex-col overflow-hidden rounded-(--brand-radius) border border-(--border) {% if warm %}bg-(--surface-warm){% else %}bg-white{% endif %} focus-within:border-(--accent)">
+    <div data-card-picture class="relative z-[4] aspect-[4/3] overflow-hidden border-b border-(--border) bg-(--surface-subtle)">
+    <a data-cover-link href="{{ ""|locale_prefix }}/module/{{ m.slug }}" aria-label="{{ m.title }}" class="block h-full w-full">
       {% if let Some(cover) = m.cover_url %}
-      <img data-card-cover src="{{ cover.source }}" {% if !cover.srcset.is_empty() %}srcset="{{ cover.srcset }}"{% endif %} alt="" width="1024" height="768" {% if is_catalog && loop.first %}loading="eager" fetchpriority="high"{% else %}loading="lazy"{% endif %} decoding="async" class="h-full w-full object-cover" />
+      <img data-card-cover src="{{ cover.source }}" {% if !cover.srcset.is_empty() %}srcset="{{ cover.srcset }}"{% endif %} alt="" width="1024" height="768" {% if (priority || is_catalog) && loop.first %}loading="eager" fetchpriority="high"{% else %}loading="lazy"{% endif %} decoding="async" class="h-full w-full object-contain" />
       {% if previews %}
-      {% for image in m.preview_images %}<span data-card-frame="{{ image.source }}"{% if !image.srcset.is_empty() %} data-card-srcset="{{ image.srcset }}"{% endif %} hidden></span>{% endfor %}
+      {% for image in m.preview_images %}<span data-card-frame="{{ image.source }}" data-crop="{{ image.crop }}"{% if !image.srcset.is_empty() %} data-card-srcset="{{ image.srcset }}"{% endif %} hidden></span>{% endfor %}
       {% if let Some((animation, duration)) = m.preview_animation %}<span data-card-animation="{{ animation }}" data-duration="{{ duration }}" hidden></span>{% endif %}
       {% endif %}
       {% endif %}
+    </a>
+    {% if previews && m.video_mode != "off" %}{% if let Some(video) = m.video %}
+    <div data-card-video="{{ video.embed_url }}" data-unavailable="{{ "Плеер временно недоступен"|tr }}" data-poster="{{ video.thumbnail }}" data-ratio="{{ video.aspect_ratio }}" data-mode="{{ m.video_mode }}" {% if video.rutube %}data-rutube{% endif %} hidden class="card-movie">
+      <div class="card-movie-stage" data-player-stage></div>
+      <div class="card-movie-bar"><button type="button" data-card-close>← {{ "К изображениям"|tr }}</button>
+      <a href="{{ ""|locale_prefix }}/module/{{ m.slug }}">{{ "Перейти к модулю →"|tr }}</a></div>
+    </div>
+    {% endif %}{% endif %}
     </div>
     <div class="flex flex-1 flex-col p-5">
       <p class="truncate text-[0.8125rem] leading-snug text-(--muted) tabular-nums" title="{{ m.builds_label }} · {{ m.php_label }}">{{ m.builds_label }} · {{ m.php_label }}</p>
@@ -19,14 +28,15 @@
       <p class="mt-3 truncate text-[0.8125rem] text-(--muted)" title="{{ m.category }} · {{ m.author }}">{{ m.category }} · {{ m.author }}</p>
       <div class="mt-auto pt-5">
         <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-(--border) pt-3">
-          <span class="text-[0.8125rem] text-(--ink-secondary) {% if m.has_reviews() && !m.is_demo %}tabular-nums{% endif %}">{% if m.is_demo %}{{ "Демо"|tr }}{% else if m.has_reviews() %}{{ m.trust_label() }}{% else %}{{ "Новинка"|tr }}{% endif %}</span>
-          <span class="font-bold text-(--ink) tabular-nums">{{ m.price }}</span>
+          {% if m.is_demo || m.has_reviews() %}<span class="text-[0.8125rem] text-(--ink-secondary) tabular-nums">{% if m.is_demo %}{{ "Демо"|tr }}{% else %}{{ m.trust_label() }}{% endif %}</span>{% endif %}
+          {% if let Some(video) = m.video %}<a data-card-open class="relative z-10 me-auto inline-flex min-h-11 items-center gap-1 text-sm font-medium text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/module/{{ m.slug }}#{{ video.anchor }}"><span aria-hidden="true">▷</span> {{ "Смотреть обзор"|tr }}</a>{% endif %}
+          <span class="ms-auto font-bold text-(--ink) tabular-nums">{{ m.price }}</span>
         </div>
         <div class="mt-2 flex items-center justify-between gap-x-2 text-sm font-semibold">
           {% if m.has_docs && "docs"|page_enabled %}
           <a href="{{ m.docs_url }}" aria-label="{{ "Документация"|tr }} · {{ m.title }}" class="relative z-10 inline-flex min-h-11 items-center rounded-sm text-(--ink-secondary) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Документация"|tr }}</a>
           {% endif %}
-          <a href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" aria-label="{{ "Подробнее"|tr }} · {{ m.title }}" class="ms-auto inline-flex min-h-11 items-center rounded-sm text-(--accent) after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Подробнее →"|tr }}</a>
+          <a href="{{ ""|locale_prefix }}/module/{{ m.slug }}" aria-label="{{ "Подробнее"|tr }} · {{ m.title }}" class="ms-auto inline-flex min-h-11 items-center rounded-sm text-(--accent) after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Подробнее →"|tr }}</a>
         </div>
       </div>
     </div>
