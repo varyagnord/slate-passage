@@ -1,0 +1,30 @@
+{% if !events.is_empty() %}
+<div class="staff-table-scroll" tabindex="0" role="region" aria-label="Операции НПД">
+<table class="table w-full">
+  <thead><tr><th scope="col">Заказ и операция</th><th scope="col">Месяц дохода</th><th scope="col">Дата операции, МСК</th><th scope="col">Ставка и ИНН покупателя</th><th scope="col" class="text-right">Сумма</th><th scope="col">Учёт в ФНС</th><th scope="col">Выплата</th></tr></thead>
+  <tbody>
+  {% for (order, period, rate, inn, operation, stamp, amount, status, payout) in events %}
+  <tr>
+    <td>{% if operation == "sale" %}Продажа{% else %}Возврат · <code>{{ operation }}</code>{% endif %}<br><code>{{ order }}</code></td>
+    <td>{% if period.is_empty() %}На сверке{% else %}{{ period }}{% endif %}</td>
+    <td>{% if stamp.is_empty() %}На сверке{% else %}{{ stamp }}{% endif %}</td>
+    <td>{{ rate }}%{% if !inn.is_empty() %}<br>{{ inn }}{% endif %}</td>
+    <td class="text-right tabular-nums">{{ crate::npd_money(amount) }}</td>
+    <td>{% match status.as_str() %}
+      {% when "confirmed" %}Подтверждён
+      {% when "manual" %}Нужно отразить в «Моём налоге»
+      {% when "fns_check" %}Чек выпущен · сверьте с ФНС
+      {% when "queued" %}В очереди кассы
+      {% when "sending" %}Отправляется в кассу
+      {% when "accepted" %}Касса приняла запрос
+      {% else %}Требуется сверка
+      {% endmatch %}</td>
+    <td>{% if !payout.is_empty() %}<code>{{ payout }}</code>{% else %}—{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p>Здесь появятся оплаты и подтверждённые денежные возвраты по заказам НПД.</p>
+{% endif %}

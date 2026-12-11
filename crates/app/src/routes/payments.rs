@@ -301,7 +301,14 @@ pub async fn settings(
            AND o.fiscal_receipt_status IN ('submitted','refund_submitted')
          ORDER BY o.paid_at ASC LIMIT 20",
     ).fetch_all(&state.db).await?;
+    let routes:Vec<(String,bool,bool,i16,i64)>=sqlx::query_as("SELECT provider,cards,sbp,priority,revision FROM acquiring_routes ORDER BY priority,provider")
+        .fetch_all(&state.db).await?;
+    let route_revision=routes.first().map_or(0, |row|row.4);
     Ok(HtmlTemplate(AdminPaymentsTemplate {
+        trials:sqlx::query_as("SELECT provider,method,result,to_char(checked_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') FROM acquiring_trials ORDER BY id DESC LIMIT 10").fetch_all(&state.db).await?,
+        route_revision,
+        acquiring:routes.into_iter().map(|(p,c,s,n,_)|(p,c,s,n)).collect(),
+        bank_events:sqlx::query_as("SELECT stream,kind,operation,to_char(received_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') FROM bank_webhook_receipts ORDER BY id DESC LIMIT 20").fetch_all(&state.db).await?,
         lang,
         checkout_enabled: site_flags::enabled(&state.db, DEMO_CHECKOUT).await?,
         receipt_enabled: site_flags::enabled(&state.db, DEMO_RECEIPT).await?,
@@ -342,4 +349,32 @@ pub async fn save(
 
 pub async fn webhook_unavailable() -> StatusCode {
     StatusCode::SERVICE_UNAVAILABLE
+}
+
+#[derive(Deserialize)]
+pub struct AcquiringChoice {
+    revision:i64, primary:String, cloudpayments_card:Option<String>,
+    tochka_card:Option<String>,tochka_sbp:Option<String>,tbank_card:Option<String>,tbank_sbp:Option<String>,
+}
+
+pub async fn acquiring(State(state):State<AppState>,Extension(actor):Extension<super::auth::AdminSession>,
+    headers:HeaderMap,Form(f):Form<AcquiringChoice>)->Result<Redirect,AppError>{
+    require_same_origin(&state,&headers)?;
+    if actor.user_id!=super::admin_access::OWNER || !actor.fresh {return Err(AppError::Forbidden);}
+    let mut rows=[
+        ("cloudpayments",f.cloudpayments_card.is_some(),false),
+        ("tochka",f.tochka_card.is_some(),f.tochka_sbp.is_some()),
+        ("tbank",f.tbank_card.is_some(),f.tbank_sbp.is_some())
+    ];
+    if !rows.iter().any(|r| r.0==f.primary){return Err(AppError::BadRequest("Выберите провайдера.".into()));}
+    rows.sort_by_key(|r|r.0!=f.primary);
+    let mut tx=state.db.begin().await?;
+    sqlx::query("SELECT provider FROM acquiring_routes ORDER BY provider FOR UPDATE").execute(&mut *tx).await?;
+    for (i,(provider,card,sbp)) in rows.into_iter().enumerate(){
+        let changed=sqlx::query("UPDATE acquiring_routes SET cards=$2,sbp=$3,priority=$4,revision=revision+1 WHERE provider=$1 AND revision=$5")
+            .bind(provider).bind(card).bind(sbp).bind((i+1) as i16).bind(f.revision).execute(&mut *tx).await?;
+        if changed.rows_affected()!=1{return Err(AppError::EditConflict);}
+    }
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/payments?saved=true#acquiring"))
 }

@@ -56,7 +56,7 @@ pub async fn current(state: &AppState, headers: &HeaderMap) -> Result<Option<Cus
     };
     let user = sqlx::query_as::<_,Customer>(
         "SELECT u.id, u.email, u.email_verified_at IS NOT NULL AS email_verified, u.display_name,
-                u.password_hash IS NOT NULL AS has_password, s.fresh_until > now() AS fresh, u.auth_epoch
+                u.password_hash IS NOT NULL AS has_password, true AS fresh, u.auth_epoch
          FROM customer_sessions s JOIN users u ON u.id=s.user_id
          WHERE s.token_hash=$1 AND s.expires_at>now() AND u.role_code IN ('buyer','seller')
            AND NOT u.is_anonymized AND NOT u.is_ai_bot",
@@ -78,11 +78,15 @@ pub(super) async fn issue_session(
 }
 
 pub(super) fn account_redirect(state: &AppState, token: String) -> Result<Response, AppError> {
-    let lang = crate::i18n::PAGE.try_with(|page| page.locale.clone()).unwrap_or_else(|_| "ru".into());
-    session::redirect(&miropencart_templates::locale::path(&lang, "/account"), Kind::Customer.cookie(state, token, TTL))
+    account_redirect_to(state, token, "/account")
 }
 
-async fn entry(
+pub(super) fn account_redirect_to(state: &AppState, token: String, path: &str) -> Result<Response, AppError> {
+    let lang = crate::i18n::PAGE.try_with(|page| page.locale.clone()).unwrap_or_else(|_| "ru".into());
+    session::redirect(&miropencart_templates::locale::path(&lang, path), Kind::Customer.cookie(state, token, TTL))
+}
+
+pub(super) async fn entry(
     state: &AppState,
     lang: String,
     mode: &'static str,
@@ -95,7 +99,7 @@ async fn entry(
     } else {
         (false, false, false)
     };
-    Ok(session::no_store(HtmlTemplate(CustomerEntryTemplate {
+    let mut response = session::no_store(HtmlTemplate(CustomerEntryTemplate {
         lang,
         mode,
         email,
@@ -104,11 +108,15 @@ async fn entry(
         yandex,
         vk,
         sber,
-    })))
+        email_links: mode == "login" && super::email_access::has_domains(state).await?,
+    }));
+    if note == INVALID_LOGIN {response.extensions_mut().insert(crate::monitor::Cause("credentials"));}
+    Ok(response)
 }
 
 #[derive(Deserialize)]
 pub struct NoticeQuery {
+    orders_page:Option<u32>,library_page:Option<u32>,
     notice: Option<String>,
     next: Option<String>,
 }
@@ -134,6 +142,8 @@ pub async fn login(
     };
     let mut response = entry(&state, lang, "login", String::new(), note, String::new()).await?;
     if let Some(slug) = next {
+        session::append_cookie(&mut response,Kind::ForumReturn.clear(&state))?;
+        if Kind::AuthorReturn.value(&state, &headers).is_some() { session::append_cookie(&mut response,Kind::AuthorReturn.clear(&state))?; }
         session::append_cookie(&mut response,Kind::CheckoutReturn.cookie(&state,slug.into(),Duration::from_secs(30*60)))?;
     }
     Ok(response)
@@ -321,7 +331,7 @@ fn valid_address(email: &str) -> Result<String, AppError> {
         .ok_or_else(|| AppError::BadRequest("Укажите корректный email.".into()))
 }
 
-async fn permit_mail_source(state: &AppState, headers: &HeaderMap) -> Result<bool, AppError> {
+pub(super) async fn permit_mail_source(state: &AppState, headers: &HeaderMap) -> Result<bool, AppError> {
     if std::env::var("TRUST_PROXY_REAL_IP").as_deref() != Ok("1") {
         return Ok(true);
     }
@@ -385,7 +395,7 @@ async fn mail_action(
 
 #[derive(Deserialize)]
 pub struct TokenQuery {
-    token: String,
+    pub(super) token: String,
 }
 
 pub async fn email_form(
@@ -515,11 +525,17 @@ pub async fn account(
     let Some(user) = current(&state, &headers).await? else {
         return Ok(session::no_store(Redirect::to(&miropencart_templates::locale::path(&lang, "/auth/login"))));
     };
+    if let Some(path) = Kind::ForumReturn.value(&state,&headers).and_then(|v|super::forum::return_path(&v)) {
+        return session::redirect(&miropencart_templates::locale::path(&lang,&path),Kind::ForumReturn.clear(&state));
+    }
+    if Kind::AuthorReturn.value(&state, &headers).as_deref() == Some("apply") {
+        return session::redirect(&miropencart_templates::locale::path(&lang,"/authors/apply"), Kind::AuthorReturn.clear(&state));
+    }
     let checkout = Kind::CheckoutReturn.value(&state,&headers).and_then(|slug| {
         let path = format!("/checkout/{slug}");
         checkout_slug(&path).map(|_| slug)
     });
-    let (yandex_enabled, vk_enabled, sber_enabled) = oauth::buttons(&state, false).await?;
+    let [yandex, vk, sber] = oauth::availability_list(&state, false).await?;
     let links: Vec<String> =
         sqlx::query_scalar("SELECT provider FROM oauth_accounts WHERE user_id=$1")
             .bind(user.id)
@@ -545,13 +561,17 @@ pub async fn account(
         Some("last") => "Оставьте хотя бы один доступный способ входа.",
         _ => "",
     };
+    let orders_page=query.orders_page.unwrap_or(1).clamp(1,100000);
+    let library_page=query.library_page.unwrap_or(1).clamp(1,100000);
+    let (library,library_more)=super::activity::library(&state,user.id,&lang,library_page).await?;
     let purchases: Vec<(Uuid,String,String,bool)> = sqlx::query_as(
         "SELECT o.id,m.title,o.status,coalesce(c.is_test,b.is_test,true) FROM orders o LEFT JOIN cloudpayments_orders c ON c.order_id=o.id
          LEFT JOIN business_orders b ON b.order_id=o.id
          JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
-         WHERE o.buyer_id=$1 AND (c.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY o.created_at DESC LIMIT 50"
-    ).bind(user.id).fetch_all(&state.db).await?;
-    let purchases = purchases.into_iter().map(|(id,title,status,sandbox)| {
+         WHERE o.buyer_id=$1 AND (c.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY o.created_at DESC,o.id,i.id LIMIT 21 OFFSET $2"
+    ).bind(user.id).bind(i64::from(orders_page-1)*20).fetch_all(&state.db).await?;
+    let orders_more=purchases.len()>20;
+    let purchases = purchases.into_iter().take(20).map(|(id,title,status,sandbox)| {
         let status = match status.as_str() {
             "paid" => "Оплачен", "refunded" => "Возвращён", "pending" => "Ожидает оплаты",
             "failed" => "Оплата отклонена", _ => "Отменён",
@@ -567,14 +587,15 @@ pub async fn account(
         verified: user.email_verified,
         has_password: user.has_password,
         fresh: user.fresh,
-        yandex_enabled,
-        vk_enabled,
-        sber_enabled,
+        yandex_enabled: yandex.ready(),
+        vk_enabled: vk.ready(),
+        sber_enabled: sber.ready(),
+        provider_status: [yandex.message(), vk.message(), sber.message()],
         yandex_linked,
         vk_linked,
         sber_linked,
         note,
-        purchases,
+        purchases,library,library_more,orders_more,library_page,orders_page,
         seller,
         checkout,
     })))

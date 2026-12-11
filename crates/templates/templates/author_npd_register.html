@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ "Налоговый реестр НПД"|tr }} · Мир OpenCart{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-7xl space-y-5">
+  <a class="admin-link" href="{{ "/seller/payouts"|local_path }}">← {{ "Выплаты автору"|tr }}</a>
+  <h1 class="text-3xl font-bold">{{ "Налоговый реестр НПД"|tr }}</h1>
+  <p>{{ "Налоговая база — деньги покупателей до комиссии площадки за вычетом возвратов. Один банковский перевод может покрывать несколько продаж по разным ставкам."|tr }}</p>
+  {% if legacy > 0 %}<p>{{ "Начисления до запуска реестра требуют сверки по исходным документам."|tr }} {{ legacy }}.</p>{% endif %}
+  {% if !drafts.is_empty() %}
+  <section class="surface space-y-3">
+    <h2 class="text-xl font-bold">{{ "Месяцы и срок передачи сведений"|tr }}</h2>
+    {% for (period, due, remaining, manual) in drafts %}
+      <p><strong><time datetime="{{ period }}">{{ period }}</time></strong> · {{ "Срок"|tr }} <time datetime="{{ due }}">{{ due }}</time> · {{ "Операций на сверке"|tr }} {{ remaining }} · {{ "Для ручного учёта"|tr }} {{ manual }} ·
+        <a class="admin-link" href="{{ "/seller/payouts/npd/export"|local_path }}/{{ period }}">{{ "Скачать CSV"|tr }}</a></p>
+    {% endfor %}
+  </section>
+  {% endif %}
+  <section class="surface space-y-3"><h2 class="text-xl font-bold">{{ "Итоги по месяцам"|tr }}</h2>{% include "npd_summaries.html" %}</section>
+  <section class="surface space-y-3"><h2 class="text-xl font-bold">{{ "Операции"|tr }}</h2>{% include "npd_events.html" %}</section>
+  <p>{{ "Сверьте сведения с «Моим налогом». По продажам, которые уже учтены в ФНС, повторно внесите только подтверждённые корректировки возвратов. Суммы по компаниям и ИП сверяются по каждому ИНН."|tr }}</p>
+</div>
+{% endblock %}

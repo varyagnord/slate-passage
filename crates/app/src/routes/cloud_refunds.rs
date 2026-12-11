@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{
     auth::{AdminSession, require_same_origin},
-    cloud_checkout::{available, decimal, order_on_terminal, transaction_id},
+    cloud_checkout::{decimal, transaction_id},
     seller_products::amount,
     visitor,
 };
@@ -21,7 +21,7 @@ use crate::{error::{AppError, HtmlTemplate}, i18n::ActiveLang, state::AppState};
 const ORDER: &str = "
     SELECT o.id,o.buyer_id,m.title,o.status,o.total_kopecks,p.refunded_kopecks,
            p.is_test,p.smoke,p.terminal_public_id,o.external_payment_id AS transaction,
-           o.fiscal_receipt_payload AS fiscal
+           o.fiscal_receipt_payload AS fiscal,p.fiscal_source='npd_kkt' AS npd_kkt
     FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
     JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
     WHERE o.id=$1 AND o.provider='cloudpayments' ORDER BY i.id LIMIT 1";
@@ -39,6 +39,7 @@ struct Order {
     terminal_public_id: Option<String>,
     transaction: Option<String>,
     fiscal: Value,
+    npd_kkt: bool,
 }
 
 impl Order {
@@ -53,8 +54,7 @@ impl Order {
         if self.status != "paid" || self.remaining() <= 0 {
             return Some("У заказа нет оплаченной суммы для возврата.");
         }
-        if !available(state) || !order_on_terminal(state, self.terminal_public_id.as_deref())
-            || self.is_test != (state.config.cloudpayments_mode == "test")
+        if super::cloud_checkout::payment_credentials(state,self.npd_kkt,self.is_test,self.terminal_public_id.as_deref()).is_none()
         {
             return Some("Для возврата нужен исходный терминал в режиме этой оплаты.");
         }
@@ -162,7 +162,7 @@ pub async fn submit(
     }
     let transaction = order.transaction.as_deref().and_then(|value|value.parse::<u64>().ok())
         .ok_or_else(||AppError::BadRequest("Номер транзакции оплаты недоступен.".into()))?;
-    let fiscal = refund_snapshot(&order.fiscal,order.total_kopecks,refund)?;
+    let fiscal = if order.npd_kkt {json!({})} else {refund_snapshot(&order.fiscal,order.total_kopecks,refund)?};
     let reserved = sqlx::query(
         "INSERT INTO cloudpayments_refund_requests(id,order_id,actor_id,amount_kopecks,prior_refunded_kopecks,status)
          VALUES($1,$2,$3,$4,$5,'sending') ON CONFLICT DO NOTHING",
@@ -173,9 +173,11 @@ pub async fn submit(
         return Ok(redirect);
     }
 
-    let result = if provider_matches(&state,&order,transaction).await {
+    let creds=super::cloud_checkout::payment_credentials(&state,order.npd_kkt,order.is_test,order.terminal_public_id.as_deref())
+        .ok_or_else(||AppError::BadRequest("Исходный терминал недоступен.".into()))?;
+    let result = if provider_matches(&state,&creds,&order,transaction).await {
         let response = provider_call(
-            &state,"payments/refund",json!({"TransactionId":transaction,"Amount":decimal(refund),"JsonData":fiscal}),
+            &state,&creds,"payments/refund",json!({"TransactionId":transaction,"Amount":decimal(refund),"JsonData":fiscal}),
             Some(form.request_id),
         ).await;
         match response {
@@ -201,7 +203,7 @@ fn money(value: &Value) -> Option<i64> {
     value.as_str().map_or_else(||amount(&value.to_string()),amount)
 }
 
-fn refund_snapshot(original: &Value, total: i64, refund: i64) -> Result<Value,AppError> {
+pub(super) fn refund_snapshot(original: &Value, total: i64, refund: i64) -> Result<Value,AppError> {
     let error = || AppError::BadRequest("Сумма возврата не согласуется с составом исходного чека.".into());
     let mut result = original.clone();
     let receipt = result.pointer_mut("/cloudpayments/customerReceipt").ok_or_else(error)?;
@@ -230,8 +232,8 @@ fn transaction_value(value: &Value) -> Option<String> {
         .filter(|id|id!="0")
 }
 
-async fn provider_matches(state:&AppState,order:&Order,transaction:u64)->bool {
-    let Some(result)=provider_call(state,"payments/get",json!({"TransactionId":transaction}),None).await else {return false};
+async fn provider_matches(state:&AppState,creds:&(String,String),order:&Order,transaction:u64)->bool {
+    let Some(result)=provider_call(state,creds,"payments/get",json!({"TransactionId":transaction}),None).await else {return false};
     let model=&result["Model"];
     let mode=match &model["TestMode"] {
         Value::Bool(test)=>Some(*test),
@@ -246,9 +248,9 @@ async fn provider_matches(state:&AppState,order:&Order,transaction:u64)->bool {
         && model["AccountId"].as_str().is_none_or(|id|id==order.buyer_id.to_string())
 }
 
-async fn provider_call(state:&AppState,path:&str,payload:Value,request_id:Option<Uuid>)->Option<Value> {
+async fn provider_call(state:&AppState,creds:&(String,String),path:&str,payload:Value,request_id:Option<Uuid>)->Option<Value> {
     let mut request=state.http.post(format!("https://api.cloudpayments.ru/{path}"))
-        .basic_auth(&state.config.cloudpayments_public_id,Some(&state.config.cloudpayments_api_secret))
+        .basic_auth(&creds.0,Some(&creds.1))
         .json(&payload);
     if let Some(id)=request_id { request=request.header("X-Request-ID",id.to_string()); }
     request.send().await.ok()?.error_for_status().ok()?.json().await.ok()

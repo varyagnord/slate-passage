@@ -1,0 +1,83 @@
+{% extends "admin_shell.html" %}
+{% block title %}Реестр НПД · Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="space-y-5">
+  <h1 class="text-3xl font-bold">Реестр НПД</h1>
+  <p>Пилот по расчётному счёту. Оплата картой для физлица, счёт Эльбы для компании или ИП. Один перевод автору проходит по ведомости выплат.</p>
+  <form method="post" action="/admin/security/verify"><button class="admin-link">Подтвердить полномочия ключом</button></form>
+  <section class="surface space-y-3">
+    <h2 class="text-xl font-bold">Закрытый пилот</h2>
+    {% if kkt %}<p>Ключи агентской ККТ заданы.</p>{% else %}<p>Для запуска нужны отдельные ключи агентской ККТ и настройка уведомления кассы.</p>{% endif %}
+    {% if acquiring %}<p>Доступ к отдельному терминалу задан.</p>{% else %}<p>Подключите отдельный терминал CloudPayments с отключёнными автоматическими чеками.</p>{% endif %}
+    {% match pilot %}
+    {% when Some with ((id, title, slug)) %}
+      <p><strong>{{ title }}</strong> · <a class="admin-link" href="/checkout/{{ slug }}">Страница оплаты для участников</a></p>
+      <form method="post" action="/admin/payouts/npd-register/close"><button class="admin-link">Закрыть создание новых заказов</button></form>
+    {% when None %}
+      {% if modules.is_empty() %}<p>Подготовьте платный модуль автора с подтверждённым НПД, агентским договором и проверенным архивом.</p>
+      {% else %}
+      <form method="post" action="/admin/payouts/npd-register" class="grid gap-3">
+        <label>Модуль<select class="field-input" name="module" required>{% for (id,title) in modules %}<option value="{{ id }}">{{ title }}</option>{% endfor %}</select></label>
+        <label>UUID кабинета покупателя-физлица<input class="field-input" name="card_buyer" maxlength="36" required></label>
+        <label>UUID кабинета представителя компании или ИП<input class="field-input" name="invoice_buyer" maxlength="36" required></label>
+        <label>ИНН компании или ИП<input class="field-input" name="invoice_inn" inputmode="numeric" pattern="[0-9]{10}([0-9]{2})?" required></label>
+        <label>Номер документа о применимости безнала без ККТ<input class="field-input" name="exemption_ref" minlength="4" maxlength="160" required></label>
+        <label>Ссылка на подтверждение настроек терминала без авточеков<input class="field-input" name="acquiring_ref" minlength="4" maxlength="160" required></label>
+        <div><button class="btn-primary" {% if !kkt || !acquiring %}disabled{% endif %}>Открыть пилот</button></div>
+      </form>
+      {% endif %}
+    {% endmatch %}
+  </section>
+  <section class="surface space-y-3">
+    <h2 class="text-xl font-bold">Банк и ФНС</h2>
+    <details>
+      <summary>Привязать поступление</summary>
+      <p>Укажите UUID проводки и номер реестра банка или эквайера. В каждой строке введите UUID заказа, комиссию эквайера в рублях и, если даты оплаты ещё нет в реестре, время приёма денег с часовым поясом. Для счёта Эльбы укажите нулевую комиссию. ИНН в операции банка должен совпадать с ИНН заказа.</p>
+      <form class="grid gap-3" method="post" action="/admin/payouts/npd-register/fund">
+        <label>UUID проводки<input class="field-input" name="posting" maxlength="36" required></label>
+        <label>Заказы и комиссия<textarea class="field-input" name="orders" rows="3" required></textarea></label>
+        <label>Номер документа сверки<input class="field-input" name="evidence" minlength="4" maxlength="160" required></label>
+        <div><button class="btn-primary">Подтвердить поступление</button></div>
+      </form>
+    </details>
+    <details>
+      <summary>Зафиксировать возврат по счёту</summary>
+      <p>Запись создаётся по уже списанным деньгам. Укажите заказ из назначения платежа и проводку на счёт покупателя.</p>
+      <form class="grid gap-3" method="post" action="/admin/payouts/npd-register/refund">
+        <label>UUID заказа<input class="field-input" name="order" maxlength="36" required></label>
+        <label>UUID расходной проводки<input class="field-input" name="posting" maxlength="36" required></label>
+        <label>Номер документа сверки<input class="field-input" name="evidence" minlength="4" maxlength="160" required></label>
+        <div><button class="btn-primary">Зафиксировать возврат</button></div>
+      </form>
+    </details>
+    <details>
+      <summary>Дополнить отсутствующую дату возврата по карте</summary>
+      <form class="grid gap-3" method="post" action="/admin/payouts/npd-register/refund-date">
+        <label>Номер транзакции возврата CloudPayments<input class="field-input" name="transaction" inputmode="numeric" maxlength="20" required></label>
+        <label>Время возврата с часовым поясом (RFC 3339)<input class="field-input" name="occurred" placeholder="2026-12-10T12:30:00+03:00" required></label>
+        <label>Номер документа эквайера<input class="field-input" name="evidence" minlength="4" maxlength="160" required></label>
+        <div><button class="btn-primary">Зафиксировать дату</button></div>
+      </form>
+    </details>
+    <details>
+      <summary>Подтвердить отражение операции в ФНС</summary>
+      <p>Укажите <code>sale</code> для продажи или код конкретного возврата из таблицы. Проверьте сумму и налоговый месяц в «Моём налоге» и укажите номер подтверждающего документа. Для записи через кассу сначала дождитесь подписанного уведомления о чеке.</p>
+      <form class="grid gap-3" method="post" action="/admin/payouts/npd-register/evidence">
+        <label>UUID заказа<input class="field-input" name="order" maxlength="36" required></label>
+        <label>Код операции<input class="field-input" name="operation" maxlength="80" required></label>
+        <label>Номер подтверждения ФНС<input class="field-input" name="evidence" minlength="4" maxlength="160" required></label>
+        <div><button class="btn-primary">Подтвердить учёт</button></div>
+      </form>
+    </details>
+    {% if !postings.is_empty() %}
+    <details><summary>Движения на счёте пилота</summary>
+      <ul>{% for (id, bank, direction, amount, day, order) in postings %}
+        <li>{{ day }} · {{ bank }} · {% if direction == "credit" %}Приход{% else %}Списание{% endif %} · {{ crate::npd_money(amount) }} · <code>{{ id }}</code>{% if !order.is_empty() %} · Заказ <code>{{ order }}</code>{% endif %}</li>
+      {% endfor %}</ul>
+    </details>
+    {% endif %}
+  </section>
+  <section class="surface space-y-3"><h2 class="text-xl font-bold">Итоги по месяцам</h2>{% include "npd_summaries.html" %}</section>
+  <section class="surface space-y-3"><h2 class="text-xl font-bold">Операции</h2>{% include "npd_events.html" %}</section>
+</div>
+{% endblock %}

@@ -1,0 +1,7 @@
+<section id="reports" class="surface"><h2>Отчёты агента</h2>
+{% for (id,title,state,deadline,note) in reports %}<details><summary>{{ title }} · {% if state=="accepted" %}Принят{% else if state=="objected" %}Есть возражение{% else %}На рассмотрении{% endif %}</summary>
+<p>Срок возражений до {{ deadline }} МСК.</p>{% if !note.is_empty() %}<p>{{ note }}</p>{% endif %}
+<ul>{% for (version,order,module,amount) in report_lines %}{% if version==id %}<li>{{ module }} · заказ {{ order }} · {{ amount }} ₽</li>{% endif %}{% endfor %}</ul>
+{% if author_view && state=="published" %}<form method="post" action="/seller/payouts/reports/{{ id }}"><button class="primary-button" name="decision" value="accepted">Принять отчёт</button></form>
+<details><summary>Сообщить о расхождении</summary><form method="post" action="/seller/payouts/reports/{{ id }}"><label>Что нужно проверить<textarea class="field-input" required maxlength="4000" name="note"></textarea></label><button name="decision" value="objected">Отправить возражение</button></form></details>{% endif %}
+</details>{% endfor %}</section>

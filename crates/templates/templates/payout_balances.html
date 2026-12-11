@@ -1,0 +1,5 @@
+<div class="surface overflow-x-auto"><p class="mb-3">Начальное сальдо 0 ₽ на {{ policy.start }} МСК.</p>
+{% if balances.is_empty() %}<p>С начала учёта начислений за продажи сторонних модулей пока нет.</p>{% else %}
+<table class="w-full text-start tabular-nums"><thead><tr><th>Автор</th><th>Источник</th><th>На удержании</th><th>Доступно к выплате</th><th>Ожидает допуска</th><th>В резерве</th><th>Передано в банк</th><th>Выплачено</th><th>На сверку, позиций</th></tr></thead><tbody>
+{% for r in balances %}<tr><td>{{ r.seller }}</td><td>{% if r.mode=="operating" %}Расчётный{% else if r.mode=="nominal" %}Номинальный{% else %}Проверить счёт{% endif %} · {% if r.source=="bank_invoice" %}счёт{% else %}эквайринг{% endif %}</td><td>{{ r.held }}</td><td>{{ r.mature }}</td><td>{{ r.waiting }}</td><td>{{ r.booked }}</td><td>{{ r.transmitted }}</td><td>{{ r.sent }}</td><td>{{ r.review }}</td></tr>{% endfor %}
+</tbody></table><p class="text-sm">После удержания учитываются принятие отчёта, проверка реквизитов и общий порог по договору. Статус «Выплачено» появляется после сверки списания с выпиской.</p>{% endif %}</div>

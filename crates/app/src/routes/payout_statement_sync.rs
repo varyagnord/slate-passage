@@ -1,0 +1,544 @@
+use super::{
+    admin_access::OWNER,
+    payout_statements::{Movement, Statement, save},
+    payout_treasury::account_digest,
+};
+use crate::{
+    services::signature_crypto::{secret_file, sha256},
+    state::AppState,
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use time::{
+    Date, Duration as Days, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339,
+};
+use uuid::Uuid;
+
+const TOCHKA: &str = "https://enter.tochka.com/uapi/open-banking/v1.0";
+const TBANK: &str = "https://business.tbank.ru/openapi/api/v1/statement";
+
+struct Account<'a> {
+    bank: &'static str,
+    number: &'a str,
+    bik: &'a str,
+    digest: String,
+}
+
+fn money(v: &Value) -> Result<i64> {
+    let n = v
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| v.as_number().map(ToString::to_string))
+        .context("missing amount")?;
+    let (rubles, fraction) = n.split_once('.').unwrap_or((&n, ""));
+    ensure!(
+        !rubles.is_empty()
+            && rubles.bytes().all(|c| c.is_ascii_digit())
+            && fraction.len() <= 2
+            && fraction.bytes().all(|c| c.is_ascii_digit()),
+        "invalid amount"
+    );
+    let minor = match fraction.len() {
+        0 => 0,
+        1 => fraction.parse::<i64>()? * 10,
+        _ => fraction.parse()?,
+    };
+    rubles
+        .parse::<i64>()?
+        .checked_mul(100)
+        .and_then(|v| v.checked_add(minor))
+        .context("amount overflow")
+}
+
+fn string<'a>(item: &'a Value, key: &str) -> Result<&'a str> {
+    item.get(key)
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .context("missing statement field")
+}
+
+fn purpose_id(purpose: &str, direction: &str) -> Option<Uuid> {
+    let markers = if direction == "debit" {
+        [("Распоряжение ",36),("Возврат по заказу ",36)]
+    } else {
+        [("Заказ ",36),("MO-BILL-",32)]
+    };
+    for (marker,length) in markers {
+        if let Some((_,tail))=purpose.split_once(marker)
+            && let Some(part)=tail.get(..length)
+            && tail.get(length..).is_some_and(|rest|!rest.starts_with(|c:char|c.is_ascii_hexdigit()))
+            && let Ok(id)=Uuid::parse_str(part) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn counterpart(bik: Option<&str>, number: Option<&str>) -> (String, String) {
+    match (bik, number) {
+        (Some(bik), Some(number)) if account_digest(bik, number).is_ok() => {
+            (bik.to_owned(), number.to_owned())
+        }
+        _ => (String::new(), String::new()),
+    }
+}
+
+fn check_balance(opening: i64, closing: i64, movements: &[Movement]) -> Result<()> {
+    let computed = movements
+        .iter()
+        .fold(i128::from(opening), |balance, movement| {
+            let amount = i128::from(movement.amount_kopecks);
+            if movement.direction == "credit" {
+                balance + amount
+            } else {
+                balance - amount
+            }
+        });
+    ensure!(
+        computed == i128::from(closing),
+        "statement balance mismatch"
+    );
+    Ok(())
+}
+
+fn direction(value: &str) -> Result<&'static str> {
+    match value {
+        "Credit" => Ok("credit"),
+        "Debit" => Ok("debit"),
+        _ => anyhow::bail!("unexpected direction"),
+    }
+}
+
+fn moscow() -> UtcOffset {
+    UtcOffset::from_hms(3, 0, 0).expect("constant UTC offset")
+}
+
+fn checked_inn(value:&str)->Option<String> {
+    crate::services::commission::validate_inn_checksum(value).ok().map(|()|value.to_owned())
+}
+
+fn tbank_movement(operation: &Value) -> Result<Option<Movement>> {
+    if operation["operationStatus"] == "Authorization" {
+        return Ok(None);
+    }
+    ensure!(
+        operation["operationStatus"] == "Transaction",
+        "missing operation status"
+    );
+    let direction = direction(string(operation, "typeOfOperation")?)?;
+    let counterparty = &operation["counterParty"];
+    let side = &operation[if direction == "debit" {
+        "receiver"
+    } else {
+        "payer"
+    }];
+    let (counterparty_bik, counterparty_account) = counterpart(
+        counterparty["bankBic"].as_str().or(side["bicRu"].as_str()),
+        counterparty["account"]
+            .as_str()
+            .or(counterparty["accountNumber"].as_str())
+            .or(side["acct"].as_str()),
+    );
+    let id = Uuid::parse_str(string(operation, "operationId")?)?;
+    Ok(Some(Movement {
+        operation: id.to_string(),
+        direction: direction.into(),
+        booked_at: string(operation, "operationDate")?.into(),
+        amount_kopecks: money(&operation["accountAmount"])?,
+        counterparty_bik,
+        counterparty_account,
+        counterparty_inn: counterparty["inn"].as_str().or(side["inn"].as_str()).and_then(checked_inn),
+        document: purpose_id(
+            operation["payPurpose"].as_str().unwrap_or_default(),
+            direction,
+        ),
+        reverses: None,
+        beneficiary: String::new(),
+    }))
+}
+
+fn tochka_movement(transaction: &Value, day: Date) -> Result<Option<Movement>> {
+    if transaction["status"] == "Pending" {
+        return Ok(None);
+    }
+    ensure!(
+        transaction["status"] == "Booked" && transaction["Amount"]["currency"] == "RUB",
+        "invalid posted transaction"
+    );
+    let direction = direction(string(transaction, "creditDebitIndicator")?)?;
+    let date = string(transaction, "documentProcessDate")?;
+    ensure!(date == day.to_string(), "unexpected transaction day");
+    let (agent, account) = if direction == "debit" {
+        ("CreditorAgent", "CreditorAccount")
+    } else {
+        ("DebtorAgent", "DebtorAccount")
+    };
+    let (counterparty_bik, counterparty_account) = counterpart(
+        transaction[agent]["identification"].as_str(),
+        transaction[account]["identification"].as_str(),
+    );
+    Ok(Some(Movement {
+        operation: string(transaction, "transactionId")?.to_owned(),
+        direction: direction.into(),
+        booked_at: day.midnight().assume_offset(moscow()).format(&Rfc3339)?,
+        amount_kopecks: money(&transaction["Amount"]["amount"])?,
+        counterparty_bik,
+        counterparty_account,
+        counterparty_inn: transaction[if direction=="debit" {"CreditorParty"} else {"DebtorParty"}]["inn"].as_str().and_then(checked_inn),
+        document: purpose_id(
+            transaction["description"].as_str().unwrap_or_default(),
+            direction,
+        ),
+        reverses: None,
+        beneficiary: String::new(),
+    }))
+}
+
+async fn response(request: reqwest::RequestBuilder) -> Result<Value> {
+    body(request.send().await?).await
+}
+
+async fn body(response: reqwest::Response) -> Result<Value> {
+    let mut response = response.error_for_status()?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            body.len() + chunk.len() <= 16 * 1024 * 1024,
+            "statement response too large"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&body)?)
+}
+
+async fn tbank(
+    http: &reqwest::Client,
+    account: &Account<'_>,
+    token: &str,
+    day: Date,
+) -> Result<(i64, Vec<Movement>)> {
+    let from = day
+        .midnight()
+        .assume_offset(moscow())
+        .to_offset(UtcOffset::UTC)
+        .format(&Rfc3339)?;
+    let to = day
+        .next_day()
+        .context("next business day")?
+        .midnight()
+        .assume_offset(moscow())
+        .to_offset(UtcOffset::UTC)
+        .format(&Rfc3339)?;
+    let mut cursors = BTreeSet::new();
+    let mut cursor = String::new();
+    let mut movements = Vec::new();
+    let mut balances = None;
+    for _ in 0..50 {
+        let request = http.get(TBANK).bearer_auth(token).query(&[
+            ("accountNumber", account.number),
+            ("from", &from),
+            ("to", &to),
+            ("operationStatus", "Transaction"),
+            ("limit", "500"),
+            (
+                "withBalances",
+                if cursor.is_empty() { "true" } else { "false" },
+            ),
+        ]);
+        let data = response(if cursor.is_empty() {
+            request
+        } else {
+            request.query(&[("cursor", &cursor)])
+        })
+        .await?;
+        if balances.is_none() {
+            balances = Some((
+                money(&data["balances"]["balanceBegin"])?,
+                money(&data["balances"]["balanceEnd"])?,
+            ));
+        }
+        for item in data["operations"]
+            .as_array()
+            .context("missing operations")?
+        {
+            if let Some(movement) = tbank_movement(item)? {
+                let booked = OffsetDateTime::parse(&movement.booked_at, &Rfc3339)?;
+                ensure!(
+                    booked.to_offset(moscow()).date() == day,
+                    "unexpected transaction day"
+                );
+                movements.push(movement);
+            }
+        }
+        ensure!(movements.len() <= 5000, "too many operations");
+        let Some(next) = data["nextCursor"].as_str().filter(|v| !v.is_empty()) else {
+            let (opening, closing) = balances.context("missing balance")?;
+            check_balance(opening, closing, &movements)?;
+            return Ok((closing, movements));
+        };
+        ensure!(
+            next.len() <= 100 && cursors.insert(next.to_owned()),
+            "repeated cursor"
+        );
+        cursor = next.into();
+    }
+    anyhow::bail!("statement pagination limit")
+}
+
+async fn tochka(
+    s: &AppState,
+    http: &reqwest::Client,
+    account: &Account<'_>,
+    token: &str,
+    date: Date,
+    reference: Option<String>,
+) -> Result<Option<(i64, Vec<Movement>)>> {
+    let account_id = format!("{}/{}", account.number, account.bik);
+    let day = date.to_string();
+    let reference = match reference {
+        Some(reference) => reference,
+        None => {
+            let init = response(http.post(format!("{TOCHKA}/statements")).bearer_auth(token)
+                .json(&json!({"Data":{"Statement":{"accountId":account_id,"startDateTime":day,"endDateTime":day}}}))).await?;
+            let entry = &init["Data"]["Statement"];
+            ensure!(
+                entry["accountId"] == account_id
+                    && entry["startDateTime"] == day
+                    && entry["endDateTime"] == day,
+                "statement request mismatch"
+            );
+            let id = string(entry, "statementId")?;
+            ensure!(
+                id.len() <= 40 && id.bytes().all(|v| v.is_ascii_alphanumeric() || v == b'-'),
+                "unexpected statement ID"
+            );
+            sqlx::query("UPDATE payout_statement_sync SET statement_ref=$3 WHERE bank='tochka' AND account_digest=$1 AND business_day=$2::text::date")
+                .bind(&account.digest).bind(date.to_string()).bind(id).execute(&s.db).await?;
+            id.to_owned()
+        }
+    };
+    let reply = http
+        .get(format!(
+            "{TOCHKA}/accounts/{account_id}/statements/{reference}"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await?;
+    if reply.status() == reqwest::StatusCode::NOT_FOUND {
+        sqlx::query("UPDATE payout_statement_sync SET statement_ref=NULL WHERE bank='tochka' AND account_digest=$1 AND business_day=$2::text::date")
+            .bind(&account.digest).bind(date.to_string()).execute(&s.db).await?;
+        return Ok(None);
+    }
+    let data = body(reply).await?;
+    let statements = data["Data"]["Statement"]
+        .as_array()
+        .context("missing statement")?;
+    ensure!(
+        statements.len() == 1 && data["Meta"]["totalPages"].as_u64().unwrap_or(1) == 1,
+        "incomplete statement"
+    );
+    let entry = &statements[0];
+    ensure!(
+        entry["accountId"] == account_id
+            && entry["statementId"] == reference
+            && entry["startDateTime"] == day
+            && entry["endDateTime"] == day,
+        "statement mismatch"
+    );
+    match string(entry, "status")? {
+        "Created" | "Processing" => return Ok(None),
+        "Ready" => (),
+        _ => {
+            sqlx::query("UPDATE payout_statement_sync SET statement_ref=NULL WHERE bank='tochka' AND account_digest=$1 AND business_day=$2::text::date")
+                .bind(&account.digest).bind(date.to_string()).execute(&s.db).await?;
+            anyhow::bail!("bank did not prepare statement");
+        }
+    }
+    let transactions = entry["Transaction"]
+        .as_array()
+        .context("missing transactions")?;
+    ensure!(transactions.len() <= 5000, "too many operations");
+    let mut movements = Vec::with_capacity(transactions.len());
+    for item in transactions {
+        if let Some(movement) = tochka_movement(item, date)? {
+            movements.push(movement);
+        }
+    }
+    let closing = money(&entry["endDateBalance"])?;
+    check_balance(money(&entry["startDateBalance"])?, closing, &movements)?;
+    Ok(Some((closing, movements)))
+}
+
+async fn synchronize(
+    s: &AppState,
+    http: &reqwest::Client,
+    account: &Account<'_>,
+    token: &str,
+) -> Result<()> {
+    let today = OffsetDateTime::now_utc().to_offset(moscow()).date();
+    let yesterday = today
+        .previous_day()
+        .context("cannot determine business day")?;
+    let next: Option<String> = sqlx::query_scalar("SELECT coalesce((max(business_day) FILTER (WHERE status='done'))+1,min(business_day))::text
+        FROM payout_statement_sync WHERE bank=$1 AND account_digest=$2")
+        .bind(account.bank).bind(&account.digest).fetch_one(&s.db).await?;
+    let day = next
+        .map(|date| {
+            Date::parse(
+                &date,
+                time::macros::format_description!("[year]-[month]-[day]"),
+            )
+        })
+        .transpose()?
+        .unwrap_or(yesterday);
+    if day > yesterday {
+        return Ok(());
+    }
+    let claimed: Option<(Option<String>,)> = sqlx::query_as(
+        "INSERT INTO payout_statement_sync(bank,account_digest,business_day,status,next_attempt)
+         VALUES($1,$2,$3::text::date,'running',now()+interval '10 minutes')
+         ON CONFLICT(bank,account_digest,business_day) DO UPDATE SET status='running',checked_at=now(),next_attempt=excluded.next_attempt
+         WHERE payout_statement_sync.status<>'done' AND payout_statement_sync.next_attempt<=now() RETURNING statement_ref",
+    ).bind(account.bank).bind(&account.digest).bind(day.to_string()).fetch_optional(&s.db).await?;
+    let Some((reference,)) = claimed else {
+        return Ok(());
+    };
+    let until = day
+        .next_day()
+        .context("next business day")?
+        .midnight()
+        .assume_offset(moscow())
+        - Days::milliseconds(1);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        let fetched = if account.bank=="tbank" { Some(tbank(http,account,token,day).await?) }
+            else { tochka(s,http,account,token,day,reference).await? };
+        let Some((closing,movements)) = fetched else { return Ok(false) };
+        let doc = Statement {
+            bank: account.bank.into(), bik: account.bik.into(), account:account.number.into(),currency:"RUB".into(),
+            reference:format!("api-{day}"),beneficiary:String::new(),as_of:until.format(&Rfc3339)?,closing_kopecks:closing,movements,
+        };
+        let digest = sha256(&serde_json::to_vec(&doc)?);
+        let mut tx = s.db.begin().await?;
+        save(&mut tx, OWNER, doc, digest, true).await?;
+        sqlx::query("UPDATE payout_statement_sync SET status='done',detail='',checked_at=now() WHERE bank=$1 AND account_digest=$2 AND business_day=$3::text::date")
+            .bind(account.bank).bind(&account.digest).bind(day.to_string()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok::<bool,anyhow::Error>(true)
+    }).await;
+    let (status, detail) = match result {
+        Ok(Ok(true)) => return Ok(()),
+        Ok(Ok(false)) => ("pending", "Банк формирует выписку."),
+        Ok(Err(_)) | Err(_) => (
+            "failed",
+            "Ответ банка или сверка не прошли проверку. Проверьте права ключа, период и импортированные движения.",
+        ),
+    };
+    sqlx::query("UPDATE payout_statement_sync SET status=$4,detail=$5,checked_at=now(),next_attempt=now()+interval '5 minutes'
+        WHERE bank=$1 AND account_digest=$2 AND business_day=$3::text::date")
+        .bind(account.bank).bind(&account.digest).bind(day.to_string()).bind(status).bind(detail).execute(&s.db).await?;
+    Ok(())
+}
+
+pub async fn worker(s: AppState) {
+    let Ok(http) = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+    else {
+        return;
+    };
+    loop {
+        for (bank, key, accounts) in [
+            (
+                "tochka",
+                "PAYOUT_TOCHKA_STATEMENT_TOKEN_FILE",
+                "PAYOUT_TOCHKA_STATEMENT_ACCOUNTS",
+            ),
+            (
+                "tbank",
+                "PAYOUT_TBANK_STATEMENT_TOKEN_FILE",
+                "PAYOUT_TBANK_STATEMENT_ACCOUNTS",
+            ),
+        ] {
+            let Some(file) = secret_file(key) else {
+                continue;
+            };
+            let Ok(token) = tokio::fs::read_to_string(file).await else {
+                continue;
+            };
+            let accounts = std::env::var(accounts).unwrap_or_default();
+            if token.trim().is_empty() {
+                continue;
+            }
+            for item in accounts.split(',').map(str::trim).take(16) {
+                let Some((bik, number)) = item.split_once(':') else {
+                    continue;
+                };
+                let Ok(digest) = account_digest(bik, number) else {
+                    continue;
+                };
+                let account = Account {
+                    bank,
+                    bik,
+                    number,
+                    digest,
+                };
+                if synchronize(&s, &http, &account, token.trim())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(bank, "Statement sync state could not be saved");
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn amounts_and_draft_movements() {
+        assert_eq!(money(&json!("1000.20")).unwrap(), 100020);
+        assert!(money(&json!("1.001")).is_err());
+        assert!(money(&json!("-1.00")).is_err());
+        assert!(
+            tbank_movement(&json!({"operationStatus":"Authorization"}))
+                .unwrap()
+                .is_none()
+        );
+        let day = Date::from_calendar_date(2026, time::Month::December, 9).unwrap();
+        assert!(
+            tochka_movement(&json!({"status":"Pending"}), day)
+                .unwrap()
+                .is_none()
+        );
+    }
+    #[test]
+    fn normalize_booked_bank_transactions_and_check_daily_balance() {
+        let payment = "019af100-0000-7000-8000-000000000221";
+        let day = Date::from_calendar_date(2026, time::Month::December, 9).unwrap();
+        let debit = tbank_movement(&json!({
+            "operationStatus":"Transaction","operationId":payment,"typeOfOperation":"Debit",
+            "operationDate":"2026-12-09T14:12:07Z","accountAmount":25.10,
+            "payPurpose":format!("Перечисление по отчету агента. Распоряжение {payment}"),
+            "receiver":{"acct":"40702810000000000000","bicRu":"044525225"}
+        }))
+        .unwrap()
+        .unwrap();
+        let credit = tochka_movement(&json!({
+            "status":"Booked","transactionId":"sample-credit","creditDebitIndicator":"Credit","documentProcessDate":"2026-12-09",
+            "Amount":{"amount":"100.40","currency":"RUB"},
+            "DebtorAccount":{"identification":"40702810000000000000"},"DebtorAgent":{"identification":"044525225"}
+        }),day).unwrap().unwrap();
+        assert_eq!(debit.amount_kopecks, 2510);
+        assert_eq!(credit.amount_kopecks, 10040);
+        assert_eq!(debit.document.unwrap().to_string(), payment);
+        let movements = [debit, credit];
+        assert!(check_balance(10000, 17530, &movements).is_ok());
+        assert!(check_balance(10000, 17529, &movements).is_err());
+    }
+}

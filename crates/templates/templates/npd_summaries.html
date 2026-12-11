@@ -1,0 +1,23 @@
+{% if !summaries.is_empty() %}
+<div class="staff-table-scroll" tabindex="0" role="region" aria-label="Итоги по месяцам и ставкам">
+<table class="table w-full">
+  <thead><tr><th scope="col">Месяц</th><th scope="col">Покупатель</th><th scope="col" class="text-right">Продажи</th><th scope="col" class="text-right">Возвраты</th><th scope="col" class="text-right">База НПД</th><th scope="col" class="text-right">Комиссия площадки</th><th scope="col" class="text-right">Начислено автору</th><th scope="col" class="text-right">Продаж на сверке</th></tr></thead>
+  <tbody>
+  {% for (period, rate, inn, gross, refunded, base, fee, net, pending) in summaries %}
+  <tr>
+    <td>{{ period }}</td>
+    <td>{% if *rate == 4 %}Физлица · 4%{% else %}6% · ИНН {{ inn }}{% endif %}</td>
+    <td class="text-right tabular-nums">{{ crate::npd_money(gross) }}</td>
+    <td class="text-right tabular-nums">{{ crate::npd_money(refunded) }}</td>
+    <td class="text-right tabular-nums"><strong>{{ crate::npd_money(base) }}</strong></td>
+    <td class="text-right tabular-nums">{{ crate::npd_money(fee) }}</td>
+    <td class="text-right tabular-nums">{{ crate::npd_money(net) }}</td>
+    <td class="text-right tabular-nums">{{ pending }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p>Итоги появятся после первой сверенной оплаты. Заказы с неустановленной датой приёма средств видны в списке операций.</p>
+{% endif %}

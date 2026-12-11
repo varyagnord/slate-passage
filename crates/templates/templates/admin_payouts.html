@@ -1,0 +1,52 @@
+{% extends "admin_shell.html" %}
+{% block title %}Банки и выплаты · Мир OpenCart{% endblock %}
+{% block admin_content %}<div class="space-y-5">
+<h1 class="text-3xl font-bold">Банки и выплаты</h1>
+<a class="admin-link" href="/admin/payouts/npd-register">Реестр НПД и пилот</a>
+<p>Новые расчёты с авторами · <strong>{% if policy.mode=="nominal" %}номинальный счёт{% else %}расчётный счёт{% endif %}</strong></p>
+{% include "payout_balances.html" %}
+<details class="surface"><summary class="font-bold cursor-pointer">Счета, получатели и условия</summary>
+<p>Доступ для создания черновиков · Точка {% if bank_tochka %}настроен{% else %}отсутствует{% endif %} · Т-Банк {% if bank_tbank %}настроен{% else %}отсутствует{% endif %}</p>
+<form method="post" action="/admin/security/verify" class="my-3"><button class="admin-link">Подтвердить полномочия ключом</button></form>
+<form action="/admin/payouts/settings" method="post" class="grid gap-3"><input type="hidden" name="revision" value="{{ policy.rev }}">
+<label>Схема новых заказов<select class="field-input" name="mode"><option value="operating" {% if policy.mode=="operating" %}selected{% endif %}>Расчётный счёт</option><option value="nominal" {% if policy.mode=="nominal" %}selected{% endif %}>Номинальный счёт</option></select></label>
+<p class="text-sm">На номинальный счёт можно выставить счёт через Эльбу после регистрации договора и бенефициара. Для зарегистрированных бенефициаров доступен счёт, для остальных авторов сохраняются прежние способы оплаты. Уже созданные заказы сохраняют свой маршрут.</p>
+<label>Основной банк<select class="field-input" name="bank"><option value="tochka" {% if policy.bank=="tochka" %}selected{% endif %}>Точка</option><option value="tbank" {% if policy.bank=="tbank" %}selected{% endif %}>Т-Банк</option></select></label>
+<label>Номинальный договор<select class="field-input" name="account"><option value="">Не выбран</option>{% for (id,bank,name) in accounts %}<option value="{{ id }}" {% if policy.account.as_str()==id.as_str() %}selected{% endif %}>{{ name }} · {{ bank }}</option>{% endfor %}</select></label>
+<details><summary>Выбрать авторов для номинального счёта</summary>{% for (account,seller,contract,author,count,selected) in coverage %}<label><input type="checkbox" name="selected" value="{{ account }}/{{ seller }}" {% if selected %}checked{% endif %}> {{ contract }} · {{ author }} · платных модулей {{ count }} · оплата по счёту</label>{% endfor %}</details>
+<label>Порог для ИП и ООО, ₽<input class="field-input" type="number" min="1" max="10000000" required name="min_business" value="{{ policy.min_business }}"></label>
+<label>Порог НПД в Точке, ₽<input class="field-input" type="number" min="1" max="10000000" required name="min_tochka" value="{{ policy.min_tochka }}"></label>
+<label>Порог НПД в Т-Банке, ₽<input class="field-input" type="number" min="1" max="10000000" required name="min_tbank" value="{{ policy.min_tbank }}"></label>
+<button class="primary-button justify-self-start">Сохранить</button></form>
+<details class="mt-4"><summary>Зарегистрировать номинальный договор</summary><form method="post" action="/admin/payouts/accounts" class="grid gap-2"><label>Банк<select class="field-input" name="bank"><option value="tochka">Точка</option><option value="tbank">Т-Банк</option></select></label><label>Номер подписанного договора<input required maxlength="160" class="field-input" name="contract"></label><label>Счёт в Эльбе<select required class="field-input" name="bank_id"><option value="">Выберите отдельный счёт</option>{% for (id,name) in banks %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label><button class="admin-link">Зарегистрировать счёт</button></form></details>
+{% if !accounts.is_empty() %}<details class="mt-4"><summary>Добавить проверенного банком бенефициара</summary><form class="grid gap-2" method="post" action="/admin/payouts/beneficiaries"><label>Договор<select required class="field-input" name="account">{% for (id,_,name) in accounts %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label><label>Автор<select required class="field-input" name="seller"><option value="">Выберите автора</option>{% for (id,name) in sellers %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label><label>ID бенефициара в банке<input required maxlength="128" class="field-input" name="reference"></label><button class="admin-link">Сохранить привязку</button></form></details>{% endif %}
+</details>
+{% if !accounts.is_empty() %}<details class="surface"><summary class="font-bold cursor-pointer">Сверить номинальное поступление</summary>
+<p>Перенесите данные из банковской выписки и реестра бенефициаров. После совпадения Эльба отдельно подтвердит оплату заказа.</p>
+<form class="grid gap-2" method="post" action="/admin/payouts/credits">
+<label>Номер заказа<input required class="field-input" name="order"></label><label>Номер зачисленного счёта<input required pattern="[0-9]{20}" class="field-input" name="account_number"></label>
+<label>Бенефициар в банке<input required class="field-input" name="beneficiary"></label><label>Идентификатор банковской операции<input required maxlength="160" class="field-input" name="operation"></label>
+<label>Дата поступления<input required type="date" class="field-input" name="value_date"></label><label>Сумма, ₽<input required inputmode="decimal" class="field-input" name="amount"></label>
+<button class="admin-link">Сверить поступление</button></form></details>{% endif %}
+<section class="surface"><h2>Банковская сверка</h2><p>Последняя выписка · {{ diagnostics.0 }} МСК. Ожидают выдачи после номинального зачисления · {{ diagnostics.3 }}. Сумма с неизвестным результатом · {{ diagnostics.2 }} коп. Зарегистрировано расхождений · {{ diagnostics.1 }}.</p>
+{% if !incidents.is_empty() %}<details><summary>Расхождения</summary><ul>{% for (id,op,reason) in incidents %}<li>{{ op }} · {{ reason }} · {{ id }}</li>{% endfor %}</ul></details>{% endif %}
+{% if !unmatched.is_empty() %}<details><summary>Движения, ожидающие сверки</summary><ul>{% for (op,doc,amount) in unmatched %}<li>{{ op }} · {{ amount }} ₽ · {{ doc }}</li>{% endfor %}</ul></details>{% endif %}</section>
+<details class="surface"><summary>Опубликовать отчёт агента</summary><form method="post" action="/admin/payouts/reports"><label>Автор<select required name="seller">{% for (id,name) in sellers %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label><label>Месяц<input type="month" required name="month"></label><button>Опубликовать в кабинете автора</button></form></details>
+{% let author_view = false %}{% include "payout_reports.html" %}
+{% include "payout_settlements.html" %}
+<details class="surface" id="npd"><summary>Статус самозанятых · ФНС</summary><form method="post" action="/admin/payouts/npd" class="grid gap-2"><label>Автор<select required class="field-input" name="seller"><option value="">Выберите автора</option>{% for (id,name) in sellers %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label><button class="admin-link">Проверить статус на сегодня</button></form><form method="post" action="/admin/payouts/npd/evidence"><label>Автор<select required name="seller">{% for (id,name) in sellers %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
+<label>Подтверждённый доход НПД вне площадки с начала года, ₽<input class="field-input" required name="outside_income" inputmode="decimal"></label>
+<label>Дата, номер и место хранения документа, сверенного сегодня<input class="field-input" required minlength="4" maxlength="200" name="document"></label>
+<button class="admin-link">Сохранить основание проверки</button></form>{% for (name,date,result) in checks %}<p>{{ name }} · {{ date }} · {{ result }}</p>{% endfor %}</details>
+<details class="surface" id="trials"><summary class="font-bold cursor-pointer">Тренировочная ведомость</summary>
+<p>Две учебные выплаты. Все ответы банка моделируются локально.</p>
+<form action="/admin/payouts/trials" method="post" class="flex flex-wrap gap-3"><input type="hidden" name="request_id" value="{{ request_id }}"><label>Банк<select class="field-input" name="bank"><option value="tochka">Точка</option><option value="tbank">Т-Банк</option></select></label><label>Сценарий<select class="field-input" name="rail"><option value="draft">Поручение</option><option value="npd">Реестр НПД</option><option value="file">Ручной импорт 1С</option></select></label><button class="admin-link">Создать пробную ведомость</button></form>
+{% for r in rows %}<article class="border-t py-2"><p><strong>{{ r.amount }}</strong> · {{ r.label }} · {{ r.bank }} · позиция {{ r.position }}</p>
+<form method="post" action="/admin/payouts/trials/{{ r.id }}" class="flex flex-wrap gap-2">
+{% if r.state=="reserved" %}{% if r.rail=="file" %}<button class="admin-link" name="event" value="exported">Передать для импорта</button>{% else %}<button class="admin-link" name="event" value="awaiting_signature">Создать черновик</button>{% endif %}
+{% else if r.state=="awaiting_signature" %}<button class="admin-link" name="event" value="signed">Подписать</button>
+{% else if r.state=="signed" %}<button class="admin-link" name="event" value="processing">Отправить на оплату</button>
+{% else if r.state=="executed" %}<button class="admin-link" name="event" value="returned">Получить обратный перевод</button>{% endif %}
+{% if r.state=="processing" || r.state=="exported" %}<button class="admin-link" name="event" value="unknown">Смоделировать потерю ответа</button>{% endif %}
+{% if r.state=="processing" || r.state=="unknown" || r.state=="exported" %}<button class="admin-link" name="event" value="executed">Подтвердить исполнение по выписке</button><button class="admin-link" name="event" value="rejected">Подтвердить отказ банка</button>{% endif %}
+</form></article>{% endfor %}</details></div>{% endblock %}

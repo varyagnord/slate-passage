@@ -1,0 +1,28 @@
+<details class="surface" id="settlements"><summary class="font-bold cursor-pointer">Выплаты по банковской выписке</summary>
+<div id="statement-sync" class="my-3 border-b pb-3">
+<h3 class="font-semibold">Автоматические выписки</h3>
+{% if statement_sync.is_empty() %}
+<p class="text-sm text-(--muted)">Выписки пока не загружались автоматически. Для подключения укажите расчётные счета и ключи чтения в настройках сервера.</p>
+{% else %}<ul class="mt-1 grid gap-2 text-sm">{% for (bank,day,state,detail) in statement_sync %}
+<li><strong>{{ bank }} · {{ day }}</strong> · {{ state }}{% if !detail.is_empty() %}<p>{{ detail }}</p>{% endif %}</li>{% endfor %}</ul>{% endif %}
+</div>
+{% if !pilot %}<p>Боевые распоряжения закрыты. Для проверки переходите к тренировочной ведомости ниже.</p>{% endif %}
+<details><summary>Импорт банковской выписки</summary><form method="post" enctype="multipart/form-data" action="/admin/payouts/statements"><label>Выписка с проведёнными движениями и остатком на дату (JSON)<input type="file" required name="statement" accept=".json,application/json"></label><button class="admin-link">Проверить и загрузить</button></form></details>
+<details class="my-3"><summary>Подтвердить реквизиты ИП или ООО</summary>
+<form method="post" action="/admin/payouts/recipient" class="grid gap-2">
+<label>Автор<select required class="field-input" name="seller"><option value="">Выберите автора</option>{% for (id,name) in sellers %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label><label>ИНН получателя<input required class="field-input" name="inn"></label>
+<label>БИК<input required pattern="[0-9]{9}" class="field-input" name="bik"></label><label>Счёт получателя<input required pattern="[0-9]{20}" class="field-input" name="account"></label>
+<label>Подписанный документ о реквизитах · номер и дата<input required maxlength="160" class="field-input" name="document"></label>
+<p>Сверьте реквизиты по подписанному заявлению автора. Новые реквизиты действуют через 24 часа.</p><button class="admin-link">Сохранить проверенные реквизиты</button></form></details>
+{% if pilot %}<form method="post" action="/admin/payouts/reserve" class="grid gap-2"><input type="hidden" name="request_id" value="{{ request_id }}">
+<label>Заказ, оплаченный банковским переводом<input required class="field-input" name="order"></label><p>В распоряжение войдут доступные начисления по тому же договору и счёту из принятых отчётов.</p><button class="primary-button justify-self-start">Зарезервировать выплату</button></form>{% endif %}
+{% for i in instructions %}<details id="instruction-{{ i.id }}" class="border-t py-2"><summary>{{ i.seller }} · {{ i.amount }} · {{ i.label }}</summary><p>Заказ {{ i.order }} · распоряжение {{ i.id }} · {% if i.bank=="tochka" %}Точка{% else %}Т-Банк{% endif %} · счёт получателя …{{ i.mask }}</p>{% if !i.bank_reference.is_empty() %}<p>Документ в банке · {{ i.bank_reference }}</p>{% endif %}
+{% if i.state=="reserved" && pilot && i.mode=="operating" %}<form method="post" action="/admin/payouts/{{ i.id }}/draft" class="grid gap-2"><label>Счёт получателя<input required class="field-input" name="recipient_account"></label><label>БИК получателя<input required class="field-input" name="recipient_bik"></label><button class="admin-link">Создать черновик в банке для отдельной подписи</button></form>{% endif %}
+{% if i.state=="reserved" || i.state=="exported" %}{% if i.mode=="operating" && pilot %}<form method="post" action="/admin/payouts/{{ i.id }}/export" class="grid gap-2"><label>Банк получателя<input required class="field-input" name="bank_name"></label><label>БИК<input required class="field-input" name="recipient_bik"></label><label>Корсчёт<input required class="field-input" name="correspondent"></label><label>Счёт получателя<input required class="field-input" name="recipient_account"></label><button class="admin-link">Выгрузить поручение 1С для подписи в банке</button></form>{% endif %}{% endif %}
+{% if i.state=="reserved" || i.state=="submitted" || i.state=="unknown" || i.state=="exported" %}<form method="post" action="/admin/payouts/{{ i.id }}/event" class="grid gap-2"><label>Номер документа или подтверждения банка<input required class="field-input" name="evidence"></label>
+{% if i.state=="reserved" %}<button class="admin-link" name="kind" value="canceled">Снять резерв</button>{% if pilot %}<button class="admin-link" name="kind" value="submitted">Зафиксировать распоряжение, переданное в банк</button>{% endif %}
+{% else %}{% if i.state!="unknown" %}<button class="admin-link" name="kind" value="unknown">Отметить неопределённый результат</button>{% endif %}{% endif %}</form>{% endif %}
+{% if i.needs_approval %}<form method="post" action="/admin/payouts/{{ i.id }}/approve"><button class="btn-primary">Подтвердить {{ i.amount }} · {{ i.seller }} · счёт …{{ i.mask }}</button></form>{% endif %}
+{% if i.has_archive %}<details><summary>Архив платёжного файла</summary><form enctype="multipart/form-data" method="post" action="/admin/payouts/{{ i.id }}/archive"><label>Оригинал для восстановления старой выгрузки<input type="file" name="original"></label><button>Скачать сохранённый файл</button></form></details>{% endif %}
+<form method="post" action="/admin/payouts/{{ i.id }}/statement" class="grid gap-2"><label>Операция из загруженной выписки<input required maxlength="160" class="field-input" name="operation"></label><button class="admin-link">Сверить списание или возврат</button></form>
+</details>{% endfor %}</details>
