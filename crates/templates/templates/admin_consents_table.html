@@ -1,0 +1,15 @@
+<section class="surface mt-4" id="admin-consent-results">
+  {% if data.consent_rows.is_empty() %}
+  <p class="text-sm text-(--muted)">{% if data.q.is_empty() %}Здесь появятся версии документов, с которыми согласились пользователи.{% else %}Согласий по этому запросу нет.{% endif %}</p>
+  {% else %}
+  <div class="staff-table-scroll" tabindex="0" role="region" aria-label="Последние согласия">
+    <table class="w-full text-sm"><thead><tr><th scope="col">Документ</th><th scope="col">Версия</th><th scope="col">Дата, МСК</th></tr></thead>
+    <tbody class="divide-y divide-(--border)">{% for row in data.consent_rows %}<tr><td>{{ row.document }}</td><td>{{ row.version }}</td><td class="whitespace-nowrap tabular-nums">{{ row.accepted_at }}</td></tr>{% endfor %}</tbody></table>
+  </div>
+  {% endif %}
+  {% if data.previous.is_some() || data.next.is_some() %}<nav class="mt-4 flex gap-3" aria-label="Страницы журнала">
+    {% if let Some(href) = data.previous %}<a class="admin-link" href="{{ href }}" hx-get="{{ href }}" hx-target="#admin-consent-results" hx-swap="outerMorph" hx-push-url="true">← Назад</a>{% endif %}
+    {% if let Some(href) = data.next %}<a class="admin-link" href="{{ href }}" hx-get="{{ href }}" hx-target="#admin-consent-results" hx-swap="outerMorph" hx-push-url="true">Далее →</a>{% endif %}
+  </nav>{% endif %}
+</section>
+

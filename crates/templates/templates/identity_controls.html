@@ -1,0 +1,51 @@
+{% macro mark(provider) %}
+{% if provider == "yandex" %}
+<img class="identity-mark identity-mark-yandex" src="{{ "/static/identity/yandex.svg"|asset }}" width="28" height="28" alt="" />
+{% else if provider == "vk" %}
+<img class="identity-mark" src="{{ "/static/identity/vk.svg"|asset }}" width="29" height="28" alt="" />
+{% else %}
+<span class="identity-mark identity-mark-sber"><img src="{{ "/static/identity/sber.svg"|asset }}" width="20" height="20" alt="" /></span>
+{% endif %}
+{% endmacro %}
+
+{% macro button(provider, purpose) %}
+<form method="post" action="/auth/{{ provider }}">
+  <input type="hidden" name="purpose" value="{{ purpose }}" />
+  <button class="identity-auth-button identity-auth-{{ provider }}" type="submit">
+    {% if provider == "yandex" %}
+    {{ mark("yandex") }} <span>{{ "Яндекс ID"|tr }}</span>
+    {% else if provider == "vk" %}
+    {{ mark("vk") }} <span>{{ "Войти с VK ID"|tr }}</span>
+    {% else %}
+    {{ mark("sber") }} <span>{{ "Войти по Сбер ID"|tr }}</span>
+    {% endif %}
+  </button>
+</form>
+{% endmacro %}
+
+{% macro account_row(provider, name, enabled, linked, fresh, status) %}
+{% if enabled || linked %}
+<li class="identity-account-row">
+  {{ mark(provider) }}
+  <div class="min-w-0">
+    <p class="font-semibold">{{ name|tr }}</p>
+    <p class="identity-status{% if linked %} identity-status-connected{% endif %}">
+      {% if linked %}{{ "Подключён"|tr }}{% else %}{{ "Доступен для подключения"|tr }}{% endif %}
+    </p>
+    {% if linked && !enabled %}<p class="identity-status">{{ status|tr }}</p>{% endif %}
+  </div>
+  {% if fresh %}
+  {% if linked %}
+  <form method="post" action="/account/oauth/{{ provider }}/unlink">
+    <button class="identity-account-action" type="submit" aria-label="{{ "Отвязать"|tr }} {{ name|tr }}">{{ "Отвязать"|tr }}</button>
+  </form>
+  {% else if enabled %}
+  <form method="post" action="/auth/{{ provider }}">
+    <input type="hidden" name="purpose" value="link" />
+    <button class="identity-account-action" type="submit" aria-label="{{ "Подключить"|tr }} {{ name|tr }}">{{ "Подключить"|tr }}</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</li>
+{% endif %}
+{% endmacro %}

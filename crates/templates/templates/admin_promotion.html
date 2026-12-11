@@ -1,0 +1,281 @@
+{% extends "admin_shell.html" %}
+{% block title %}Продвижение — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/htmx.min.js"|asset }}"></script>{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold tracking-tight">Продвижение</h1>
+<nav aria-label="Продвижение" class="my-5 flex flex-wrap gap-2">
+  <a class="admin-link" href="/admin/promotion"{% if tab=="overview" %} aria-current="page"{% endif %}>Обзор</a>
+  <a class="admin-link" href="/admin/promotion/search"{% if tab=="search" %} aria-current="page"{% endif %}>Поиск и Алиса</a>
+  <a class="admin-link" href="/admin/promotion/metrika"{% if tab=="metrika" %} aria-current="page"{% endif %}>Метрика и цели</a>
+  <a class="admin-link" href="/admin/promotion/value"{% if tab=="value" %} aria-current="page"{% endif %}>Ценность продаж</a>
+  <a class="admin-link" href="/admin/promotion/direct"{% if tab=="direct" %} aria-current="page"{% endif %}>Директ</a>
+  {% if owner %}<a class="admin-link" href="/admin/promotion/connections"{% if tab=="connections" %} aria-current="page"{% endif %}>Подключения</a>{% endif %}
+</nav>
+
+{% if tab=="overview" %}
+<section class="surface" aria-labelledby="market-results">
+  <h2 id="market-results" class="text-lg font-bold">Магазин за последние 30 дней</h2>
+  <dl class="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-5">
+    <div><dt>Оплаченные заказы</dt><dd class="text-xl font-bold tabular-nums">{{ orders }}</dd></div>
+    <div><dt>Сумма заказов</dt><dd class="text-xl font-bold tabular-nums">{{ gross }}</dd></div>
+    <div><dt>Возвраты</dt><dd class="text-xl font-bold tabular-nums">{{ returns }}</dd></div>
+    <div><dt>Доход площадки</dt><dd class="text-xl font-bold tabular-nums">{{ income }}</dd></div>
+    <div><dt>Выдано бесплатных файлов</dt><dd class="text-xl font-bold tabular-nums">{{ free_files }}</dd></div>
+  </dl>
+  <p class="mt-3 text-sm text-(--muted)">Данные заказов и финансового журнала. Тестовые платежи исключены.</p>
+</section>
+<section class="surface mt-4">
+  <h2 class="text-lg font-bold">Рекомендации EasyTokens</h2>
+  {% if summary.is_empty() %}<p class="mt-2 text-(--muted)">Сводка появится после синхронизации отчётов.</p>
+  {% else %}<p class="mt-2 whitespace-pre-wrap break-words">{{ summary }}</p><p class="mt-2"><a class="admin-link" href="/admin/promotion/direct">Открыть отчёты Директа</a></p>{% endif %}
+  {% if owner %}<form action="/admin/promotion/action" method="post" class="mt-3">
+    <input type="hidden" name="provider" value="local"><input type="hidden" name="action" value="ai">
+    <button class="admin-link">Подготовить рекомендации</button>
+  </form>{% endif %}
+</section>
+{% endif %}
+
+{% if let Some(value) = value %}
+<section class="surface" aria-labelledby="promotion-value">
+  <h2 class="text-lg font-bold" id="promotion-value">Продажи и рекламная ценность за 30 дней</h2>
+  <dl class="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
+    <div><dt>Посетители с рекламной меткой</dt><dd class="text-xl font-bold tabular-nums">{{ value.clicks }}</dd></div>
+    <div><dt>Оплаты с атрибуцией</dt><dd class="text-xl font-bold tabular-nums">{{ value.attributed_orders }} из {{ orders }}</dd></div>
+    <div><dt>Сверенная ценность</dt><dd class="text-xl font-bold tabular-nums">{{ value.confirmed_value }}</dd></div>
+    <div><dt>Заказы ожидают сверки</dt><dd class="text-xl font-bold tabular-nums">{{ value.pending_value }}</dd></div>
+  </dl>
+  <p class="mt-3 text-sm text-(--muted)">Ценность включает доход площадки после возвратов и подтверждённые расходы по оплате. При агентской продаже в доход входит комиссия площадки.</p>
+  {% if value.orders.is_empty() %}
+  <p class="mt-3">Здесь появятся оплаченные заказы и возвраты после первой продажи.</p>
+  {% else %}
+  <div class="mt-4 overflow-x-auto" role="region" aria-label="Сверка оплаченных заказов" tabindex="0">
+    <table class="w-full text-sm"><thead><tr>
+      <th scope="col" class="p-2 text-left">Оплата, МСК</th><th scope="col" class="p-2 text-right">Сумма</th>
+      <th scope="col" class="p-2 text-right">Возврат</th><th scope="col" class="p-2 text-right">Эквайринг</th>
+      <th scope="col" class="p-2 text-right">Ценность</th><th scope="col" class="p-2 text-left">Атрибуция и доставка</th>
+    </tr></thead><tbody class="divide-y divide-(--border)">
+    {% for order in value.orders %}<tr>
+      <td class="p-2 whitespace-nowrap">{{ order.date }}</td><td class="p-2 text-right whitespace-nowrap tabular-nums">{{ order.gross }}</td>
+      <td class="p-2 text-right whitespace-nowrap tabular-nums">{{ order.refunded }}</td>
+      <td class="p-2 text-right whitespace-nowrap tabular-nums">{{ order.acquiring }}</td>
+      <td class="p-2 text-right whitespace-nowrap tabular-nums">{{ order.contribution }}</td>
+      <td class="p-2">{{ order.attribution }}<br>{{ order.delivery }}
+        {% if owner %}<details class="mt-2">
+          <summary class="flex min-h-11 cursor-pointer items-center">Сверить эквайринг</summary>
+          <form method="post" action="/admin/promotion/value/cost" class="grid min-w-48 gap-2">
+            <input type="hidden" name="order" value="{{ order.id }}">
+            <label>Комиссия по выписке, ₽<input class="field-input w-full" name="amount" inputmode="decimal" maxlength="24" required></label>
+            <label>Номер операции или документа<input class="field-input w-full" name="evidence" minlength="4" maxlength="160" required></label>
+            <button class="primary-button justify-self-start">Сохранить сверку</button>
+          </form>
+        </details>{% endif %}
+      </td>
+    </tr>{% endfor %}
+    </tbody></table>
+  </div>
+  {% endif %}
+</section>
+{% if owner %}
+<section class="surface mt-4">
+  <h2 class="text-lg font-bold">Передача рекламной ценности в Метрику</h2>
+  <p class="mt-2">Включайте после проверки оплаты и возврата на отдельном счётчике. Новые заказы с ClientID будут синхронизироваться как заказы CRM.</p>
+  <form method="post" action="/admin/promotion/value/settings" class="mt-3 grid gap-3 md:max-w-xl">
+    <label><input type="checkbox" name="enable"{% if value.crm_enabled %} checked{% endif %}> Передавать новые заказы в CRM Метрики</label>
+    <label>Номер цели оплаты CRM после её появления<input class="field-input w-full" name="goal" type="number" min="1" value="{{ value.crm_goal }}"></label>
+    <label>Результат проверки на отдельном счётчике<input class="field-input w-full" name="evidence" maxlength="160" value="{{ value.evidence }}"></label>
+    <button class="primary-button justify-self-start">Сохранить настройки</button>
+  </form>
+</section>
+{% endif %}
+{% endif %}
+
+{% if tab=="connections" %}
+{% let page = ""|page %}
+<div class="grid gap-4 xl:grid-cols-2">
+  {% for item in connections %}
+  <section class="surface min-w-0">
+    <h2 class="text-lg font-bold">{{ item.label }}</h2>
+    <p class="my-2 text-sm text-(--muted)">{{ item.status }}{% if !item.last_ok.is_empty() %} · Проверено {{ item.last_ok }} МСК{% endif %}</p>
+    <details {% if !item.connected %}open{% endif %}>
+      <summary class="min-h-11 cursor-pointer">Параметры подключения</summary>
+      <form class="grid gap-3" action="/admin/promotion/connect/{{ item.kind }}" method="post">
+        <p class="break-all text-sm">Адрес возврата <code>{{ page.market_origin }}/admin/promotion/oauth/{{ item.kind }}</code></p>
+        <label>ID OAuth-приложения<input class="field-input w-full" name="client_id" required maxlength="240" value="{{ item.client }}"></label>
+        <label>Секрет приложения<input class="field-input w-full" name="client_secret" type="password" maxlength="512" autocomplete="new-password"></label>
+        {% if item.kind=="metrika" %}
+          <label>Счётчик{% if item.options.is_empty() %}<input class="field-input w-full" name="resource" inputmode="numeric" value="{{ item.resource }}">
+          {% else %}<select class="field-input w-full" name="resource">{% for (id,name) in item.options %}<option value="{{ id }}"{% if id.as_str()==item.resource.as_str() %} selected{% endif %}>{{ name }} · № {{ id }}</option>{% endfor %}</select>{% endif %}</label>
+        {% else if item.kind=="direct" %}
+          <label>Логин рекламного аккаунта<input class="field-input w-full" name="resource" maxlength="100" value="{{ item.resource }}"></label>
+        {% endif %}
+        <label><input type="checkbox" name="write"{% if item.write %} checked{% endif %}> Разрешить действия через API</label>
+        {% if item.kind!="google" %}
+        <label><input type="checkbox" name="manual" checked> Приложение Яндекса для доступа к API</label>
+        <p class="text-sm text-(--muted)">Яндекс покажет одноразовый код. Вернитесь в этот раздел и введите его в форму ниже.</p>
+        {% endif %}
+        <p class="text-sm text-(--muted)">Без этой настройки раздел получает отчёты. Секрет можно оставить пустым при повторном входе с этим же ID.</p>
+        <button class="primary-button justify-self-start">Подключить через OAuth</button>
+      </form>
+    </details>
+    {% if item.waiting_for_code %}
+    <form method="post" class="mt-4 grid gap-2" action="/admin/promotion/yandex-code/{{ item.kind }}">
+      <label>Одноразовый код Яндекса<input class="field-input w-full" name="code" type="password" maxlength="1024" autocomplete="off" required></label>
+      <button class="primary-button justify-self-start">Завершить подключение</button>
+    </form>
+    {% endif %}
+    {% if item.connected %}<form class="mt-4 flex flex-wrap gap-2" method="post" action="/admin/promotion/action">
+      <input type="hidden" name="provider" value="{{ item.kind }}">
+      <button class="admin-link" name="action" value="sync">Обновить данные</button>
+      <button class="admin-link" name="action" value="disconnect">Отключить</button>
+    </form>{% endif %}
+  </section>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if tab=="search" %}
+{% if let Some(settings) = search %}{{ settings|safe }}{% endif %}
+<section class="surface mt-4">
+  <h2 class="text-lg font-bold">Очередь IndexNow</h2>
+  <ul class="my-3 grid gap-2">
+    {% for (docs,count,at,error) in index %}<li>{% if docs %}Документация{% else %}Витрина{% endif %} · {{ count }} в очереди{% if !at.is_empty() %} · Принято {{ at }} МСК{% endif %}{% if !error.is_empty() %} · {{ error }}{% endif %}</li>{% endfor %}
+  </ul>
+  {% if owner %}<form class="grid gap-2" method="post" action="/admin/promotion/search-options">
+    <fieldset class="flex flex-wrap gap-3"><legend class="mb-2">Какие страницы отправлять</legend>
+      {% for (key,label,checked) in groups %}<label><input name="{{ key }}" type="checkbox"{% if checked %} checked{% endif %}> {{ label }}</label>{% endfor %}
+    </fieldset>
+    <div class="mt-2 flex flex-wrap gap-2"><button class="primary-button">Сохранить</button><button class="admin-link" name="retry" value="on">Повторить отправки с ошибкой</button></div>
+  </form>{% endif %}
+</section>
+<section class="surface mt-4">
+  <h2 class="text-lg font-bold">Алиса и диагностика страниц</h2>
+  <ul class="my-3 flex flex-wrap gap-2"><li><a class="admin-link" href="https://dialogs.yandex.ru/developer/skills/fbb0e716-d124-40f8-a0e3-05ef16d4d68c/draft">Навык в Яндекс Диалогах</a></li>
+    <li><a class="admin-link" href="https://webmaster.yandex.ru/site/ai-analytics/summary/">Видимость в ответах Алисы</a></li>
+    <li><a class="admin-link" href="https://webmaster.yandex.ru/tools/microtest/">Проверка разметки Яндекса</a></li>
+    <li><a class="admin-link" href="https://search.google.com/test/rich-results">Проверка разметки Google</a></li></ul>
+  {% if owner %}
+  {% let page = ""|page %}
+  <p class="mb-3"><a class="admin-link" href="/admin/promotion/alice/test">Задать навыку тестовый вопрос</a></p>
+  <details class="mb-4"><summary class="min-h-11 cursor-pointer">Импортировать запросы из Вебмастера</summary>
+    <p class="mb-3 text-sm text-(--muted)">Откройте скачанную выгрузку в редакторе таблиц и скопируйте строки вместе с заголовками.</p>
+    <form class="grid gap-2" method="post" action="/admin/promotion/alice">
+      <label>Сайт <select name="host" class="field-input"><option value="{{ page.market_origin }}">Витрина</option><option value="{{ page.docs_origin }}">Документация</option></select></label>
+      <label>Данные таблицы<textarea class="field-input w-full" name="table" rows="4" required></textarea></label>
+      <button class="primary-button justify-self-start">Импортировать</button>
+    </form>
+  </details>
+  <form class="grid gap-3" method="post" action="/admin/promotion/action">
+    <label>Канонический URL<input name="target" type="url" required maxlength="512" class="field-input w-full"></label>
+    <div class="flex flex-wrap gap-2"><label>Сервис <select class="field-input" name="provider"><option value="webmaster">Яндекс Вебмастер</option><option value="google">Search Console</option></select></label>
+    <label>Действие <select class="field-input" name="action"><option value="sitemap">Отправить Sitemap</option><option value="recrawl">Переобход в Яндексе</option><option value="inspect">Проверить индекс Google</option></select></label></div>
+    <button class="primary-button justify-self-start">Поставить в очередь</button>
+  </form>{% endif %}
+</section>
+{% endif %}
+
+{% if tab=="metrika" %}
+<section class="surface">
+  <h2 class="text-lg font-bold">Сбор данных и синхронизация целей</h2>
+  {% if owner %}<form class="mt-3 grid gap-3" method="post" action="/admin/promotion/preferences">
+    <label><input type="checkbox" name="live"{% if live %} checked{% endif %}> Измерять посещения с разрешения посетителя</label>
+    <label><input type="checkbox" name="goals"{% if goals %} checked{% endif %}> Создавать отсутствующие цели сайта</label>
+    <label><input type="checkbox" name="weekly"{% if weekly %} checked{% endif %}> Готовить еженедельную сводку EasyTokens</label>
+    <button class="primary-button justify-self-start">Сохранить</button>
+  </form>
+  <form class="mt-4 flex flex-wrap gap-2" method="post" action="/admin/promotion/action">
+    <input type="hidden" name="provider" value="metrika">
+    <button class="admin-link" name="action" value="create_counter">Создать счётчик</button>
+    <button class="admin-link" name="action" value="measurement_key">Подключить серверные события</button>
+    <button class="admin-link" name="action" value="webvisor_on">Включить Вебвизор</button>
+    <button class="admin-link" name="action" value="webvisor_off">Выключить Вебвизор</button>
+  </form>{% endif %}
+</section>
+<section class="surface mt-4">
+  <h2 class="text-lg font-bold">Доставка событий за 30 дней</h2>
+  {% if events.is_empty() %}<p class="mt-2 text-(--muted)">События появятся после подключения счётчика и первого разрешённого посещения.</p>
+  {% else %}<ul class="mt-3 grid gap-2">
+    {% for (event,status,count) in events %}<li>{{ event }} · {% if status=="accepted" %}Принято сервисом{% else if status=="unknown" %}Нужна сверка{% else if status=="skipped" %}Пропущено{% else %}Ожидает отправки{% endif %} · {{ count }}</li>{% endfor %}
+  </ul>{% endif %}
+</section>
+{% endif %}
+
+{% if tab=="direct" %}
+<section class="surface">
+  <h2 class="text-lg font-bold">Автопауза по правилам</h2>
+  <p class="mt-2 text-sm text-(--muted)">Для платных модулей используйте подтверждённую оплату, для бесплатных — выдачу файла. При малом числе оплат сначала соберите статистику с ограниченным бюджетом. Настройку ценности по данным Метрики применяйте после сверки заказов и возвратов.</p>
+  <p class="my-2 text-sm text-(--muted)">Настройте условия, сохраните правило выключенным и дождитесь первой проверки. Расходы поступают с задержкой. Основной лимит задаётся в Директе.</p>
+  {% if owner %}<form method="post" action="/admin/promotion/action">
+    <input type="hidden" name="provider" value="direct"><button class="admin-link" name="action" value="report">Обновить запросы и площадки</button>
+  </form>{% endif %}
+  {% if campaigns.is_empty() %}<p class="mt-3">Кампании появятся после подключения рекламного кабинета.</p>{% endif %}
+</section>
+{% for campaign in campaigns %}
+<section class="surface mt-4">
+  <h2 class="text-lg font-bold">{{ campaign.name }} <span class="text-sm text-(--muted)">№ {{ campaign.id }}</span></h2>
+  <p class="my-2 text-sm">{{ campaign.state }}{% if !campaign.outcome.is_empty() %} · {{ campaign.outcome }}{% endif %}</p>
+  {% if owner %}
+  {% if let Some(signals) = campaign.goal_signals %}
+  <p class="my-2 text-sm">За семь завершённых дней · оплат {{ signals.paid }} · выдач файла {{ signals.free }}{% if let Some(cpa) = signals.cpa %} · цена оплаты {{ cpa }}{% endif %}</p>
+  <p class="my-2 text-sm text-(--muted)">{{ signals.recommendation }}. Модель атрибуции — автоматическая.</p>
+  {% endif %}
+  <details><summary class="min-h-11 cursor-pointer">Настроить правило</summary>
+    <form class="grid gap-2 md:grid-cols-2" action="/admin/promotion/direct/{{ campaign.id }}" method="post">
+      <label>Порог расходов, ₽<input class="field-input w-full" name="limit" inputmode="decimal" value="{{ campaign.limit }}"></label>
+      <label>Период<select class="field-input w-full" name="period"><option value="day">День</option><option value="week"{% if campaign.period=="week" %} selected{% endif %}>Неделя</option></select></label>
+      <label>Путь страницы на витрине<input class="field-input w-full" name="path" value="{{ campaign.path }}" placeholder="/module/tbank-acquiring"></label>
+      <label><input type="checkbox" name="purchase"{% if campaign.purchase %} checked{% endif %}> Проверять доступность покупки</label>
+      <label><input type="checkbox" name="enabled"{% if campaign.enabled %} checked{% endif %}> Разрешить автопаузу</label>
+      <button class="primary-button justify-self-start">Сохранить правило</button>
+    </form>
+  </details>
+  {% if let Some((counter,goal)) = paid_goal %}
+  <details><summary class="min-h-11 cursor-pointer">Сменить основную цель</summary>
+    <form class="grid gap-3" action="/admin/promotion/action" method="post">
+      <input type="hidden" name="provider" value="direct"><input type="hidden" name="action" value="apply_goal">
+      <input type="hidden" name="target" value="{{ campaign.id }}"><input type="hidden" name="before" value="{{ campaign.before }}">
+      <p>Текущие цели · {{ campaign.current_goal }}. Новая цель · подтверждённая оплата № {{ goal }}, счётчик № {{ counter }}.</p>
+      <label>Ценность одной оплаты, ₽<input class="field-input w-full" name="value" inputmode="decimal" required></label>
+      <button class="primary-button justify-self-start">Подтвердить привязку</button>
+    </form>
+  </details>
+  {% endif %}{% endif %}
+</section>
+{% endfor %}
+{% endif %}
+
+{% if tab=="search" || tab=="direct" %}
+<form class="mb-4 mt-5 flex flex-wrap items-end gap-3" method="get" action="/admin/promotion/{{ tab }}" hx-boost="true" hx-target="#admin-main" hx-select="#admin-main" hx-swap="outerHTML">
+  {% if tab=="search" %}{% let page = ""|page %}
+  <label>Сайт<select name="host" class="field-input block">
+    <option value="">Оба сайта</option>
+    <option value="{{ page.market_origin }}"{% if host_filter==page.market_origin %} selected{% endif %}>Витрина</option>
+    <option value="{{ page.docs_origin }}"{% if host_filter==page.docs_origin %} selected{% endif %}>Документация</option>
+  </select></label>
+  {% else %}<label>Номер кампании<input type="number" min="1" name="campaign" class="field-input block" value="{{ campaign_filter }}"></label>{% endif %}
+  <button class="admin-link">Применить фильтр</button>
+</form>
+{% endif %}
+{% if !reports.is_empty() %}
+<section class="mt-5 grid gap-3" aria-labelledby="promotion-reports">
+  <h2 id="promotion-reports" class="text-lg font-bold">Отчёты сервисов</h2>
+  {% for report in reports %}
+  <details class="surface min-w-0">
+    <summary class="min-h-11 cursor-pointer break-all">{{ report.provider }} · {{ report.report }} · {{ report.resource }} <span class="text-sm text-(--muted)">{{ report.at }} МСК</span></summary>
+    <div class="overflow-x-auto" role="region" aria-label="{{ report.provider }} · {{ report.report }}" tabindex="0">
+      <table class="w-full text-sm"><thead><tr>{% for field in report.headings %}<th scope="col" class="px-3 py-2 text-left">{{ field }}</th>{% endfor %}</tr></thead>
+        <tbody class="divide-y divide-(--border)">{% for row in report.rows %}<tr>{% for field in row %}<td class="px-3 py-2 tabular-nums">{{ field }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    {% if report.rows.is_empty() %}<p>Сервис пока не вернул данные.</p>{% endif %}
+  </details>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if !history.is_empty() %}
+<section class="surface mt-4">
+  <h2 class="text-lg font-bold">Последние операции</h2>
+  <ul class="mt-2 space-y-2">{% for (provider,action,status,note) in history %}<li>{{ provider }} · {{ action }} · {{ note }}{% if status=="failed" %} · Ошибка{% else if status=="unknown" %} · Требуется проверка{% endif %}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% endblock %}

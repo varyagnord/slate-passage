@@ -1,0 +1,16 @@
+<details class="surface my-4"><summary class="cursor-pointer font-semibold">Эталоны обложек и персонажей</summary>
+  <div class="mt-4 max-w-3xl space-y-3">
+    <p>Для новостей и блога используем «Тёплый техно-вектор». Белый холст, графитовый контур, кобальт и тёплый янтарь. Выберите одного героя и покажите, какую задачу он решает.</p>
+    <a href="{{ "/static/brand/guide-02.avif"|asset }}"><img loading="lazy" src="{{ "/static/brand/guide-02.avif"|asset }}" width="960" height="536" alt="Утверждённая палитра и пропорции персонажей для статей" class="max-w-full rounded-lg"></a>
+    <p class="font-semibold">Персонажи</p><div class="flex flex-wrap gap-2">
+      {% for (id,label) in [("09","Разработчик"),("10","Владелец магазина"),("11","Покупатель"),("12","Хранитель документов"),("13","Баг-жучок")] %}
+      <a class="admin-link" href="{{ ("/static/brand/guide-".to_owned()+id+".avif")|asset }}">{{ label }}</a>
+      {% endfor %}
+    </div>
+    <p class="font-semibold">Примеры сюжетов</p><div class="flex flex-wrap gap-2">
+      {% for (id,label) in [("14","Чеки и ЭДО"),("15","Исправление ошибки"),("16","Вход в магазин"),("17","Документация")] %}
+      <a class="admin-link" href="{{ ("/static/brand/guide-".to_owned()+id+".avif")|asset }}">{{ label }}</a>
+      {% endfor %}
+    </div>
+  </div>
+</details>

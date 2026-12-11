@@ -1,0 +1,13 @@
+{% extends "admin_shell.html" %}
+{% block title %}Доступ администратора{% endblock %}
+{% block admin_content %}
+<section class="surface max-w-xl space-y-4">
+  <h1 class="text-2xl font-bold">{{ title }}</h1><p>{{ note }}</p>
+  {% if !secret.is_empty() %}
+  <input data-access-secret class="field-input font-mono" aria-label="Одноразовый доступ" value="{{ secret }}" readonly autocomplete="off">
+  <button type="button" class="primary-button" data-copy-access>{{ label }}</button><span data-access-status role="status"></span>
+  {% endif %}
+  <p><a class="admin-link" href="/admin/security/administrators">К администраторам →</a></p>
+</section>
+<script defer src="{{ "/static/js/admin-access.js"|asset }}"></script>
+{% endblock %}

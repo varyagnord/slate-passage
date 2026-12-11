@@ -1,0 +1,13 @@
+{% extends "admin_shell.html" %}
+{% block title %}Ошибки · Состояние сайта{% endblock %}
+{% block admin_content %}
+<section class="space-y-5"><header class="flex flex-wrap justify-between gap-3"><div><h1 class="text-3xl font-bold">Состояние сайта</h1><p>{{ summary }}</p></div>{% if settings %}<a class="admin-link" href="/admin/health/settings">Настройки оповещений</a>{% endif %}</header>
+{% if dropped>0 %}<p role="status">При переполнении буфера пропущено запросов: {{ dropped }}.</p>{% endif %}
+{% if !incidents.is_empty() %}<section class="rounded-xl border p-4"><h2 class="font-bold">Активные инциденты</h2>{% for s in incidents %}<p>{{ s }}</p>{% endfor %}</section>{% endif %}
+<form method="get" class="rounded-xl border p-4"><div class="grid gap-3 sm:grid-cols-3">{% for (key,label,options,selected) in filters %}<label>{{ label }}<select class="field-input" name="{{ key }}">{% for (val,text) in options %}<option value="{{ val }}"{% if val==selected %} selected{% endif %}>{{ text }}</option>{% endfor %}</select></label>{% endfor %}<label>Код обращения<input class="field-input" name="code" value="{{ code }}" maxlength="36" placeholder="12 символов"></label></div><button class="primary-button mt-3">Показать</button> <a class="admin-link" href="/admin/health">Сбросить</a></form>
+{% if detailed %}<h2 class="text-xl font-bold">События</h2>{% if details.is_empty() %}<p>Событий по этому запросу нет.</p>{% endif %}
+{% for d in details %}<article class="space-y-1 rounded-xl border p-4"><h3 class="font-bold">{{ d.status }} · {{ d.title }}</h3><p>{{ d.at }} · {{ d.duration }} мс · {{ d.release }}</p><p>{{ d.cause }}</p><p>{{ d.hint }}</p>{% if !d.page.is_empty() %}<p>Адрес: <code>{{ d.page }}</code></p>{% endif %}{% if !d.referring.is_empty() %}<p>Переход со страницы: <code>{{ d.referring }}</code></p>{% endif %}<p>Код обращения <code>{{ d.code }}</code></p></article>{% endfor %}
+{% else %}<h2 class="text-xl font-bold">Группы ошибок</h2>{% if groups.is_empty() %}<p>За выбранный период таких ошибок нет.</p>{% endif %}
+{% for g in groups %}<article class="rounded-xl border p-4"><a class="font-bold underline" href="{{ g.url }}">{{ g.status }} · {{ g.title }}</a><p>{{ g.reason }}</p><p>{{ g.site }} · {{ g.source }} · {% if g.source == "Caddy" %}Ответов прокси с этой ошибкой: {{ g.count }}{% else %}{{ g.count }} из {{ g.denominator }} запросов{% endif %}</p><p class="text-sm">{{ g.first }} — {{ g.last }}</p></article>{% endfor %}{% endif %}
+{% if !next.is_empty() %}<a class="admin-link" href="{{ next }}">Дальше →</a>{% endif %}</section>
+{% endblock %}

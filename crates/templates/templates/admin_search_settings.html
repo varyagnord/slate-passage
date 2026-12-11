@@ -1,0 +1,20 @@
+<form id="search-settings" action="/admin/settings/search" method="post" class="surface staff-settings-row mt-6">
+  <div>
+    <h2 class="text-lg font-bold">Поиск и Алиса</h2>
+    <p class="mt-1 text-sm text-(--muted)">Уведомления об обновлении карточек и голосовой подбор модулей.</p>
+  </div>
+  <div class="grid min-w-0 gap-4">
+    <div>
+      <label class="inline-flex min-h-11 items-center gap-2"><input type="checkbox" name="indexnow" {% if indexnow %}checked{% endif %}> Сообщать Яндексу об изменениях</label>
+      <p class="text-sm text-(--muted)">Адреса в очереди · {{ queue }}{% if let Some(date) = last_accepted %} · Последняя отправка принята {{ date }} МСК{% endif %}</p>
+      {% if let Some(error) = last_error %}<p class="mt-1 text-sm" role="status">Последняя ошибка отправки · {{ error }}. Очередь повторит попытку.</p>{% endif %}
+    </div>
+    <div>
+      <label class="inline-flex min-h-11 items-center gap-2"><input type="checkbox" name="alice" {% if alice %}checked{% endif %}> Разрешить обращения к навыку Алисы</label>
+      <p class="text-sm text-(--muted)">Вставьте адрес обработчика в настройках навыка в Яндекс Диалогах.</p>
+      <p class="mt-1 break-all font-mono text-sm">{{ webhook }}</p>
+    </div>
+    <button class="primary-button justify-self-start">Сохранить</button>
+    <p id="search-settings-status" role="status">{% if saved %}Настройки сохранены.{% endif %}</p>
+  </div>
+</form>

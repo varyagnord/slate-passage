@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru" style="{{ ""|brand_style }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="origin">
+  <title>Подтверждение почты — Мир OpenCart</title>
+  <link rel="icon" type="image/svg+xml" href="{{ "/static/brand.svg"|asset }}">
+  <link rel="stylesheet" href="{{ "/static/css/app.generated.css"|asset }}">
+  <script defer src="{{ "/static/js/staff-email-confirm.js"|asset }}"></script>
+</head>
+<body class="staff-workspace">
+  <main class="mx-auto max-w-xl px-4 py-12 sm:py-20">
+    <section class="surface space-y-4">
+      <h1 class="text-2xl font-bold">Подтвердите почту для уведомлений</h1>
+      <p>Подтвердите адрес в том же браузере, в котором открыта админка.</p>
+      <form method="post" action="/admin/security/email/confirm" class="grid gap-3">
+        <div id="staff-email-manual" class="grid gap-2">
+          <label for="staff-email-code">Код из письма</label>
+          <input id="staff-email-code" class="field-input" name="token" value="{{ token }}" required minlength="43" maxlength="43" autocomplete="one-time-code" spellcheck="false">
+        </div>
+        <button class="primary-button justify-self-start">Подтвердить адрес</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

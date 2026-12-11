@@ -14,6 +14,10 @@ pub enum Kind {
     AdminPending,
     Customer,
     OAuth,
+    EmailLogin,
+    OAuthEmail,
+    AuthorReturn,
+    ForumReturn,
     CheckoutReturn,
 }
 
@@ -28,6 +32,14 @@ impl Kind {
             (Self::Customer, false) => "miropencart-customer",
             (Self::OAuth, true) => "__Host-miropencart-oauth",
             (Self::OAuth, false) => "miropencart-oauth",
+            (Self::EmailLogin, true) => "__Host-miropencart-email-login",
+            (Self::EmailLogin, false) => "miropencart-email-login",
+            (Self::OAuthEmail, true) => "__Host-miropencart-oauth-email",
+            (Self::OAuthEmail, false) => "miropencart-oauth-email",
+            (Self::ForumReturn,true) => "__Host-miropencart-forum-return",
+            (Self::ForumReturn,false) => "miropencart-forum-return",
+            (Self::AuthorReturn, true) => "__Host-miropencart-author-return",
+            (Self::AuthorReturn, false) => "miropencart-author-return",
             (Self::CheckoutReturn, true) => "__Host-miropencart-checkout",
             (Self::CheckoutReturn, false) => "miropencart-checkout",
         }

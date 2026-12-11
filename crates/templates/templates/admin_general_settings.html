@@ -1,0 +1,19 @@
+{% extends "admin_shell.html" %}
+{% block title %}Общие настройки — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/htmx.min.js"|asset }}"></script>{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold tracking-tight">Общие настройки</h1>
+<form action="/admin/settings/seller-mode" method="post" hx-post="/admin/settings/seller-mode" hx-target="#seller-mode-note" hx-swap="none" class="surface staff-settings-row mt-6">
+  <div><h2 class="text-lg font-bold">Регистрация продавцов</h2><p class="mt-1 text-sm text-(--muted)">Выберите, кто одобряет новые заявки авторов.</p></div>
+  <div class="grid gap-3">
+    <label for="seller-mode">Режим одобрения</label>
+    <select id="seller-mode" name="mode" class="field-input">
+      <option value="manual_approval" {% if seller_mode=="manual_approval" %}selected{% endif %}>Ручное одобрение</option>
+      <option value="auto_approve" {% if seller_mode=="auto_approve" %}selected{% endif %}>Автоматическое одобрение</option>
+    </select>
+    <button class="primary-button justify-self-start">Сохранить</button>
+    <p id="seller-mode-note" role="status">{% if saved %}Режим сохранён.{% endif %}</p>
+  </div>
+</form>
+<a id="search-settings" class="admin-link mt-4" href="/admin/promotion/search">Настройки поиска и Алисы</a>
+{% endblock %}

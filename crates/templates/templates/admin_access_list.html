@@ -1,0 +1,64 @@
+{% extends "admin_shell.html" %}
+{% block title %}Администраторы · Мир OpenCart{% endblock %}
+{% block admin_content %}
+<section class="space-y-5" data-access-list>
+  <a href="/admin/security" class="admin-link">← Безопасность</a>
+  <h1 class="text-3xl font-bold">Администраторы</h1>
+  <details class="surface" id="invite">
+    <summary class="cursor-pointer font-bold">Пригласить администратора</summary>
+    <form method="post" action="/admin/security/administrators" class="mt-4 grid max-w-xl gap-3">
+      <label>Логин<input class="field-input" name="login" required minlength="3" maxlength="64" pattern="[A-Za-z0-9._\-]+" autocomplete="off"></label>
+      <label>Способ входа<select class="field-input" name="mode"><option value="key">Подтверждать вход ключом</option><option value="password" selected>Без обязательного ключа</option></select></label>
+      <p class="text-sm" data-password-warning>Любой, кто узнает пароль, сможет войти в админку.</p>
+      <label>Почта для приглашения<input class="field-input" type="email" name="email" placeholder="Для отправки письма" maxlength="254"></label>
+      <div class="flex flex-wrap gap-2"><button class="primary-button" name="delivery" value="copy">Получить ссылку</button>
+        <button class="admin-link" name="delivery" value="mail">Отправить письмо</button></div>
+    </form>
+  </details>
+  <ul class="surface divide-y">
+    {% for row in rows %}
+    <li class="py-4">
+      <strong>{{ row.name }}</strong>{% if row.owner %} · Владелец{% endif %}
+      <p class="text-sm text-(--muted)">{% if !row.active %}Ожидает активации{% else if row.password_only %}Ключ необязателен{% else if row.key %}Ключ подключён{% else %}Ожидает привязки ключа{% endif %}{% if row.outstanding %} · Есть действующая ссылка или код{% endif %}</p>
+      <details class="mt-2"><summary class="admin-link cursor-pointer">Управлять доступом</summary>
+        <div class="mt-3 grid gap-5 md:grid-cols-2">
+          {% if !row.owner %}<form action="/admin/security/administrators/{{ row.id }}" method="post" class="grid content-start gap-2">
+            <h2 class="font-bold">{% if row.active %}Восстановить доступ{% else %}Выдать приглашение{% endif %}</h2>
+            <input type="hidden" name="action" value="issue">
+            <label>Почта для письма<input class="field-input" type="email" name="email" value="{{ row.email }}" {% if !row.email.is_empty() %}readonly{% endif %}></label>
+            <div class="flex flex-wrap gap-2"><button class="admin-link" name="delivery" value="copy">Получить ссылку</button>
+              <button class="admin-link" name="delivery" value="mail">Отправить письмо</button></div>
+          </form>{% endif %}
+          <form action="/admin/security/administrators/{{ row.id }}" method="post" class="grid content-start gap-2">
+            <label class="font-bold">Способ входа<select name="mode" class="field-input">
+              <option value="key" {% if !row.password_only %}selected{% endif %}>Подтверждать вход ключом</option>
+              <option value="password" {% if row.password_only %}selected{% endif %}>Без обязательного ключа</option>
+            </select></label>
+            <p class="text-sm" data-password-warning {% if !row.password_only %}hidden{% endif %}>Любой, кто узнает пароль, сможет войти в админку.</p>
+            <button class="admin-link justify-self-start" name="action" value="mode">Сохранить способ входа</button>
+          </form>
+          {% if !row.owner %}
+          <form action="/admin/security/administrators/{{ row.id }}" method="post" class="grid content-start gap-2">
+            <label class="font-bold">Персональная комиссия, %<input class="field-input" name="percent" value="{{ row.fee }}" placeholder="По общему тарифу" inputmode="decimal" maxlength="5"></label>
+            <p class="text-sm">Пусто — тариф площадки. 0 — без комиссии.</p>
+            <button class="admin-link justify-self-start" name="action" value="fee">Сохранить комиссию</button>
+          </form>{% endif %}
+        </div>
+        {% if !row.owner %}<form action="/admin/security/administrators/{{ row.id }}" method="post" class="mt-2 flex flex-wrap gap-2">
+          {% if row.active && !row.password_only %}<button class="admin-link" name="action" value="code">Получить код привязки</button>{% endif %}
+          {% if row.outstanding %}<button class="admin-link" name="action" value="revoke">Отозвать ссылку и код</button>{% endif %}
+        </form>{% endif %}
+      </details>
+    </li>
+    {% endfor %}
+  </ul>
+  <dialog id="staff-confirm-password" class="surface m-auto max-w-sm">
+    <form method="dialog" class="grid gap-3"><h2 class="font-semibold">Подтвердите действие</h2>
+      <label>Пароль владельца<input class="field-input" name="password" type="password" autocomplete="current-password"></label>
+      <div><button value="ok" class="primary-button">Подтвердить</button><button value="cancel" class="admin-link">Отмена</button></div>
+    </form>
+  </dialog>
+  <p role="status" data-access-status></p>
+</section>
+<script defer src="{{ "/static/js/admin-access.js"|asset }}"></script>
+{% endblock %}

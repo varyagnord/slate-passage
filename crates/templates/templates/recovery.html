@@ -1,0 +1,17 @@
+{% if !fragment %}<!doctype html><html lang="{{ lang }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>{{ title }} · {{ bureau }}</title><link rel="icon" href="{{ "/static/brand.svg"|asset }}"><link rel="stylesheet" href="{{ "/static/css/recovery.css"|asset }}">{% if !search.is_empty() %}<script defer src="{{ "/static/js/module-search.js"|asset }}"></script>{% endif %}</head><body>{% endif %}
+<main class="recovery" lang="{{ lang }}">
+  <div class="recovery-sheet">
+    <div class="recovery-copy">
+      <p class="recovery-label">{{ bureau }} <span> / {{ status }}</span></p>
+      <h1>{{ title }}</h1><p class="recovery-message">{{ message }}</p>
+      <a class="recovery-action" href="{{ primary.url }}">{{ primary.label }} <span aria-hidden="true">→</span></a>
+      {% if !code.is_empty() %}<p>{{ support_label }} <code>{{ code }}</code></p>{% endif %}
+      {% if !links.is_empty() %}<ul>{% for l in links %}<li><a href="{{ l.url }}">{{ l.label }}</a></li>{% endfor %}</ul>{% endif %}
+      {% if !search.is_empty() %}<form action="{{ search }}" method="get" role="search" data-module-search data-search-context="{{ context }}" data-search-market="{{ market }}" data-search-docs="{{ docs_index }}" data-search-language="{{ lang }}" data-search-prefix="{{ prefix }}"
+      data-search-modules="{{ crate::locale::translate(lang,"Модули") }}" data-search-documentation="{{ crate::locale::translate(lang,"Документация") }}" data-search-forum="{{ crate::locale::translate(lang,"Форум") }}" data-search-all="{{ crate::locale::translate(lang,"Все результаты") }}" data-search-all-docs="{{ crate::locale::translate(lang,"Все результаты в документации") }}" data-search-free="{{ crate::locale::translate(lang,"Бесплатно") }}" data-search-empty="{{ crate::locale::translate(lang,"Ничего не найдено") }}" data-search-error="{{ crate::locale::translate(lang,"Подсказки недоступны. Нажмите Enter для поиска.") }}">
+      <label for="bureau-query">{{ search_label }}</label><div class="bureau-input"><input id="bureau-query" name="q" type="search" maxlength="120" autocomplete="off" role="combobox" aria-controls="bureau-results" aria-expanded="false" aria-autocomplete="list"><button aria-label="{{ search_label }}">↵</button></div>
+      <div data-search-panel class="module-search-panel" hidden><div id="bureau-results" role="listbox" aria-label="{{ search_label }}"></div><p data-search-state role="status" hidden></p><button type="submit">{{ search_label }}</button></div></form>{% endif %}
+    </div>
+    {% if !fragment %}<img class="recovery-art" width="760" height="424" alt="" src="{{ art|asset }}">{% endif %}
+  </div>
+</main>{% if !fragment %}</body></html>{% endif %}

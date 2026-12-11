@@ -1,0 +1,16 @@
+:root{color-scheme:light;font:100%/1.5 system-ui,sans-serif;color:#17233a;background:#faf9f5}
+*{box-sizing:border-box}body{margin:0}.recovery{padding:clamp(1rem,5vw,5rem);min-height:90svh;display:grid;place-items:center}
+.recovery-sheet{width:min(72rem,100%);display:grid;grid-template-columns:1fr 1fr;align-items:center;background:#fff;border:1px solid #dfded7;border-radius:1.2rem;overflow:hidden}
+.recovery-copy{padding:clamp(1.25rem,4vw,4rem);min-width:0}.recovery-label{font-weight:650;color:#2148ab}.recovery-label span{color:#5d6570;font-variant-numeric:tabular-nums}
+h1{font-size:clamp(2rem,4.5vw,3.8rem);line-height:1.04;letter-spacing:-.04em;margin:.55em 0 .35em;overflow-wrap:anywhere}
+.recovery-message{max-width:38ch;color:#495367}.recovery-art{width:100%;height:auto}.recovery-action,button{display:inline-flex;align-items:center;gap:1em;padding:.7rem 1rem;border:0;border-radius:.55rem;background:#1d4ed8;color:#fff;text-decoration:none;font-weight:650;min-height:44px}
+a{color:#1643b6}a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #9a5d00;outline-offset:3px}form{margin-top:1.5rem}label{display:block;color:#495367;font-size:.95rem;margin-bottom:.3rem}.bureau-input{display:flex;gap:.3rem;max-width:24rem}input{min-width:0;flex:1;padding:.55rem .75rem;border-radius:.55rem;border:1px solid #83899a;font:inherit}button{cursor:pointer}ul{padding-inline-start:1.25rem}
+@media(max-width:44rem){.recovery-sheet{grid-template-columns:1fr}.recovery-art{max-width:25rem;justify-self:center}}
+
+.recovery [data-search-panel]{max-height:22rem;overflow:auto;overscroll-behavior:contain;border:1px solid #dfded7;border-radius:.65rem;margin-top:.4rem;padding:.4rem}
+.recovery [role=option]{display:flex;align-items:center;gap:.6rem;padding:.55rem;color:inherit;text-decoration:none}
+.recovery [role=option]:hover,.recovery [aria-selected=true]{background:#edf2ff}
+.recovery [role=option] small{display:block;color:#495367}
+.recovery .module-search-thumb img{width:3rem;height:2.25rem;object-fit:contain}
+.recovery .module-search-price{margin-inline-start:auto;white-space:nowrap}
+.recovery .module-search-group{font-weight:bold;margin:.5rem}

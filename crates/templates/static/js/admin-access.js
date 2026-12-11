@@ -1,0 +1,87 @@
+(() => {
+  const status = document.querySelector('[data-access-status]');
+  const accept = document.querySelector('[data-accept-access]');
+  if (accept) {
+    const token = location.hash.slice(1);
+    if (/^[A-Za-z0-9_-]{43}$/.test(token)) {
+      accept.elements.token.value = token;
+      accept.querySelector('button.primary-button').disabled = false;
+      const check = () => accept.elements.confirm.setCustomValidity(
+        accept.elements.password.value === accept.elements.confirm.value ? '' : 'Пароли должны совпадать.'
+      );
+      accept.addEventListener('input', check);
+    } else {
+      accept.hidden = true;
+      status.textContent = 'Откройте ссылку целиком или попросите владельца выдать новую.';
+    }
+  }
+
+  document.querySelector('[data-copy-access]')?.addEventListener('click', async () => {
+    const field = document.querySelector('[data-access-secret]');
+    try {
+      await navigator.clipboard.writeText(field.value);
+      status.textContent = 'Скопировано';
+    } catch {
+      field.select();
+      status.textContent = 'Скопируйте выделенный текст.';
+    }
+  });
+
+  const list = document.querySelector('[data-access-list]');
+  if (!list) return;
+  for (const select of list.querySelectorAll('select[name=mode]')) {
+    select.addEventListener('change', () => {
+      select.form.querySelector('[data-password-warning]').hidden = select.value !== 'password';
+    });
+  }
+  async function post(url, data) {
+    const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json', Accept:'application/json'}, body:JSON.stringify(data)});
+    if (!res.ok || res.redirected) throw new Error();
+    return res.json();
+  }
+  let busy = false;
+  let approved = false;
+  list.addEventListener('submit', async event => {
+    if (event.target.method === 'dialog') return;
+    if (approved) { approved = false; return; }
+    event.preventDefault();
+    if (busy) return;
+    const form = event.target;
+    const button = event.submitter;
+    if (button?.value === 'mail' && !form.elements.email.value.trim()) {
+      form.elements.email.focus();
+      status.textContent = 'Введите адрес для письма.';
+      return;
+    }
+    busy = true;
+    try {
+      const {ready, method} = await post('/admin/security/verify', {});
+      if (!ready && method === 'password') {
+        const dialog = document.querySelector('#staff-confirm-password');
+        const field = dialog.querySelector('input');
+        field.value = '';
+        dialog.returnValue = '';
+        const closed = new Promise(resolve => dialog.addEventListener('close', resolve, {once:true}));
+        dialog.showModal();
+        field.focus();
+        await closed;
+        const data = new URLSearchParams({password:field.value});
+        field.value = '';
+        if (dialog.returnValue !== 'ok') return;
+        const response = await fetch('/admin/security/password', {method:'POST', headers:{Accept:'application/json'}, body:data});
+        if (!response.ok || response.redirected) throw new Error();
+      } else if (!ready) {
+        status.textContent = 'Подтвердите действие ключом владельца.';
+        const {options, action} = await post('/admin/passkey/start', {});
+        if (action !== 'authenticate') throw new Error();
+        const key = await navigator.credentials.get({publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey)});
+        await post('/admin/passkey/finish', {credential:key.toJSON()});
+      }
+      approved = true;
+      form.requestSubmit(button || undefined);
+      approved = false;
+    } catch {
+      status.textContent = 'Действие не выполнено. Проверьте подтверждение входа и повторите попытку.';
+    } finally { busy = false; }
+  });
+})();

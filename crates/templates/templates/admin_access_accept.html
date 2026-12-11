@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Доступ администратора · Мир OpenCart{% endblock %}
+{% block account %}{% endblock %}
+{% block content %}
+<section class="surface mx-auto max-w-xl space-y-4">
+  <h1 class="text-2xl font-bold">Установите пароль администратора</h1>
+  <p>Используйте не менее 16 символов. Сохраните пароль в менеджере паролей.</p>
+  <form method="post" action="/admin/access" data-accept-access class="grid gap-3">
+    <input type="hidden" name="token">
+    <label>Пароль<input class="field-input" type="password" name="password" required minlength="16" maxlength="1024" autocomplete="new-password"></label>
+    <label>Повторите пароль<input class="field-input" type="password" name="confirm" required minlength="16" maxlength="1024" autocomplete="new-password"></label>
+    <button class="primary-button" disabled>Продолжить</button>
+  </form>
+  <p data-access-status role="status"></p><noscript>Для активации ссылки включите JavaScript.</noscript>
+</section>
+<script defer src="{{ "/static/js/admin-access.js"|asset }}"></script>
+{% endblock %}

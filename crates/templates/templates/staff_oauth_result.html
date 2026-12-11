@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }} · Мир OpenCart{% endblock %}
+{% block account %}{% endblock %}
+{% block content %}
+<section class="surface mx-auto max-w-lg space-y-4">
+  <h1 class="text-2xl font-bold">{{ heading }}</h1>
+  {% if !message.is_empty() %}<p>{{ message }}</p>{% endif %}
+  {% if !token.is_empty() %}
+  <form method="post" action="/admin/security/social/confirm">
+    <input type="hidden" name="token" value="{{ token }}"><button class="primary-button">Подключить к моей админке</button>
+    <a class="admin-link" href="/admin/security">Отмена</a>
+  </form>
+  {% else %}<a class="primary-button" href="{{ destination }}">Продолжить</a>{% endif %}
+</section>
+{% endblock %}

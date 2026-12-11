@@ -1,0 +1,69 @@
+{% extends "admin_shell.html" %}
+{% block title %}Бренд и тема — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold tracking-tight">Бренд и тема</h1>
+<form id="brand-editor" class="brand-editor mt-6" data-revision="{{ revision }}" data-theme="{{ brand|json }}">
+  <div class="space-y-7 min-w-0">
+    <fieldset><legend>Палитра витрины</legend>
+      <div class="brand-presets">
+      {% for p in presets %}
+        <div class="preset-choice">
+          <label><input type="radio" name="preset" value="{{ p.id }}" data-colors="{{ p.tokens|json }}"{% if brand.preset == p.id %} checked{% endif %}>
+            <span class="swatches" aria-hidden="true" style="--one:{{ p.tokens.accent }};--two:{{ p.tokens.accent_warm }};--three:{{ p.tokens.surface_warm }}"></span>
+            <span>{{ p.name }}</span>
+          </label>
+          <button type="button" class="favorite" data-favorite="{{ p.id }}" aria-pressed="{{ brand.favorites.contains(p.id) }}" aria-label="Избранное — {{ p.name }}">★</button>
+        </div>
+      {% endfor %}
+      </div>
+    </fieldset>
+    <fieldset><legend>Цвета и форма</legend>
+      <div class="brand-colors">
+      {% for (key,label) in [("accent","Основной акцент"),("accent_warm","Орбита и детали"),("accent_earth","Материки"),("canvas","Холст"),("surface_warm","Тёплый фон"),("border","Границы")] %}
+        <label><input type="color" name="{{ key }}">{{ label }}</label>
+      {% endfor %}
+      </div>
+      <label class="mt-4 block">Скругление карточек<select name="radius" class="field-input mt-1">
+        <option value="8">8 px</option><option value="14">14 px</option><option value="18">18 px</option>
+      </select></label>
+    </fieldset>
+    <fieldset><legend>Логотип</legend>
+      <label class="mb-3 block">Размер знака в шапке<select name="logo_size" class="field-input mt-1"><option value="38">38 px · Компактный</option><option value="48">48 px · Стандартный</option><option value="56">56 px · Крупный</option></select></label>
+      <label>Знак в шапке<select name="logo" class="field-input mt-1">
+        {% for (id,label) in looks %}<option value="{{ id }}" data-src="{% if id != &"planet" && id != &"custom" %}{{ ("/static/brand/".to_owned() + id + ".avif")|asset }}{% endif %}">{{ label }}</option>{% endfor %}
+      </select></label>
+      <label class="brand-upload mt-3 block" hidden>Файл логотипа · SVG, PNG, JPEG, WebP или AVIF
+        <input type="file" name="file" class="field-input" accept=".svg,image/png,image/jpeg,image/webp,image/avif">
+      </label>
+      <label class="brand-check"><input type="checkbox" name="tint">Окрасить векторную планетку в цвета палитры</label>
+      <label class="brand-check"><input type="checkbox" name="docs_logo">Планетка с книгой на портале документации</label>
+    </fieldset>
+    <fieldset><legend>Сезонный календарь</legend>
+      <label class="brand-check"><input type="checkbox" name="seasonal">Менять знак в шапке по датам</label>
+      <div data-calendar hidden><p class="my-2 text-sm">Ежегодно по московскому времени. Введите месяц и день, например 12-20. После праздника вернётся выбранный знак.</p>
+      {% for (id,label) in [("winter","Зимняя шапка"),("spring","С цветами")] %}
+        <div class="season-row"><strong>{{ label }}</strong><label>С <input name="{{ id }}_from" required maxlength="5" pattern="[0-9]{2}-[0-9]{2}"></label>
+          <label>по <input name="{{ id }}_to" required maxlength="5" pattern="[0-9]{2}-[0-9]{2}"></label></div>
+      {% endfor %}
+      </div>
+    </fieldset>
+  </div>
+  <div class="brand-proof">
+    <h2 class="mb-3 text-xl font-bold">Предпросмотр</h2>
+    <div data-proof>
+      <div class="proof-header"><span class="brand-mark" aria-hidden="true"><span data-vector>{{ master|safe }}</span><img data-picture alt="" hidden></span><strong>Мир OpenCart</strong></div>
+      <div class="proof-content"><strong>Каталог модулей</strong><p>Расширения для вашего магазина</p>
+        <span class="proof-action">Открыть модуль →</span></div>
+    </div>
+    <p data-contrast class="my-3 text-sm"></p>
+    <div class="flex flex-wrap gap-2">
+      <button type="submit" class="primary-button">Применить к сайту</button>
+      <button type="button" data-discard class="admin-link">Отменить правки</button>
+    </div>
+    <p data-feedback class="mt-2 text-sm" role="status"></p>
+    <noscript>Для интерактивного предпросмотра и публикации темы включите JavaScript.</noscript>
+  </div>
+</form>
+{% include "brand_guide.html" %}
+<script defer src="{{ "/static/js/admin-brand.js"|asset }}"></script>
+{% endblock %}

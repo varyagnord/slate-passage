@@ -23,13 +23,16 @@ use crate::{
     state::AppState,
 };
 
+tokio::task_local! { pub(crate) static IS_OWNER: bool; }
+
 const PENDING_TTL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Copy)]
 pub struct AdminSession {
-    digest: [u8; 32],
+    pub(super) digest: [u8; 32],
     pub user_id: Uuid,
     pub(super) fresh: bool,
+    pub(super) password_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -46,7 +49,7 @@ pub async fn login_page(
     if admin_session(&state, &headers).await?.is_some() {
         return Ok(session::no_store(Redirect::to("/admin")));
     }
-    Ok(login_form(lang, String::new(), false))
+    login_form(&state, lang, String::new(), false).await
 }
 
 pub async fn login_password(
@@ -62,20 +65,29 @@ pub async fn login_password(
         || form.password.len() > MAX_PASSWORD_BYTES
         || !permit(&state.db, "admin-password", login, 8, 600).await?
     {
-        return Ok(login_form(lang, login.into(), true));
+        return login_form(&state, lang, login.into(), true).await;
     }
-    let row: Option<(Uuid,String,i64)> = sqlx::query_as(
-        "SELECT id,password_hash,auth_epoch FROM users
+    let row: Option<(Uuid,String,i64,bool)> = sqlx::query_as(
+        "SELECT id,password_hash,auth_epoch,admin_password_only FROM users
          WHERE username=$1 AND role_code='superadmin' AND password_hash IS NOT NULL AND NOT is_anonymized",
     ).bind(login).fetch_optional(&state.db).await?;
     let valid = check_password(&state, form.password, row.as_ref().map(|r| r.1.clone())).await?;
-    let Some((id, _, epoch)) = row.filter(|_| valid) else {
-        return Ok(login_form(lang, login.into(), true));
+    let Some((id, _, epoch, password_only)) = row.filter(|_| valid) else {
+        return login_form(&state, lang, login.into(), true).await;
     };
+    if password_only {
+        let mut tx = state.db.begin().await?;
+        let current: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE id=$1 AND auth_epoch=$2 AND role_code='superadmin' AND NOT is_anonymized AND admin_password_only FOR UPDATE")
+            .bind(id).bind(epoch).fetch_optional(&mut *tx).await?;
+        current.ok_or(AppError::Unauthorized)?;
+        let token = new_admin_session(&mut tx, id, Factor::Password).await?;
+        tx.commit().await?;
+        return logged_in(&state, token);
+    }
     start_pending(&state, &headers, id, epoch, "login").await
 }
 
-async fn start_pending(
+pub(super) async fn start_pending(
     state: &AppState,
     headers: &HeaderMap,
     id: Uuid,
@@ -118,6 +130,9 @@ struct Pending {
     purpose: String,
     username: String,
     display_name: String,
+    parent_session: Option<Vec<u8>>,
+    grant_hash: Option<Vec<u8>>,
+    new_password_hash: Option<String>,
 }
 
 async fn pending(state: &AppState, headers: &HeaderMap) -> Result<([u8; 32], Pending), AppError> {
@@ -125,7 +140,7 @@ async fn pending(state: &AppState, headers: &HeaderMap) -> Result<([u8; 32], Pen
         .digest(state, headers)
         .ok_or(AppError::Unauthorized)?;
     let pending = sqlx::query_as(
-        "SELECT u.id,u.auth_epoch,p.purpose,u.username,u.display_name
+        "SELECT u.id,u.auth_epoch,p.purpose,u.username,u.display_name,p.parent_session,p.grant_hash,p.new_password_hash
          FROM admin_pending_auth p JOIN users u ON u.id=p.user_id AND u.auth_epoch=p.auth_epoch
          WHERE p.token_hash=$1 AND p.expires_at>now() AND u.role_code='superadmin' AND NOT u.is_anonymized"
     ).bind(digest.as_slice()).fetch_optional(&state.db).await?.ok_or(AppError::Unauthorized)?;
@@ -159,7 +174,8 @@ pub async fn passkey_page(
     Ok(session::no_store(HtmlTemplate(AdminPasskeyTemplate {
         lang,
         has_key,
-        adding: pending.purpose == "add_key",
+        owner: pending.id == super::admin_access::OWNER,
+        adding: matches!(pending.purpose.as_str(), "add_key" | "access"),
     })))
 }
 
@@ -207,9 +223,11 @@ pub async fn passkey_start(
         .map(str::trim)
         .filter(|code| !code.is_empty());
     let (options, ceremony) =
-        if pending.purpose == "add_key" || code.is_some() {
+        if matches!(pending.purpose.as_str(), "add_key" | "access")
+            || (pending.purpose == "login" && code.is_some())
+        {
             let code =
-                if pending.purpose == "add_key" {
+                if pending.purpose != "login" {
                     None
                 } else {
                     let hash = code.and_then(token_hash).ok_or_else(invalid_enrollment)?;
@@ -284,6 +302,15 @@ pub async fn passkey_finish(
         "SELECT id FROM users WHERE id=$1 AND auth_epoch=$2 AND role_code='superadmin' AND NOT is_anonymized FOR UPDATE"
     ).bind(pending.id).bind(pending.auth_epoch).fetch_optional(&mut *tx).await?;
     let id = user.ok_or(AppError::Unauthorized)?;
+    if matches!(pending.purpose.as_str(), "verify" | "add_key") {
+        let session = Kind::Admin
+            .digest(&state, &headers)
+            .ok_or(AppError::Unauthorized)?;
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT user_id FROM admin_live_sessions WHERE token_hash=$1 AND user_id=$2 AND ($3 OR confirmed) FOR UPDATE"
+        ).bind(session.as_slice()).bind(id).bind(pending.purpose == "verify")
+            .fetch_optional(&mut *tx).await?.ok_or(AppError::Unauthorized)?;
+    }
     let mut recovery = Vec::new();
     match ceremony {
         Ceremony::Register { challenge, code } => {
@@ -293,6 +320,21 @@ pub async fn passkey_finish(
             let key = wa
                 .finish_passkey_registration(&credential, &challenge)
                 .map_err(|_| AppError::Forbidden)?;
+            if pending.purpose == "access" {
+                super::admin_access::consume(
+                    &mut tx,
+                    id,
+                    pending
+                        .grant_hash
+                        .as_deref()
+                        .ok_or(AppError::Unauthorized)?,
+                    pending
+                        .new_password_hash
+                        .as_deref()
+                        .ok_or(AppError::Unauthorized)?,
+                )
+                .await?;
+            }
             if let Some(code) = code {
                 let consumed = sqlx::query(
                     "DELETE FROM admin_key_codes WHERE token_hash=$1 AND user_id=$2 AND (expires_at IS NULL OR expires_at>now())"
@@ -300,6 +342,16 @@ pub async fn passkey_finish(
                 if consumed.rows_affected() != 1 {
                     return Err(invalid_enrollment());
                 }
+            }
+            if code.is_some() || pending.purpose == "access" {
+                sqlx::query("DELETE FROM staff_identities WHERE user_id=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM admin_access_grants WHERE user_id=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
                 sqlx::query("DELETE FROM user_passkeys WHERE user_id=$1")
                     .bind(id)
                     .execute(&mut *tx)
@@ -316,6 +368,16 @@ pub async fn passkey_finish(
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;
+            }
+            if code.is_some()
+                || pending.purpose == "access"
+                || !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM user_passkeys WHERE user_id=$1)",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?
+            {
                 for _ in 0..6 {
                     let code = issue_token()?;
                     let digest = token_hash(&code).ok_or(AppError::Forbidden)?;
@@ -362,9 +424,11 @@ pub async fn passkey_finish(
             .execute(&mut *tx)
             .await?;
     }
-    let token = new_admin_session(&mut tx, id).await?;
+    let token = new_admin_session(&mut tx, id, Factor::Key).await?;
     tx.commit().await?;
-    let redirect = if pending.purpose == "add_key" {
+    let redirect = if pending.purpose == "verify" && id == super::admin_access::OWNER {
+        "/admin/security/administrators"
+    } else if pending.purpose == "add_key" || pending.purpose == "verify" {
         "/admin/security"
     } else {
         "/admin"
@@ -377,17 +441,31 @@ pub async fn passkey_finish(
     Ok(response)
 }
 
-async fn new_admin_session(
+pub(super) fn logged_in(state: &AppState, token: String) -> Result<Response, AppError> {
+    let mut response = session::redirect("/admin", Kind::Admin.cookie(state, token, SESSION_TTL))?;
+    session::append_cookie(&mut response, Kind::AdminPending.clear(state))?;
+    Ok(response)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Factor {
+    Password,
+    Key,
+    Social,
+}
+
+pub(super) async fn new_admin_session(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
+    factor: Factor,
 ) -> Result<String, AppError> {
     let token = issue_token()?;
     let digest = token_hash(&token).ok_or(AppError::Forbidden)?;
-    sqlx::query("DELETE FROM admin_sessions WHERE expires_at<=now() OR passkey_at IS NULL")
+    sqlx::query("DELETE FROM admin_sessions WHERE expires_at<=now()")
         .execute(&mut **tx)
         .await?;
-    sqlx::query("INSERT INTO admin_sessions (token_hash,user_id,expires_at,passkey_at) VALUES ($1,$2,now()+interval '8 hours',now())")
-        .bind(digest.as_slice()).bind(id).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO admin_sessions (token_hash,user_id,expires_at,passkey_at,password_at) VALUES ($1,$2,now()+interval '8 hours',CASE WHEN $3 THEN now() END,CASE WHEN $4 THEN now() END)")
+        .bind(digest.as_slice()).bind(id).bind(factor==Factor::Key).bind(factor==Factor::Password).execute(&mut **tx).await?;
     Ok(token)
 }
 
@@ -396,6 +474,15 @@ async fn check_key_management_session(
     headers: &HeaderMap,
     pending: &Pending,
 ) -> Result<(), AppError> {
+    if pending.purpose == "verify"
+        && Kind::Admin
+            .digest(state, headers)
+            .as_ref()
+            .map(|d| d.as_slice())
+            != pending.parent_session.as_deref()
+    {
+        return Err(AppError::Unauthorized);
+    }
     if pending.purpose == "add_key"
         && !admin_session(state, headers)
             .await?
@@ -406,7 +493,11 @@ async fn check_key_management_session(
     Ok(())
 }
 
+#[derive(Deserialize)]
+pub struct SecurityQuery { email: Option<String> }
+
 pub async fn security(
+    axum::extract::Query(query): axum::extract::Query<SecurityQuery>,
     State(state): State<AppState>,
     Extension(actor): Extension<AdminSession>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
@@ -421,11 +512,18 @@ pub async fn security(
     .bind(actor.user_id)
     .fetch_one(&state.db)
     .await?;
+    let notification_email = sqlx::query_scalar("SELECT email FROM staff_notification_email WHERE user_id=$1")
+        .bind(actor.user_id).fetch_optional(&state.db).await?.flatten();
     Ok(HtmlTemplate(AdminSecurityTemplate {
+        notification_email,
+        email_status: query.email.unwrap_or_default(),
         lang,
         key_count,
         remaining_codes,
         can_add: actor.fresh,
+        password_only: actor.password_only,
+        providers: super::oauth::staff_providers(&state, Some(actor.user_id)).await?,
+        owner: actor.user_id == super::admin_access::OWNER,
     }))
 }
 
@@ -450,13 +548,18 @@ pub async fn require_admin(
     next: Next,
 ) -> Result<Response, AppError> {
     let Some(actor) = admin_session(&state, request.headers()).await? else {
-        return Ok(session::no_store(Redirect::to("/admin/login")));
+        let response = if request.headers().get("hx-request").is_some_and(|value| value == "true") {
+            (axum::http::StatusCode::OK, [("HX-Redirect", "/admin/login")]).into_response()
+        } else {
+            Redirect::to("/admin/login").into_response()
+        };
+        return Ok(session::no_store(response));
     };
     if !request.method().is_safe() {
         require_same_origin(&state, request.headers())?;
     }
     request.extensions_mut().insert(actor);
-    Ok(session::no_store(next.run(request).await))
+    Ok(session::no_store(IS_OWNER.scope(actor.user_id == super::admin_access::OWNER, next.run(request)).await))
 }
 
 pub async fn logout(
@@ -491,41 +594,92 @@ pub(super) fn require_same_origin(state: &AppState, headers: &HeaderMap) -> Resu
     }
 }
 
-async fn admin_session(
+pub(super) async fn admin_session(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<Option<AdminSession>, AppError> {
     let Some(digest) = Kind::Admin.digest(state, headers) else {
         return Ok(None);
     };
-    let row: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT s.user_id,s.passkey_at > now()-interval '10 minutes'
-         FROM admin_sessions s JOIN users u ON u.id=s.user_id
-         WHERE s.token_hash=$1 AND s.expires_at>now() AND s.passkey_at IS NOT NULL
-           AND u.role_code='superadmin' AND NOT u.is_anonymized",
+    let row: Option<(Uuid, bool, bool)> = sqlx::query_as(
+        "SELECT user_id,confirmed,admin_password_only FROM admin_live_sessions WHERE token_hash=$1",
     )
     .bind(digest.as_slice())
     .fetch_optional(&state.db)
     .await?;
-    Ok(row.map(|(user_id, fresh)| AdminSession {
+    Ok(row.map(|(user_id, confirmed, password_only)| AdminSession {
         digest,
         user_id,
-        fresh,
+        fresh: confirmed,
+        password_only,
     }))
 }
 
-fn login_form(lang: String, login: String, invalid_credentials: bool) -> Response {
+async fn login_form(
+    state: &AppState,
+    lang: String,
+    login: String,
+    invalid_credentials: bool,
+) -> Result<Response, AppError> {
     let status = if invalid_credentials {
         StatusCode::UNAUTHORIZED
     } else {
         StatusCode::OK
     };
-    session::no_store((
+    Ok(session::no_store((
         status,
         HtmlTemplate(LoginTemplate {
             lang,
             login,
             invalid_credentials,
+            providers: super::oauth::staff_providers(state, None).await?,
         }),
-    ))
+    )))
+}
+
+#[derive(Deserialize)]
+pub struct ConfirmPassword {
+    password: String,
+}
+
+pub async fn confirm_password(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(form): Form<ConfirmPassword>,
+) -> Result<Response, AppError> {
+    if !actor.password_only
+        || form.password.len() > MAX_PASSWORD_BYTES
+        || !permit(
+            &state.db,
+            "staff-confirm",
+            &actor.user_id.to_string(),
+            8,
+            600,
+        )
+        .await?
+    {
+        return Err(AppError::Forbidden);
+    }
+    let (hash, epoch): (Option<String>, i64) =
+        sqlx::query_as("SELECT password_hash,auth_epoch FROM users WHERE id=$1")
+            .bind(actor.user_id)
+            .fetch_one(&state.db)
+            .await?;
+    if !check_password(&state, form.password, hash).await? {
+        return Err(AppError::Unauthorized);
+    }
+    let updated=sqlx::query("UPDATE admin_sessions s SET password_at=now() FROM users u WHERE s.token_hash=$1 AND s.user_id=$2 AND s.expires_at>now() AND u.id=s.user_id AND u.auth_epoch=$3 AND u.admin_password_only AND u.role_code='superadmin' AND NOT u.is_anonymized")
+        .bind(actor.digest.as_slice()).bind(actor.user_id).bind(epoch).execute(&state.db).await?;
+    if updated.rows_affected() != 1 {
+        return Err(AppError::Unauthorized);
+    }
+    if headers
+        .get("accept")
+        .is_some_and(|v| v == "application/json")
+    {
+        Ok(Json(serde_json::json!({"ready":true})).into_response())
+    } else {
+        Ok(Redirect::to("/admin/security").into_response())
+    }
 }

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{
     auth::require_same_origin,
-    customer,
+    customer, email_access,
     session::{self, Kind},
 };
 use crate::{
@@ -122,6 +122,7 @@ impl Provider {
 
 #[derive(sqlx::FromRow)]
 struct Config {
+    pilot_only: bool,
     enabled: bool,
     auto_register: bool,
     request_email: bool,
@@ -130,11 +131,13 @@ struct Config {
     sber_scope_tier: String,
     client_id: String,
     secret_ciphertext: Option<Vec<u8>>,
+    trust_native_email: bool,
+    revision: i64,
 }
 
 async fn config(state: &AppState, provider: Provider) -> Result<Config, AppError> {
     Ok(sqlx::query_as(
-        "SELECT enabled,auto_register,request_email,request_phone,request_inn,sber_scope_tier,client_id,secret_ciphertext
+        "SELECT pilot_only,enabled,auto_register,request_email,request_phone,request_inn,sber_scope_tier,client_id,secret_ciphertext,trust_native_email,revision
          FROM customer_oauth_config WHERE provider=$1",
     )
     .bind(provider.code())
@@ -153,18 +156,48 @@ fn decrypt(value: &[u8], client_id: &str) -> Result<String, AppError> {
     String::from_utf8(oauth_secret::open(value, client_id)?).map_err(|_| AppError::Forbidden)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Availability { Ready, Disabled, Unavailable }
+
+impl Availability {
+    pub(super) fn ready(self) -> bool { self == Self::Ready }
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::Ready => "",
+            Self::Disabled => "Вход отключён администратором",
+            Self::Unavailable => "Вход временно недоступен",
+        }
+    }
+}
+
+async fn availability(state: &AppState, provider: Provider, enabled: bool, client_ready: bool, secret_ready: bool) -> Availability {
+    if !enabled {
+        return Availability::Disabled;
+    }
+    if !client_ready || (provider != Provider::Vk && !secret_ready)
+        || (provider == Provider::Sber && state.russian_ca.client().await.is_none()) {
+        return Availability::Unavailable;
+    }
+    Availability::Ready
+}
+
+pub(super) async fn availability_list(state: &AppState, register: bool) -> Result<[Availability; 3], AppError> {
+    let rows: Vec<(String, bool, bool, bool)> = sqlx::query_as(
+        "SELECT provider, enabled AND NOT pilot_only AND (NOT $1 OR auto_register),
+                client_id<>'',secret_ciphertext IS NOT NULL FROM customer_oauth_config",
+    ).bind(register).fetch_all(&state.db).await?;
+    let mut result = [Availability::Disabled; 3];
+    for (code, enabled, client, secret) in rows {
+        let provider = Provider::parse(&code)?;
+        let index = match provider { Provider::Yandex => 0, Provider::Vk => 1, Provider::Sber => 2 };
+        result[index] = availability(state, provider, enabled, client, secret).await;
+    }
+    Ok(result)
+}
+
 pub async fn buttons(state: &AppState, register: bool) -> Result<(bool, bool, bool), AppError> {
-    let uses: Vec<String> = sqlx::query_scalar(
-        "SELECT provider FROM customer_oauth_config WHERE enabled AND ($1=false OR auto_register)",
-    )
-    .bind(register)
-    .fetch_all(&state.db)
-    .await?;
-    Ok((
-        uses.iter().any(|p| p == "yandex"),
-        uses.iter().any(|p| p == "vk"),
-        uses.iter().any(|p| p == "sber") && state.russian_ca.client().await.is_some(),
-    ))
+    let [yandex, vk, sber] = availability_list(state, register).await?;
+    Ok((yandex.ready(), vk.ready(), sber.ready()))
 }
 
 fn view(state: &AppState, p: Provider, c: Config) -> ProviderSettingsView {
@@ -177,6 +210,7 @@ fn view(state: &AppState, p: Provider, c: Config) -> ProviderSettingsView {
         request_email: c.request_email,
         request_phone: c.request_phone,
         request_inn: c.request_inn,
+        trust_native_email: c.trust_native_email,
         sber_scope_tier: c.sber_scope_tier,
         secret_set: c.secret_ciphertext.is_some(),
         callback: p.callback(state).to_string(),
@@ -210,7 +244,10 @@ pub async fn settings(
          FROM sber_client_certificate c JOIN customer_oauth_config p ON p.provider='sber' AND p.client_id=c.client_id
          WHERE c.singleton",
     ).fetch_optional(&state.db).await?;
+    let (email_domains_revision, domains) = email_access::domains(&state).await?;
     Ok(HtmlTemplate(OAuthSettingsTemplate {
+        email_domains: domains.join("\n"),
+        email_domains_revision,
         lang,
         providers,
         ca_certs,
@@ -226,7 +263,7 @@ pub async fn save_sber_certificate(
     Extension(admin): Extension<super::auth::AdminSession>,
     mut parts: Multipart,
 ) -> Result<Redirect, AppError> {
-    if !admin.fresh { return Err(AppError::Unauthorized); }
+    if admin.user_id!=super::admin_access::OWNER || !admin.fresh { return Err(AppError::Unauthorized); }
     if !oauth_secret::configured() {
         return Err(AppError::BadRequest("Настройте AUTH_SETTINGS_KEY на сервере.".into()));
     }
@@ -287,15 +324,18 @@ pub struct SettingsForm {
     request_email: Option<String>,
     request_phone: Option<String>,
     request_inn: Option<String>,
+    trust_native_email: Option<String>,
     #[serde(default)]
     sber_scope_tier: String,
 }
 
 pub async fn save(
+    Extension(actor):Extension<super::auth::AdminSession>,
     State(state): State<AppState>,
     Path(name): Path<String>,
     Form(form): Form<SettingsForm>,
 ) -> Result<Redirect, AppError> {
+    if actor.user_id!=super::admin_access::OWNER || !actor.fresh {return Err(AppError::Forbidden);}
     let provider = Provider::parse(&name)?;
     let id = form.client_id.trim();
     let valid_id = id.len() <= 128
@@ -316,7 +356,7 @@ pub async fn save(
     }
     let mut tx = state.db.begin().await?;
     let previous: Config = sqlx::query_as(
-        "SELECT enabled,auto_register,request_email,request_phone,request_inn,sber_scope_tier,client_id,secret_ciphertext
+        "SELECT pilot_only,enabled,auto_register,request_email,request_phone,request_inn,sber_scope_tier,client_id,secret_ciphertext,trust_native_email,revision
          FROM customer_oauth_config WHERE provider=$1 FOR UPDATE",
     )
     .bind(provider.code())
@@ -328,7 +368,7 @@ pub async fn save(
             return Err(AppError::BadRequest("Сохраните новый Client ID с выключенным входом и загрузите его сертификат.".into()));
         }
         let linked: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_accounts WHERE provider=$1)")
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_accounts WHERE provider=$1) OR EXISTS(SELECT 1 FROM staff_identities WHERE provider=$1)")
                 .bind(provider.code())
                 .fetch_one(&mut *tx)
                 .await?;
@@ -362,7 +402,7 @@ pub async fn save(
     sqlx::query(
         "UPDATE customer_oauth_config
          SET enabled=$2,auto_register=$3,request_email=$4,request_phone=$5,request_inn=$6,
-             sber_scope_tier=$7,client_id=$8,secret_ciphertext=$9
+             sber_scope_tier=$7,client_id=$8,secret_ciphertext=$9,trust_native_email=$10,revision=revision+1
          WHERE provider=$1",
     )
     .bind(provider.code())
@@ -374,6 +414,7 @@ pub async fn save(
     .bind(tier)
     .bind(id)
     .bind(secret)
+    .bind(provider == Provider::Yandex && form.trust_native_email.is_some())
     .execute(&mut *tx)
     .await?;
     // In-flight callbacks keep the exact settings used when the browser left the site.
@@ -390,7 +431,10 @@ pub async fn save(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Copy,Clone)]
 enum Intent {
+    #[serde(rename="admin_login")] AdminLogin,
+    #[serde(rename="admin_link")] AdminLink,
     Login,
     Link,
     Reauth,
@@ -398,6 +442,7 @@ enum Intent {
 
 #[derive(Deserialize)]
 pub struct Start {
+    pilot_ticket: Option<String>,
     purpose: Intent,
 }
 
@@ -410,10 +455,28 @@ pub async fn start(
     require_same_origin(&state, &headers)?;
     let provider = Provider::parse(&name)?;
     let cfg = config(&state, provider).await?;
-    if !cfg.enabled || provider == Provider::Sber && state.russian_ca.client().await.is_none() {
+    if !availability(&state, provider, cfg.enabled, !cfg.client_id.is_empty(), cfg.secret_ciphertext.is_some()).await.ready() {
         return Err(AppError::NotFound);
     }
+    if cfg.pilot_only {
+        if provider != Provider::Sber || !matches!(form.purpose, Intent::Login) {
+            return Err(AppError::NotFound);
+        }
+        let hash = form.pilot_ticket.as_deref().and_then(token_hash).ok_or(AppError::NotFound)?;
+        let used = sqlx::query("DELETE FROM sber_login_pilot WHERE singleton AND client_id=$1 AND ticket_hash=$2 AND expires_at>now()")
+            .bind(&cfg.client_id).bind(hash.as_slice()).execute(&state.db).await?;
+        if used.rows_affected() != 1 {
+            return Err(AppError::NotFound);
+        }
+    }
+    let staff=if matches!(form.purpose,Intent::AdminLink) {
+        let session=super::auth::admin_session(&state,&headers).await?.ok_or(AppError::Unauthorized)?;
+        if !session.fresh {return Err(confirm_first());}
+        Some(session)
+    } else {None};
     let (purpose, user) = match form.purpose {
+        Intent::AdminLogin => ("admin_login",None),
+        Intent::AdminLink => ("admin_link",None),
         Intent::Login => ("login", None),
         Intent::Link => ("link", Some(customer::fresh(&state, &headers).await?)),
         Intent::Reauth => (
@@ -434,10 +497,10 @@ pub async fn start(
         .execute(&state.db)
         .await?;
     sqlx::query(
-        "INSERT INTO customer_oauth_states (state_hash,browser_hash,provider,client_id,verifier,purpose,user_id,customer_session_hash,expires_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now()+interval '10 minutes')"
+        "INSERT INTO customer_oauth_states (state_hash,browser_hash,provider,client_id,verifier,purpose,user_id,customer_session_hash,admin_session_hash,expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '10 minutes')"
     ).bind(state_hash.as_slice()).bind(browser_hash.as_slice()).bind(provider.code()).bind(&cfg.client_id)
-    .bind(&verifier).bind(purpose).bind(user.as_ref().map(|u|u.id)).bind(user.as_ref().map(|u|u.digest.as_slice()))
+    .bind(&verifier).bind(purpose).bind(staff.as_ref().map(|a|a.user_id).or_else(||user.as_ref().map(|u|u.id))).bind(user.as_ref().map(|u|u.digest.as_slice())).bind(staff.as_ref().map(|a|a.digest.as_slice()))
     .execute(&state.db).await?;
     let (mut authorize, _, _) = provider.endpoints(&state)?;
     let callback = provider.callback(&state);
@@ -459,10 +522,17 @@ pub async fn start(
     match provider {
         Provider::Yandex => {
             args.append_pair("scope", "login:info");
+            let mut optional = Vec::new();
             if cfg.request_email {
-                args.append_pair("optional_scope", "login:email");
+                optional.push("login:email");
             }
-            if purpose == "link" {
+            if cfg.request_phone {
+                optional.push("login:default_phone");
+            }
+            if !optional.is_empty() {
+                args.append_pair("optional_scope", &optional.join(" "));
+            }
+            if matches!(purpose,"link"|"admin_link"|"admin_login") {
                 args.append_pair("force_confirm", "yes");
             }
         }
@@ -515,6 +585,7 @@ pub struct Callback {
 
 #[derive(sqlx::FromRow)]
 struct Flow {
+    admin_session_hash:Option<Vec<u8>>,
     client_id: String,
     verifier: String,
     purpose: String,
@@ -522,12 +593,15 @@ struct Flow {
     customer_session_hash: Option<Vec<u8>>,
 }
 
+#[derive(sqlx::FromRow)]
 struct Profile {
     subject: String,
     name: String,
     email: Option<String>,
     phone: Option<String>,
     inn: Option<String>,
+    #[sqlx(skip)]
+    native_email: bool,
 }
 
 #[derive(Deserialize)]
@@ -541,6 +615,7 @@ struct Token {
 #[derive(Deserialize)]
 struct YandexInfo {
     id: String,
+    login: Option<String>,
     client_id: String,
     display_name: Option<String>,
     real_name: Option<String>,
@@ -583,6 +658,13 @@ fn vk_subject(value: &serde_json::Value) -> Option<String> {
         .or_else(|| value.as_u64().map(|u| u.to_string()))?;
     (!value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_digit()))
         .then_some(value)
+}
+
+fn yandex_native_email(login: &str, email: &str) -> bool {
+    let Some(email) = mail::email_address(email) else { return false };
+    email.split_once('@').is_some_and(|(local, domain)| {
+        domain == "yandex.ru" && local.eq_ignore_ascii_case(login)
+    })
 }
 
 async fn profile(
@@ -645,6 +727,7 @@ async fn profile(
         .error_for_status()?
         .json()
         .await?;
+    let mut native_email = false;
     let (subject, name, provider_email, provider_phone, provider_inn) = match p {
         Provider::Yandex => {
             info.query_pairs_mut().append_pair("format", "json");
@@ -660,6 +743,8 @@ async fn profile(
                 user.client_id == cfg.client_id && !user.id.is_empty() && user.id.len() <= 128,
                 "OAuth profile mismatch"
             );
+            native_email = cfg.trust_native_email && user.login.as_deref().zip(user.default_email.as_deref())
+                .is_some_and(|(login, email)| yandex_native_email(login, email));
             (
                 user.id,
                 user.display_name.or(user.real_name).unwrap_or_default(),
@@ -758,6 +843,7 @@ async fn profile(
         email,
         phone,
         inn,
+        native_email,
     })
 }
 
@@ -775,12 +861,17 @@ pub async fn callback(
         .ok_or(AppError::Forbidden)?;
     let flow:Flow=sqlx::query_as(
         "DELETE FROM customer_oauth_states WHERE state_hash=$1 AND browser_hash=$2 AND provider=$3 AND expires_at>now()
-         RETURNING client_id,verifier,purpose,user_id,customer_session_hash",
+         RETURNING client_id,verifier,purpose,user_id,customer_session_hash,admin_session_hash",
     ).bind(state_hash.as_slice()).bind(browser_hash.as_slice()).bind(provider.code()).fetch_optional(&state.db).await?.ok_or(AppError::Forbidden)?;
     let clear = Kind::OAuth.clear(&state);
     let cfg = config(&state, provider).await?;
+    let failed = match flow.purpose.as_str() {
+        "admin_link"=>"/admin/security?notice=oauth",
+        "admin_login"=>"/admin/login?notice=oauth",
+        _=>"/auth/login?notice=oauth",
+    };
     if !cfg.enabled || cfg.client_id != flow.client_id || query.error.is_some() {
-        return session::redirect("/auth/login?notice=oauth", clear);
+        return session::redirect(failed, clear);
     }
     let profile = match profile(&state, provider, &cfg, &flow, nonce, &query).await {
         Ok(value) => value,
@@ -789,41 +880,24 @@ pub async fn callback(
                 provider = provider.code(),
                 "OAuth callback: provider exchange failed"
             );
-            return session::redirect("/auth/login?notice=oauth", clear);
+            let mut res=session::redirect(failed, clear)?;
+            res.extensions_mut().insert(crate::monitor::Cause("oauth_exchange"));
+            return Ok(res);
         }
     };
+    if matches!(flow.purpose.as_str(),"admin_login"|"admin_link") {
+        return staff_callback(&state,&headers,provider,&cfg,flow,profile).await;
+    }
     let actor = customer::current(&state, &headers).await?;
+    if flow.purpose == "login" {
+        sqlx::query("DELETE FROM customer_oauth_email_pending WHERE expires_at<=now()")
+            .execute(&state.db).await?;
+    }
     let mut tx = state.db.begin().await?;
-    let unchanged: Option<bool> = sqlx::query_scalar(
-        "SELECT enabled AND auto_register=$3 AND request_email=$4 AND secret_ciphertext IS NOT DISTINCT FROM $5
-           AND request_phone=$6 AND request_inn=$7 AND sber_scope_tier=$8
-         FROM customer_oauth_config WHERE provider=$1 AND client_id=$2 FOR SHARE",
-    )
-    .bind(provider.code())
-    .bind(&flow.client_id)
-    .bind(cfg.auto_register)
-    .bind(cfg.request_email)
-    .bind(cfg.secret_ciphertext.as_deref())
-    .bind(cfg.request_phone)
-    .bind(cfg.request_inn)
-    .bind(&cfg.sber_scope_tier)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if unchanged != Some(true) {
+    if !current_provider(&mut tx, provider, &flow.client_id, cfg.revision, false).await? {
         return Err(AppError::Forbidden);
     }
-    // Serialize creation and attachment of one provider identity, including first logins racing each other.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("oauth:{}:{}", provider.code(), profile.subject))
-        .execute(&mut *tx)
-        .await?;
-    let linked: Option<Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM oauth_accounts WHERE provider=$1 AND provider_user_id=$2",
-    )
-    .bind(provider.code())
-    .bind(&profile.subject)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let linked = lock_identity(&mut tx, provider, &profile.subject).await?;
 
     if flow.purpose != "login" {
         let user = actor
@@ -833,7 +907,7 @@ pub async fn callback(
                     && Some(user.digest.as_slice()) == flow.customer_session_hash.as_deref()
             })
             .ok_or(AppError::Unauthorized)?;
-        lock_actor(&mut tx, user, flow.purpose == "link").await?;
+        lock_actor(&mut tx, user).await?;
         if flow.purpose == "reauth" {
             if Some(user.id) != linked {
                 return session::redirect("/account?notice=invalid", clear);
@@ -863,34 +937,42 @@ pub async fn callback(
         return session::redirect("/account?notice=linked", clear);
     }
 
-    let id = if let Some(id) = linked {
+    let (id, added) = if let Some(id) = linked {
+        if actor.as_ref().is_some_and(|user| user.id != id) {
+            return session::redirect("/account?notice=invalid", clear);
+        }
         lock_customer(&mut tx, id).await?;
-        id
+        (id, false)
     } else {
         if actor.is_some() || !cfg.auto_register {
             return session::redirect("/auth/login?notice=oauth", clear);
         }
-        if let Some(email) = &profile.email {
-            let occupied: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM users WHERE lower(btrim(email))=$1)",
-            )
-            .bind(email)
-            .fetch_one(&mut *tx)
-            .await?;
-            if occupied {
+        if let Some(email) = profile.email.as_deref().filter(|_| profile.native_email) {
+            let Some(result) = resolve_email(&mut tx, provider, &profile, email).await? else {
                 return session::redirect("/auth/login?notice=link", clear);
-            }
+            };
+            result
+        } else {
+            let browser = issue_token()?;
+            let browser_hash = token_hash(&browser).ok_or(AppError::Forbidden)?;
+            sqlx::query(
+                "INSERT INTO customer_oauth_email_pending
+                 (browser_hash,provider,client_id,config_revision,subject,name,email,phone,inn,expires_at)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '30 minutes')",
+            ).bind(browser_hash.as_slice()).bind(provider.code()).bind(&cfg.client_id)
+            .bind(cfg.revision).bind(&profile.subject).bind(&profile.name).bind(&profile.email)
+            .bind(&profile.phone).bind(&profile.inn).execute(&mut *tx).await?;
+            tx.commit().await?;
+            let path = miropencart_templates::locale::path(
+                &crate::i18n::PAGE.try_with(|page| page.locale.clone()).unwrap_or_else(|_| "ru".into()),
+                "/auth/social-email",
+            );
+            let mut response = session::redirect(
+                &path, Kind::OAuthEmail.cookie(&state, browser, email_access::TTL),
+            )?;
+            session::append_cookie(&mut response, clear)?;
+            return Ok(response);
         }
-        let id = sqlx::query_scalar(
-            "WITH new_user AS (SELECT uuidv7() AS id)
-             INSERT INTO users (id,username,ref_code,display_name)
-             SELECT id,'customer_'||id,id::text,$1 FROM new_user RETURNING id",
-        )
-        .bind(&profile.name)
-        .fetch_one(&mut *tx)
-        .await?;
-        insert_link(&mut tx, id, provider, &profile).await?;
-        id
     };
     if let Some(actor) = actor {
         sqlx::query("DELETE FROM customer_sessions WHERE token_hash=$1")
@@ -900,9 +982,115 @@ pub async fn callback(
     }
     let token = customer::issue_session(&mut tx, id).await?;
     tx.commit().await?;
-    let mut response = customer::account_redirect(&state, token)?;
+    let path = if added { "/account?notice=linked" } else { "/account" };
+    let mut response = customer::account_redirect_to(&state, token, path)?;
     session::append_cookie(&mut response, clear)?;
     Ok(response)
+}
+
+async fn current_provider(
+    tx: &mut Transaction<'_, Postgres>,
+    provider: Provider,
+    client_id: &str,
+    revision: i64,
+    require_registration: bool,
+) -> sqlx::Result<bool> {
+    let current: Option<bool> = sqlx::query_scalar(
+        "SELECT enabled AND (NOT $4 OR auto_register) FROM customer_oauth_config
+         WHERE provider=$1 AND client_id=$2 AND revision=$3 FOR SHARE",
+    ).bind(provider.code()).bind(client_id).bind(revision).bind(require_registration)
+      .fetch_optional(&mut **tx).await?;
+    Ok(current == Some(true))
+}
+
+async fn lock_identity(
+    tx: &mut Transaction<'_, Postgres>,
+    provider: Provider,
+    subject: &str,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("oauth:{}:{subject}", provider.code()))
+        .execute(&mut **tx).await?;
+    sqlx::query_scalar(
+        "SELECT user_id FROM oauth_accounts WHERE provider=$1 AND provider_user_id=$2",
+    ).bind(provider.code()).bind(subject).fetch_optional(&mut **tx).await
+}
+
+async fn resolve_email(
+    tx: &mut Transaction<'_, Postgres>,
+    provider: Provider,
+    profile: &Profile,
+    email: &str,
+) -> Result<Option<(Uuid, bool)>, AppError> {
+    let created: Option<Uuid> = sqlx::query_scalar(
+        "WITH new_user AS (SELECT uuidv7() AS id)
+         INSERT INTO users (id,username,ref_code,email,email_verified_at,display_name)
+         SELECT id,'customer_'||id,id::text,$1,now(),$2 FROM new_user
+         ON CONFLICT DO NOTHING RETURNING id",
+    ).bind(email).bind(&profile.name).fetch_optional(&mut **tx).await?;
+    let id = match created {
+        Some(id) => id,
+        None => {
+            let existing: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM users WHERE lower(btrim(email))=$1 AND email_verified_at IS NOT NULL
+                   AND role_code IN ('buyer','seller') AND NOT is_anonymized AND NOT is_ai_bot FOR UPDATE",
+            ).bind(email).fetch_optional(&mut **tx).await?;
+            let Some(id) = existing else { return Ok(None) };
+            let has_provider: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM oauth_accounts WHERE user_id=$1 AND provider=$2)",
+            ).bind(id).bind(provider.code()).fetch_one(&mut **tx).await?;
+            if has_provider {
+                return Ok(None);
+            }
+            id
+        }
+    };
+    insert_link(tx, id, provider, profile).await?;
+    Ok(Some((id, created.is_none())))
+}
+
+#[derive(sqlx::FromRow)]
+struct PendingEmailLink {
+    provider: String,
+    client_id: String,
+    config_revision: i64,
+    #[sqlx(flatten)]
+    profile: Profile,
+}
+
+pub(super) async fn finish_email_link(
+    tx: &mut Transaction<'_, Postgres>,
+    digest: &[u8; 32],
+    browser: &[u8],
+    email: &str,
+) -> Result<Option<(Uuid, bool)>, AppError> {
+    let pending: Option<PendingEmailLink> = sqlx::query_as(
+        "SELECT provider,client_id,config_revision,subject,name,email,phone,inn
+         FROM customer_oauth_email_pending WHERE browser_hash=$1 AND email=$2 AND expires_at>now() FOR UPDATE",
+    ).bind(browser).bind(email).fetch_optional(&mut **tx).await?;
+    let pending = pending.ok_or(AppError::NotFound)?;
+    let provider = Provider::parse(&pending.provider)?;
+    if !current_provider(tx, provider, &pending.client_id, pending.config_revision, true).await? {
+        return Err(AppError::NotFound);
+    }
+    if sqlx::query("DELETE FROM customer_email_signins WHERE token_hash=$1 AND expires_at>now()")
+        .bind(digest.as_slice()).execute(&mut **tx).await?.rows_affected() == 0
+    {
+        return Err(AppError::NotFound);
+    }
+    let result = if let Some(id) = lock_identity(tx, provider, &pending.profile.subject).await? {
+        let matches: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND lower(btrim(email))=$2
+               AND email_verified_at IS NOT NULL AND role_code IN ('buyer','seller')
+               AND NOT is_anonymized AND NOT is_ai_bot FOR UPDATE)",
+        ).bind(id).bind(email).fetch_one(&mut **tx).await?;
+        matches.then_some((id, false))
+    } else {
+        resolve_email(tx, provider, &pending.profile, email).await?
+    };
+    sqlx::query("DELETE FROM customer_oauth_email_pending WHERE browser_hash=$1")
+        .bind(browser).execute(&mut **tx).await?;
+    Ok(result)
 }
 
 async fn lock_customer(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<(), AppError> {
@@ -918,16 +1106,14 @@ async fn lock_customer(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<(
 async fn lock_actor(
     tx: &mut Transaction<'_, Postgres>,
     user: &customer::Customer,
-    fresh: bool,
 ) -> Result<(), AppError> {
     lock_customer(tx, user.id).await?;
     let active: Option<bool> = sqlx::query_scalar(
         "SELECT true FROM customer_sessions WHERE token_hash=$1 AND user_id=$2
-         AND expires_at>now() AND (NOT $3 OR fresh_until>now()) FOR SHARE",
+         AND expires_at>now() FOR SHARE",
     )
     .bind(user.digest.as_slice())
     .bind(user.id)
-    .bind(fresh)
     .fetch_optional(&mut **tx)
     .await?;
     if active.is_none() {
@@ -966,7 +1152,7 @@ pub async fn unlink(
     let user = customer::fresh(&state, &headers).await?;
     let provider = Provider::parse(&name)?;
     let mut tx = state.db.begin().await?;
-    lock_actor(&mut tx, &user, true).await?;
+    lock_actor(&mut tx, &user).await?;
     let alternative:bool=sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND email_verified_at IS NOT NULL AND password_hash IS NOT NULL)
          OR EXISTS(SELECT 1 FROM oauth_accounts a JOIN customer_oauth_config c ON c.provider=a.provider
@@ -982,4 +1168,86 @@ pub async fn unlink(
         .await?;
     tx.commit().await?;
     Ok(Redirect::to("/account?notice=unlinked"))
+}
+
+pub(super) async fn staff_providers(state:&AppState,id:Option<Uuid>) -> Result<Vec<miropencart_templates::StaffProvider>,AppError> {
+    let rows: Vec<(String,bool,bool,bool,bool)>=sqlx::query_as("SELECT c.provider,c.enabled AND NOT c.pilot_only,c.client_id<>'',c.secret_ciphertext IS NOT NULL,
+        EXISTS(SELECT 1 FROM staff_identities i WHERE i.user_id=$1 AND i.provider=c.provider AND i.client_id=c.client_id)
+        FROM customer_oauth_config c ORDER BY CASE c.provider WHEN 'yandex' THEN 1 WHEN 'vk' THEN 2 ELSE 3 END")
+        .bind(id).fetch_all(&state.db).await?;
+    let mut result=Vec::new();
+    for (code,active,client,secret,linked) in rows {
+        let p=Provider::parse(&code)?;
+        let status=availability(state,p,active,client,secret).await;
+        result.push(miropencart_templates::StaffProvider{code,name:p.label().into(),enabled:status.ready(),linked,status:status.message()});
+    }
+    Ok(result)
+}
+fn confirm_first()->AppError {
+    AppError::Classified(axum::http::StatusCode::PRECONDITION_REQUIRED,"Подтвердите вход в разделе «Безопасность».","admin_step_up")
+}
+async fn staff_callback(s:&AppState,h:&HeaderMap,p:Provider,c:&Config,flow:Flow,profile:Profile)->Result<Response,AppError>{
+    let mut tx=s.db.begin().await?;
+    if !current_provider(&mut tx,p,&flow.client_id,c.revision,false).await? {return Err(AppError::Forbidden);}
+    let clear=Kind::OAuth.clear(s);
+    if flow.purpose=="admin_link" {
+        let token=issue_token()?;
+        sqlx::query("DELETE FROM staff_link_confirmations WHERE expires_at<=now()").execute(&mut *tx).await?;
+        let rows=sqlx::query("INSERT INTO staff_link_confirmations SELECT $1,token_hash,$2,$3,$4,now()+interval '5 minutes'
+            FROM admin_live_sessions WHERE token_hash=$5 AND user_id=$6 AND confirmed")
+            .bind(token_hash(&token).ok_or(AppError::Forbidden)?.as_slice()).bind(p.code()).bind(&flow.client_id)
+            .bind(&profile.subject).bind(flow.admin_session_hash).bind(flow.user_id).execute(&mut *tx).await?;
+        if rows.rows_affected()!=1 {return Err(confirm_first());}
+        tx.commit().await?;
+        return session::with_cookie(HtmlTemplate(miropencart_templates::StaffOAuthResult{lang:"ru".into(),
+            heading:format!("Подключить {}?",p.label()),message:profile.name,token,destination:String::new()}),clear);
+    }
+    let linked:Option<(Uuid,i64,bool)>=sqlx::query_as("SELECT u.id,u.auth_epoch,u.admin_password_only FROM staff_identities i JOIN users u ON u.id=i.user_id
+        WHERE i.provider=$1 AND i.client_id=$2 AND i.subject=$3 AND u.role_code='superadmin' AND NOT u.is_anonymized AND u.password_hash IS NOT NULL FOR SHARE OF i FOR UPDATE OF u")
+        .bind(p.code()).bind(&flow.client_id).bind(&profile.subject).fetch_optional(&mut *tx).await?;
+    let Some((id,epoch,only))=linked else {
+        return session::with_cookie(HtmlTemplate(miropencart_templates::StaffOAuthResult{lang:"ru".into(),
+            heading:"Войдите с паролем".into(),message:"Этот способ входа можно подключить в разделе «Безопасность» вашего административного кабинета.".into(),
+            token:String::new(),destination:"/admin/login".into()}),clear);
+    };
+    let (cookies,destination)=if only {
+        let token=super::auth::new_admin_session(&mut tx,id,super::auth::Factor::Social).await?;
+        tx.commit().await?;
+        (super::auth::logged_in(s,token)?,"/admin")
+    } else {
+        tx.commit().await?;
+        (super::auth::start_pending(s,h,id,epoch,"login").await?,"/admin/passkey")
+    };
+    // Finish navigation on the site's own origin to preserve SameSite=Strict admin cookies.
+    let mut response=session::with_cookie(HtmlTemplate(miropencart_templates::StaffOAuthResult{lang:"ru".into(),heading:"Вход подтверждён".into(),
+        message:String::new(),token:String::new(),destination:destination.into()}),clear)?;
+    for v in cookies.headers().get_all(axum::http::header::SET_COOKIE) {response.headers_mut().append(axum::http::header::SET_COOKIE,v.clone());}
+    Ok(response)
+}
+#[derive(Deserialize)]
+pub struct StaffConfirm { token:String }
+pub async fn confirm_staff_link(State(s):State<AppState>,Extension(actor):Extension<super::auth::AdminSession>,Form(f):Form<StaffConfirm>)->Result<Redirect,AppError>{
+    let mut tx=s.db.begin().await?;
+    let entry:Option<(String,String,String)>=sqlx::query_as("DELETE FROM staff_link_confirmations t USING admin_live_sessions s,customer_oauth_config c
+        WHERE t.token_hash=$1 AND t.session_hash=$2 AND s.token_hash=t.session_hash AND s.user_id=$3 AND s.confirmed AND t.expires_at>now() AND c.provider=t.provider AND c.client_id=t.client_id AND c.enabled RETURNING t.provider,t.client_id,t.subject")
+        .bind(token_hash(&f.token).ok_or(AppError::Forbidden)?.as_slice()).bind(actor.digest.as_slice()).bind(actor.user_id).fetch_optional(&mut *tx).await?;
+    let (provider,client,subject)=entry.ok_or_else(confirm_first)?;
+    let result=sqlx::query("INSERT INTO staff_identities VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+        .bind(actor.user_id).bind(&provider).bind(client).bind(subject).execute(&mut *tx).await?;
+    if result.rows_affected()!=1 {return Err(AppError::BadRequest("Этот способ уже подключён. Проверьте раздел «Безопасность».".into()));}
+    super::admin_access::audited(&mut tx,actor.user_id,actor.user_id,&format!("link:{provider}")).await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/security"))
+}
+pub async fn unlink_staff(State(s):State<AppState>,Extension(a):Extension<super::auth::AdminSession>,Path(name):Path<String>)->Result<Redirect,AppError>{
+    let p=Provider::parse(&name)?;
+    let mut tx=s.db.begin().await?;
+    let rows=sqlx::query("DELETE FROM staff_identities i USING admin_live_sessions s WHERE s.token_hash=$1 AND s.confirmed AND i.user_id=s.user_id AND i.provider=$2")
+        .bind(a.digest.as_slice()).bind(p.code()).execute(&mut *tx).await?;
+    if rows.rows_affected()!=1 {return Err(confirm_first());}
+    sqlx::query("DELETE FROM admin_sessions WHERE user_id=$1 AND token_hash<>$2").bind(a.user_id).bind(a.digest.as_slice()).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM admin_pending_auth WHERE user_id=$1").bind(a.user_id).execute(&mut *tx).await?;
+    super::admin_access::audited(&mut tx,a.user_id,a.user_id,&format!("unlink:{}",p.code())).await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/security"))
 }
