@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% import "breadcrumbs.html" as crumbs %}
+{% block seo %}<meta name="description" content="{{ t.snippet }}">{% endblock %}
+{% block title %}{{ t.title }} · {{ "Форум"|tr }}{% endblock %}
+{% block breadcrumbs %}{% let category_url="/forum/".to_owned()+t.category.as_str() %}{{ crumbs::trail(marketplace,t.title,"Форум"|tr,"/forum",t.category_name,category_url.as_str()) }}{% endblock %}
+{% block head_scripts %}{% include "forum_scripts.html" %}{% endblock %}
+{% block content %}{% include "forum_discussion.html" %}{% endblock %}

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% macro control(id,action,label) %}<form method="post" action="/admin/forum" class="inline"><input name="target" type="hidden" value="{{ id }}"><button class="admin-link" name="action" value="{{ action }}">{{ label }}</button></form>{% endmacro %}
+{% block title %}Форум · Администрирование{% endblock %}
+{% block content %}
+{% if platform_admin %}<a class="admin-link" href="/admin">← Управление площадкой</a>{% endif %}
+<div class="forum-wrap"><h1>Форум</h1><section><h2>Жалобы</h2>{% if reports.is_empty() %}<p>Новых жалоб нет.</p>{% endif %}
+{% for (id,topic,post,reason) in reports %}<div class="surface"><p>{{ reason }}</p><a class="admin-link" href="?topic={{ topic }}">Обсуждение</a>{% if !post.is_empty() %}{{ control(post,"hide-post","Скрыть ответ") }}{% else %}{{ control(topic,"hide-topic","Скрыть тему") }}{% endif %}{{ control(id,"resolve","Закрыть жалобу") }}</div>{% endfor %}</section>
+{% if selected.is_empty() %}
+<section><h2>Темы</h2><ul class="forum-rows">{% for (id,cat,title,pin,lock,hidden) in topics %}<li><strong>{{ title }}</strong> · {{ cat }}<details><summary>Исправить заголовок</summary><form method="post"><input type="hidden" name="target" value="{{ id }}"><label>Заголовок<input class="field-input" name="title" value="{{ title }}" required minlength="3" maxlength="160"></label><button name="action" value="rename" class="admin-link">Сохранить</button></form></details><div><a class="admin-link" href="?topic={{ id }}">Ответы</a>
+{% if pin %}{{ control(id,"unpin","Открепить") }}{% else %}{{ control(id,"pin","Закрепить") }}{% endif %}
+{% if lock %}{{ control(id,"unlock","Открыть обсуждение") }}{% else %}{{ control(id,"lock","Закрыть обсуждение") }}{% endif %}
+{% if hidden %}{{ control(id,"show-topic","Восстановить тему") }}{% else %}{{ control(id,"hide-topic","Скрыть тему") }}{% endif %}</div></li>{% endfor %}</ul></section>
+{% else %}<section><a class="admin-link" href="/admin/forum">← Все темы</a><h2>Ответы участников</h2>{% if posts.is_empty() %}<p>Ответов пока нет.</p>{% endif %}
+{% for (id,name,body,hidden,solution) in posts %}<div class="surface"><b>{{ name }}</b><p>{{ body }}</p>{% if hidden %}{{ control(id,"show-post","Восстановить ответ") }}{% else %}{{ control(id,"hide-post","Скрыть ответ") }}{% if !solution %}{{ control(id,"solution","Отметить решением") }}{% endif %}{% endif %}</div>{% endfor %}</section>{% endif %}
+<div class="forum-pages">{% if self.page>1 %}<a href="?{% if !selected.is_empty() %}topic={{ selected }}&amp;{% endif %}page={{ self.page-1 }}">← Назад</a>{% endif %}{% if more %}<a href="?{% if !selected.is_empty() %}topic={{ selected }}&amp;{% endif %}page={{ self.page+1 }}">Далее →</a>{% endif %}</div>
+<section><h2>Разделы</h2>
+{% for (slug,title,description,position) in categories %}<details><summary>{{ title }}</summary><form method="post" class="forum-form">
+<input name="slug" type="hidden" value="{{ slug }}"><label>Название<input class="field-input" name="title" value="{{ title }}" required maxlength="120"></label>
+<label>Описание<input class="field-input" name="description" value="{{ description }}" maxlength="500"></label><label>Порядок<input class="field-input" type="number" name="position" value="{{ position }}"></label><button name="action" value="category" class="admin-link">Сохранить</button></form></details>{% endfor %}
+<details><summary>Добавить раздел</summary><form method="post" class="forum-form"><label>Адрес<input name="slug" class="field-input" pattern="[a-z0-9-]+" maxlength="96" required></label><label>Название<input name="title" class="field-input" required></label><label>Описание<input class="field-input" name="description"></label><label>Порядок<input class="field-input" type="number" value="10" name="position"></label><button name="action" value="category" class="primary-button">Сохранить</button></form></details></section>
+<section><h2>Журнал модерации</h2>{% for (name,action,date) in log %}<p>{{ date }} · {{ name }} · {{ action }}</p>{% endfor %}</section></div>
+{% endblock %}

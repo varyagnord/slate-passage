@@ -1,0 +1,12 @@
+{% extends "admin_shell.html" %}
+{% block title %}Заявки авторов{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold">Заявки авторов</h1>
+{% if rows.is_empty() %}<p class="mt-5">Все заявки рассмотрены.</p>{% endif %}
+{% for row in rows %}<article class="surface mt-5 space-y-3">
+<h2 class="text-xl font-semibold">{{ row.name }}</h2><p class="text-sm text-(--muted)">{{ row.account }} · {{ row.date }} МСК</p><p class="whitespace-pre-line">{{ row.proposal }}</p>
+<form method="post" action="/admin/authors/applications/{{ row.id }}"><button class="primary-button" name="decision" value="approve">Одобрить</button></form>
+<details><summary class="admin-link cursor-pointer">Вернуть на доработку</summary>
+<form method="post" action="/admin/authors/applications/{{ row.id }}" class="mt-2 space-y-2"><label class="block">Что нужно уточнить?<textarea class="field-input" name="feedback" required maxlength="1000"></textarea></label><button class="admin-link" name="decision" value="revise">Отправить автору</button></form></details>
+</article>{% endfor %}
+{% endblock %}

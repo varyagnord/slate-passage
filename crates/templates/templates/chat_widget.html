@@ -1,44 +1,44 @@
-<section id="homepage-chat" class="overflow-visible rounded-xl border border-slate-200 bg-white">
+<section id="homepage-chat" data-chat-src="{{ "/static/js/community-chat.js"|asset }}" class="overflow-visible rounded-xl border border-slate-200 bg-white"
+  data-latest="{{ "К последним"|tr }}" data-unread="{{ "Новые сообщения ↓"|tr }}" data-reload="{{ "Обновить"|tr }}"
+  data-translated="{{ "Перевод"|tr }}" data-attachment="{{ "Изображение в сообщении"|tr }}"
+  data-empty="{{ "Сообщений пока нет. Задайте первый вопрос."|tr }}" data-offline="{{ "Чат сообщества сейчас выключен."|tr }}"
+  data-load-error="{{ "Не удалось загрузить сообщения."|tr }}" data-reconnecting="{{ "Связь потеряна. Повторяем загрузку."|tr }}"
+  data-length-limit="{{ "Максимум 600 символов."|tr }}" data-image-limit="{{ "Выберите изображение до 20 МиБ."|tr }}"
+  data-image-processing="{{ "Обрабатываем изображение…"|tr }}" data-image-login="{{ "Войдите в кабинет, чтобы прикрепить фото."|tr }}"
+  data-image-error="{{ "Изображение не загрузилось. Проверьте файл и попробуйте ещё раз."|tr }}"
+  data-sent="{{ "Сообщение отправлено."|tr }}" data-rate-limit="{{ "Подождите несколько секунд."|tr }}" data-send-error="{{ "Сообщение не отправилось."|tr }}">
   <header class="grid items-center justify-between gap-x-3 border-b sm:flex border-slate-100 px-4 py-2 sm:px-5">
-    <h2 class="text-base font-bold text-slate-900">Чат сообщества</h2>
+    <h2 class="text-base font-bold text-slate-900">{{ "Чат сообщества"|tr }}</h2>
     <div class="flex flex-wrap items-center gap-x-1 text-sm">
-      <button type="button" id="chat-older" class="chat-link" disabled>Ранее</button>
-      <button type="button" id="chat-latest" class="chat-link" disabled>К последним</button>
+      <button type="button" id="chat-older" class="chat-link" disabled>{{ "Ранее"|tr }}</button>
+      <button type="button" id="chat-latest" class="chat-link" disabled>{{ "К последним"|tr }}</button>
     </div>
   </header>
 
-  <div id="homepage-chat-feed" class="chat-viewport" tabindex="0" role="region" aria-label="Сообщения чата">
-    <p id="chat-empty" class="px-4 py-3 text-sm text-slate-600">Загрузка сообщений…</p>
+  <div id="homepage-chat-feed" class="chat-viewport" tabindex="0" role="region" aria-label="{{ "Сообщения чата"|tr }}">
+    <p id="chat-empty" class="px-4 py-3 text-sm text-slate-600">{{ "Загрузка сообщений…"|tr }}</p>
     <ol id="chat-messages" class="divide-y divide-slate-100"></ol>
   </div>
 
   <form id="homepage-chat-form" method="post" action="/chat/messages" class="border-t border-slate-100 px-3 py-3 sm:px-5">
     <div class="flex items-center gap-2">
       <details id="chat-emoji" class="relative shrink-0">
-        <summary id="chat-emoji-toggle" class="chat-emoji-toggle" aria-label="Эмодзи" title="Добавить эмодзи">🙂</summary>
-        <div class="chat-emoji-panel" role="group" aria-label="Выберите эмодзи">
-          <button type="button" aria-label="Улыбка" data-emoji="🙂">🙂</button>
-          <button type="button" aria-label="Смех" data-emoji="😂">😂</button>
-          <button type="button" aria-label="Подмигивание" data-emoji="😉">😉</button>
-          <button type="button" aria-label="Сердце" data-emoji="❤️">❤️</button>
-          <button type="button" aria-label="Класс" data-emoji="👍">👍</button>
-          <button type="button" aria-label="Спасибо" data-emoji="🙏">🙏</button>
-          <button type="button" aria-label="Аплодисменты" data-emoji="👏">👏</button>
-          <button type="button" aria-label="Рукопожатие" data-emoji="🤝">🤝</button>
-          <button type="button" aria-label="Огонь" data-emoji="🔥">🔥</button>
-          <button type="button" aria-label="Ракета" data-emoji="🚀">🚀</button>
-          <button type="button" aria-label="Вопрос" data-emoji="❓">❓</button>
-          <button type="button" aria-label="Готово" data-emoji="✅">✅</button>
+        <summary id="chat-emoji-toggle" class="chat-emoji-toggle" aria-label="{{ "Добавить эмодзи"|tr }}">🙂</summary>
+        <div class="chat-emoji-panel" role="group" aria-label="{{ "Добавить эмодзи"|tr }}">
+          {% for emoji in ["🙂", "😂", "😉", "❤️", "👍", "🙏", "👏", "🤝", "🔥", "🚀", "❓", "✅"] %}
+          <button type="button" data-emoji="{{ emoji }}">{{ emoji }}</button>
+          {% endfor %}
         </div>
       </details>
       <div class="min-w-0 flex-1">
-        <label for="chat-body" class="sr-only">Сообщение</label>
-        <input id="chat-body" type="text" name="body" required maxlength="1200" autocomplete="off" placeholder="Сообщение" class="field-input" />
+        <label for="chat-body" class="sr-only">{{ "Сообщение"|tr }}</label>
+        <input id="chat-body" type="text" name="body" required maxlength="1200" autocomplete="off" placeholder="{{ "Сообщение"|tr }}" class="field-input" />
       </div>
-      <button id="chat-send" class="primary-button shrink-0">Отправить</button>
+      <label id="chat-image-control" hidden class="admin-link cursor-pointer" title="{{ "Прикрепить изображение"|tr }}"><span>{{ "Фото"|tr }}</span>
+        <input id="chat-image" type="file" class="sr-only" aria-label="{{ "Прикрепить изображение"|tr }}" accept="image/png,image/jpeg,image/webp,image/gif,image/avif"></label>
+      <button id="chat-send" class="primary-button shrink-0">{{ "Отправить"|tr }}</button>
     </div>
     <p id="chat-status" role="status" class="chat-status"></p>
   </form>
-  <noscript><p class="px-4 pb-3 text-sm text-slate-600">Для просмотра чата включите JavaScript.</p></noscript>
+  <noscript><p class="px-4 pb-3 text-sm text-slate-600">{{ "Для просмотра чата включите JavaScript."|tr }}</p></noscript>
 </section>
-<script src="{{ "/static/js/community-chat.js"|asset }}" defer></script>

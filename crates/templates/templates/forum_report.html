@@ -1,0 +1,3 @@
+<details class="forum-report"><summary>{{ "Пожаловаться"|tr }}</summary>
+<form method="post" action="{{ t.path|local_path }}/report">{% if !post.is_empty() %}<input type="hidden" name="post" value="{{ post }}">{% endif %}
+<label>{{ "Причина жалобы"|tr }}<input class="field-input" name="reason" minlength="3" maxlength="500" required></label><button class="admin-link">{{ "Отправить"|tr }}</button></form></details>

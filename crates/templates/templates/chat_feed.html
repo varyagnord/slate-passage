@@ -1,7 +1,7 @@
 {% if !enabled %}
-<p data-chat-offline class="text-sm text-slate-600">Чат сообщества сейчас выключен.</p>
+<p data-chat-offline class="text-sm text-slate-600">{{ "Чат сообщества сейчас выключен."|tr }}</p>
 {% else if messages.is_empty() %}
-<p class="text-sm text-slate-600">Сообщений пока нет. Задайте первый вопрос.</p>
+<p class="text-sm text-slate-600">{{ "Сообщений пока нет. Задайте первый вопрос."|tr }}</p>
 {% else %}
 <ol class="divide-y divide-slate-100">
   {% for message in messages %}
@@ -9,9 +9,10 @@
     <div class="flex flex-wrap items-baseline gap-x-3 text-xs">
       <span class="font-semibold text-slate-800">{{ message.author }}</span>
       <span class="text-slate-500 tabular-nums">{{ message.written_at }}</span>
-      {% if message.translated %}<span class="text-slate-500">Перевод</span>{% endif %}
+      {% if message.translated %}<span class="text-slate-500">{{ "Перевод"|tr }}</span>{% endif %}
     </div>
     <p class="wrap-anywhere whitespace-pre-wrap text-sm text-slate-800">{{ message.body }}</p>
+  {% if let Some(url)=message.attachment %}<a href="{{ url }}"><img src="{{ url }}" loading="lazy" class="max-h-40 rounded" alt="{{ "Изображение в сообщении"|tr }}"></a>{% endif %}
   </li>
   {% endfor %}
 </ol>

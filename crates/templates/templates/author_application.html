@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}{{ "Стать автором"|tr }} — Мир OpenCart{% endblock %}
+{% block seo %}<meta name="description" content="{{ "Опубликуйте модуль для OpenCart, добавьте установщики и документацию, отвечайте покупателям из кабинета автора."|tr }}">{% endblock %}
+{% block content %}
+<section class="surface mx-auto max-w-2xl space-y-5">
+  <h1 class="text-3xl font-bold tracking-tight">{{ "Стать автором"|tr }}</h1>
+  {% if status == "guest" %}
+  <p>{{ "Опубликуйте модуль для OpenCart, добавьте установщики и документацию, отвечайте покупателям из кабинета автора."|tr }}</p>
+  <ol class="ms-5 list-decimal space-y-3">
+    <li>{{ "Расскажите о модуле и укажите поддерживаемые версии OpenCart."|tr }}</li>
+    <li>{{ "После одобрения заполните карточку, приложите файлы и инструкции."|tr }}</li>
+    <li>{{ "Перед платными продажами оформите документы автора."|tr }}</li>
+  </ol>
+  <p class="flex flex-wrap gap-4 text-sm">
+    <a class="admin-link" href="{{ ""|locale_prefix }}/legal/author-offer">{{ "Агентская оферта для авторов"|tr }}</a>
+    <a class="admin-link" href="{{ ""|locale_prefix }}/legal/author-tariffs">{{ "Тарифы для авторов (Прил. № 2)"|tr }}</a>
+  </p>
+  <a class="primary-button" href="{{ ""|locale_prefix }}/authors/apply?begin=true">{{ "Подать заявку"|tr }}</a>
+  {% else if status == "approved" %}
+  <p>{{ "Ваша заявка автора одобрена"|tr }}</p><a class="primary-button" href="/seller/modules">{{ "Открыть кабинет автора"|tr }}</a>
+  {% else if status == "pending" %}
+  <h2 class="text-xl font-semibold">{{ "Заявка на рассмотрении"|tr }}</h2>
+  <p>{{ "Когда появится решение, вы увидите его здесь."|tr }}</p><a class="admin-link" href="{{ ""|locale_prefix }}/account">{{ "В кабинет"|tr }}</a>
+  {% else if status == "suspended" %}
+  <p>{{ "Доступ автора приостановлен."|tr }}</p><a class="admin-link" href="/contact-admin">{{ "Связь с администрацией"|tr }}</a>
+  {% else %}
+  {% if status == "rejected" %}<div class="rounded-lg bg-(--surface-warm) p-4"><h2 class="font-semibold">{{ "Уточните заявку"|tr }}</h2><p class="whitespace-pre-line">{{ feedback }}</p></div>{% endif %}
+  <form method="post" action="/authors/apply" class="space-y-5">
+    <label class="block">{{ "Как представить вас в каталоге?"|tr }}<input class="field-input mt-2" name="name" required minlength="2" maxlength="100" value="{{ name }}"></label>
+    <label class="block">{{ "Какие модули вы хотите разместить?"|tr }}<textarea class="field-input mt-2" rows="4" name="proposal" required minlength="5" maxlength="1500">{{ proposal }}</textarea></label>
+    <button class="primary-button">{{ "Отправить заявку"|tr }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

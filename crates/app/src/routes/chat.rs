@@ -52,6 +52,7 @@ pub(super) async fn home_settings(state: &AppState) -> Result<ChatSettings, AppE
 struct ChatMessage {
     id: Uuid,
     author: String,
+    attachment: Option<String>,
     source_lang: String,
     body: String,
     written_at: String,
@@ -72,16 +73,16 @@ async fn messages(
     limit: i64,
 ) -> sqlx::Result<Vec<ChatMessage>> {
     let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
-        "SELECT m.id, u.display_name AS author, m.source_lang,
+        "SELECT m.id, coalesce(u.display_name,m.external_author) AS author, m.attachment,m.source_lang,
                 coalesce(t.translated_body, m.body) AS body,
                 to_char(m.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI') AS written_at,
                 t.translated_body IS NOT NULL AS translated
-         FROM homepage_chat_messages m JOIN users u ON u.id = m.user_id
+         FROM homepage_chat_messages m LEFT JOIN users u ON u.id = m.user_id
          LEFT JOIN homepage_chat_translations t ON t.message_id = m.id AND t.lang = ",
     );
     query.push_bind(lang).push(
         " AND m.source_lang <> t.lang
-         WHERE NOT m.is_deleted AND m.archive_id IS NULL AND NOT u.is_anonymized",
+         WHERE NOT m.is_deleted AND m.archive_id IS NULL AND NOT coalesce(u.is_anonymized,false)",
     );
     match direction {
         WindowDirection::Latest => {}
@@ -158,12 +159,12 @@ pub async fn window(
         if let (Some(first), Some(last)) = (response.messages.first(), response.messages.last()) {
             (response.older, response.newer) = sqlx::query_as(
                 "SELECT EXISTS (
-                    SELECT 1 FROM homepage_chat_messages m JOIN users u ON u.id = m.user_id
-                    WHERE NOT m.is_deleted AND m.archive_id IS NULL AND NOT u.is_anonymized
+                    SELECT 1 FROM homepage_chat_messages m LEFT JOIN users u ON u.id = m.user_id
+                    WHERE NOT m.is_deleted AND m.archive_id IS NULL AND NOT coalesce(u.is_anonymized,false)
                       AND (m.created_at, m.id) < (SELECT created_at, id FROM homepage_chat_messages WHERE archive_id IS NULL AND id = $1)
                 ), EXISTS (
-                    SELECT 1 FROM homepage_chat_messages m JOIN users u ON u.id = m.user_id
-                    WHERE NOT m.is_deleted AND m.archive_id IS NULL AND NOT u.is_anonymized
+                    SELECT 1 FROM homepage_chat_messages m LEFT JOIN users u ON u.id = m.user_id
+                    WHERE NOT m.is_deleted AND m.archive_id IS NULL AND NOT coalesce(u.is_anonymized,false)
                       AND (m.created_at, m.id) > (SELECT created_at, id FROM homepage_chat_messages WHERE archive_id IS NULL AND id = $2)
                 )",
             )
@@ -192,6 +193,7 @@ impl From<ChatMessage> for CommunityMessage {
         Self {
             id: row.id.to_string(),
             author: row.author,
+            attachment:row.attachment,
             body: row.body,
             written_at: row.written_at,
             translated: row.translated,
@@ -248,6 +250,7 @@ pub async fn list_homepage_chat(
 
 #[derive(Deserialize)]
 pub struct ChatPostForm {
+    image_id: Option<Uuid>,
     body: String,
 }
 
@@ -259,7 +262,7 @@ pub async fn post_homepage_chat(
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
     let body = form.body.trim();
-    if body.is_empty() || body.chars().count() > 600 {
+    if body.is_empty() && form.image_id.is_none() || body.chars().count() > 600 {
         return Err(AppError::BadRequest(
             "Сообщение должно содержать от 1 до 600 символов".into(),
         ));
@@ -281,6 +284,12 @@ pub async fn post_homepage_chat(
         )));
     }
 
+    let attachment=if let Some(id)=form.image_id{
+        let user=super::customer::current(&state,&headers).await?.ok_or(AppError::Unauthorized)?;
+        let ext:String=sqlx::query_scalar("SELECT extension FROM media_images WHERE id=$1 AND uploaded_by=$2")
+            .bind(id).bind(user.id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
+        Some(crate::services::media::image_url(id,&ext))
+    }else{None};
     let visitor = visitor::get_or_create(&state, &headers).await?;
     let mut tx = state.db.begin().await?;
     let enabled: bool = sqlx::query_scalar(
@@ -319,11 +328,12 @@ pub async fn post_homepage_chat(
         )));
     }
     sqlx::query(
-        "INSERT INTO homepage_chat_messages (user_id, source_lang, body) VALUES ($1, $2, $3)",
+        "INSERT INTO homepage_chat_messages (user_id, source_lang, body, attachment) VALUES ($1, $2, $3, $4)",
     )
     .bind(visitor.id)
     .bind(&lang)
     .bind(body)
+    .bind(attachment)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -355,6 +365,14 @@ pub async fn admin_chat(
     let settings = read_settings(&state).await?;
     Ok(HtmlTemplate(AdminChatTemplate {
         enabled: settings.enabled,
+        delivery_issues:sqlx::query_as("SELECT o.message_id::text,o.provider,o.state,left(m.body,160) FROM chat_bridge_outbox o
+            JOIN homepage_chat_messages m ON m.id=o.message_id JOIN chat_bridge_channels c ON c.provider=o.provider AND c.generation=o.generation
+            WHERE o.state IN ('failed','unconfirmed') AND NOT m.is_deleted AND m.archive_id IS NULL ORDER BY o.message_id DESC LIMIT 25").fetch_all(&state.db).await?,
+        is_owner:actor.user_id==super::admin_access::OWNER,
+        bridges:sqlx::query_as("SELECT c.provider,c.destination,c.enabled,c.token_cipher IS NOT NULL,c.generation::text,
+            (SELECT count(*) FROM chat_bridge_outbox o WHERE o.provider=c.provider AND o.generation=c.generation AND o.state IN ('failed','unconfirmed'))+
+            (SELECT count(*) FROM chat_bridge_inbox i WHERE i.provider=c.provider AND i.generation=c.generation AND i.state='failed')
+            FROM chat_bridge_channels c ORDER BY c.provider DESC").fetch_all(&state.db).await?,
         fresh: actor.fresh,
         archives: sqlx::query_as::<_, (Uuid, String, i64, bool, String)>(
             "SELECT a.id,to_char(a.archived_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),a.message_count,

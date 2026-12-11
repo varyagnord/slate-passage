@@ -1,18 +1,28 @@
 {% extends "base.html" %}
 {% import "breadcrumbs.html" as crumbs %}
-{% block title %}{{ "Форум OpenCart — Мир OpenCart"|tr }}{% endblock %}
-{% block breadcrumbs %}{{ crumbs::trail(marketplace, "Форум"|tr) }}{% endblock %}
-
+{% block seo %}<meta name="description" content="{% if description.is_empty() %}{{ "Форум разработчиков и владельцев OpenCart"|tr }}. {% for c in categories.iter().take(2) %}{{ c.title }}. {% endfor %}{% else %}{{ description }}{% endif %}">{% endblock %}
+{% block title %}{% if !title.is_empty() %}{{ title }} · {% endif %}{{ "Форум OpenCart — Мир OpenCart"|tr }}{% endblock %}
+{% block breadcrumbs %}{% if category.is_empty() %}{{ crumbs::trail(marketplace,"Форум"|tr) }}{% else %}{{ crumbs::trail(marketplace,title,"Форум"|tr,"/forum") }}{% endif %}{% endblock %}
 {% block content %}
-<h1 class="text-3xl font-bold text-slate-900">{{ "Форум разработчиков и владельцев OpenCart"|tr }}</h1>
-<div class="mt-6 divide-y divide-slate-200 bg-white border border-slate-200 rounded-xl">
-  {% for cat in categories %}
-  <div class="p-5 flex items-center justify-between gap-6">
-    <div>
-      <a href="{{ ""|locale_prefix }}/forum/{{ cat.slug }}" class="text-base font-semibold text-slate-900 hover:text-blue-700">{{ cat.title }}</a>
-      <p class="mt-1 text-sm text-slate-600">{{ cat.description }}</p>
-    </div>
-  </div>
-  {% endfor %}
+<div class="forum-wrap">
+  <header class="forum-heading"><div><h1>{% if category.is_empty() %}{{ "Форум разработчиков и владельцев OpenCart"|tr }}{% else %}{{ title }}{% endif %}</h1>{% if !description.is_empty() %}<p>{{ description }}</p>{% endif %}</div>
+    {% if !topics.is_empty() || !query.is_empty() || category.is_empty() %}<a class="primary-button" href="{{ ""|locale_prefix }}/forum/new{% if !category.is_empty() %}?category={{ category }}{% endif %}">{{ "Создать тему"|tr }}</a>{% endif %}
+  </header>
+  <div class="forum-grid"><section>
+    <form method="get" role="search" class="forum-search"><label class="sr-only" for="forum-query">{{ "Поиск по форуму"|tr }}</label>
+      <input id="forum-query" name="q" value="{{ query }}" type="search" maxlength="128" class="field-input" placeholder="{{ "Поиск по форуму"|tr }}"><button class="admin-link">{{ "Искать"|tr }}</button></form>
+    <h2>{% if query.is_empty() %}{{ "Свежие обсуждения"|tr }}{% else %}{{ "Результаты поиска"|tr }}{% endif %}</h2>
+    <ul class="forum-rows">{% for t in topics %}<li>
+      <a class="forum-title" href="{{ t.path|local_path }}">{{ t.title }}</a>
+      <p class="forum-meta">{% if t.pinned %}{{ "Закреплено"|tr }} · {% endif %}{% if t.solved %}<strong>{{ "Решено"|tr }}</strong> · {% endif %}{{ t.category }} · {{ t.author }} · {{ t.date }} UTC+3 · {{ "Ответы"|tr }} {{ t.replies }}</p>
+    </li>{% endfor %}</ul>
+    {% if topics.is_empty() %}<p class="my-4">{% if !query.is_empty() %}{{ "Ничего не найдено"|tr }}{% else %}{{ "Здесь пока нет обсуждений."|tr }}{% endif %}</p>
+      {% if query.is_empty() && !category.is_empty() %}<a class="primary-button" href="{{ ""|locale_prefix }}/forum/new?category={{ category }}">{{ "Задать первый вопрос"|tr }}</a>{% endif %}
+    {% endif %}
+    <div class="forum-pages">{% if !previous.is_empty() %}<a class="admin-link" href="{{ previous }}">← {{ "Назад"|tr }}</a>{% endif %}
+      {% if !next.is_empty() %}<a class="admin-link" href="{{ next }}">{{ "Далее"|tr }} →</a>{% endif %}</div>
+  </section><aside><h2>{{ "Разделы форума"|tr }}</h2><ul class="forum-rows">
+    {% for c in categories %}<li><a class="forum-title" href="{{ ""|locale_prefix }}/forum/{{ c.slug }}"{% if c.slug==category %} aria-current="page"{% endif %}>{{ c.title }}</a><p class="forum-meta">{{ c.description }}</p></li>{% endfor %}
+  </ul></aside></div>
 </div>
 {% endblock %}

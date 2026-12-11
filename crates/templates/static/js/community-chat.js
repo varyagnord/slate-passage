@@ -14,6 +14,15 @@
   const emoji = document.getElementById('chat-emoji');
   const emojiToggle = document.getElementById('chat-emoji-toggle');
 
+  const fileInput = document.getElementById('chat-image');
+  let uploadedId;
+  document.getElementById('chat-image-control').hidden = false;
+  fileInput.addEventListener('change', () => {
+    uploadedId = undefined;
+    input.required = !fileInput.files.length;
+    status.textContent = fileInput.files[0]?.name || '';
+  });
+
   let displayed = null;
   let latestIds = new Set();
   let unread = false;
@@ -32,8 +41,9 @@
     const canJump = displayed?.newer || unread || !atBottom() || connectionFailed;
     olderButton.disabled = !displayed?.older || !enabled || pending !== null;
     latestButton.disabled = !canJump || pending !== null;
-    latestButton.textContent = unread ? 'Новые сообщения ↓' : connectionFailed ? 'Обновить' : 'К последним';
+    latestButton.textContent = unread ? panel.dataset.unread : connectionFailed ? panel.dataset.reload : panel.dataset.latest;
     input.disabled = !enabled;
+    fileInput.disabled = sending || !enabled;
     send.disabled = !enabled || sending;
     emoji.inert = !enabled;
     if (!enabled) emoji.open = false;
@@ -54,7 +64,7 @@
     meta.append(author, time);
     if (message.translated) {
       const label = document.createElement('span');
-      label.textContent = 'Перевод';
+      label.textContent = panel.dataset.translated;
       meta.append(label);
     }
 
@@ -62,6 +72,17 @@
     body.className = 'chat-message-body';
     body.textContent = message.body;
     row.append(meta, body);
+    if (message.attachment?.startsWith('/media/images/')) {
+      const link = document.createElement('a');
+      link.href = message.attachment;
+      const image = document.createElement('img');
+      image.src = message.attachment;
+      image.alt = panel.dataset.attachment;
+      image.loading = 'lazy';
+      image.className = 'max-h-40 rounded';
+      link.append(image);
+      row.append(link);
+    }
     return row;
   }
 
@@ -84,8 +105,8 @@
     displayed = next;
     empty.hidden = next.enabled && next.messages.length > 0;
     empty.textContent = next.enabled
-      ? 'Сообщений пока нет. Задайте первый вопрос.'
-      : 'Чат сообщества сейчас выключен.';
+      ? panel.dataset.empty
+      : panel.dataset.offline;
 
     if (follow) {
       viewport.scrollTop = viewport.scrollHeight;
@@ -161,8 +182,8 @@
     } catch {
       connectionFailed = true;
       pollDelayMs = Math.min(MAX_POLL_MS, Math.round(pollDelayMs * 1.5));
-      if (!displayed) empty.textContent = 'Не удалось загрузить сообщения.';
-      status.textContent = 'Связь потеряна. Повторяем загрузку.';
+      if (!displayed) empty.textContent = panel.dataset.loadError;
+      status.textContent = panel.dataset.reconnecting;
     }
   }
 
@@ -238,7 +259,7 @@
     const to = input.selectionEnd;
     const value = input.value.slice(0, from) + button.dataset.emoji + input.value.slice(to);
     if (Array.from(value).length > maxLength) {
-      status.textContent = 'Максимум 600 символов.';
+      status.textContent = panel.dataset.lengthLimit;
       return;
     }
     input.setRangeText(button.dataset.emoji, from, to, 'end');
@@ -259,23 +280,36 @@
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const body = input.value.trim();
-    if (sending || !body) return;
+    const file = fileInput.files[0];
+    if (sending || (!body && !file)) return;
     if (Array.from(body).length > maxLength) {
-      status.textContent = 'Максимум 600 символов.';
+      status.textContent = panel.dataset.lengthLimit;
       return;
     }
     sending = true;
     status.textContent = '';
     controls();
     try {
+      if (file && !uploadedId) {
+        if (file.size > 20 * 1024 * 1024) { status.textContent = panel.dataset.imageLimit; return; }
+        status.textContent = panel.dataset.imageProcessing;
+        const upload = await fetch('/chat/images', {method:'POST', body:file, headers:{Accept:'application/json'}});
+        if (!upload.ok) {
+          status.textContent = upload.status === 401 ? panel.dataset.imageLogin : panel.dataset.imageError;
+          return;
+        }
+        uploadedId = (await upload.json()).id;
+      }
+      const payload = new URLSearchParams({body});
+      if (uploadedId) payload.set('image_id', uploadedId);
       const response = await fetch(form.action, {
         method: 'POST',
         headers: { Accept: 'application/json' },
-        body: new URLSearchParams({ body })
+        body: payload
       });
       if (response.status === 204) {
-        if (input.value.trim() === body) form.reset();
-        status.textContent = 'Сообщение отправлено.';
+        if (input.value.trim() === body) {form.reset(); input.required = true; uploadedId = undefined;}
+        status.textContent = panel.dataset.sent;
         pollDelayMs = MIN_POLL_MS;
         if (pending) await pending;
         await read('latest', null, true);
@@ -286,11 +320,11 @@
         schedulePoll();
       } else {
         status.textContent = response.status === 429
-          ? 'Подождите несколько секунд.'
-          : 'Сообщение не отправилось.';
+          ? panel.dataset.rateLimit
+          : panel.dataset.sendError;
       }
     } catch {
-      status.textContent = 'Сообщение не отправилось.';
+      status.textContent = panel.dataset.sendError;
     } finally {
       sending = false;
       controls();

@@ -129,15 +129,27 @@ pub async fn send_module_dm(
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct InboxQuery { unread: bool }
+
 pub async fn inbox(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
-) -> Result<impl IntoResponse, AppError> {
-    Ok(HtmlTemplate(AdminInboxTemplate { lang, threads: summaries(&state, None).await? }))
+    Extension(staff): Extension<AdminSession>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<InboxQuery>,
+) -> Result<Response, AppError> {
+    let threads = summaries(&state, None, Some(staff.user_id), query.unread).await?;
+    if headers.get("hx-request").is_some_and(|v| v=="true")
+        && !headers.get("hx-history-restore-request").is_some_and(|v| v=="true") {
+        return Ok(HtmlTemplate(miropencart_templates::AdminInboxBlock { threads, unread: query.unread }).into_response());
+    }
+    Ok(HtmlTemplate(AdminInboxTemplate { lang, threads, unread: query.unread }).into_response())
 }
 
-async fn summaries(state: &AppState, seller: Option<Uuid>) -> Result<Vec<ThreadSummary>, AppError> {
-    let rows: Vec<(Uuid, String, String, String, String, String)> = sqlx::query_as(
+async fn summaries(state: &AppState, seller: Option<Uuid>, staff: Option<Uuid>, unread_only: bool) -> Result<Vec<ThreadSummary>, AppError> {
+    let rows: Vec<(Uuid, String, String, String, String, String, bool)> = sqlx::query_as(
         "SELECT c.id, m.title, buyer.display_name, seller.display_name, left(latest.body, 160),
                 to_char(c.updated_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI')
          FROM conversations c JOIN modules m ON m.id=c.module_id
@@ -146,16 +158,21 @@ async fn summaries(state: &AppState, seller: Option<Uuid>) -> Result<Vec<ThreadS
             SELECT body FROM direct_messages WHERE conversation_id=c.id
             ORDER BY created_at DESC, id DESC LIMIT 1
          ) latest ON true
-         WHERE ($1::uuid IS NULL OR c.seller_id=$1)
+         LEFT JOIN staff_conversation_reads r ON r.conversation_id=c.id AND r.staff_id=$2
+         CROSS JOIN LATERAL(SELECT $2::uuid IS NOT NULL AND EXISTS(
+             SELECT FROM direct_messages m WHERE m.conversation_id=c.id AND m.sender_id IN(c.buyer_id,c.seller_id)
+             AND (r.message_id IS NULL OR m.id>r.message_id)) AS unread) u
+         WHERE ($1::uuid IS NULL OR c.seller_id=$1) AND (NOT $3 OR u.unread)
          ORDER BY c.updated_at DESC, c.id DESC LIMIT 100",
     )
-    .bind(seller)
+    .bind(seller).bind(staff).bind(unread_only)
     .fetch_all(&state.db)
     .await?;
     Ok(rows
         .into_iter()
         .map(
-            |(id, title, buyer, seller, excerpt, updated_at)| ThreadSummary {
+            |(id, title, buyer, seller, excerpt, updated_at, unread)| ThreadSummary {
+                unread,
                 id: id.to_string(),
                 title,
                 buyer,
@@ -173,7 +190,7 @@ pub async fn seller_inbox(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let seller = media::seller_id(&state, &headers).await?;
-    let threads = summaries(&state, Some(seller)).await?;
+    let threads = summaries(&state, Some(seller), None, false).await?;
     Ok(visitor::no_store(HtmlTemplate(SellerInboxTemplate { lang, threads })))
 }
 
@@ -262,6 +279,10 @@ pub async fn admin_thread(
     .fetch_optional(&state.db)
     .await?
     .ok_or(AppError::NotFound)?;
+    sqlx::query("INSERT INTO staff_conversation_reads(staff_id,conversation_id,message_id)
+        SELECT $1,$2,id FROM direct_messages WHERE conversation_id=$2 ORDER BY id DESC LIMIT 1
+        ON CONFLICT(staff_id,conversation_id) DO UPDATE SET message_id=greatest(staff_conversation_reads.message_id,excluded.message_id)")
+        .bind(admin.user_id).bind(thread).execute(&state.db).await?;
     let messages = thread_messages(&state, thread, admin.user_id, &lang).await?;
     Ok(HtmlTemplate(ModuleThreadTemplate {
         lang,

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% import "breadcrumbs.html" as crumbs %}
+{% block title %}{{ "Создать тему"|tr }} · {{ "Форум"|tr }}{% endblock %}
+{% block head_scripts %}{% include "forum_scripts.html" %}{% endblock %}
+{% block breadcrumbs %}{{ crumbs::trail(marketplace,"Создать тему"|tr,"Форум"|tr,"/forum") }}{% endblock %}
+{% block content %}
+<div class="forum-wrap max-w-3xl"><h1>{{ "Создать тему"|tr }}</h1>
+<form method="post" class="forum-form mt-5">
+  <input type="hidden" name="nonce" value="{{ nonce }}">
+  <label>{{ "Раздел форума"|tr }}<select name="category" required class="field-input"><option value="">—</option>{% for c in categories %}<option value="{{ c.slug }}"{% if selected==c.slug %} selected{% endif %}>{{ c.title }}</option>{% endfor %}</select></label>
+  <label>{{ "Заголовок"|tr }}<input class="field-input" name="title" minlength="3" maxlength="160" required></label>
+  <label>{{ "Модуль (необязательно)"|tr }}<select class="field-input" name="module"><option value="">—</option>{% for (slug,title) in modules %}<option value="{{ slug }}">{{ title }}</option>{% endfor %}</select></label>
+  {% include "forum_message_field.html" %}
+  <button class="primary-button">{{ "Опубликовать тему"|tr }}</button>
+</form></div>
+{% endblock %}

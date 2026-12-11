@@ -1,0 +1,24 @@
+<div id="discussion" class="forum-wrap forum-thread">
+<header><h1>{{ t.title }}</h1><p class="forum-meta mt-3">{{ t.author }} · {{ t.date }} МСК</p></header>
+<div class="forum-body prose">{{ t.html|safe }}</div>
+{% if !t.module.is_empty() %}<div class="forum-pages"><a class="admin-link" href="{{ ""|locale_prefix }}/module/{{ t.module }}">{{ t.module_name }}</a>{% if !t.docs.is_empty() %}<a class="admin-link" href="{{ t.docs }}">{{ "Документация"|tr }} →</a>{% endif %}</div>{% endif %}
+{% if t.signed_in %}{% let post="" %}{% include "forum_report.html" %}{% endif %}
+{% if !t.solution.is_empty() %}<a class="forum-solved" href="{{ t.path|local_path }}/answers/{{ t.solution }}">✓ {{ "Перейти к лучшему ответу"|tr }} ↓</a>{% endif %}
+<p id="reported" class="forum-report-sent">{{ "Жалоба отправлена модератору"|tr }}</p>
+<h2 class="mt-8">{{ "Ответы"|tr }} · {{ t.count }}</h2>
+<ol class="forum-rows">{% for p in t.replies %}<li id="post-{{ p.id }}" class="forum-post">
+<p class="forum-meta"><strong>{{ p.author }}</strong> · <a href="{{ t.path|local_path }}/answers/{{ p.id }}">{{ p.date }} МСК</a>{% if p.solution %} · ✓ {{ "Лучший ответ"|tr }}{% endif %}</p>
+<div class="forum-body prose">{{ p.html|safe }}</div>
+{% if t.owner && !p.solution %}<form action="{{ t.path|local_path }}/solution" method="post" hx-post="{{ t.path|local_path }}/solution" hx-target="#discussion" hx-swap="outerHTML" hx-status:4xx="target:#forum-feedback swap:innerHTML">
+<input type="hidden" name="post" value="{{ p.id }}"><button class="admin-link">{{ "Отметить лучшим ответом"|tr }}</button></form>{% endif %}
+{% if t.signed_in %}{% let post=p.id.as_str() %}{% include "forum_report.html" %}{% endif %}
+</li>{% endfor %}</ol>
+<div class="forum-pages">{% if t.page>1 %}<a class="admin-link" href="?page={{ t.page-1 }}">← {{ "Назад"|tr }}</a>{% endif %}
+{% if t.page<t.pages %}<a class="admin-link" href="?page={{ t.page+1 }}">{{ "Далее"|tr }} →</a>{% endif %}</div>
+<div id="forum-feedback" role="status"></div>
+<section id="answer">{% if t.locked %}<p>{{ "Обсуждение закрыто"|tr }}</p>{% else if t.signed_in %}
+<h2>{{ "Ответить"|tr }}</h2>
+<form class="forum-form mt-4" method="post" action="{{ t.path|local_path }}" hx-post="{{ t.path|local_path }}" hx-target="#discussion" hx-swap="outerHTML" hx-status:4xx="target:#forum-feedback swap:innerHTML" hx-status:5xx="target:#forum-feedback swap:innerHTML">
+<input name="nonce" type="hidden" value="{{ t.nonce }}">{% include "forum_message_field.html" %}<button class="primary-button">{{ "Отправить ответ"|tr }}</button></form>
+{% else %}<a class="primary-button" href="{{ t.path|local_path }}/join">{{ "Войти и ответить"|tr }}</a>{% endif %}</section>
+</div>

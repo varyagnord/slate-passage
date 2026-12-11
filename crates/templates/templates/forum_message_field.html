@@ -1,0 +1,5 @@
+<label>{{ "Сообщение"|tr }}<textarea class="field-input" name="body" rows="7" maxlength="20000" required aria-describedby="forum-help"></textarea></label>
+<p id="forum-help" class="forum-meta">{{ "Можно использовать Markdown. Блок кода обрамите тройными обратными кавычками."|tr }}</p>
+<button type="submit" formnovalidate formaction="{{ ""|locale_prefix }}/forum/preview" formtarget="_blank" class="admin-link"
+  hx-post="{{ ""|locale_prefix }}/forum/preview" hx-include="closest form" hx-target="#forum-preview" hx-swap="innerHTML" hx-status:4xx="target:#forum-preview swap:innerHTML" hx-push-url="false">{{ "Предпросмотр"|tr }}</button>
+<div id="forum-preview" class="prose" aria-live="polite"></div>
