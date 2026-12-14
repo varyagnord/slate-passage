@@ -46,6 +46,8 @@ def main():
     parser.add_argument("--connect", help="Connect to this host:port while sending the configured Host")
     parser.add_argument("--alice", action="store_true", help="Check an enabled test skill")
     parser.add_argument("--watch", action="store_true", help="Require a verified module video")
+    parser.add_argument("--quarantined", action="append", default=[],
+                        help="Require a module without an approved release to be unavailable")
     args = parser.parse_args()
     market, docs = urlsplit(args.market), urlsplit(args.docs)
 
@@ -66,11 +68,16 @@ def main():
         return Page(data.decode())
 
     slugs = ["easychat-opencart", "google-indexing-api", "indexnow", "sapsan", "strizh", "tbank-acquiring"]
+    assert set(args.quarantined) <= set(slugs)
     for slug in slugs:
         path = f"/module/{slug}"
         page = html(market,path)
         item = next(data for data in page.schema if "SoftwareApplication" in data.get("@type", []))
-        assert "Product" in item["@type"] and item["softwareVersion"] and item["name"] and item["sku"], slug
+        assert "Product" in item["@type"] and item["name"] and item["sku"], slug
+        if slug in args.quarantined:
+            assert not item["softwareVersion"] and item["offers"]["availability"] == "https://schema.org/OutOfStock", slug
+        else:
+            assert item["softwareVersion"], slug
         assert any(node.get("itemtype") == "https://schema.org/SoftwareApplication" and
                    node.get("itemid") == item["@id"] for node in page.microdata), slug
         if offer := item.get("offers"):

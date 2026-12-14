@@ -175,7 +175,10 @@ async fn get_product(
         FROM modules
         WHERE slug=$1 AND (status='published' OR ($2 AND status='draft')) AND NOT is_free AND NOT is_demo AND price_kopecks>0";
     let query = if lock {
-        format!("{source} FOR UPDATE")
+        format!("{source} AND (download_source <> 'local_archive' OR EXISTS (
+            SELECT FROM module_releases r WHERE r.module_id=modules.id AND r.version=modules.current_version
+            AND r.release_status='approved' AND r.security_scan_status IN ('clean','warning')
+        )) FOR UPDATE")
     } else {
         source.to_owned()
     };

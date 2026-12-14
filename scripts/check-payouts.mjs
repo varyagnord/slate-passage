@@ -192,10 +192,20 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
     insert into customer_sessions values(decode('${createHash('sha256').update(buyerToken).digest('hex')}','hex'),'${buyerId}',now()+interval '1 hour',now()+interval '1 hour');
     insert into modules(seller_id,category_id,slug,title,short_summary,price_kopecks,status,checkout_ready)
       select '${seller}',id,'fixture-bank-module','Тестовый модуль','Сверка покупки',400000,'published',true from categories limit 1;`);
+  sql(`update modules set current_version='1.0' where slug='fixture-bank-module';
+      insert into module_releases(module_id,version,storage_key,file_size_bytes,sha256_hex,security_scan_status,release_status)
+      select id,current_version,'fixture/test.zip',1,repeat('0',64),'blocked','quarantined'
+      from modules where slug='fixture-bank-module';`);
   await buyer.context().addCookies([{url:site,name:'miropencart-customer',value:buyerToken.toString('base64url')}]);
   for(let n=1;n<=2;n++){
     const nominal=randomUUID(),bill=randomUUID();
     const checkout={request_id:nominal,quantity:1,domains:'store.example',payment_method:'bill',company_name:'ООО Фикстура',company_inn:'7707083893',company_kpp:'770701001',company_address:'Тестовый город, 1'};
+    if(n===1){
+      await expectStatus(await post(buyer,'/checkout/fixture-bank-module',checkout),404);
+      assert.equal(sql(`select count(*) from orders where id='${nominal}'`),'0');
+      sql(`update module_releases set security_scan_status='clean',release_status='approved'
+          where module_id=(select id from modules where slug='fixture-bank-module');`);
+    }
     await expectStatus(await post(buyer,'/checkout/fixture-bank-module',checkout),303);
     await expectStatus(await post(buyer,'/checkout/fixture-bank-module',checkout),303);
     assert.equal(sql(`select mode from payout_order_routes where order_id='${nominal}'`),'nominal');

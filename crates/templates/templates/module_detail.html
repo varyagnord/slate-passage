@@ -8,10 +8,11 @@
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, title, "Каталог"|tr, "/catalog", category, primary_category_url) }}{% endblock %}
 
 {% block content %}
-<div class="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-x-8" data-module-detail data-module-id="{{ id }}">
+{% let software = !page.noindex && !product_json.is_empty() %}
+<div{% if software %} itemscope itemtype="https://schema.org/SoftwareApplication" itemid="{{ software_identity }}"{% endif %} class="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-x-8" data-module-detail data-module-id="{{ id }}">
   <div class="min-w-0 lg:col-start-1 lg:col-span-8 lg:row-start-1">
     <p class="mb-2 text-sm text-(--muted)">{{ category }}</p>
-    <h1 class="text-3xl font-bold tracking-tight text-(--ink) sm:text-4xl">{{ title }}</h1>
+    <h1{% if software %} itemprop="name"{% endif %} class="text-3xl font-bold tracking-tight text-(--ink) sm:text-4xl">{{ title }}</h1>
     <p class="mt-3 max-w-3xl text-base leading-relaxed text-(--ink-secondary)">{{ summary }}</p>
     <p class="mt-3 text-sm text-(--muted)">
       {% if !author_slug.is_empty() %}<a class="font-medium text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/authors/{{ author_slug }}" hx-preload="mousedown">{{ author_name }}</a>{% else %}{{ author_name }}{% endif %} · <span class="tabular-nums">v<span>{{ version }}</span></span>{% if !is_demo %}{% if reviews_count > 0 %} · <span class="tabular-nums">★ {{ rating }} ({{ reviews_count }})</span>{% endif %}{% endif %}
@@ -26,7 +27,13 @@
 
   <aside class="min-w-0 space-y-4 lg:sticky lg:top-32 lg:col-start-9 lg:col-span-4 lg:row-start-1 {% if !images.is_empty() || !gallery_videos.is_empty() %}lg:row-span-3{% else %}lg:row-span-2{% endif %} lg:self-start" aria-label="{{ "Цена и документация"|tr }}">
     <section class="ym-hide-content space-y-4 rounded-xl border border-(--border) bg-white p-5 sm:p-6">
-      <div>
+      <div{% if software && offer_price.is_some() %} itemprop="offers" itemscope itemtype="https://schema.org/Offer" itemid="{{ software_identity }}-offer"{% endif %}>
+        {% if software %}
+          {% if let Some(value) = offer_price %}
+          <meta itemprop="price" content="{{ value }}">
+          <meta itemprop="priceCurrency" content="RUB">
+          {% endif %}
+        {% endif %}
         {% if is_demo %}
         <p class="mb-1 text-xs font-medium text-(--muted)">{{ "Демонстрационная карточка"|tr }}</p>
         {% endif %}

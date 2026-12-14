@@ -23,10 +23,10 @@ use uuid::Uuid;
 
 use crate::state::AppState;
 
-pub const SCANNER_VERSION: &str = "ocmod-sec-v1";
+pub const SCANNER_VERSION: &str = "ocmod-sec-v2";
 
 const MAX_ZIP_BYTES: usize = 50 * 1024 * 1024;
-const MAX_ENTRIES: usize = 2_000;
+const MAX_ENTRIES: usize = 24_000;
 const MAX_SINGLE_FILE_SCAN_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_COMPRESSION_RATIO: f64 = 100.0;
@@ -288,6 +288,10 @@ fn sanitize_snippet(raw: &str) -> String {
 fn push_finding(findings: &mut Vec<ScanFinding>, finding: ScanFinding) {
     if findings.len() < MAX_FINDINGS {
         findings.push(finding);
+    } else if matches!(finding.severity, FindingSeverity::Critical) {
+        if let Some(slot) = findings.iter_mut().find(|f| !matches!(f.severity, FindingSeverity::Critical)) {
+            *slot = finding;
+        }
     }
 }
 
@@ -327,6 +331,9 @@ fn parse_central_directory(bytes: &[u8]) -> Result<Vec<ZipEntryMeta>, String> {
         return Err("Архивы формата ZIP64 не поддерживаются для модулей OpenCart".to_owned());
     }
 
+    if cd_size > 8 * 1024 * 1024 {
+        return Err("Каталог ZIP превышает 8 МБ".to_owned());
+    }
     if usize::from(total_entries) > MAX_ENTRIES {
         return Err(format!(
             "Превышен лимит файлов в архиве: {} (максимум {})",
@@ -759,6 +766,7 @@ pub fn scan_zip_bytes(bytes: &[u8]) -> ScanReport {
     };
 
     let mut total_uncompressed: u64 = 0;
+    let mut decompressed_bytes = 0u64;
     let mut php_file_count: i32 = 0;
     let mut xml_file_count: i32 = 0;
     let mut has_install_json = false;
@@ -941,6 +949,19 @@ pub fn scan_zip_bytes(bytes: &[u8]) -> ScanReport {
             Ok((content_bytes, truncated)) => {
                 // Guard against forged uncompressed_size in ZIP header.
                 let actual_len = content_bytes.len() as u64;
+                decompressed_bytes = decompressed_bytes.saturating_add(actual_len);
+                if decompressed_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                    push_finding(&mut findings, ScanFinding {
+                        severity: FindingSeverity::Critical,
+                        code: "zip_bomb_actual_size".to_owned(),
+                        file: sanitize_snippet(&entry.name),
+                        line: None,
+                        title: "Превышен лимит распаковки".to_owned(),
+                        detail: "Фактический объём данных превышает 128 МБ.".to_owned(),
+                        snippet: String::new(),
+                    });
+                    break;
+                }
                 if actual_len >= MIN_RATIO_CHECK_BYTES {
                     let actual_ratio = actual_len as f64 / entry.compressed_size.max(1) as f64;
                     if actual_ratio > MAX_COMPRESSION_RATIO {
@@ -1215,8 +1236,14 @@ pub async fn scan_release_by_id(
                 Instant::now(),
             )
         } else {
-            let path = release_path(&state.config.release_dir, &storage_key).await?;
-            match tokio::fs::read(&path).await {
+            let contents = async {
+                use tokio::io::AsyncReadExt;
+                let path = release_path(&state.config.release_dir, &storage_key).await?;
+                let mut bytes = Vec::new();
+                tokio::fs::File::open(path).await?.take(MAX_ZIP_BYTES as u64 + 1).read_to_end(&mut bytes).await?;
+                Ok::<_,std::io::Error>(bytes)
+            }.await;
+            match contents {
                 Ok(bytes) => tokio::task::spawn_blocking(move || scan_zip_bytes(&bytes))
                     .await
                     .unwrap_or_else(|_| {
@@ -1241,7 +1268,7 @@ pub async fn scan_release_by_id(
                     }),
                 Err(_) => finalize_report(
                     vec![ScanFinding {
-                        severity: FindingSeverity::Warning,
+                        severity: FindingSeverity::Critical,
                         code: "release_file_missing".to_owned(),
                         file: storage_key.clone(),
                         line: None,
@@ -1575,6 +1602,18 @@ mod tests {
             }
         }
         !crc
+    }
+
+    #[test]
+    fn large_dependency_tree_is_scanned_to_the_last_file() {
+        let names: Vec<_> = (0..20618).map(|i|format!("vendor/lib/{i}.txt")).collect();
+        let mut files: Vec<_> = names.iter().map(|name|(name.as_str(),b"x".as_slice(),false,None)).collect();
+        files.push(("upload/test.php", b"<?php shell_exec($command);", false, None));
+        let report = scan_zip_bytes(&build_test_zip(&files));
+        assert!(report.findings.iter().any(|f|f.code=="php_os_command_exec"));
+        assert_eq!(report.status, "blocked");
+        let too_many = vec![("file",b"x".as_slice(),false,None);MAX_ENTRIES+1];
+        assert_eq!(scan_zip_bytes(&build_test_zip(&too_many)).status,"blocked");
     }
 
     #[test]
