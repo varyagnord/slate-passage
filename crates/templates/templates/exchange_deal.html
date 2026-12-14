@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block seo %}<meta name="robots" content="noindex,nofollow">{% endblock %}
-{% block title %}Сделка {{ deal_number }} — Эскроу Биржи Мир OpenCart{% endblock %}
+{% block title %}Сделка {{ deal_number }} — Биржа Мир OpenCart{% endblock %}
 {% block head_scripts %}<script defer src="{{ "/static/js/exchange-live.js"|asset }}"></script>{% endblock %}
 {% block content %}
 <div class="mx-auto max-w-5xl space-y-6" data-deal-id="{{ deal_id }}">
@@ -8,12 +8,12 @@
     <header class="p-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4 sm:flex-nowrap">
       <div class="min-w-0 flex-1 space-y-1">
         <div class="flex flex-wrap items-center gap-2">
-          <p class="text-xs font-mono text-(--muted)">ЭСКРОУ-СДЕЛКА {{ deal_number }} · {{ settlement_channel }}</p>
+          <p class="text-xs font-mono text-(--muted)">СДЕЛКА {{ deal_number }} · {{ settlement_channel }}</p>
           <span data-deal-presence class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">Комната сделки</span>
         </div>
         <h1 class="text-2xl font-bold text-(--ink) leading-snug">{{ title }}</h1>
         <p class="text-xs text-(--muted) font-mono">
-          {{ buyer_name }} → {{ executor_name }} · {{ payment_hold_status }}
+          {{ buyer_name }} → {{ executor_name }}
         </p>
       </div>
       <div class="sm:text-right font-mono tabular-nums shrink-0">
@@ -25,7 +25,11 @@
 
     <div class="px-6 py-3.5 bg-stone-50/70 text-xs font-mono text-(--muted)">
       <ol class="flex flex-wrap items-center gap-3">
-        <li class="font-semibold text-emerald-700">1. Эскроу оплачен</li>
+        {% if payment_hold_status == "held_in_escrow" || payment_hold_status == "b2b_funded_nominal" %}
+        <li class="font-semibold text-emerald-700">1. Резерв подтверждён</li>
+        {% else %}
+        <li class="font-semibold">1. Подтверждение оплаты</li>
+        {% endif %}
         <li aria-hidden="true">→</li>
         <li class="font-semibold text-(--ink)">2. Доступы и работа</li>
         <li aria-hidden="true">→</li>
@@ -37,6 +41,11 @@
       </ol>
     </div>
 
+    {% if status == "awaiting_funding" %}
+    <p class="p-4" role="status">Банк ещё не подтвердил резерв. Не передавайте доступы и не начинайте работу.</p>
+    {% else if status == "completed" && (payment_hold_status == "held_in_escrow" || payment_hold_status == "b2b_funded_nominal") %}
+    <p class="p-4" role="status">Работы закрыты. Расчёты ожидают проверки, выплата не подтверждена.</p>
+    {% endif %}
     <div class="grid sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-(--border) text-xs">
       <div class="p-4 space-y-1">
         <div class="font-semibold text-(--ink)">Канал расчёта</div>
@@ -60,7 +69,7 @@
 
     <section id="deal-chat" class="p-6 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-base font-bold text-(--ink)">Чат эскроу-сделки</h2>
+        <h2 class="text-base font-bold text-(--ink)">Чат сделки</h2>
         <span class="text-xs text-(--muted)">Встроенная защита от обхода контактов</span>
       </div>
       {% include "exchange_deal_chat_block.html" %}

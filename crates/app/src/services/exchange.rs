@@ -855,7 +855,7 @@ pub async fn accept_bid_start_escrow(
             executor_id,
             AuthorEventKind::Sale,
             Some(&format!("ex_deal:{deal_id}")),
-            "Ваш отклик выбран — открыта эскроу-сделка!",
+            "Ваш отклик выбран — ожидается подтверждение оплаты",
             &format!("Сделка {deal_number}: {task_title}\nОжидается подтверждение оплаты. После выполнения работы вы получите {} ₽", econ.executor_net_kopecks / 100),
             &deal_url,
         )
@@ -1011,7 +1011,7 @@ pub async fn accept_milestone(
     let settings = load_settings_cached(state).await?;
     let mut tx = state.db.begin().await?;
 
-    let (deal_buyer, executor_id, npd_status, mut deal_status, mut hold_status): (
+    let (deal_buyer, executor_id, npd_status, mut deal_status, hold_status): (
         Uuid,
         Uuid,
         String,
@@ -1103,10 +1103,12 @@ pub async fn accept_milestone(
 
     if remaining == 0 {
         deal_status = "completed".into();
-        hold_status = "released".into();
+        sqlx::query("INSERT INTO exchange_settlement_queue(deal_id,buyer_refund,executor_net,platform_fee)
+            SELECT id,0,executor_net_kopecks,platform_fee_kopecks FROM exchange_deals WHERE id=$1")
+            .bind(deal_id).execute(&mut *tx).await?;
         sqlx::query(
             "UPDATE exchange_deals
-             SET status = 'completed', payment_hold_status = 'released', updated_at = now()
+             SET status = 'completed', updated_at = now()
              WHERE id = $1",
         )
         .bind(deal_id)
@@ -1140,7 +1142,7 @@ pub async fn accept_milestone(
         executor_id,
         UserLiveEvent::ToastNotice {
             kind: "exchange".into(),
-            title: format!("Этап #{position} принят (ПЭП) — выплата разблокирована"),
+            title: format!("Этап #{position} принят (ПЭП)"),
             href: format!("/exchange/deals/{deal_id}"),
         },
     );
@@ -1151,8 +1153,8 @@ pub async fn accept_milestone(
             executor_id,
             AuthorEventKind::Payout,
             Some(&format!("ex_ms_acc:{milestone_id}")),
-            "Этап на Бирже принят — выплата разблокирована",
-            "Заказчик подписал акт приёмки (ПЭП 63-ФЗ), средства поставлены в реестр выплат.",
+            "Этап на Бирже принят",
+            "Заказчик принял этап. Статус расчётов доступен в карточке сделки.",
             &format!("/exchange/deals/{deal_id}"),
         )
         .await;
@@ -1310,7 +1312,7 @@ pub async fn resolve_dispute(
                 d.applied_fee_bps, d.b2b_surcharge_bps, disp.status
          FROM exchange_disputes disp
          JOIN exchange_deals d ON d.id = disp.deal_id
-         WHERE disp.id = $1 FOR UPDATE",
+         WHERE disp.id = $1 AND d.status='disputed' AND d.payment_hold_status IN ('held_in_escrow','b2b_funded_nominal') FOR UPDATE",
     )
     .bind(dispute_id)
     .fetch_optional(&mut *tx)
@@ -1355,9 +1357,13 @@ pub async fn resolve_dispute(
     .execute(&mut *tx)
     .await?;
 
+    sqlx::query("INSERT INTO exchange_settlement_queue(deal_id,buyer_refund,executor_net,platform_fee)
+         VALUES($1,$2,$3,$4)")
+        .bind(deal_id).bind(split.buyer_refund_kopecks).bind(split.executor_net_kopecks)
+        .bind(split.platform_fee_kopecks).execute(&mut *tx).await?;
     sqlx::query(
         "UPDATE exchange_deals
-         SET status = 'completed', payment_hold_status = 'split_dispute', updated_at = now()
+         SET status = 'completed', updated_at = now()
          WHERE id = $1",
     )
     .bind(deal_id)

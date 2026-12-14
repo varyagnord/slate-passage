@@ -1394,9 +1394,19 @@ pub struct IntegrationToken {
     pub active: bool,
 }
 
+pub struct PlanPreview {
+    pub title: String,
+    pub code: String,
+    pub amount: i64,
+    pub interval: String,
+    pub enabled: bool,
+    pub lines: Vec<String>,
+}
+
 #[derive(Template)]
 #[template(path = "seller_integrations.html")]
 pub struct SellerIntegrationTemplate {
+    pub plans: Vec<PlanPreview>,
     pub lang: String,
     pub prefix: String,
     pub module: String,

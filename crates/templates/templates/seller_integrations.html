@@ -15,7 +15,7 @@
   <nav class="mt-4 flex flex-wrap gap-2" aria-label="{{ text.title }}">
     <a class="admin-link" href="#webhook">{{ text.webhook }}</a>
     <a class="admin-link" href="#licensing">Сервер лицензий и SDK</a>
-    <a class="admin-link" href="#subscriptions">Подписки (Recurring)</a>
+    <a class="admin-link" href="#subscriptions">Подписки</a>
     <a class="admin-link" href="#watermark">Инспектор сливов (4 слоя)</a>
     <a class="admin-link" href="#api">{{ text.api }}</a>
     <a class="admin-link" href="#help">{{ text.help }}</a>
@@ -128,11 +128,17 @@
   </section>
 
   <section id="subscriptions" class="surface mt-4 scroll-mt-24 space-y-3">
-    <h2 class="text-xl font-bold">Тарифы подписок модуля (Recurring Billing + 54-ФЗ)</h2>
-    <p class="text-sm text-(--muted)">
-      Настройте ежемесячную, квартальную или годовую подписку: <code>updates_support</code> (установленный модуль работает бессрочно, оплачиваются свежие релизы и поддержка) или <code>active_license</code> (SaaS-подписка с grace-окном и dunning T+1/T+3/T+5). Статусы автоматически синхронизируются с сервером лицензий, вебхуками <code>subscription.*</code> и Pull API <code>GET /api/v1/seller/subscriptions/{id}</code>.
-    </p>
-    <form method="post" action="/seller/modules/{{ module }}/subscriptions" class="grid gap-3 sm:grid-cols-2">
+    <h2 class="text-xl font-bold">Подписки и чеки</h2>
+    <p class="text-sm text-(--muted)">После сохранения вы увидите состав чека. Автоматические списания не подключены. Для изменения условий действующей подписки создайте тариф с новым кодом.</p>
+    {% for plan in plans %}
+    <article class="rounded-xl border p-4">
+      <h3 class="font-semibold">{{ plan.title }} · {{ plan.amount }} ₽ за {{ plan.interval }}</h3>
+      <p class="text-sm text-(--muted)">{{ plan.code }} · {% if plan.enabled %}Подготовлен{% else %}Черновик{% endif %}</p>
+      {% if plan.lines.is_empty() %}<p>Уточните стоимость поддержки перед использованием тарифа.</p>{% endif %}
+      {% for line in plan.lines %}<p class="mt-1 text-sm">{{ line }}</p>{% endfor %}
+    </article>
+    {% endfor %}
+    <form method="post" action="{{ prefix }}/{{ module }}/subscriptions" class="grid gap-3 sm:grid-cols-2">
       <label class="block text-sm">Код тарифа (латиница)
         <input class="field-input mt-1 font-mono" name="code" placeholder="pro-monthly" maxlength="32" required>
       </label>
@@ -141,8 +147,8 @@
       </label>
       <label class="block text-sm">Модель подписки
         <select name="billing_model" class="field-input mt-1">
-          <option value="updates_support">updates_support — обновления и поддержка</option>
-          <option value="active_license">active_license — SaaS-подписка на работу</option>
+          <option value="updates_support">Бессрочная лицензия · обновления и поддержка</option>
+          <option value="active_license">Срочное право использования модуля</option>
         </select>
       </label>
       <label class="block text-sm">Период списания
@@ -155,17 +161,21 @@
       <label class="block text-sm">Цена за период (₽, от 100 ₽)
         <input class="field-input mt-1" type="number" name="price_rub" min="100" value="990" required>
       </label>
+      <label class="block text-sm">Из них за поддержку, ₽
+        <input class="field-input mt-1" type="number" name="support_rub" min="0" max="100000000" required aria-describedby="plan-split">
+      </label>
+      <p class="sm:col-span-2 text-sm text-(--muted)" id="plan-split">Укажите 0, если продаёте только права на ПО. Остаток цены относится к правам, предоставляемым сразу. Для предоплаты поддержки потребуется чек зачёта после оказания услуги.</p>
       <div class="grid grid-cols-2 gap-3">
-        <label class="block text-sm">Триал (дн.)
+        <label class="block text-sm">Пробный период, дней
           <input class="field-input mt-1" type="number" name="trial_days" min="0" max="30" value="0">
         </label>
-        <label class="block text-sm">Grace-окно (дн.)
+        <label class="block text-sm">Льготный период, дней
           <input class="field-input mt-1" type="number" name="grace_days" min="1" max="30" value="5">
         </label>
       </div>
       <label class="flex items-center gap-2 text-sm sm:col-span-2">
-        <input type="checkbox" name="enabled" value="1" checked>
-        <span>Включить тариф для покупателей</span>
+        <input type="checkbox" name="enabled" value="1">
+        <span>Отметить тариф как подготовленный</span>
       </label>
       <button type="submit" class="primary-button justify-self-start sm:col-span-2">Сохранить тариф подписки</button>
     </form>

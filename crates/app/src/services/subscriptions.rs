@@ -182,21 +182,26 @@ pub async fn worker(state: AppState) {
 async fn process_due_renewals(state: &AppState) -> anyhow::Result<()> {
     sqlx::query(
         "WITH due AS (
-          SELECT s.id,s.current_period_end,s.price_kopecks,s.payment_provider,
+          SELECT s.id,s.current_period_end,s.price_kopecks,s.payment_provider,m.title,p.billing_model,p.support_kopecks,
             coalesce(s.renewal_anchor,s.current_period_end) AS anchor,
             CASE p.interval_unit WHEN 'monthly' THEN 1 WHEN 'quarterly' THEN 3 ELSE 12 END AS months,
             (SELECT coalesce(max(cycle_number),0)+1 FROM subscription_invoices WHERE subscription_id=s.id) AS cycle
           FROM module_subscriptions s JOIN module_subscription_plans p
             ON p.id=s.plan_id AND p.seller_id=s.seller_id AND p.module_id=s.module_id
-          WHERE s.status IN ('active','trialing') AND s.auto_renew AND s.next_charge_at<=now()
+          JOIN modules m ON m.id=s.module_id AND m.seller_id=s.seller_id
+          WHERE p.support_kopecks IS NOT NULL AND s.current_period_end<=now()
+            AND s.status IN ('active','trialing') AND s.auto_renew AND s.next_charge_at<=now()
             AND p.enabled AND p.interval_unit=s.mandate_interval AND p.price_kopecks=s.mandate_amount
             AND NOT EXISTS (SELECT FROM subscription_invoices i WHERE i.subscription_id=s.id AND i.period_start=s.current_period_end)
           ORDER BY s.next_charge_at,s.id LIMIT 32 FOR UPDATE OF s SKIP LOCKED
+        ), periods AS (
+          SELECT due.*, ((anchor AT TIME ZONE 'UTC') + make_interval(months=>months*cycle)) AT TIME ZONE 'UTC' AS ends
+          FROM due
         ), reserved AS (
-          INSERT INTO subscription_invoices(subscription_id,cycle_number,amount_kopecks,provider,period_start,period_end)
-          SELECT id,cycle,price_kopecks,payment_provider,current_period_end,
-            ((anchor AT TIME ZONE 'UTC') + make_interval(months=>months*cycle)) AT TIME ZONE 'UTC'
-          FROM due ON CONFLICT DO NOTHING RETURNING subscription_id
+          INSERT INTO subscription_invoices(subscription_id,cycle_number,amount_kopecks,provider,period_start,period_end,receipt_lines)
+          SELECT id,cycle,price_kopecks,payment_provider,current_period_end,ends,
+            subscription_lines(title,billing_model,price_kopecks,support_kopecks,current_period_end,ends)
+          FROM periods WHERE ends>current_period_end ON CONFLICT DO NOTHING RETURNING subscription_id
         )
         UPDATE module_subscriptions s SET renewal_anchor=coalesce(renewal_anchor,current_period_end),
           next_charge_at=NULL, updated_at=now() FROM reserved WHERE s.id=reserved.subscription_id"
@@ -223,7 +228,7 @@ async fn process_due_renewals(state: &AppState) -> anyhow::Result<()> {
 }
 
 /// Only call after verifying the bank event and merchant account. The caller must
-/// book the ledger and fiscal outbox in this same transaction on Ok(true).
+/// book the payment ledger in this same transaction on Ok(true).
 pub async fn apply_verified_renewal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     invoice: Uuid,
@@ -239,12 +244,17 @@ pub async fn apply_verified_renewal(
             && reference.trim() == reference,
         "Invalid settlement"
     );
+    // Take locks in cancellation order. A waiter must read the post-commit invoice.
+    sqlx::query("SELECT id FROM module_subscriptions WHERE id=(SELECT subscription_id FROM subscription_invoices WHERE id=$1) FOR UPDATE")
+        .bind(invoice).fetch_one(&mut **tx).await?;
     let (sub,cycle,status,prior,allowed):(Uuid,i32,String,Option<String>,bool)=sqlx::query_as(
         "SELECT s.id,i.cycle_number,i.status,i.provider_tx_id,
             s.auto_renew AND s.status IN ('active','trialing','past_due') AND s.current_period_end=i.period_start
             AND i.period_end>i.period_start AND s.price_kopecks=i.amount_kopecks AND i.voided_at IS NULL
+            AND i.receipt_lines IS NOT NULL AND (SELECT sum((l->>'amount_kopecks')::bigint)
+                 FROM jsonb_array_elements(i.receipt_lines) l)=i.amount_kopecks
          FROM subscription_invoices i JOIN module_subscriptions s ON s.id=i.subscription_id
-         WHERE i.id=$1 AND i.provider=$2 AND s.payment_provider=$2 AND i.amount_kopecks=$3 FOR UPDATE OF s")
+         WHERE i.id=$1 AND i.provider=$2 AND s.payment_provider=$2 AND i.amount_kopecks=$3 FOR UPDATE OF i")
         .bind(invoice).bind(provider).bind(amount).fetch_one(&mut **tx).await?;
     if status == "paid" && prior.as_deref() == Some(reference) {
         return Ok(false);
@@ -262,6 +272,14 @@ pub async fn apply_verified_renewal(
     .execute(&mut **tx)
     .await?;
     anyhow::ensure!(updated.rows_affected() == 1, "Concurrent settlement");
+    sqlx::query("INSERT INTO subscription_receipt_jobs(invoice_id,kind,lines,electronic_kopecks,offset_kopecks,state)
+        SELECT id,'income',receipt_lines,amount_kopecks,0,'pending' FROM subscription_invoices WHERE id=$1
+        UNION ALL
+        SELECT id,'support_offset',jsonb_build_array(line || jsonb_build_object('method',4)),0,
+               (line->>'amount_kopecks')::bigint,'awaiting_service'
+        FROM subscription_invoices CROSS JOIN LATERAL jsonb_array_elements(receipt_lines) line
+        WHERE id=$1 AND line->>'method'='1'")
+        .bind(invoice).execute(&mut **tx).await?;
     sqlx::query("UPDATE module_subscriptions s SET status='active',current_period_start=i.period_start,
         current_period_end=i.period_end,next_charge_at=i.period_end,grace_until=NULL,dunning_attempts=0,
         last_charge_error='',updated_at=now() FROM subscription_invoices i WHERE s.id=$1 AND i.id=$2")
@@ -300,8 +318,8 @@ mod tests {
             .bind(seller)
             .fetch_one(&state.db)
             .await?;
-        let plan:Uuid=sqlx::query_scalar("INSERT INTO module_subscription_plans(module_id,seller_id,code,title,billing_model,interval_unit,price_kopecks)
-    VALUES($1,$2,uuidv7()::text,'fixture','updates_support','monthly',10000) RETURNING id").bind(module).bind(seller).fetch_one(&state.db).await?;
+        let plan:Uuid=sqlx::query_scalar("INSERT INTO module_subscription_plans(module_id,seller_id,code,title,billing_model,interval_unit,price_kopecks,support_kopecks)
+    VALUES($1,$2,uuidv7()::text,'fixture','updates_support','monthly',10000,3000) RETURNING id").bind(module).bind(seller).fetch_one(&state.db).await?;
         for provider in ["cloudpayments", "tbank", "tochka", "yookassa"] {
             let sub:Uuid=sqlx::query_scalar("INSERT INTO module_subscriptions(plan_id,module_id,seller_id,buyer_id,payment_provider,price_kopecks,
             current_period_start,current_period_end,next_charge_at,auto_renew,mandate_at,mandate_amount,mandate_interval,payment_token_cipher)
@@ -313,6 +331,27 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert!(rows[0].1);
             let id = rows[0].0;
+            let lines: serde_json::Value =
+                sqlx::query_scalar("SELECT receipt_lines FROM subscription_invoices WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&state.db)
+                    .await?;
+            assert_eq!(lines[0]["amount_kopecks"], 7000);
+            assert_eq!(lines[1]["amount_kopecks"], 3000);
+            assert_eq!(lines[0]["object"], 9);
+            assert_eq!(lines[1]["object"], 4);
+            assert_eq!(lines[0]["method"], 4);
+            assert_eq!(lines[1]["method"], 1);
+            let edit =
+                sqlx::query("UPDATE module_subscription_plans SET support_kopecks=0 WHERE id=$1")
+                    .bind(plan)
+                    .execute(&state.db)
+                    .await
+                    .unwrap_err();
+            assert_eq!(
+                edit.as_database_error().and_then(|e| e.constraint()),
+                Some("subscribed_terms")
+            );
             let mut tx = state.db.begin().await?;
             assert!(
                 apply_verified_renewal(&mut tx, id, provider, "ref", 99, "RUB")
@@ -324,7 +363,26 @@ mod tests {
                     .await
                     .is_err()
             );
+            // Simulate a lost acknowledgement and rollback before commit.
             assert!(apply_verified_renewal(&mut tx, id, provider, "ref", 10000, "RUB").await?);
+            tx.rollback().await?;
+            let jobs_before: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM subscription_receipt_jobs WHERE invoice_id=$1",
+            )
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+            assert_eq!(jobs_before, 0);
+            let confirm = || async {
+                let mut tx = state.db.begin().await?;
+                let accepted =
+                    apply_verified_renewal(&mut tx, id, provider, "ref", 10000, "RUB").await?;
+                tx.commit().await?;
+                Ok::<_, anyhow::Error>(accepted)
+            };
+            let (first, second) = tokio::try_join!(confirm(), confirm())?;
+            assert_ne!(first, second);
+            let mut tx = state.db.begin().await?;
             assert!(!apply_verified_renewal(&mut tx, id, provider, "ref", 10000, "RUB").await?);
             assert!(
                 apply_verified_renewal(&mut tx, id, provider, "another", 10000, "RUB")
@@ -342,6 +400,20 @@ mod tests {
                     .is_err()
             );
             tx.rollback().await?;
+            let jobs: Vec<(String,i64,i64,String)>=sqlx::query_as(
+                "SELECT kind,electronic_kopecks,offset_kopecks,state FROM subscription_receipt_jobs WHERE invoice_id=$1 ORDER BY kind")
+                .bind(id).fetch_all(&state.db).await?;
+            assert_eq!(
+                jobs,
+                vec![
+                    ("income".into(), 10000, 0, "pending".into()),
+                    ("support_offset".into(), 0, 3000, "awaiting_service".into())
+                ]
+            );
+            sqlx::query("DELETE FROM subscription_receipt_jobs WHERE invoice_id=$1")
+                .bind(id)
+                .execute(&state.db)
+                .await?;
             sqlx::query("DELETE FROM module_subscriptions WHERE id=$1")
                 .bind(sub)
                 .execute(&state.db)

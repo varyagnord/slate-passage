@@ -160,6 +160,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/modules/{id}/docs", get(seller::docs_editor).post(seller::save_doc_page))
         .route("/admin/modules/{id}/docs/preview", post(seller::preview_doc_page))
         .route("/admin/modules/{id}/preview", post(seller_products::preview))
+        .route("/admin/modules/{id}/subscriptions", post(subscriptions::seller_upsert_plan).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/modules/{id}/integrations", get(seller_integrations::settings).post(seller_integrations::change)
             .layer(DefaultBodyLimit::max(16_384)))
         .route("/admin/integrations/php", get(seller_integrations::php))

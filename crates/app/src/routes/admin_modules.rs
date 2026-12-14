@@ -2482,8 +2482,8 @@ pub async fn set_release_status(
     }
 
     let mut tx = state.db.begin().await?;
-    let (version, prev_status, current_version): (String, String, String) = sqlx::query_as(
-        "SELECT r.version, r.release_status, m.current_version
+    let (version, prev_status, current_version, scan): (String, String, String, String) = sqlx::query_as(
+        "SELECT r.version, r.release_status, m.current_version, r.security_scan_status
          FROM module_releases r
          JOIN modules m ON m.id = r.module_id
          WHERE r.id = $1 AND r.module_id = $2
@@ -2495,9 +2495,13 @@ pub async fn set_release_status(
     .await?
     .ok_or(AppError::NotFound)?;
 
+    if next_status=="approved" && (scan=="pending" || (scan=="blocked" && reason.is_empty())) {
+        return Err(AppError::BadRequest("Дождитесь проверки архива и укажите основание ручного допуска при блокировке.".into()));
+    }
     sqlx::query(
         "UPDATE module_releases
          SET release_status = $2,
+             security_scan_status = CASE WHEN $2='approved' AND security_scan_status='blocked' THEN 'warning' ELSE security_scan_status END,
              quarantine_reason = CASE WHEN $2 = 'approved' THEN '' ELSE $3 END,
              reviewed_by = $4,
              reviewed_at = now()
@@ -2522,14 +2526,13 @@ pub async fn set_release_status(
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
-        if let Some(ref fallback_ver) = fallback {
-            sqlx::query("UPDATE modules SET current_version = $2, updated_at = now() WHERE id = $1")
-                .bind(id)
-                .bind(fallback_ver)
-                .execute(&mut *tx)
-                .await?;
-            switched_to = fallback;
-        }
+        sqlx::query("UPDATE modules SET current_version = $2, updated_at = now() WHERE id = $1")
+            .bind(id).bind(fallback.as_deref().unwrap_or("")).execute(&mut *tx).await?;
+        switched_to = fallback;
+    } else if next_status=="approved" && current_version.is_empty() {
+        sqlx::query("UPDATE modules SET current_version=$2,updated_at=now() WHERE id=$1")
+            .bind(id).bind(&version).execute(&mut *tx).await?;
+        switched_to=Some(version.clone());
     }
 
     let action = match next_status {
@@ -2544,7 +2547,7 @@ pub async fn set_release_status(
         action,
         "",
         reason,
-        json!({"version": version, "release_status": prev_status}),
+        json!({"version": version, "release_status": prev_status,"security_scan_status":scan}),
         json!({"version": version, "release_status": next_status, "fallback_version": switched_to}),
         form.notify_author.is_some(),
     )

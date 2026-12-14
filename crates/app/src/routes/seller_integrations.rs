@@ -104,7 +104,24 @@ curl -fsS '{resource}/purchases/ITEM_ID/messages' \
         "test":true,"version":1,"data":hooks::sample(module,amounts,domains)
     })).map_err(anyhow::Error::from)?;
     let text = IntegrationText::for_lang(&lang);
+    let plans = sqlx::query_as::<_, (String,String,i64,String,bool,Vec<String>)>(
+        "SELECT p.title,p.code,p.price_kopecks/100,
+         CASE p.interval_unit WHEN 'monthly' THEN 'месяц' WHEN 'quarterly' THEN 'квартал' ELSE 'год' END,
+         p.enabled,ARRAY(SELECT
+           CASE WHEN l->>'object'='9' THEN CASE WHEN p.billing_model='active_license'
+                THEN 'Право использования ПО' ELSE 'Права на обновления' END || ' · РИД, полный расчёт'
+                ELSE 'Поддержка · услуга, предоплата 100%' END
+            || ' · ' || ((l->>'amount_kopecks')::bigint/100)::text || ' ₽'
+           FROM jsonb_array_elements(subscription_lines(m.title,p.billing_model,p.price_kopecks,p.support_kopecks,now(),
+              now()+interval '1 month')) l)
+         FROM module_subscription_plans p JOIN modules m ON m.id=p.module_id AND m.seller_id=p.seller_id
+         WHERE p.module_id=$1 AND p.seller_id=$2 ORDER BY p.updated_at DESC,p.id")
+        .bind(module).bind(owner).fetch_all(&state.db).await?
+        .into_iter().map(|(title,code,amount,interval,enabled,lines)|miropencart_templates::PlanPreview{
+           title,code,amount,interval,enabled,lines
+        }).collect();
     Ok(visitor::no_store(HtmlTemplate(SellerIntegrationTemplate {
+        plans,
         lang,
         module: module.to_string(),
         title,

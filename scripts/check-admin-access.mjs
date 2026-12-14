@@ -69,6 +69,30 @@ try {
   assert.equal(cabinet.status(),200);
   assert.match(await cabinet.text(),/href="\/admin"/);
   console.log('PASS owner password login and author cabinet');
+  if (process.env.SUBSCRIPTION_FIXTURE==='1') {
+    const id=sql("select m.id from modules m join users u on u.id=m.seller_id where u.username='alfa_it' limit 1");
+    assert.match(id,/^[a-f0-9-]{36}$/);
+    const path='/admin/modules/'+id;
+    const values={code:'monthly-test',title:'Тариф с поддержкой',billing_model:'active_license',interval_unit:'monthly',price_rub:'990',support_rub:'290'};
+    for(const bad of [{support_rub:'991'},{support_rub:'-1'},{code:'bad/'},{price_rub:'99'},{title:' '}]){
+      assert.equal((await post(owner,path+'/subscriptions',{...values,...bad})).status(),400);
+    }
+    await owner.goto(site+path+'/integrations');
+    const form=owner.locator('#subscriptions form');
+    for (const [k,v] of Object.entries(values)){
+      const field=form.locator('[name="'+k+'"]');
+      if(['billing_model','interval_unit'].includes(k)) await field.selectOption(v);
+      else await field.fill(v);
+    }
+    await form.locator('button[type="submit"]').click();
+    await owner.locator('#subscriptions article').filter({hasText:values.title}).waitFor({timeout:8000});
+    const preview=await owner.locator('#subscriptions').innerText();
+    assert.match(preview,/РИД, полный расчёт · 700 ₽/);
+    assert.match(preview,/предоплата 100% · 290 ₽/);
+    assert.equal(sql("select count(*) from module_subscriptions"),'0');
+    console.log('PASS subscription price split, invalid inputs, seller preview and no implicit charges');
+    await owner.goto(site+'/admin');
+  }
   if (process.env.WORKSPACE_FIXTURE==='1') {
     const {checkAdminWorkspace}=await import('./check-admin-workspace.mjs');
     await checkAdminWorkspace({owner,site,post,sql,mail:'http://'+docker(['port',smtp,'8025/tcp'])});

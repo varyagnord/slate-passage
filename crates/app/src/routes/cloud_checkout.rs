@@ -472,6 +472,9 @@ pub async fn submit(
         "agent".to_owned()
     };
 
+    if npd && (sale_legal_model != "agent" || product.direct_seller) {
+        return Err(not_available());
+    }
     let (fee_bps, schedule_id): (i16, Option<Uuid>) = if let Some(bps) = fixed_sale_fee(&sale_legal_model, product.staff_fee_bps) {
         (bps, None)
     } else if let Some(custom_bps) = product.custom_commission_bps {

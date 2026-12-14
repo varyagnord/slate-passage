@@ -8,7 +8,7 @@
       <div class="space-y-1 max-w-3xl">
         <h1 class="text-3xl font-extrabold tracking-tight text-(--ink)">Биржа Мир OpenCart</h1>
         <p class="text-sm text-(--muted)">
-          Безопасные сделки по доработке OpenCart и ocStore: эскроу через CloudPayments (чеки 54-ФЗ) и B2B-счета Контур.Эльбы, автоскан <code class="font-mono text-xs">.ocmod.zip</code> и проверка НПД перед выплатой.
+          Опишите задачу и выберите исполнителя. Резервирование денег через банк пока не подключено.
         </p>
       </div>
       {% if !enabled %}
@@ -174,7 +174,7 @@
           <label class="flex items-center gap-2"><input type="checkbox" name="is_private_nda" value="1"> Закрытый NDA-тендер (только для PRO)</label>
           <label class="flex items-center gap-2"><input type="checkbox" name="is_friendly_repeat" value="1"> Сейф-сделка по знакомству (льготная комиссия {{ fee_friendly_pct }}%)</label>
         </div>
-        <button type="submit" class="primary-button w-full">Опубликовать и зарезервировать эскроу</button>
+        <button type="submit" class="primary-button w-full">Опубликовать задачу</button>
       </form>
     </aside>
   </section>

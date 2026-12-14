@@ -208,6 +208,20 @@ pub(super) fn refund_snapshot(original: &Value, total: i64, refund: i64) -> Resu
     let mut result = original.clone();
     let receipt = result.pointer_mut("/cloudpayments/customerReceipt").ok_or_else(error)?;
     let items = receipt.get_mut("Items").and_then(Value::as_array_mut).ok_or_else(error)?;
+    // A partial mixed refund needs an explicit per-line allocation. Never infer it.
+    if items.len()>1 {
+        if total<=0 || refund!=total {return Err(error());}
+        let mut sum=0_i64;
+        for line in items.iter(){
+            let unit=money(&line["price"]).filter(|p|*p>0).ok_or_else(error)?;
+            let qty=line["quantity"].as_i64().filter(|n|*n>0).ok_or_else(error)?;
+            let amount=unit.checked_mul(qty).ok_or_else(error)?;
+            if money(&line["amount"])!=Some(amount){return Err(error());}
+            sum=sum.checked_add(amount).ok_or_else(error)?;
+        }
+        if sum!=total || money(&receipt["amounts"]["electronic"])!=Some(total){return Err(error());}
+        return Ok(result);
+    }
     let [item] = items.as_mut_slice() else { return Err(error()) };
     let unit = money(&item["price"]).filter(|value| *value>0).ok_or_else(error)?;
     let count = item["quantity"].as_i64().filter(|count| *count>0).ok_or_else(error)?;
@@ -259,6 +273,17 @@ async fn provider_call(state:&AppState,creds:&(String,String),path:&str,payload:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_full_refund_preserves_agent_and_advance() {
+        let original=json!({"cloudpayments":{"customerReceipt":{"Items":[
+            {"object":9,"method":4,"quantity":1,"price":70,"amount":70,"AgentSign":6},
+            {"object":4,"method":1,"quantity":1,"price":30,"amount":30,"AgentSign":6}
+        ],"amounts":{"electronic":100}}}});
+        assert_eq!(refund_snapshot(&original,10000,10000).unwrap(),original);
+        assert!(refund_snapshot(&original,10000,7000).is_err());
+        assert!(refund_snapshot(&original,9999,9999).is_err());
+    }
 
     #[test]
     fn refund_keeps_seller_tax_and_item_type() {

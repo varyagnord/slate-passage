@@ -14,11 +14,7 @@ use super::{
     auth::{AdminSession, require_same_origin},
     customer, seller_products,
 };
-use crate::{
-    error::AppError,
-    services::subscriptions,
-    state::AppState,
-};
+use crate::{error::AppError, services::subscriptions, state::AppState};
 
 #[derive(Deserialize)]
 pub struct UpsertPlanForm {
@@ -27,6 +23,7 @@ pub struct UpsertPlanForm {
     pub billing_model: String, // "active_license" | "updates_support"
     pub interval_unit: String, // "monthly" | "quarterly" | "yearly"
     pub price_rub: i64,
+    pub support_rub: i64,
     #[serde(default)]
     pub trial_days: i16,
     #[serde(default = "default_grace")]
@@ -48,38 +45,49 @@ pub async fn seller_upsert_plan(
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
     let (owner, prefix) = seller_products::actor(&state, &headers, admin).await?;
-    let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM modules WHERE id = $1 AND seller_id = $2)")
-        .bind(module_id)
-        .bind(owner)
-        .fetch_one(&state.db)
-        .await?;
+    let owned: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM modules WHERE id = $1 AND seller_id = $2)")
+            .bind(module_id)
+            .bind(owner)
+            .fetch_one(&state.db)
+            .await?;
     if !owned {
         return Err(AppError::NotFound);
     }
 
-    if !matches!(form.billing_model.as_str(), "active_license" | "updates_support")
-        || !matches!(form.interval_unit.as_str(), "monthly" | "quarterly" | "yearly")
-        || !(100..=100_000_000).contains(&form.price_rub)
+    if !matches!(
+        form.billing_model.as_str(),
+        "active_license" | "updates_support"
+    ) || !matches!(
+        form.interval_unit.as_str(),
+        "monthly" | "quarterly" | "yearly"
+    ) || !(100..=100_000_000).contains(&form.price_rub)
     {
-        return Err(AppError::BadRequest("Проверьте параметры тарифа подписки (минимум 100 ₽)".into()));
+        return Err(AppError::BadRequest(
+            "Проверьте параметры тарифа подписки (минимум 100 ₽)".into(),
+        ));
     }
-    let code: String = form
-        .code
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(32)
-        .collect();
-    if code.is_empty() {
-        return Err(AppError::BadRequest("Укажите код тарифа (латиница/цифры)".into()));
+    let code = form.code.trim().to_ascii_lowercase();
+    if !(1..=32).contains(&code.len())
+        || !code
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        || form.title.trim().is_empty()
+        || form.title.chars().count() > 100
+        || form.title.chars().any(char::is_control)
+        || !(0..=form.price_rub).contains(&form.support_rub)
+        || (form.billing_model == "active_license" && form.support_rub == form.price_rub)
+        || !(0..=30).contains(&form.trial_days)
+        || !(1..=30).contains(&form.grace_days)
+    {
+        return Err(AppError::BadRequest("Проверьте код, название, сроки и долю поддержки. Для срочной лицензии часть цены должна относиться к праву использования.".into()));
     }
-
-    sqlx::query(
+    let saved = sqlx::query(
         "INSERT INTO module_subscription_plans
-            (module_id, seller_id, code, title, billing_model, interval_unit, price_kopecks, trial_days, grace_days, enabled)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         ON CONFLICT (module_id, code) DO UPDATE SET
+            (module_id, seller_id, code, title, billing_model, interval_unit, price_kopecks, trial_days, grace_days, enabled,support_kopecks)
+         SELECT id, seller_id, $3,$4,$5,$6,$7,$8,$9,$10,$11 FROM modules WHERE id=$1 AND seller_id=$2
+         ON CONFLICT (module_id,code) DO UPDATE SET
+            support_kopecks=EXCLUDED.support_kopecks,
             title = EXCLUDED.title,
             billing_model = EXCLUDED.billing_model,
             interval_unit = EXCLUDED.interval_unit,
@@ -87,7 +95,8 @@ pub async fn seller_upsert_plan(
             trial_days = EXCLUDED.trial_days,
             grace_days = EXCLUDED.grace_days,
             enabled = EXCLUDED.enabled,
-            updated_at = now()",
+            updated_at = now()
+          WHERE module_subscription_plans.seller_id=EXCLUDED.seller_id",
     )
     .bind(module_id)
     .bind(owner)
@@ -96,22 +105,28 @@ pub async fn seller_upsert_plan(
     .bind(&form.billing_model)
     .bind(&form.interval_unit)
     .bind(form.price_rub * 100)
-    .bind(form.trial_days.clamp(0, 30))
-    .bind(form.grace_days.clamp(1, 30))
+    .bind(form.trial_days)
+    .bind(form.grace_days)
     .bind(form.enabled.is_some())
+    .bind(form.support_rub * 100)
     .execute(&state.db)
-    .await?;
-
+    .await.map_err(|e|{
+        if e.as_database_error().and_then(|db|db.constraint())==Some("subscribed_terms") {
+            AppError::BadRequest("На тариф уже подписывались. Для новых условий создайте тариф с другим кодом.".into())
+        }else{AppError::Database(e)}
+    })?;
+    if saved.rows_affected() != 1 {
+        return Err(AppError::NotFound);
+    }
     state.cache.bump_catalog();
     Ok(Redirect::to(&format!("{prefix}/{module_id}/integrations#subscriptions")).into_response())
 }
 
 #[derive(Deserialize)]
 pub struct BuyerSubStateForm {
-    pub action: String, // "pause" | "cancel"
+    pub action: String,
 }
 
-/// Buyer pauses or cancels auto-renewal in 1 click (required by Russian recurring payment rules).
 pub async fn buyer_change_state(
     State(state): State<AppState>,
     Path(sub_id): Path<Uuid>,
@@ -159,10 +174,23 @@ pub async fn api_seller_introspect_subscription(
     .await?;
 
     let Some((seller_id, module_id)) = token_owner else {
-        return Ok((StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "invalid_token" }))).into_response());
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "invalid_token" })),
+        )
+            .into_response());
     };
 
-    let row: Option<(String, String, String, i64, String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let row: Option<(
+        String,
+        String,
+        String,
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
         "SELECT s.status, p.code, p.billing_model, s.price_kopecks,
                 to_char(s.current_period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
                 to_char(s.grace_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -178,8 +206,22 @@ pub async fn api_seller_introspect_subscription(
     .fetch_optional(&state.db)
     .await?;
 
-    let Some((status, plan_code, billing_model, price_kopecks, period_end, grace_until, main_domain, test_domain)) = row else {
-        return Ok((StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "not_found" }))).into_response());
+    let Some((
+        status,
+        plan_code,
+        billing_model,
+        price_kopecks,
+        period_end,
+        grace_until,
+        main_domain,
+        test_domain,
+    )) = row
+    else {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "not_found" })),
+        )
+            .into_response());
     };
 
     Ok(Json(json!({
