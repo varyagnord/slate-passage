@@ -182,9 +182,9 @@ pub async fn worker(state: AppState) {
 async fn process_due_renewals(state: &AppState) -> anyhow::Result<()> {
     sqlx::query(
         "WITH due AS (
-          SELECT s.id,s.current_period_end,s.price_kopecks,s.payment_provider,m.title,p.billing_model,p.support_kopecks,
+          SELECT s.id,s.current_period_end,s.price_kopecks,s.payment_provider,CASE WHEN p.billing_model='support' THEN p.title ELSE m.title END AS title,p.billing_model,p.support_kopecks,
             coalesce(s.renewal_anchor,s.current_period_end) AS anchor,
-            CASE p.interval_unit WHEN 'monthly' THEN 1 WHEN 'quarterly' THEN 3 ELSE 12 END AS months,
+            billing_months(p.interval_unit) AS months,
             (SELECT coalesce(max(cycle_number),0)+1 FROM subscription_invoices WHERE subscription_id=s.id) AS cycle
           FROM module_subscriptions s JOIN module_subscription_plans p
             ON p.id=s.plan_id AND p.seller_id=s.seller_id AND p.module_id=s.module_id
@@ -192,7 +192,7 @@ async fn process_due_renewals(state: &AppState) -> anyhow::Result<()> {
           WHERE p.support_kopecks IS NOT NULL AND (p.support_kopecks=0 OR p.support_schedule IS NOT NULL)
             AND commerce_allowed(s.seller_id,s.price_kopecks) AND s.current_period_end<=now()
             AND s.status IN ('active','trialing') AND s.auto_renew AND s.next_charge_at<=now()
-            AND p.enabled AND p.interval_unit=s.mandate_interval AND p.price_kopecks=s.mandate_amount
+            AND p.enabled AND p.interval_unit=s.mandate_interval AND p.price_kopecks=s.mandate_amount AND s.price_kopecks=p.price_kopecks
             AND NOT EXISTS (SELECT FROM subscription_invoices i WHERE i.subscription_id=s.id AND i.period_start=s.current_period_end)
           ORDER BY s.next_charge_at,s.id LIMIT 32 FOR UPDATE OF s SKIP LOCKED
         ), periods AS (
@@ -281,7 +281,7 @@ pub async fn apply_verified_renewal(
         FROM subscription_invoices i JOIN module_subscriptions s ON s.id=i.subscription_id
         JOIN module_subscription_plans p ON p.id=s.plan_id CROSS JOIN LATERAL jsonb_array_elements(i.receipt_lines) line
         CROSS JOIN LATERAL support_installments((line->>'amount_kopecks')::bigint,i.period_start,i.period_end,
-            CASE WHEN p.support_schedule='monthly' THEN CASE p.interval_unit WHEN 'yearly' THEN 12 WHEN 'quarterly' THEN 3 ELSE 1 END ELSE 1 END) part
+            CASE WHEN p.support_schedule='monthly' THEN billing_months(p.interval_unit) ELSE 1 END) part
         WHERE i.id=$1 AND line->>'method'='1'")
         .bind(invoice).execute(&mut **tx).await?;
     sqlx::query("UPDATE module_subscriptions s SET status='active',current_period_start=i.period_start,

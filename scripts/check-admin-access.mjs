@@ -69,6 +69,14 @@ try {
   assert.equal(cabinet.status(),200);
   assert.match(await cabinet.text(),/href="\/admin"/);
   console.log('PASS owner password login and author cabinet');
+  for(const path of ['/forum','/forum/ocstore-3','/catalog','/exchange']){
+    const userPage=await owner.request.get(site+path);
+    assert.equal(userPage.status(),200);
+    assert.match(await userPage.text(),/class="account-menu-item" href="\/admin"/);
+    const guestPage=await fetch(site+path);
+    assert.doesNotMatch(await guestPage.text(),/class="account-menu-item" href="\/admin"/);
+  }
+  console.log('PASS privileged menu and guest isolation on forum, category, catalog and exchange');
   await owner.goto(site+'/admin/exchange');
   const exchangeForm=owner.locator('form[action="/admin/exchange/settings"]');
   await exchangeForm.waitFor({timeout:5000});
@@ -106,6 +114,21 @@ try {
   }
   assert.equal(sql('select count(*) from exchange_settings_history'),'2');
   if (process.env.EXCHANGE_PREVIEWS) await owner.screenshot({path:process.env.EXCHANGE_PREVIEWS+'/admin.png',fullPage:true});
+  const upload=(buffer,area='customer')=>testBuyer.request.post(site+'/profile/photo/'+area,{headers:{Origin:site},multipart:{photo:{name:'pic.png',mimeType:'image/png',buffer}},maxRedirects:0});
+  const sample=await testBuyer.screenshot({clip:{x:0,y:0,width:96,height:96}});
+  assert.equal((await upload(Buffer.from('<svg/>'))).status(),400);
+  assert.ok([401,403].includes((await upload(sample,'staff')).status()));
+  assert.equal((await upload(sample)).status(),303);
+  await testBuyer.goto(site+'/profile/photo/customer');
+  const url=await testBuyer.locator('main img[src^="/photos/"]').first().getAttribute('src',{timeout:3000});
+  assert.equal((await publicExchange.request.get(site+url)).headers()['content-type'],'image/webp');
+  assert.ok(await testBuyer.locator('a[href="/admin"]').count());
+  const taskSlug=sql("select slug from exchange_tasks where title='Проверить скорость магазина'");
+  await testBuyer.goto(site+"/exchange/tasks/"+taskSlug);
+  assert.ok(await testBuyer.locator('main img[src="'+url+'"]').count(),"shared task photo");
+  assert.equal((await post(testBuyer,'/profile/photo/customer/delete',{})).status(),303);
+  assert.equal((await publicExchange.request.get(site+url)).status(),404);
+  console.log('PASS profile WebP, role isolation, deletion, admin sign-in link');
   await testBuyer.close();
   await publicExchange.close();
   console.log('PASS exchange intake, audit, desktop and narrow viewport');
@@ -118,7 +141,7 @@ try {
       assert.equal((await post(owner,path+'/subscriptions',{...values,...bad})).status(),400);
     }
     await owner.goto(site+path+'/integrations');
-    const form=owner.locator('#subscriptions form');
+    const form=owner.locator('#subscriptions form:has([name=interval_unit])');
     for (const [k,v] of Object.entries(values)){
       const field=form.locator('[name="'+k+'"]');
       if(['billing_model','interval_unit'].includes(k)) await field.selectOption(v);
@@ -129,6 +152,18 @@ try {
     const preview=await owner.locator('#subscriptions').innerText();
     assert.match(preview,/РИД, полный расчёт · 700 ₽/);
     assert.match(preview,/предоплата 100% · 290 ₽/);
+    const offer={service:'strizh',title:'Поддержка Стриж',scope:'Две консультации в месяц',price_1:'500',price_3:'1200',price_7:'3100',price_12:'6000',enabled:'yes'};
+    assert.equal((await post(owner,path+'/support',{...offer,price_7:'5000'})).status(),400);
+    assert.equal((await post(owner,path+'/support',offer)).status(),303);
+    assert.equal((await post(owner,path+'/support',offer)).status(),400);
+    await owner.reload();
+    assert.match(await owner.locator('#subscriptions').innerText(),/экономия 300 ₽/);
+    assert.equal(sql("select count(*) from module_subscription_plans where service_code='strizh' and support_schedule='monthly' and price_kopecks=support_kopecks"),'4');
+    assert.equal((await post(owner,path+'/support',{...offer,replace:'yes',price_7:''})).status(),303);
+    assert.equal(sql("select count(*) from module_subscription_plans where service_code='strizh' and enabled"),'3');
+    assert.equal((await owner.goto(site+'/admin/payments/refunds')).status(),200);
+    assert.equal((await owner.goto(site+'/admin/payments/support')).status(),200);
+    console.log('PASS grouped support, discounts, removal, refund screen');
     assert.equal(sql("select count(*) from module_subscriptions"),'0');
     console.log('PASS subscription price split, invalid inputs, seller preview and no implicit charges');
     await owner.goto(site+'/admin');

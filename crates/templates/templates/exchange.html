@@ -59,7 +59,7 @@
           </div>
           <p class="text-sm text-(--muted)">{{ t.summary }}</p>
           <p class="text-xs text-(--muted) font-mono tabular-nums">
-            {{ t.buyer_name }} · {{ t.oc_version }} · {{ t.php_version }} · Срок {{ t.deadline_days }} дн. · <span data-task-bids="{{ t.slug }}">Откликов: {{ t.bids_count }}</span> · {{ t.created_at }}
+            {% if !t.buyer_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ t.buyer_photo }}" width="25" height="25">{% endif %}{{ t.buyer_name }} · {{ t.oc_version }} · {{ t.php_version }} · Срок {{ t.deadline_days }} дн. · <span data-task-bids="{{ t.slug }}">Откликов: {{ t.bids_count }}</span> · {{ t.created_at }}
             {% if t.is_urgent %} · Срочный (TG/MAX){% endif %}
             {% if t.is_friendly_repeat %} · По знакомству ({{ fee_friendly_pct }}%){% endif %}
             {% if t.pro_head_start_active %} · Фора PRO{% endif %}
@@ -96,7 +96,7 @@
               </div>
               <div class="p-4 space-y-2">
                 <p class="text-xs font-mono text-(--muted) flex items-center justify-between">
-                  <span>{{ svc.author_name }}</span>
+                  <span>{% if !svc.author_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ svc.author_photo }}" width="25" height="25">{% endif %}{{ svc.author_name }}</span>
                   <span>Выполнено: {{ svc.orders_count }}</span>
                 </p>
                 <h3 class="text-sm font-bold text-(--ink)">{{ svc.title }}</h3>

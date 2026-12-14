@@ -138,6 +138,31 @@
       {% for line in plan.lines %}<p class="mt-1 text-sm">{{ line }}</p>{% endfor %}
     </article>
     {% endfor %}
+    <details class="rounded-xl border p-4">
+      <summary class="cursor-pointer font-semibold py-2">Поддержка модуля · одна услуга с разными сроками</summary>
+      <p class="my-3 text-sm">Укажите полную цену каждого периода. Оставьте ненужные сроки пустыми. Покупатель платит вперёд, услуга оказывается по месяцам. Лицензия в цену не входит.</p>
+      <form method="post" action="{{ prefix }}/{{ module }}/support" class="space-y-4">
+        <label class="block">Название услуги<input class="field-input" name="title" placeholder="Поддержка модуля Стриж" required maxlength="100" minlength="2"></label>
+        <label class="block">Код услуги<input class="field-input" name="service" placeholder="strizh-care" required maxlength="24" pattern="[a-zA-Z0-9_\-]+"></label>
+        <label class="block">Что входит в месяц поддержки и как быстро вы ответите
+          <textarea class="field-input" rows="3" name="scope" required minlength="10" maxlength="600" placeholder="До трёх консультаций по настройке. Первый ответ в течение рабочего дня."></textarea>
+        </label>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <label>Месяц, ₽<input class="field-input" name="price_1" type="number" min="100" max="100000000" required placeholder="500"></label>
+          <label>3 месяца, ₽<input class="field-input" name="price_3" type="number" min="100" max="100000000" placeholder="1200"></label>
+          <label>Год, ₽<input class="field-input" name="price_12" type="number" min="100" max="100000000" placeholder="4800"></label>
+        </div>
+        <details><summary class="py-3 cursor-pointer">Другие сроки</summary><div class="grid gap-3 sm:grid-cols-3">
+        {% for months in [2,4,5,6,7,8,9,10,11] %}
+        <label>{{ months }} мес., ₽<input class="field-input" name="price_{{ months }}" type="number" min="100" max="100000000"></label>
+        {% endfor %}
+        </div></details>
+        <label class="block"><input type="checkbox" name="replace" value="yes"> Заменить все сроки услуги с этим кодом. Пустые сроки будут отключены.</label>
+        <label class="block"><input type="checkbox" name="enabled" value="yes"> Подготовить тарифы к продаже</label>
+        <button class="primary-button" type="submit">Сохранить варианты поддержки</button>
+      </form>
+    </details>
+    <h3 class="font-semibold">Лицензия или обновления с поддержкой</h3>
     <form method="post" action="{{ prefix }}/{{ module }}/subscriptions" class="grid gap-3 sm:grid-cols-2">
       <label class="block text-sm">Код тарифа (латиница)
         <input class="field-input mt-1 font-mono" name="code" placeholder="pro-monthly" maxlength="32" required>

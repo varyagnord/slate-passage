@@ -296,6 +296,7 @@ pub struct CardImage {
 
 #[derive(Debug, Clone)]
 pub struct ModuleCardView {
+    pub photo:String,
     pub slug: String,
     pub title: String,
     pub summary: String,
@@ -375,6 +376,7 @@ pub struct AuthorModuleView {
 }
 
 pub struct AuthorView {
+    pub photo:String,
     pub slug: String,
     pub name: String,
     pub bio: String,
@@ -403,6 +405,7 @@ pub struct AuthorProfileModule {
 #[derive(Template)]
 #[template(path = "author_detail.html")]
 pub struct AuthorDetailTemplate {
+    pub photo:String,
     pub lang: String,
     pub slug: String,
     pub name: String,
@@ -442,6 +445,7 @@ pub struct VolumeDiscountView {
 
 #[derive(Debug, Clone)]
 pub struct ReviewView {
+    pub photo:String,
     pub id: String,
     pub author: String,
     pub stars: i16,
@@ -455,6 +459,7 @@ pub struct ReviewView {
 #[derive(Template)]
 #[template(path = "module_detail.html")]
 pub struct ModuleDetailTemplate {
+    pub photo:String,
     pub search_title: String,
     pub updated_iso: String,
     pub updated_label: String,
@@ -965,7 +970,10 @@ pub struct AdminCloudRefundTemplate {
     pub remaining: Kopecks,
     pub is_test: bool,
     pub reason: Option<&'static str>,
-    pub operations: Vec<(Kopecks,&'static str)>,
+    pub operations: Vec<(Kopecks,&'static str,String,String,String)>,
+    pub recent: Vec<(String,String,Kopecks,Kopecks,bool)>,
+    pub receipt: String,
+    pub accounting: String,
     pub request_id: String,
 }
 
@@ -1694,4 +1702,20 @@ fn npd_money(value: &i64) -> String {
         ..0 => format!("−{}", Kopecks(value.saturating_abs())),
         _ => Kopecks(*value).to_string(),
     }
+}
+
+#[derive(Template)]
+#[template(path="avatar.html")]
+pub struct AvatarEditor {
+    pub lang: String,
+    pub area: String,
+    pub name: String,
+    pub photo: String,
+}
+
+#[derive(Template)]
+#[template(path="support_stages.html")]
+pub struct SupportStages {
+    pub lang:String,
+    pub stages:Vec<(String,String,i32,String,Kopecks,String,bool)>,
 }

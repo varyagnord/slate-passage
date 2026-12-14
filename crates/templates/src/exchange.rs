@@ -6,6 +6,7 @@ pub struct ExchangeTaskView {
     pub slug: String,
     pub title: String,
     pub summary: String,
+    pub buyer_photo:String,
     pub buyer_name: String,
     pub category: String,
     pub oc_version: String,
@@ -27,6 +28,7 @@ pub struct ExchangeFixedServiceView {
     pub slug: String,
     pub module_slug: String,
     pub module_title: String,
+    pub author_photo:String,
     pub author_name: String,
     pub title: String,
     pub description: String,
@@ -58,6 +60,7 @@ pub struct ExchangeIndexTemplate {
 #[derive(Debug, Clone)]
 pub struct ExchangeBidView {
     pub id: String,
+    pub executor_photo:String,
     pub executor_name: String,
     pub executor_pro: bool,
     pub price: String,
@@ -77,6 +80,7 @@ pub struct ExchangeTaskDetailTemplate {
     pub slug: String,
     pub title: String,
     pub summary: String,
+    pub buyer_photo:String,
     pub buyer_name: String,
     pub category: String,
     pub oc_version: String,
@@ -113,6 +117,7 @@ pub struct ExchangeMilestoneView {
 #[derive(Debug, Clone)]
 pub struct ExchangeDealMessageView {
     pub id: String,
+    pub sender_photo:String,
     pub sender_name: String,
     pub is_own: bool,
     pub origin_channel: String,
@@ -128,7 +133,9 @@ pub struct ExchangeDealTemplate {
     pub deal_id: String,
     pub deal_number: String,
     pub title: String,
+    pub buyer_photo:String,
     pub buyer_name: String,
+    pub executor_photo:String,
     pub executor_name: String,
     pub is_buyer: bool,
     pub is_executor: bool,

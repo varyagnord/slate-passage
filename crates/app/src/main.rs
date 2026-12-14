@@ -166,18 +166,18 @@ async fn render_dynamic(
     let signed_in = customer.is_some();
     let is_admin = admin_viewer.is_some();
     let is_seller = customer.as_ref().is_some_and(|c| c.is_seller)
-        || admin_viewer.as_ref().is_some_and(|(_, _, seller)| *seller);
+        || admin_viewer.as_ref().is_some_and(|(_, _, seller,_)| *seller);
     let viewer_name = if path.starts_with("/seller/") || path == "/seller" {
         admin_viewer
             .as_ref()
-            .map(|(_, name, _)| name.clone())
+            .map(|(_, name, _,_)| name.clone())
             .or_else(|| customer.as_ref().map(|c| c.display_name.clone()))
             .unwrap_or_default()
     } else {
         customer
             .as_ref()
             .map(|c| c.display_name.clone())
-            .or_else(|| admin_viewer.as_ref().map(|(_, name, _)| name.clone()))
+            .or_else(|| admin_viewer.as_ref().map(|(_, name, _,_)| name.clone()))
             .unwrap_or_default()
     };
     let mut page = if reading {
@@ -198,6 +198,9 @@ async fn render_dynamic(
     page.news_feed = layout.page("news");
     page.is_seller = is_seller;
     page.is_admin = is_admin;
+    page.viewer_photo = if is_admin && (!signed_in || path.starts_with("/seller/") || path=="/seller") {
+        admin_viewer.as_ref().map(|a|a.3.clone()).unwrap_or_default()
+    } else { customer.as_ref().map(|u|u.photo.clone()).unwrap_or_default() };
     page.viewer_name = viewer_name;
     let secure = if on_docs {
         st.config.docs_origin.scheme() == "https"

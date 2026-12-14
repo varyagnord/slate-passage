@@ -5,7 +5,7 @@ use crate::{
     services::forum_ai::{self, ForumAiConfig},
     state::AppState,
 };
-use askama::Template;
+
 use axum::{
     Extension, Form,
     extract::{Path, Query, Request, State},
@@ -55,7 +55,7 @@ pub async fn require_moderation(
     mut req: Request,
     next: Next,
 ) -> Result<Response, AppError> {
-    if let Some((id, _, _)) = auth::admin_viewer(&state, req.headers()).await? {
+    if let Some((id, _, _,_)) = auth::admin_viewer(&state, req.headers()).await? {
         req.extensions_mut().insert(Moderator { id, platform_admin: true });
         return Ok(next.run(req).await);
     }
@@ -156,7 +156,7 @@ pub async fn editor(
         forum_ai::today_usage(&state),
     )?;
 
-    Ok(Html(
+    crate::error::HtmlTemplate(
         view::Moderation {
             platform_admin: moderator.platform_admin,
             lang,
@@ -216,8 +216,7 @@ pub async fn editor(
             forum_epoch: state.cache.forum_epoch(),
             notice: filter.notice.unwrap_or_default(),
         }
-        .render()?,
-    ))
+    ).render_with_values(askama::NO_VALUES)
 }
 
 #[derive(Deserialize)]

@@ -84,6 +84,7 @@ pub struct ExchangeTaskSummaryRow {
     pub id: Uuid,
     pub slug: String,
     pub buyer_id: Uuid,
+    pub buyer_photo:String,
     pub buyer_name: String,
     pub title: String,
     pub summary: String,
@@ -111,6 +112,7 @@ pub struct ExchangeFixedServiceRow {
     pub slug: String,
     pub module_slug: String,
     pub module_title: String,
+    pub author_photo:String,
     pub author_name: String,
     pub title: String,
     pub description: String,
@@ -159,6 +161,7 @@ pub struct TopExecutorGraphRow {
 pub struct ExchangeTaskDetailRecord {
     pub id: Uuid,
     pub buyer_id: Uuid,
+    pub buyer_photo:String,
     pub buyer_name: String,
     pub title: String,
     pub summary: String,
@@ -181,6 +184,7 @@ pub struct ExchangeTaskDetailRecord {
 pub struct ExchangeBidRow {
     pub id: Uuid,
     pub executor_id: Uuid,
+    pub executor_photo:String,
     pub executor_name: String,
     pub executor_pro: bool,
     pub price_kopecks: i64,
@@ -197,8 +201,10 @@ pub struct ExchangeDealDetailRow {
     pub id: Uuid,
     pub deal_number: String,
     pub buyer_id: Uuid,
+    pub buyer_photo:String,
     pub buyer_name: String,
     pub executor_id: Uuid,
+    pub executor_photo:String,
     pub executor_name: String,
     pub title: String,
     pub settlement_channel: String,
@@ -232,6 +238,7 @@ pub struct ExchangeMilestoneRow {
 pub struct ExchangeDealMessageRow {
     pub id: Uuid,
     pub sender_id: Uuid,
+    pub sender_photo:String,
     pub sender_name: String,
     pub body: String,
     pub origin_channel: String,
@@ -309,7 +316,7 @@ pub async fn load_task_for_route(
             |opt| opt.as_ref().map_or(64, |r| (r.summary.len() + r.title.len() + 384) as u32),
             move || async move {
                 let row = sqlx::query_as::<_, ExchangeTaskDetailRecord>(
-                    "SELECT t.id, t.buyer_id, coalesce(u.display_name, 'Заказчик') AS buyer_name,
+                    "SELECT t.id, t.buyer_id, coalesce(u.photo_id::text,'') AS buyer_photo, coalesce(u.display_name, 'Заказчик') AS buyer_name,
                             t.title, t.summary, t.category, t.oc_version, t.php_version, t.theme_name,
                             t.budget_min_kopecks, t.budget_max_kopecks, t.deadline_days, t.settlement_mode,
                             t.is_urgent, t.is_private_nda, t.is_friendly_repeat, t.status,
@@ -330,7 +337,7 @@ pub async fn load_task_for_route(
     }
     // Private NDA specs bypass shared L1 cache so closed tenders never sit in global memory.
     let nda_task = sqlx::query_as::<_, ExchangeTaskDetailRecord>(
-        "SELECT t.id, t.buyer_id, coalesce(u.display_name, 'Заказчик') AS buyer_name,
+        "SELECT t.id, t.buyer_id, coalesce(u.photo_id::text,'') AS buyer_photo, coalesce(u.display_name, 'Заказчик') AS buyer_name,
                 t.title, t.summary, t.category, t.oc_version, t.php_version, t.theme_name,
                 t.budget_min_kopecks, t.budget_max_kopecks, t.deadline_days, t.settlement_mode,
                 t.is_urgent, t.is_private_nda, t.is_friendly_repeat, t.status,
@@ -493,7 +500,7 @@ pub async fn list_public_tasks(
             move || async move {
                 let rows = sqlx::query_as::<_, ExchangeTaskSummaryRow>(
                     "SELECT t.id, t.slug, t.buyer_id,
-                            coalesce(u.display_name, 'Заказчик') AS buyer_name,
+                            coalesce(u.photo_id::text,'') AS buyer_photo, coalesce(u.display_name, 'Заказчик') AS buyer_name,
                             t.title, t.summary, t.category, t.oc_version, t.php_version, t.theme_name,
                             t.budget_min_kopecks, t.budget_max_kopecks, t.deadline_days,
                             t.settlement_mode, t.is_urgent, t.is_private_nda, t.is_friendly_repeat,
@@ -534,7 +541,7 @@ pub async fn list_fixed_services(state: &AppState) -> Result<Vec<ExchangeFixedSe
                     "SELECT s.id, s.slug,
                             coalesce(m.slug, '') AS module_slug,
                             coalesce(m.title, 'Готовый модуль маркетплейса') AS module_title,
-                            coalesce(u.display_name, 'Автор OpenCart') AS author_name,
+                            coalesce(u.photo_id::text,'') AS author_photo, coalesce(u.display_name, 'Автор OpenCart') AS author_name,
                             s.title, s.description, s.oc_versions,
                             coalesce(m.price_kopecks, 0) AS module_price_kopecks,
                             s.price_kopecks AS setup_price_kopecks,
@@ -1181,7 +1188,7 @@ pub async fn load_deal_messages(
     let rows = sqlx::query_as::<_, ExchangeDealMessageRow>(
         "SELECT m.id,
                 m.sender_id,
-                coalesce(u.display_name, 'Участник') AS sender_name,
+                coalesce(u.photo_id::text,'') AS sender_photo, coalesce(u.display_name, 'Участник') AS sender_name,
                 m.body,
                 m.origin_channel,
                 m.contact_leak_flagged,

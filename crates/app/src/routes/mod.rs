@@ -26,6 +26,7 @@ pub mod blog;
 mod brand;
 pub mod catalog;
 pub mod exchange;
+mod avatar;
 mod reviews;
 mod categories;
 pub mod chat;
@@ -162,6 +163,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/modules/{id}/docs", get(seller::docs_editor).post(seller::save_doc_page))
         .route("/admin/modules/{id}/docs/preview", post(seller::preview_doc_page))
         .route("/admin/modules/{id}/preview", post(seller_products::preview))
+        .route("/admin/modules/{id}/support", post(subscriptions::support_variants).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/modules/{id}/subscriptions", post(subscriptions::seller_upsert_plan).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/modules/{id}/integrations", get(seller_integrations::settings).post(seller_integrations::change)
             .layer(DefaultBodyLimit::max(16_384)))
@@ -245,6 +247,7 @@ pub fn main_router(state: AppState) -> Router {
         )
         .route("/admin/payments/acquiring/test",post(bank_trials::check))
         .route("/admin/payments/acquiring",post(payments::acquiring))
+        .route("/admin/payments/support",get(subscriptions::stages).post(subscriptions::attest).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/payments/refunds", get(cloud_refunds::editor).post(cloud_refunds::submit).layer(DefaultBodyLimit::max(4096)))
         .route(
             "/admin/payments",
@@ -447,6 +450,9 @@ pub fn main_router(state: AppState) -> Router {
         )
         .route("/auth/{provider}/callback", get(oauth::callback))
         .route("/authors/apply", get(author_applications::page).post(author_applications::apply).layer(DefaultBodyLimit::max(16384)))
+        .route("/photos/{key}",get(avatar::show))
+        .route("/profile/photo/{area}",get(avatar::editor).post(avatar::upload).layer(DefaultBodyLimit::max(5*1024*1024+16384)))
+        .route("/profile/photo/{area}/delete",post(avatar::remove))
         .route("/account", get(customer::account))
         .route("/account/orders/ws/{id}", get(cloud_checkout::ws_order))
         .route("/account/orders/{id}/documents/{document}", get(elba::download))
@@ -509,6 +515,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/seller/modules/{id}/licensing", get(licensing_hub::seller_licensing_snippet))
         .route("/seller/modules/{id}/licensing/sdk.php", get(licensing_hub::seller_download_php_sdk))
         .route("/seller/modules/{id}/watermark-inspect", post(licensing_hub::seller_inspect_watermark).layer(DefaultBodyLimit::max(downloads::MAX_UPLOAD + 16_384)))
+        .route("/seller/modules/{id}/support", post(subscriptions::support_variants).layer(DefaultBodyLimit::max(4096)))
         .route("/seller/modules/{id}/subscriptions", post(subscriptions::seller_upsert_plan).layer(DefaultBodyLimit::max(4096)))
         .route("/seller/integrations/php", get(seller_integrations::php))
         .route("/seller/modules/{id}/releases", post(downloads::upload).layer(DefaultBodyLimit::max(downloads::MAX_UPLOAD + 16_384)))

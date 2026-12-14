@@ -5,7 +5,7 @@
 <div class="mx-auto max-w-4xl space-y-5">
   {% include "workspace_nav.html" %}
   <header class="rounded-(--brand-radius) border border-(--border) bg-(--surface-warm) p-5"><h1 class="text-3xl font-bold tracking-tight">{{ "Кабинет покупателя"|tr }}</h1>
-  <p class="mt-1 text-(--ink-secondary)">{{ display_name }}</p></header>
+  <p class="mt-1 text-(--ink-secondary)">{{ display_name }} · <a class="underline" href="/profile/photo/customer">{{ "Фото профиля"|tr }}</a></p></header>
   {% if !note.is_empty() %}<p class="rounded-lg bg-blue-50 p-3 text-sm text-blue-950" role="status">{{ note|tr }}</p>{% endif %}
   {% if let Some(slug) = checkout %}<a class="primary-button" href="/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }}</a>{% endif %}
   <section id="library" class="surface"><h2 class="text-xl font-bold">{{ "Мои модули"|tr }}</h2>

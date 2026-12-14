@@ -111,6 +111,12 @@ export async function checkNpdRegister({owner,site,post,sql,ownerId,payBank,bik,
   await expect(await hook('/webhooks/cloudpayments/refund',refund,'npd-cp-fixture-secret'),200);
   await expect(await hook('/webhooks/cloudpayments/refund',refund,'npd-cp-fixture-secret'),200);
   await received('cloud:8765112',72,'1000.00','IncomeReturn');
+  const detail=await owner.request.get(site+"/admin/payments/refunds?order="+card);
+  await expect(detail,200);
+  const html=await detail.text();
+  assert.match(html,/Списано у автора/);
+  assert.doesNotMatch(html,/Остановлено до сверки/);
+  assert.equal(sql(`select -sum(amount_kopecks) from ledger_entries where order_id='${card}' and entry_type='refund_debit'`),"100000");
   assert.equal(sql(`select string_agg(rate||':'||period||':'||amount,';' order by rate,operation<>'sale') from npd_tax_events where seller_id='${seller}'`),
     `4:${month}-01:700000;4:${month}-01:-100000;6:${month}-01:300000;6:${month}-01:-50000`);
   const exportResult=await author.request.get(site+'/seller/payouts/npd/export/'+month);

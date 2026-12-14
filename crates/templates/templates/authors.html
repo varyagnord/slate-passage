@@ -13,7 +13,7 @@
   {% for author in authors %}
   <li class="min-w-0 rounded-[0.875rem] border border-(--border) bg-(--surface-warm) p-5 sm:p-6">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 class="text-xl leading-tight font-bold wrap-anywhere">{% if !author.slug.is_empty() %}<a class="hover:text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/authors/{{ author.slug }}" hx-preload="mousedown">{{ author.name }}</a>{% else %}{{ author.name }}{% endif %}</h2>
+      <h2 class="text-xl leading-tight font-bold wrap-anywhere">{% if !author.photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ author.photo }}" width="40" height="40">{% endif %}{% if !author.slug.is_empty() %}<a class="hover:text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/authors/{{ author.slug }}" hx-preload="mousedown">{{ author.name }}</a>{% else %}{{ author.name }}{% endif %}</h2>
       {% if !author.slug.is_empty() %}<a class="text-sm font-semibold text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/authors/{{ author.slug }}" hx-preload="mousedown">{{ "Профиль автора"|tr }} →</a>{% endif %}
     </div>
     {% if !author.bio.is_empty() %}

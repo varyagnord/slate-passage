@@ -14,6 +14,7 @@ pub struct Category {
 #[derive(Clone)]
 pub struct LeaderboardHelper {
     pub name: String,
+    pub photo: String,
     pub initial: String,
     pub solutions: i64,
     pub helpful_votes: i64,
@@ -46,6 +47,7 @@ pub struct Summary {
     pub category: String,
     pub category_slug: String,
     pub author: String,
+    pub photo: String,
     pub author_initial: String,
     pub author_role: String,
     pub date: String,
@@ -125,6 +127,7 @@ pub struct Compose {
 pub struct Reply {
     pub id: String,
     pub author: String,
+    pub photo: String,
     pub author_initial: String,
     pub author_role: String,
     pub html: String,
@@ -149,6 +152,7 @@ pub struct Thread {
     pub title: String,
     pub html: String,
     pub author: String,
+    pub photo: String,
     pub author_initial: String,
     pub author_role: String,
     pub date: String,

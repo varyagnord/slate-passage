@@ -7,3 +7,5 @@
 - Supabase Postgres Best Practices. Проверять планы, очереди SKIP LOCKED, границы блокировок и частичные индексы.
 
 Supabase распространяется с MIT LICENSE. Для Vercel и Actionbook в проверенных ревизиях GitHub не указал лицензию репозитория. Эти три каталога устанавливаются локально без перепубликации содержимого. Навыки не входят в Docker-образ.
+
+- [Trail of Bits](https://github.com/trailofbits/skills), rust-review и sharp-edges, CC BY-SA 4.0, ревизия в sources.txt, копии без изменений. Использовать для ручной проверки доверенных границ, идентификаторов, отказов и опасных настроек. Оркестрация rust-review зависит от среды Claude.

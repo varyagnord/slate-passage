@@ -84,11 +84,19 @@ pub async fn seller_upsert_plan(
     {
         return Err(AppError::BadRequest("Проверьте код, название, сроки и долю поддержки. Для срочной лицензии часть цены должна относиться к праву использования.".into()));
     }
-    let schedule = match (form.support_rub,form.interval_unit.as_str(),form.support_schedule.as_str()) {
-        (0,_,_)=>None,
-        (_,"monthly",_)=>Some("period"),
-        (_,_,v @ ("monthly"|"period"))=>Some(v),
-        _=>return Err(AppError::BadRequest("Укажите по договору, когда оказывается поддержка.".into())),
+    let schedule = match (
+        form.support_rub,
+        form.interval_unit.as_str(),
+        form.support_schedule.as_str(),
+    ) {
+        (0, _, _) => None,
+        (_, "monthly", _) => Some("period"),
+        (_, _, v @ ("monthly" | "period")) => Some(v),
+        _ => {
+            return Err(AppError::BadRequest(
+                "Укажите по договору, когда оказывается поддержка.".into(),
+            ));
+        }
     };
     let saved = sqlx::query(
         "INSERT INTO module_subscription_plans
@@ -246,4 +254,194 @@ pub async fn api_seller_introspect_subscription(
         "domains": { "main": main_domain, "test": test_domain },
     }))
     .into_response())
+}
+
+/// Replace a module's offered durations atomically, retaining retired variants for audit.
+pub async fn support_variants(
+    State(state): State<AppState>,
+    Path(module_id): Path<Uuid>,
+    headers: HeaderMap,
+    admin: Option<Extension<AdminSession>>,
+    Form(fields): Form<std::collections::HashMap<String, String>>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let (owner, prefix) = seller_products::actor(&state, &headers, admin).await?;
+    let field = |key: &str| fields.get(key).map(|s| s.trim()).unwrap_or_default();
+    let code = field("service").to_ascii_lowercase();
+    let title = field("title");
+    let scope = field("scope");
+    if !(1..=24).contains(&code.len())
+        || !code
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        || !(2..=100).contains(&title.chars().count())
+        || title.chars().any(char::is_control)
+        || !(10..=600).contains(&scope.chars().count())
+    {
+        return Err(AppError::BadRequest(
+            "Проверьте код, название и описание поддержки.".into(),
+        ));
+    }
+    let mut prices: Vec<(i64, i64)> = Vec::new();
+    for months in 1..=12 {
+        let v = field(&format!("price_{months}"));
+        if v.is_empty() && months > 1 {
+            continue;
+        }
+        let price = v
+            .parse::<i64>()
+            .ok()
+            .filter(|n| (100..=100_000_000).contains(n))
+            .ok_or_else(|| AppError::BadRequest("Укажите цену в целых рублях от 100 ₽.".into()))?;
+        if let Some(&(_, last_price)) = prices.last()
+            && (price < last_price || price > prices[0].1 * months)
+        {
+            return Err(AppError::BadRequest("Длинный период не должен стоить меньше короткого в сумме или дороже базовой помесячной оплаты.".into()));
+        }
+        prices.push((months, price));
+    }
+    let mut tx = state.db.begin().await?;
+    sqlx::query_scalar::<_, Uuid>("SELECT id FROM modules WHERE id=$1 AND seller_id=$2 FOR UPDATE")
+        .bind(module_id)
+        .bind(owner)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let active = field("enabled") == "yes";
+    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM module_subscription_plans WHERE module_id=$1 AND service_code=$2)")
+        .bind(module_id).bind(&code).fetch_one(&mut *tx).await?;
+    if exists && field("replace") != "yes" {
+        return Err(AppError::BadRequest(
+            "Этот код занят. Для замены всех сроков подтвердите изменение или выберите новый код."
+                .into(),
+        ));
+    }
+    let months: Vec<i32> = prices.iter().map(|(n, _)| *n as i32).collect();
+    sqlx::query(
+        "UPDATE module_subscription_plans p SET enabled=false,updated_at=now()
+      WHERE module_id=$1 AND seller_id=$2 AND service_code=$3 AND enabled
+      AND (NOT $4 OR NOT (billing_months(interval_unit)=ANY($5)))
+      AND NOT EXISTS(SELECT FROM module_subscriptions s WHERE s.plan_id=p.id AND s.auto_renew)",
+    )
+    .bind(module_id)
+    .bind(owner)
+    .bind(&code)
+    .bind(active)
+    .bind(&months)
+    .execute(&mut *tx)
+    .await?;
+    if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM module_subscription_plans WHERE module_id=$1 AND service_code=$2 AND enabled AND (NOT $3 OR NOT (billing_months(interval_unit)=ANY($4))))")
+        .bind(module_id).bind(&code).bind(active).bind(&months).fetch_one(&mut *tx).await? {
+        return Err(AppError::BadRequest("Есть продления на прежних условиях. Создайте новый код услуги.".into()))
+    }
+    for (n, rub) in prices {
+        let unit = match n {
+            1 => "monthly".into(),
+            3 => "quarterly".into(),
+            12 => "yearly".into(),
+            _ => format!("m{n}"),
+        };
+        let result=sqlx::query("INSERT INTO module_subscription_plans(module_id,seller_id,code,title,billing_model,interval_unit,price_kopecks,support_kopecks,support_schedule,enabled,service_code,service_scope)
+        VALUES($1,$2,$3,$4,'support',$5,$6,$6,'monthly',$7,$8,$9)
+        ON CONFLICT(module_id,code) DO UPDATE SET title=EXCLUDED.title,price_kopecks=EXCLUDED.price_kopecks,
+        support_kopecks=EXCLUDED.support_kopecks,enabled=EXCLUDED.enabled,service_scope=EXCLUDED.service_scope,updated_at=now()
+        WHERE module_subscription_plans.seller_id=EXCLUDED.seller_id AND module_subscription_plans.service_code=EXCLUDED.service_code")
+        .bind(module_id).bind(owner).bind(format!("{code}:{n}")).bind(title).bind(unit).bind(rub*100).bind(active).bind(&code).bind(scope)
+        .execute(&mut *tx).await.map_err(|e|if e.as_database_error().and_then(|d|d.constraint())==Some("subscribed_terms"){
+            AppError::BadRequest("Условия уже приняты покупателем. Используйте новый код услуги.".into())
+        }else{AppError::Database(e)})?;
+        if result.rows_affected() != 1 {
+            return Err(AppError::NotFound);
+        }
+    }
+    tx.commit().await?;
+    state.cache.bump_catalog();
+    Ok(Redirect::to(&format!("{prefix}/{module_id}/integrations#subscriptions")).into_response())
+}
+
+pub async fn stages(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminSession>,
+    Extension(crate::i18n::ActiveLang(lang)): Extension<crate::i18n::ActiveLang>,
+) -> Result<Response, AppError> {
+    if admin.user_id != super::admin_access::OWNER {
+        return Err(AppError::Forbidden);
+    }
+    let rows=sqlx::query_as::<_,(String,String,i32,String,i64,String,bool)>(
+        "SELECT r.invoice_id::text,r.title,r.installment,to_char(r.due_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),r.offset_kopecks,
+        CASE WHEN r.ready_for_review THEN 'К сверке перед выплатой'
+         WHEN r.state='pending' THEN 'Зачёт ожидает кассу'
+         WHEN r.state='awaiting_service' AND r.due_at>now() THEN 'Этап ещё идёт'
+         WHEN r.state='awaiting_service' AND eligible THEN 'Нужно подтверждение'
+         ELSE 'Требуется сверка' END,eligible
+        FROM support_stage_review r JOIN subscription_invoices i ON i.id=r.invoice_id
+        CROSS JOIN LATERAL (SELECT r.state='awaiting_service' AND r.due_at<=now() AND i.status='paid'
+           AND EXISTS(SELECT FROM subscription_receipt_jobs b WHERE b.invoice_id=i.id AND b.kind='income' AND b.state='issued')
+           AND NOT EXISTS(SELECT FROM subscription_receipt_jobs b WHERE b.invoice_id=i.id AND
+             ((b.kind='refund' AND b.state<>'voided') OR b.state='reconcile')) AS eligible) v
+        WHERE r.state<>'voided' ORDER BY eligible DESC,r.due_at,r.invoice_id LIMIT 100")
+        .fetch_all(&state.db).await?;
+    let stages = rows
+        .into_iter()
+        .map(|(id, title, n, due, value, label, allowed)| {
+            (
+                id,
+                title,
+                n,
+                due,
+                miropencart_templates::Kopecks(value),
+                label,
+                allowed,
+            )
+        })
+        .collect();
+    Ok(super::visitor::no_store(crate::error::HtmlTemplate(
+        miropencart_templates::SupportStages { lang, stages },
+    )))
+}
+
+#[derive(Deserialize)]
+pub struct Confirmation {
+    invoice: Uuid,
+    part: i32,
+    evidence: String,
+}
+
+pub async fn attest(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(form): Form<Confirmation>,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&state, &headers)?;
+    let mut tx = super::admin_access::management(&state, admin).await?;
+    let locked = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM subscription_invoices WHERE id=$1 AND status='paid' FOR UPDATE",
+    )
+    .bind(form.invoice)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let problem = || {
+        AppError::BadRequest("Этап недоступен. Проверьте оплату, чеки, срок и номер отчёта.".into())
+    };
+    if locked.is_none() || form.evidence.chars().any(char::is_control) ||
+        sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM subscription_receipt_jobs WHERE invoice_id=$1 AND state='reconcile')")
+        .bind(form.invoice).fetch_one(&mut *tx).await? {return Err(problem())}
+    sqlx::query("SELECT attest_service($1,$2,$3)")
+        .bind(form.invoice)
+        .bind(form.part)
+        .bind(form.evidence.trim())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("23514") {
+                problem()
+            } else {
+                AppError::Database(e)
+            }
+        })?;
+    sqlx::query("UPDATE subscription_receipt_jobs SET attested_by=$3 WHERE invoice_id=$1 AND kind='support_offset' AND installment=$2")
+       .bind(form.invoice).bind(form.part).bind(admin.user_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/payments/support"))
 }

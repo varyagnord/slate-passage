@@ -10,7 +10,13 @@
     </label>
     <button class="primary-button">Найти заказ</button>
   </form>
-  {% if !order_id.is_empty() %}
+  {% if order_id.is_empty() %}
+  <h2 class="font-semibold">Последние оплаты · Москва</h2>
+  {% for (id,when,paid,returned,test) in recent %}
+  <a class="block border-b py-3 text-sm break-all" href="?order={{ id }}"><span class="admin-link">{{ id }}</span> {% if test %}· Тест{% endif %}<br>{{ when }} · оплачено {{ paid }} · возвращено {{ returned }}</a>
+  {% endfor %}
+  {% else %}
+  <a class="admin-link" href="/admin/payments/refunds">← Последние оплаты</a>
   <h2 class="text-lg font-semibold">{{ title }}</h2>
   {% if is_test %}<p class="text-sm text-(--muted)">Тестовый заказ</p>{% endif %}
   <dl class="grid gap-3 text-sm sm:grid-cols-3">
@@ -18,9 +24,11 @@
     <div><dt>Возвращено</dt><dd class="font-semibold">{{ refunded }}</dd></div>
     <div><dt>Остаток к возврату</dt><dd class="font-semibold">{{ remaining }}</dd></div>
   </dl>
+  <p class="text-sm">{{ accounting }}</p>
+  <p role="status">{{ receipt }}</p>
   {% if !operations.is_empty() %}
   <ul class="divide-y divide-(--border) text-sm">
-    {% for (amount,status) in operations %}<li class="py-2">{{ amount }} · {{ status }}</li>{% endfor %}
+    {% for (amount,status,when,actor,note) in operations %}<li class="py-2"><strong>{{ amount }} · {{ status }}</strong><br>{{ when }} МСК · {{ actor }} · {{ note }}</li>{% endfor %}
   </ul>
   {% endif %}
   {% if let Some(reason) = reason %}
@@ -29,6 +37,11 @@
   <form method="post" action="/admin/payments/refunds" class="space-y-3">
     <input type="hidden" name="order_id" value="{{ order_id }}">
     <input type="hidden" name="request_id" value="{{ request_id }}">
+    <input type="hidden" name="expected_refunded" value="{{ refunded.0 }}">
+    <label class="block text-sm">Основание или номер обращения
+      <input class="field-input mt-1" name="reason" minlength="4" maxlength="300" required placeholder="Без персональных данных и реквизитов">
+    </label>
+    <p class="text-sm">Для полного возврата укажите весь остаток. Для частичного проверьте состав исходного чека. После отправки дождитесь подтверждения банка и проверьте чек.</p>
     <label class="block text-sm">Сумма возврата в рублях
       <input class="field-input mt-1 max-w-48" name="amount" inputmode="decimal" required maxlength="14">
     </label>

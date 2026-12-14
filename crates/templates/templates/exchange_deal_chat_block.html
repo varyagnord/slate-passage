@@ -9,7 +9,7 @@
         class="rounded-xl p-3 text-sm {% if msg.is_own %}ml-auto max-w-[90%] border border-blue-200 bg-blue-50/80{% else %}max-w-[90%] border border-(--border) bg-stone-50{% endif %}">
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-(--muted)">
         <div class="flex flex-wrap items-center gap-2">
-          <strong class="font-semibold text-(--ink)">{{ msg.sender_name }}</strong>
+          <strong class="font-semibold text-(--ink)">{% if !msg.sender_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ msg.sender_photo }}" width="25" height="25">{% endif %}{{ msg.sender_name }}</strong>
           {% if msg.origin_channel == "telegram" %}
           <span class="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-800">Telegram</span>
           {% else if msg.origin_channel == "max" %}

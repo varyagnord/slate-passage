@@ -132,6 +132,7 @@ pub enum ForumTopicEvent {
         id: String,
         author: String,
         author_initial: String,
+        photo: String,
         author_role: String,
         html: String,
         date: String,

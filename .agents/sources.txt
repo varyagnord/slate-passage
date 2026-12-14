@@ -1,3 +1,4 @@
 supabase/agent-skills c9be0e931b7930f7d02126d04774d904c381e7d7 skills/supabase-postgres-best-practices
 vercel-labs/agent-skills 18e8440f8e9eebe072fe1617bf19af957e942a97 skills/web-design-guidelines
 actionbook/rust-skills 5c40d3ad785193231b7d0dbfb8e1eb447e5edd94 skills/m10-performance skills/domain-web
+trailofbits/skills c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5 plugins/sharp-edges/skills/sharp-edges plugins/rust-review/skills/rust-review

@@ -629,6 +629,7 @@ pub async fn integration_hub(
 
 #[derive(Clone, sqlx::FromRow)]
 struct ModuleDetailRow {
+    pub photo:String,
     archived: bool,
     id: Uuid,
     chapter: Option<String>,
@@ -716,7 +717,7 @@ pub async fn module_detail(
                         coalesce(source_copy.faq,'[]'::jsonb) AS faq,
                         to_char(greatest(m.updated_at,source_copy.updated_at,e.updated_at) AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS updated_iso,
                         to_char(greatest(m.updated_at,source_copy.updated_at,e.updated_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS updated_label,
-                        CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author,
+                        coalesce(u.photo_id::text,'') AS photo, CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author,
                         CASE WHEN u.is_seller AND u.seller_status='approved' AND NOT u.is_anonymized THEN coalesce(u.author_slug,'') ELSE '' END AS author_slug,
                         coalesce(mi.social_preview_ready,false) AS cover_social_ready,
                         c.slug AS category_slug,
@@ -1225,7 +1226,7 @@ pub async fn module_detail(
         description_html,
         changelog_html: ammonia::clean(&changelog),
         category: module.category,
-        author_name: module.author,
+        photo:module.photo,author_name: module.author,
         author_slug: module.author_slug,
         is_free: module.is_free,
         is_demo: module.is_demo,
@@ -1254,7 +1255,7 @@ pub async fn module_detail(
             .collect(),
         reviews: reviews_rows
             .into_iter()
-            .map(|(rid, author, stars, body, verified, reply, free, reviewed_version)| ReviewView {
+            .map(|(rid, author, stars, body, verified, reply, free, reviewed_version,photo)| ReviewView { photo,
                 id: rid.to_string(),
                 author,
                 stars,
@@ -1308,6 +1309,7 @@ pub async fn watch_review(
 
 #[derive(Clone, sqlx::FromRow)]
 struct AuthorRow {
+    pub photo:String,
     author_slug: String,
     display_name: String,
     bio: String,
@@ -1332,7 +1334,7 @@ pub async fn authors_wall(
         move || async move {
             let rows: Vec<AuthorRow> = sqlx::query_as(
                 "SELECT coalesce(u.author_slug,'') AS author_slug,
-                        CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS display_name,
+                        coalesce(u.photo_id::text,'') AS photo, CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS display_name,
                         CASE WHEN $1='ru' THEN u.bio ELSE coalesce(bio.summary,'') END AS bio,
                         COALESCE(array_agg(m.slug ORDER BY coalesce(t.title,m.title),m.slug)
                             FILTER (WHERE m.id IS NOT NULL), '{}') AS slugs,
@@ -1359,7 +1361,7 @@ pub async fn authors_wall(
         authors: rows
             .into_iter()
             .map(|row| AuthorView {
-                slug: row.author_slug,
+                photo:row.photo,slug: row.author_slug,
                 name: row.display_name,
                 bio: row.bio,
                 modules: row
@@ -1375,6 +1377,7 @@ pub async fn authors_wall(
 
 #[derive(Clone, sqlx::FromRow)]
 struct AuthorProfileRow {
+    pub photo:String,
     id: Uuid,
     name: String,
     bio: String,
@@ -1416,7 +1419,7 @@ pub async fn author_profile(
             move || async move {
                 let author: Option<AuthorProfileRow> = sqlx::query_as(
                     "SELECT u.id,
-                            CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS name,
+                            coalesce(u.photo_id::text,'') AS photo, CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS name,
                             CASE WHEN $2='ru' THEN u.bio ELSE coalesce(bio.summary,'') END AS bio,
                             coalesce(u.seller_legal_type,'') AS legal_type
                      FROM users u
@@ -1502,7 +1505,7 @@ pub async fn author_profile(
     Ok(HtmlTemplate(AuthorDetailTemplate {
         lang,
         slug,
-        name: author.name,
+        photo:author.photo,name: author.name,
         bio: author.bio,
         is_company,
         modules_count,
@@ -1528,6 +1531,7 @@ pub async fn switch_language(Path(code): Path<String>) -> impl IntoResponse {
 
 #[derive(sqlx::FromRow)]
 struct ModuleCardRow {
+    pub photo:String,
     slug: String,
     title: String,
     short_summary: String,
@@ -1658,7 +1662,7 @@ async fn load_module_cards_uncached(
                     m.compatible_php, c.name_ru AS category, m.rating_avg::float8 AS rating,
                     m.reviews_count, m.sales_count,
                     first_docs_chapter(m.id,m.slug,'ru') AS chapter,
-                    CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
+                    coalesce(u.photo_id::text,'') AS photo, CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
              FROM modules m JOIN users u ON u.id = m.seller_id
              JOIN categories c ON c.id = m.category_id
              WHERE m.status = 'published' AND ($1::bool IS NULL OR m.is_featured = $1)
@@ -1696,7 +1700,7 @@ async fn load_module_cards_uncached(
                     m.compatible_php, coalesce(ct.title,c.name_ru) AS category, m.rating_avg::float8 AS rating,
                     m.reviews_count, m.sales_count,
                     first_docs_chapter(m.id,m.slug,$3) AS chapter,
-                    CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
+                    coalesce(u.photo_id::text,'') AS photo, CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
              FROM modules m JOIN users u ON u.id = m.seller_id
              JOIN categories c ON c.id = m.category_id
              LEFT JOIN module_translations t ON t.module_id=m.id AND t.lang=$3
@@ -1737,7 +1741,7 @@ async fn load_module_cards_uncached(
                     m.compatible_php, coalesce(ct.title,c.name_ru) AS category, m.rating_avg::float8 AS rating,
                     m.reviews_count, m.sales_count,
                     first_docs_chapter(m.id,m.slug,$4) AS chapter,
-                    CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
+                    coalesce(u.photo_id::text,'') AS photo, CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
              FROM modules m JOIN users u ON u.id = m.seller_id
              JOIN categories c ON c.id = m.category_id
              LEFT JOIN module_translations t ON $4<>'ru' AND t.module_id=m.id AND t.lang=$4
@@ -1848,7 +1852,7 @@ async fn load_module_cards_uncached(
             slug: module.slug,
             title: module.title,
             summary: module.short_summary,
-            author: module.author,
+            photo:module.photo,author: module.author,
             cover_url,
             preview_images: images,
             video, video_mode,

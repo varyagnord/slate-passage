@@ -15,7 +15,7 @@ use crate::{
     state::AppState,
 };
 
-pub(super) type CachedReviewRow = (Uuid, String, i16, String, bool, Option<String>, bool, Option<String>);
+pub(super) type CachedReviewRow = (Uuid, String, i16, String, bool, Option<String>, bool, Option<String>,String);
 
 pub(super) async fn load_module_reviews_cached(
     state: &AppState,
@@ -31,7 +31,7 @@ pub(super) async fn load_module_reviews_cached(
             move || async move {
                 let rows = sqlx::query_as(
                     "SELECT r.id, u.display_name, r.rating, r.body, r.is_verified_buyer, r.seller_reply,
-                            r.reviewed_free, r.reviewed_version
+                            r.reviewed_free, r.reviewed_version,coalesce(u.photo_id::text,'')
                      FROM module_reviews r JOIN users u ON u.id = r.author_id
                      WHERE r.module_id = $1 ORDER BY r.created_at DESC, r.id DESC",
                 )
@@ -87,7 +87,7 @@ async fn render_reviews_partial(
 
     let reviews = rows
         .into_iter()
-        .map(|(rid, author, stars, body, verified, reply, free, reviewed_version)| ReviewView {
+        .map(|(rid, author, stars, body, verified, reply, free, reviewed_version,photo)| ReviewView { photo,
             id: rid.to_string(),
             author,
             stars,

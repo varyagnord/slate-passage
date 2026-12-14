@@ -14,7 +14,7 @@
   <li id="post-{{ r.id }}" class="forum-post-card{% if r.solution %} is-solution{% endif %}{% if r.is_ai_helper %} is-ai-helper{% endif %}" data-post-id="{{ r.id }}" data-post-author="{{ r.author }}">
     <header class="forum-post-head">
       <div class="forum-post-author">
-        <span class="forum-avatar forum-avatar-sm{% if r.is_ai_helper %} is-ai{% endif %}" aria-hidden="true">{{ r.author_initial }}</span>
+        <span class="forum-avatar forum-avatar-sm{% if r.is_ai_helper %} is-ai{% endif %}" aria-hidden="true">{% if r.photo.is_empty() %}{{ r.author_initial }}{% else %}<img class="profile-thumb" alt="" loading="lazy" src="/photos/{{ r.photo }}" width="36" height="36">{% endif %}</span>
         <div>
           <p class="forum-author-name">
             <strong>{{ r.author }}</strong>

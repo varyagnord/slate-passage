@@ -111,7 +111,7 @@
         {% else if page.has_account_menu() %}
         <details class="account-switcher" data-account-menu>
           <summary class="account-trigger">
-            <span class="account-avatar" aria-hidden="true">{{ page.viewer_initial() }}</span>
+            <span class="account-avatar" aria-hidden="true">{% if page.viewer_photo.is_empty() %}{{ page.viewer_initial() }}{% else %}<img class="profile-thumb" alt="" width="32" height="32" src="/photos/{{ page.viewer_photo }}">{% endif %}</span>
             <span class="account-trigger-label">{{ page.trigger_label()|tr }}</span>
             <span class="live-counter-badge" data-live-counter="total" hidden>0</span>
             <span class="account-chevron" aria-hidden="true"></span>
@@ -169,6 +169,8 @@
             </div>
             {% endif %}
             <div class="account-menu-foot">
+              {% if page.signed_in %}<a class="account-menu-item" href="/profile/photo/customer">{{ "Фото профиля"|tr }}</a>{% endif %}
+              {% if page.is_admin %}<a class="account-menu-item" href="/profile/photo/staff">{{ "Фото автора"|tr }}</a>{% else %}<a class="account-menu-item" href="/admin">{{ "Вход для сотрудников"|tr }}</a>{% endif %}
               {% if page.signed_in %}
               <form method="post" action="/auth/logout">
                 <button class="account-menu-logout" type="submit">{% if page.is_admin %}{{ "Выйти из аккаунта"|tr }}{% else %}{{ "Выйти"|tr }}{% endif %}</button>

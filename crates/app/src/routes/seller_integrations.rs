@@ -106,16 +106,16 @@ curl -fsS '{resource}/purchases/ITEM_ID/messages' \
     let text = IntegrationText::for_lang(&lang);
     let plans = sqlx::query_as::<_, (String,String,i64,String,bool,Vec<String>)>(
         "SELECT p.title,p.code,p.price_kopecks/100,
-         CASE p.interval_unit WHEN 'monthly' THEN 'месяц' WHEN 'quarterly' THEN 'квартал' ELSE 'год' END,
+         CASE p.interval_unit WHEN 'monthly' THEN 'месяц' WHEN 'quarterly' THEN 'квартал' WHEN 'yearly' THEN 'год' ELSE billing_months(p.interval_unit)::text||' мес.' END,
          p.enabled,ARRAY(SELECT
            CASE WHEN l->>'object'='9' THEN CASE WHEN p.billing_model='active_license'
                 THEN 'Право использования ПО' ELSE 'Права на обновления' END || ' · РИД, полный расчёт'
                 ELSE 'Поддержка · услуга, предоплата 100%' END
             || ' · ' || ((l->>'amount_kopecks')::bigint/100)::text || ' ₽'
            FROM jsonb_array_elements(subscription_lines(m.title,p.billing_model,p.price_kopecks,p.support_kopecks,now(),
-              now()+interval '1 month')) l)
+              now()+make_interval(months=>billing_months(p.interval_unit)))) l) || CASE WHEN p.service_code IS NULL THEN ARRAY[]::text[] ELSE ARRAY[p.service_scope,'Ежемесячный зачёт · этапов '||billing_months(p.interval_unit)||' · экономия '||((b.price_kopecks*billing_months(p.interval_unit)-p.price_kopecks)/100)::text||' ₽'] || CASE WHEN EXISTS (SELECT FROM module_subscription_plans x WHERE x.module_id=p.module_id AND x.service_code=p.service_code AND x.seller_id=p.seller_id AND billing_months(p.interval_unit)%billing_months(x.interval_unit)=0 AND x.price_kopecks*(billing_months(p.interval_unit)/billing_months(x.interval_unit))<p.price_kopecks AND x.updated_at=p.updated_at) THEN ARRAY['Проверьте цену. Несколько коротких периодов обойдутся дешевле.'] ELSE ARRAY[]::text[] END END
          FROM module_subscription_plans p JOIN modules m ON m.id=p.module_id AND m.seller_id=p.seller_id
-         WHERE p.module_id=$1 AND p.seller_id=$2 ORDER BY p.updated_at DESC,p.id")
+         LEFT JOIN module_subscription_plans b ON b.module_id=p.module_id AND b.service_code=p.service_code AND b.interval_unit='monthly' AND b.seller_id=p.seller_id WHERE p.module_id=$1 AND p.seller_id=$2 ORDER BY p.service_code,billing_months(p.interval_unit),p.id")
         .bind(module).bind(owner).fetch_all(&state.db).await?
         .into_iter().map(|(title,code,amount,interval,enabled,lines)|miropencart_templates::PlanPreview{
            title,code,amount,interval,enabled,lines

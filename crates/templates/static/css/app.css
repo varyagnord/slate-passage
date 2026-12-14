@@ -1337,3 +1337,7 @@ h1, h2, h3, h4 {
   }
 }
 
+
+.profile-icon,.profile-thumb { display:inline-block; object-fit:cover; border-radius:50%; vertical-align:middle; }
+.profile-icon { margin-inline-end:.45rem; }
+.profile-thumb { width:100%;height:100%; }

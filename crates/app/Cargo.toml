@@ -43,7 +43,7 @@ aes-gcm.workspace = true
 futures-util = "0.3.34"
 regex-automata = "0.4.19"
 flate2 = "1.1"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png","jpeg","webp"] }
 ssimulacra2 = "0.5.1"
 tempfile = "3.27.0"
 x509-parser = "0.18.1"

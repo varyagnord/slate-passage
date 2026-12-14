@@ -13,7 +13,7 @@
         </div>
         <h1 class="text-2xl font-bold text-(--ink) leading-snug">{{ title }}</h1>
         <p class="text-xs text-(--muted) font-mono">
-          {{ buyer_name }} → {{ executor_name }}
+          {% if !buyer_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ buyer_photo }}" width="25" height="25">{% endif %}{{ buyer_name }} → {% if !executor_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ executor_photo }}" width="25" height="25">{% endif %}{{ executor_name }}
         </p>
       </div>
       <div class="sm:text-right font-mono tabular-nums shrink-0">

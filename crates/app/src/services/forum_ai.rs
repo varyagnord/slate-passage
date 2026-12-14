@@ -712,6 +712,7 @@ async fn publish_ai_reply(
             id: post_id.to_string(),
             author: author_name,
             author_initial,
+            photo: String::new(),
             author_role: "ИИ-дежурный".to_owned(),
             html: body_html.to_owned(),
             date: date_label,

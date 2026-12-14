@@ -618,12 +618,12 @@ pub(super) async fn admin_session(
 pub(crate) async fn admin_viewer(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<Option<(Uuid, String, bool)>, AppError> {
+) -> Result<Option<(Uuid, String, bool,String)>, AppError> {
     let Some(digest) = Kind::Admin.digest(state, headers) else {
         return Ok(None);
     };
     sqlx::query_as(
-        "SELECT s.user_id, u.display_name, (u.is_seller AND u.seller_status='approved') AS is_seller
+        "SELECT s.user_id, u.display_name, (u.is_seller AND u.seller_status='approved') AS is_seller,coalesce(u.photo_id::text,'')
          FROM admin_live_sessions s JOIN users u ON u.id=s.user_id
          WHERE s.token_hash=$1",
     )

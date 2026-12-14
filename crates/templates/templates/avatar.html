@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Фото профиля — Мир OpenCart{% endblock %}
+{% block content %}
+<section class="max-w-xl mx-auto rounded-2xl border border-(--border) bg-white p-6 space-y-5">
+  <h1 class="text-2xl font-bold">Фото профиля</h1>
+  <div class="flex items-center gap-4">
+    {% if !photo.is_empty() %}<img src="/photos/{{ photo }}" alt="" width="88" height="88" class="rounded-full">{% endif %}
+    <div><strong>{{ name }}</strong><p class="text-sm text-(--muted)">Это фото увидят в магазине, на форуме и на бирже.</p></div>
+  </div>
+  <form method="post" action="/profile/photo/{{ area }}" enctype="multipart/form-data" class="space-y-4">
+    <label class="block font-semibold">Выберите фотографию
+    <input class="field-input w-full mt-2" name="photo" type="file" accept="image/png,image/jpeg,image/webp" required aria-describedby="photo-limit"></label>
+    <p class="text-sm text-(--muted)" id="photo-limit">JPEG, PNG или WebP до 5 МБ и 16 мегапикселей. Мы вырежем квадрат по центру. Исходный файл не сохраняется.</p>
+    <button class="primary-button">Сохранить фото</button>
+  </form>
+  {% if !photo.is_empty() %}<form action="/profile/photo/{{ area }}/delete" method="post"><button class="secondary-button">Удалить фото</button></form>{% endif %}
+  <a class="underline" href="{% if area == "staff" %}/admin{% else %}/account{% endif %}">Вернуться в кабинет</a>
+</section>
+{% endblock %}

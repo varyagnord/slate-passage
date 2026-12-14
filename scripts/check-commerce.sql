@@ -37,6 +37,10 @@ BEGIN
  UPDATE exchange_settlement_queue SET state='confirmed',confirmed_at=now(),transfer_reference='bank-transfer-test' WHERE deal_id=deal;
  IF NOT commerce_allowed(seller,40000) OR commerce_allowed(seller,40001) THEN RAISE EXCEPTION 'wrong settled exposure'; END IF;
 
+ FOR k IN 1..12 LOOP
+  SELECT count(*),sum(amount),max(due) INTO n,total,last_due FROM support_installments(100001,now(),now()+make_interval(months=>k),k);
+  IF n<>k OR total<>100001 OR last_due<>now()+make_interval(months=>k) THEN RAISE EXCEPTION 'bad schedule %',k; END IF;
+ END LOOP;
  SELECT count(*),sum(amount),max(due) INTO n,total,last_due FROM support_installments(100001,'2024-01-31 00:00+03','2025-01-31 00:00+03',12);
  IF (n,total,last_due) IS DISTINCT FROM (12,100001::bigint,'2025-01-31 00:00+03'::timestamptz) THEN RAISE EXCEPTION 'schedule'; END IF;
  IF (SELECT count(*) FROM support_installments(100001,now(),now()+interval '1 year',1))<>1 THEN RAISE EXCEPTION 'single service'; END IF;
@@ -56,5 +60,37 @@ BEGIN
  IF NOT EXISTS(SELECT FROM renewal_dispatch WHERE invoice_id=i AND state='reconcile') THEN RAISE EXCEPTION 'lost ambiguous charge'; END IF;
  END LOOP;
  IF commerce_allowed(seller,1) OR NOT commerce_allowed(seller,0) THEN RAISE EXCEPTION 'pending capacity mismatch'; END IF;
+ -- Isolated year with a non-divisible price and a refund following the first stage.
+ INSERT INTO module_subscription_plans(module_id,seller_id,code,title,billing_model,interval_unit,price_kopecks,support_kopecks,support_schedule,service_code,service_scope)
+ VALUES(product,seller,'annual:12','Annual','support','yearly',100001,100001,'monthly','annual','Monthly service') RETURNING id INTO plan;
+ INSERT INTO module_subscriptions(plan_id,module_id,seller_id,buyer_id,payment_provider,price_kopecks,current_period_start,current_period_end)
+ VALUES(plan,product,seller,buyer,'cloudpayments',100001,now(),now()+interval '1 year') RETURNING id INTO sub;
+ BEGIN
+ UPDATE module_subscription_plans SET service_scope='Changed scope' WHERE id=plan;
+ RAISE EXCEPTION 'mutable service';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ INSERT INTO subscription_invoices(subscription_id,cycle_number,amount_kopecks,provider,period_start,period_end,status)
+ VALUES(sub,1,100001,'cloudpayments',now(),now()+interval '1 year','paid') RETURNING id INTO i;
+ INSERT INTO subscription_receipt_jobs(invoice_id,kind,lines,electronic_kopecks,offset_kopecks,state,installment,due_at)
+ SELECT i,'support_offset','[{}]',0,amount,'awaiting_service',seq,due FROM support_installments(100001,now(),now()+interval '1 year',12);
+ BEGIN
+ PERFORM attest_service(i,1,'early');
+ RAISE EXCEPTION 'early confirmation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ UPDATE subscription_receipt_jobs SET due_at=now() WHERE invoice_id=i AND installment=1;
+ BEGIN
+ PERFORM attest_service(i,1,'missing income');
+ RAISE EXCEPTION 'no initial receipt';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ INSERT INTO subscription_receipt_jobs(invoice_id,kind,lines,electronic_kopecks,offset_kopecks,state,provider_document_id)
+ VALUES(i,'income','[{}]',100001,0,'issued','income-test');
+ PERFORM attest_service(i,1,'report-1');
+ IF EXISTS(SELECT FROM support_stage_review WHERE invoice_id=i AND ready_for_review) THEN RAISE EXCEPTION 'pending receipt payable'; END IF;
+ UPDATE subscription_receipt_jobs SET state='issued',provider_document_id='stage-test' WHERE invoice_id=i AND kind='support_offset' AND installment=1;
+ SELECT sum(offset_kopecks) INTO total FROM support_stage_review WHERE invoice_id=i AND ready_for_review;
+ IF total IS DISTINCT FROM 8334 THEN RAISE EXCEPTION 'wrong first sum'; END IF;
+ INSERT INTO subscription_receipt_jobs(invoice_id,kind,lines,electronic_kopecks,offset_kopecks,state)
+ VALUES(i,'refund','[{}]',91667,0,'pending');
+ IF EXISTS(SELECT FROM support_stage_review WHERE invoice_id=i AND ready_for_review) THEN RAISE EXCEPTION 'refund not blocked'; END IF;
 END $$;
 ROLLBACK;

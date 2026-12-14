@@ -191,7 +191,7 @@ pub async fn index(
                 slug: t.slug,
                 title: t.title,
                 summary: t.summary,
-                buyer_name: t.buyer_name,
+                buyer_photo:t.buyer_photo, buyer_name: t.buyer_name,
                 category: t.category,
                 oc_version: t.oc_version,
                 php_version: t.php_version,
@@ -213,7 +213,7 @@ pub async fn index(
                 slug: s.slug,
                 module_slug: s.module_slug,
                 module_title: s.module_title,
-                author_name: s.author_name,
+                author_photo:s.author_photo, author_name: s.author_name,
                 title: s.title,
                 description: s.description,
                 oc_versions: s.oc_versions,
@@ -504,7 +504,7 @@ pub async fn task_detail(
     let task_id = task.id;
     let load_bids_from_db = |pool: sqlx::PgPool, tid: Uuid| async move {
         sqlx::query_as::<_, ExchangeBidRow>(
-            "SELECT b.id, b.executor_id, coalesce(u.display_name, 'Исполнитель') AS executor_name,
+            "SELECT b.id, b.executor_id, coalesce(u.photo_id::text,'') AS executor_photo, coalesce(u.display_name, 'Исполнитель') AS executor_name,
                     (s.seller_id IS NOT NULL) AS executor_pro,
                     b.price_kopecks, b.days, b.pitch, b.is_boosted, b.contact_leak_flagged, b.status,
                     to_char(b.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created_at_label
@@ -544,7 +544,7 @@ pub async fn task_detail(
         slug,
         title: task.title,
         summary: task.summary,
-        buyer_name: task.buyer_name,
+        buyer_photo:task.buyer_photo, buyer_name: task.buyer_name,
         category: task.category,
         oc_version: task.oc_version,
         php_version: task.php_version,
@@ -564,7 +564,7 @@ pub async fn task_detail(
             .into_iter()
             .map(|b| ExchangeBidView {
                 id: b.id.to_string(),
-                executor_name: b.executor_name,
+                executor_photo:b.executor_photo, executor_name: b.executor_name,
                 executor_pro: b.executor_pro,
                 price: Kopecks(b.price_kopecks).to_string(),
                 days: b.days,
@@ -638,7 +638,7 @@ pub async fn post_bid(
 
     if is_hx(&headers) {
         let rows = sqlx::query_as::<_, ExchangeBidRow>(
-            "SELECT b.id, b.executor_id, coalesce(u.display_name, 'Исполнитель') AS executor_name,
+            "SELECT b.id, b.executor_id, coalesce(u.photo_id::text,'') AS executor_photo, coalesce(u.display_name, 'Исполнитель') AS executor_name,
                     (s.seller_id IS NOT NULL) AS executor_pro,
                     b.price_kopecks, b.days, b.pitch, b.is_boosted, b.contact_leak_flagged, b.status,
                     to_char(b.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created_at_label
@@ -656,7 +656,7 @@ pub async fn post_bid(
             .into_iter()
             .map(|b| ExchangeBidView {
                 id: b.id.to_string(),
-                executor_name: b.executor_name,
+                executor_photo:b.executor_photo, executor_name: b.executor_name,
                 executor_pro: b.executor_pro,
                 price: Kopecks(b.price_kopecks).to_string(),
                 days: b.days,
@@ -728,8 +728,8 @@ pub async fn deal_room(
         .await?
         .ok_or(AppError::Unauthorized)?;
     let deal = sqlx::query_as::<_, ExchangeDealDetailRow>(
-        "SELECT d.id, d.deal_number, d.buyer_id, coalesce(bu.display_name, 'Заказчик') AS buyer_name,
-                d.executor_id, coalesce(eu.display_name, 'Исполнитель') AS executor_name,
+        "SELECT d.id, d.deal_number, d.buyer_id, coalesce(bu.photo_id::text,'') AS buyer_photo, coalesce(bu.display_name, 'Заказчик') AS buyer_name,
+                d.executor_id, coalesce(eu.photo_id::text,'') AS executor_photo, coalesce(eu.display_name, 'Исполнитель') AS executor_name,
                 d.title, d.settlement_channel, d.fee_tier,
                 d.gross_kopecks, d.applied_fee_bps, d.b2b_surcharge_bps,
                 d.platform_fee_kopecks, d.executor_net_kopecks,
@@ -762,8 +762,8 @@ pub async fn deal_room(
         deal_id: deal.id.to_string(),
         deal_number: deal.deal_number,
         title: deal.title,
-        buyer_name: deal.buyer_name,
-        executor_name: deal.executor_name,
+        buyer_photo:deal.buyer_photo, buyer_name: deal.buyer_name,
+        executor_photo:deal.executor_photo, executor_name: deal.executor_name,
         is_buyer: user.id == deal.buyer_id,
         is_executor: user.id == deal.executor_id,
         settlement_channel: deal.settlement_channel,
@@ -781,7 +781,7 @@ pub async fn deal_room(
             .into_iter()
             .map(|m| ExchangeDealMessageView {
                 id: m.id.to_string(),
-                sender_name: m.sender_name,
+                sender_photo:m.sender_photo, sender_name: m.sender_name,
                 is_own: m.sender_id == user.id,
                 origin_channel: m.origin_channel,
                 contact_leak_flagged: m.contact_leak_flagged,
@@ -948,7 +948,7 @@ pub async fn post_deal_message(
             .into_iter()
             .map(|m| ExchangeDealMessageView {
                 id: m.id.to_string(),
-                sender_name: m.sender_name,
+                sender_photo:m.sender_photo, sender_name: m.sender_name,
                 is_own: m.sender_id == user.id,
                 origin_channel: m.origin_channel,
                 contact_leak_flagged: m.contact_leak_flagged,

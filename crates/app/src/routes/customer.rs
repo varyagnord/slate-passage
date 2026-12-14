@@ -40,6 +40,7 @@ pub struct Customer {
     pub id: Uuid,
     pub email: Option<String>,
     pub email_verified: bool,
+    pub photo: String,
     pub display_name: String,
     pub has_password: bool,
     pub fresh: bool,
@@ -60,7 +61,7 @@ pub async fn current(state: &AppState, headers: &HeaderMap) -> Result<Option<Cus
         return Ok(None);
     };
     let user = sqlx::query_as::<_,Customer>(
-        "SELECT u.id, u.email, u.email_verified_at IS NOT NULL AS email_verified, u.display_name,
+        "SELECT u.id, u.email, u.email_verified_at IS NOT NULL AS email_verified, u.display_name,coalesce(u.photo_id::text,'') AS photo,
                 u.password_hash IS NOT NULL AS has_password, s.fresh_until > now() AS fresh, u.auth_epoch,
                 (u.is_seller AND u.seller_status='approved') AS is_seller,
                 u.dm_email_notifications

@@ -241,12 +241,12 @@ async fn leaderboard_cached(state: &AppState) -> Result<Vec<view::LeaderboardHel
             key,
             |v: &Vec<view::LeaderboardHelper>| (v.len() * 160) as u32,
             move || async move {
-                let rows: Vec<(String, i64, i64, bool, bool)> = sqlx::query_as(
+                let rows: Vec<(String, i64, i64, bool, bool,String)> = sqlx::query_as(
                     "SELECT u.display_name,
                             COUNT(*) FILTER (WHERE p.is_solution)::bigint AS solutions,
                             COALESCE(SUM(p.votes_count), 0)::bigint AS helpful_votes,
                             u.role_code IN ('admin','superadmin'),
-                            u.is_seller
+                            u.is_seller,coalesce(u.photo_id::text,'')
                      FROM forum_posts p
                      JOIN users u ON u.id = p.author_id
                      WHERE NOT p.hidden
@@ -262,7 +262,7 @@ async fn leaderboard_cached(state: &AppState) -> Result<Vec<view::LeaderboardHel
 
                 Ok(rows
                     .into_iter()
-                    .map(|(name, solutions, helpful_votes, is_admin, is_seller)| {
+                    .map(|(name, solutions, helpful_votes, is_admin, is_seller,photo)| {
                         let role = if is_admin {
                             "Команда"
                         } else if is_seller {
@@ -273,7 +273,7 @@ async fn leaderboard_cached(state: &AppState) -> Result<Vec<view::LeaderboardHel
                             "Участник"
                         };
                         view::LeaderboardHelper {
-                            initial: author_initial(&name),
+                            photo,initial: author_initial(&name),
                             name,
                             solutions,
                             helpful_votes,
@@ -392,6 +392,7 @@ struct TopicFeedRow {
     title: String,
     snippet: String,
     category_title: String,
+    photo: String,
     author_name: String,
     author_is_admin: bool,
     author_is_seller: bool,
@@ -437,7 +438,7 @@ async fn list(
                 t.title,
                 t.snippet,
                 c.title AS category_title,
-                u.display_name AS author_name,
+                coalesce(u.photo_id::text,'') AS photo, u.display_name AS author_name,
                 u.role_code IN ('admin','superadmin') AS author_is_admin,
                 u.is_seller AS author_is_seller,
                 (m.seller_id IS NOT NULL AND m.seller_id = t.author_id) AS author_is_module_owner,
@@ -525,7 +526,7 @@ async fn list(
                 path,
                 category: category_title,
                 category_slug: r.category_slug,
-                author_initial: author_initial(&r.author_name),
+                photo:r.photo.clone(),author_initial: author_initial(&r.author_name),
                 author: r.author_name,
                 author_role,
                 date: r.date_label,
@@ -627,7 +628,7 @@ async fn list(
     if panel {
         return Ok(super::session::no_store(Html(template.as_panel().render()?)));
     }
-    let mut response = Html(template.render()?).into_response();
+    let mut response = crate::error::HtmlTemplate(template).into_response();
     if noindex {
         response.headers_mut().insert(
             axum::http::header::HeaderName::from_static("x-robots-tag"),
@@ -744,7 +745,7 @@ pub async fn compose(
         ),
         categories_cached(&state, &lang),
     )?;
-    Ok(Html(
+    Ok(crate::error::HtmlTemplate(
         view::Compose {
             categories,
             selected: query.category.unwrap_or_default(),
@@ -753,7 +754,6 @@ pub async fn compose(
             lang,
             nonce: Uuid::now_v7().to_string(),
         }
-        .render()?,
     )
     .into_response())
 }
@@ -1068,6 +1068,7 @@ struct TopicDetailRow {
     title: String,
     body_html: String,
     snippet: String,
+    photo: String,
     author_name: String,
     author_is_admin: bool,
     author_is_seller: bool,
@@ -1093,6 +1094,7 @@ struct TopicDetailRow {
 struct PostDetailRow {
     id: Uuid,
     author_id: Uuid,
+    photo: String,
     author_name: String,
     author_is_admin: bool,
     author_is_seller: bool,
@@ -1122,7 +1124,7 @@ async fn read_thread(
     let row = sqlx::query_as::<_, TopicDetailRow>(
         "SELECT t.id, t.author_id, c.slug AS category_slug, c.title AS category_name,
                 t.title, t.body_html, t.snippet,
-                u.display_name AS author_name, u.role_code IN ('admin','superadmin') AS author_is_admin, u.is_seller AS author_is_seller,
+                coalesce(u.photo_id::text,'') AS photo, u.display_name AS author_name, u.role_code IN ('admin','superadmin') AS author_is_admin, u.is_seller AS author_is_seller,
                 to_char(t.created_at, 'DD.MM.YYYY') AS date_label,
                 to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_iso,
                 to_char(t.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_iso,
@@ -1165,7 +1167,7 @@ async fn read_thread(
         customer::current(state, headers),
         async {
             sqlx::query_as::<_, PostDetailRow>(
-                "SELECT p.id, p.author_id, u.display_name AS author_name,
+                "SELECT p.id, p.author_id, coalesce(u.photo_id::text,'') AS photo, u.display_name AS author_name,
                         u.role_code IN ('admin','superadmin') AS author_is_admin, u.is_seller AS author_is_seller,
                         ($4::uuid IS NOT NULL AND EXISTS (
                             SELECT 1 FROM orders o
@@ -1392,7 +1394,7 @@ async fn read_thread(
             let can_edit = viewer_id == Some(p.author_id) && p.within_edit_window && !row.locked;
             view::Reply {
                 id: p.id.to_string(),
-                author_initial: author_initial(&p.author_name),
+                photo:p.photo.clone(),author_initial: author_initial(&p.author_name),
                 author_role: resolve_role(
                     p.author_is_admin,
                     is_mod_owner,
@@ -1444,7 +1446,7 @@ async fn read_thread(
         category_name: cat_title,
         title,
         html: body_html,
-        author_initial: author_initial(&row.author_name),
+        photo:row.photo.clone(),author_initial: author_initial(&row.author_name),
         author_role: resolve_role(
             row.author_is_admin,
             row.module_author_id == Some(row.author_id),
@@ -1494,7 +1496,7 @@ pub async fn topic(
 
     let page = browse.page.unwrap_or(1).max(1);
     let (t, _) = read_thread(&state, &lang, &headers, &category, &slug, page, true).await?;
-    Ok(Html(view::Topic { lang, t }.render()?))
+    crate::error::HtmlTemplate(view::Topic { lang, t }).render_with_values(askama::NO_VALUES)
 }
 
 pub async fn permalink(
@@ -1801,6 +1803,7 @@ pub async fn reply(
                 id: post_id.to_string(),
                 author: user.display_name.clone(),
                 author_initial: author_initial(&user.display_name),
+                photo: user.photo.clone(),
                 author_role,
                 html: html.clone(),
                 date: date_label,
@@ -2319,6 +2322,7 @@ enum ForumTopicClientFrame {
 struct TopicWsCatchupRow {
     id: Uuid,
     author_id: Uuid,
+    photo: String,
     author_name: String,
     author_is_admin: bool,
     author_is_seller: bool,
@@ -2394,7 +2398,7 @@ async fn serve_topic_ws(
 
     if let Some(after_id) = after
         && let Ok(rows) = sqlx::query_as::<_, TopicWsCatchupRow>(
-            "SELECT p.id, p.author_id, u.display_name AS author_name,
+            "SELECT p.id, p.author_id, coalesce(u.photo_id::text,'') AS photo, u.display_name AS author_name,
                     u.role_code IN ('admin','superadmin') AS author_is_admin, u.is_seller AS author_is_seller,
                     ($3::uuid IS NOT NULL AND EXISTS (
                         SELECT 1 FROM orders o JOIN order_items oi ON oi.order_id = o.id
@@ -2427,7 +2431,7 @@ async fn serve_topic_ws(
             let ev = ForumTopicEvent::PostAdded {
                 id: p.id.to_string(),
                 author: p.author_name.clone(),
-                author_initial: author_initial(&p.author_name),
+                photo:p.photo.clone(),author_initial: author_initial(&p.author_name),
                 author_role: resolve_role(
                     p.author_is_admin,
                     module_author_id == Some(p.author_id),

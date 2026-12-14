@@ -1,0 +1,21 @@
+{% extends "admin_shell.html" %}
+{% block title %}Поддержка · зачёт авансов{% endblock %}
+{% block admin_content %}
+<a class="admin-link" href="/admin/payments">← Эквайринг и чеки</a>
+<h1 class="text-3xl font-bold mt-4">Поддержка · зачёт авансов</h1>
+<p class="my-4">Первые 100 этапов по сроку, сначала требующие подтверждения. Время московское. Укажите номер отчёта после проверки оказанной услуги. Подтверждение ставит зачёт в очередь. Чек и выплата требуют отдельной проверки.</p>
+{% if stages.is_empty() %}<p class="surface">Этапов по оплаченным подпискам пока нет.</p>{% endif %}
+{% for (id,title,n,due,amount,status,allowed) in stages %}
+<article class="surface mb-3 space-y-2">
+  <h2 class="font-semibold">{{ title }} · этап {{ n }} · {{ amount }}</h2>
+  <p>{{ due }} · {{ status }}</p><p class="text-sm break-all">Счёт {{ id }}</p>
+  {% if *allowed %}
+  <form method="post" class="flex flex-wrap gap-3 items-end">
+    <input type="hidden" name="invoice" value="{{ id }}"><input type="hidden" name="part" value="{{ n }}">
+    <label>Номер отчёта<input class="field-input" name="evidence" required minlength="4" maxlength="120"></label>
+    <button class="primary-button">Подтвердить оказание услуги</button>
+  </form>
+  {% endif %}
+</article>
+{% endfor %}
+{% endblock %}

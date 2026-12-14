@@ -69,6 +69,11 @@
     avatar.className = `forum-avatar forum-avatar-sm${ev.is_ai_helper ? ' is-ai' : ''}`;
     avatar.setAttribute('aria-hidden', 'true');
     avatar.textContent = ev.author_initial || '•';
+    if (/^[0-9a-f-]{36}$/.test(ev.photo)) {
+      const img = document.createElement("img");
+      img.src = "/photos/" + ev.photo; img.alt = ""; img.className = "profile-icon";
+      avatar.replaceChildren(img);
+    }
     const metaWrap = document.createElement('div');
     const nameLine = document.createElement('p');
     nameLine.className = 'forum-author-name';
