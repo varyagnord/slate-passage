@@ -1,25 +1,10 @@
-//! Author Subscriptions (Recurring Billing Engine)
-//!
-//! Supports both OpenCart-friendly subscription models:
-//! - `active_license`: SaaS / recurring license (active while paid + grace period)
-//! - `updates_support`: perpetual usage of downloaded version + recurring access to updates & support
-//!
-//! Integrates seamlessly with:
-//! - Existing `seller_webhook_deliveries` (`subscription.created`, `subscription.renewed`,
-//!   `subscription.past_due`, `subscription.canceled`, `subscription.expired`)
-//! - Pull Introspection API (`/api/v1/seller/subscriptions/{id}` & `/check`)
-//! - Built-in Ed25519 `license_grants` (auto-extends `expires_at` / sets `grace_until`)
-//! - Dunning schedule (`T+1d`, `T+3d`, `T+5d`) with interactive Telegram/MAX buyer notifications.
-
+//! Subscription lifecycle and invoice reservations. No external charge is sent here.
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::Duration;
 use uuid::Uuid;
 
 use crate::state::AppState;
-
-/// Dunning retry offsets in hours: attempt 1 -> +24h, attempt 2 -> +48h, attempt 3 -> +48h.
-pub const DUNNING_OFFSETS_HOURS: [i64; 3] = [24, 48, 48];
 
 #[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]
 pub struct SubscriptionPlanView {
@@ -33,15 +18,6 @@ pub struct SubscriptionPlanView {
     pub trial_days: i16,
     pub grace_days: i16,
     pub enabled: bool,
-}
-
-pub fn interval_days(unit: &str) -> i64 {
-    match unit {
-        "monthly" => 30,
-        "quarterly" => 90,
-        "yearly" => 365,
-        _ => 30,
-    }
 }
 
 /// Checks whether a buyer is entitled to download new module updates (either perpetual purchase
@@ -158,8 +134,11 @@ pub async fn set_buyer_subscription_state(
     next_status: &str,
 ) -> anyhow::Result<()> {
     let mut tx = state.db.begin().await?;
-    let buyer_id = buyer_id.ok_or_else(||anyhow::anyhow!("Не указан покупатель"))?;
-    anyhow::ensure!(matches!(next_status,"paused"|"canceled"), "Недопустимый статус");
+    let buyer_id = buyer_id.ok_or_else(|| anyhow::anyhow!("Не указан покупатель"))?;
+    anyhow::ensure!(
+        matches!(next_status, "paused" | "canceled"),
+        "Недопустимый статус"
+    );
     let updated = sqlx::query(
         "UPDATE module_subscriptions
          SET status = $3,
@@ -198,102 +177,180 @@ pub async fn worker(state: AppState) {
     }
 }
 
+/// Reserve one invoice per paid period. A timeout is not a bank decline.
+/// An invoice is never itself evidence of payment.
 async fn process_due_renewals(state: &AppState) -> anyhow::Result<()> {
-    #[derive(sqlx::FromRow)]
-    struct DueSub {
-        id: Uuid,
-        license_id: Option<Uuid>,
-        status: String,
-        dunning_attempts: i16,
-        grace_days: i16,
-        grace_expired: bool,
-    }
-
+    sqlx::query(
+        "WITH due AS (
+          SELECT s.id,s.current_period_end,s.price_kopecks,s.payment_provider,
+            coalesce(s.renewal_anchor,s.current_period_end) AS anchor,
+            CASE p.interval_unit WHEN 'monthly' THEN 1 WHEN 'quarterly' THEN 3 ELSE 12 END AS months,
+            (SELECT coalesce(max(cycle_number),0)+1 FROM subscription_invoices WHERE subscription_id=s.id) AS cycle
+          FROM module_subscriptions s JOIN module_subscription_plans p
+            ON p.id=s.plan_id AND p.seller_id=s.seller_id AND p.module_id=s.module_id
+          WHERE s.status IN ('active','trialing') AND s.auto_renew AND s.next_charge_at<=now()
+            AND p.enabled AND p.interval_unit=s.mandate_interval AND p.price_kopecks=s.mandate_amount
+            AND NOT EXISTS (SELECT FROM subscription_invoices i WHERE i.subscription_id=s.id AND i.period_start=s.current_period_end)
+          ORDER BY s.next_charge_at,s.id LIMIT 32 FOR UPDATE OF s SKIP LOCKED
+        ), reserved AS (
+          INSERT INTO subscription_invoices(subscription_id,cycle_number,amount_kopecks,provider,period_start,period_end)
+          SELECT id,cycle,price_kopecks,payment_provider,current_period_end,
+            ((anchor AT TIME ZONE 'UTC') + make_interval(months=>months*cycle)) AT TIME ZONE 'UTC'
+          FROM due ON CONFLICT DO NOTHING RETURNING subscription_id
+        )
+        UPDATE module_subscriptions s SET renewal_anchor=coalesce(renewal_anchor,current_period_end),
+          next_charge_at=NULL, updated_at=now() FROM reserved WHERE s.id=reserved.subscription_id"
+    ).execute(&state.db).await?;
     let mut tx = state.db.begin().await?;
-    let due: Vec<DueSub> = sqlx::query_as(
-        "SELECT s.id, s.license_id, s.status, s.dunning_attempts, p.grace_days,
-                (s.grace_until IS NOT NULL AND s.grace_until <= now()) AS grace_expired
-         FROM module_subscriptions s
-         JOIN module_subscription_plans p ON p.id = s.plan_id
-         WHERE s.status IN ('trialing', 'active', 'past_due')
-           AND s.auto_renew = TRUE
-           AND s.next_charge_at <= now()
-         ORDER BY s.next_charge_at ASC
-         LIMIT 10
-         FOR UPDATE OF s SKIP LOCKED",
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-
-    for sub in due {
-        // Expire subscriptions whose grace period has fully elapsed
-        if sub.status == "past_due" && sub.grace_expired {
-            sqlx::query(
-                "UPDATE module_subscriptions SET status = 'expired', auto_renew = FALSE, updated_at = now() WHERE id = $1",
-            )
-            .bind(sub.id)
-            .execute(&mut *tx)
-            .await?;
-
-            if let Some(lic_id) = sub.license_id {
-                sqlx::query(
-                    "UPDATE license_grants
-                     SET status = CASE WHEN plan_kind = 'subscription_active' THEN 'expired' ELSE status END,
-                         rev_epoch = rev_epoch + 1,
-                         updated_at = now()
-                     WHERE id = $1",
-                )
-                .bind(lic_id)
-                .execute(&mut *tx)
-                .await?;
-            }
-            let _ = enqueue_subscription_webhook(&mut tx, sub.id, "subscription.expired", 0).await;
-        } else if sub.dunning_attempts == 0 && sub.status != "past_due" {
-            // Transition into grace/dunning window until payment gateway callback confirms recurrent charge
-            let offset_h = DUNNING_OFFSETS_HOURS[0];
-            sqlx::query(
-                "UPDATE module_subscriptions
-                 SET status = 'past_due',
-                     dunning_attempts = 1,
-                     grace_until = COALESCE(grace_until, now() + make_interval(days => $2)),
-                     next_charge_at = now() + make_interval(hours => $3),
-                     updated_at = now()
-                 WHERE id = $1",
-            )
-            .bind(sub.id)
-            .bind(i32::from(sub.grace_days))
-            .bind(offset_h as i32)
-            .execute(&mut *tx)
-            .await?;
-            if let Some(lic_id) = sub.license_id {
-                sqlx::query(
-                    "UPDATE license_grants
-                     SET status = CASE WHEN plan_kind = 'subscription_active' THEN 'grace' ELSE status END,
-                         grace_until = now() + make_interval(days => $2),
-                         updated_at = now()
-                     WHERE id = $1",
-                )
-                .bind(lic_id)
-                .bind(i32::from(sub.grace_days))
-                .execute(&mut *tx)
-                .await?;
-            }
-            let _ = enqueue_subscription_webhook(&mut tx, sub.id, "subscription.past_due", 1).await;
-        }
+    let ids:Vec<Uuid>=sqlx::query_scalar(
+        "UPDATE module_subscriptions SET status='expired',auto_renew=false,updated_at=now()
+         WHERE id IN (SELECT id FROM module_subscriptions WHERE status='past_due' AND grace_until<=now()
+            ORDER BY grace_until LIMIT 32 FOR UPDATE SKIP LOCKED) RETURNING id"
+    ).fetch_all(&mut *tx).await?;
+    for id in &ids {
+        sqlx::query("UPDATE license_grants g SET status='expired',rev_epoch=rev_epoch+1,updated_at=now()
+            FROM module_subscriptions s WHERE s.id=$1 AND g.id=s.license_id AND g.buyer_id=s.buyer_id
+            AND g.module_id=s.module_id AND g.plan_kind='subscription_active' AND g.status IN ('active','grace')
+            AND g.expires_at<=now() AND coalesce(g.grace_until,now())<=now()")
+            .bind(id).execute(&mut *tx).await?;
+        enqueue_subscription_webhook(&mut tx, *id, "subscription.expired", 0).await?;
     }
-
     tx.commit().await?;
+    if !ids.is_empty() {
+        state.cache.bump_licensing();
+    }
     Ok(())
+}
+
+/// Only call after verifying the bank event and merchant account. The caller must
+/// book the ledger and fiscal outbox in this same transaction on Ok(true).
+pub async fn apply_verified_renewal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    invoice: Uuid,
+    provider: &str,
+    reference: &str,
+    amount: i64,
+    currency: &str,
+) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        currency == "RUB"
+            && amount > 0
+            && !reference.trim().is_empty()
+            && reference.trim() == reference,
+        "Invalid settlement"
+    );
+    let (sub,cycle,status,prior,allowed):(Uuid,i32,String,Option<String>,bool)=sqlx::query_as(
+        "SELECT s.id,i.cycle_number,i.status,i.provider_tx_id,
+            s.auto_renew AND s.status IN ('active','trialing','past_due') AND s.current_period_end=i.period_start
+            AND i.period_end>i.period_start AND s.price_kopecks=i.amount_kopecks AND i.voided_at IS NULL
+         FROM subscription_invoices i JOIN module_subscriptions s ON s.id=i.subscription_id
+         WHERE i.id=$1 AND i.provider=$2 AND s.payment_provider=$2 AND i.amount_kopecks=$3 FOR UPDATE OF s")
+        .bind(invoice).bind(provider).bind(amount).fetch_one(&mut **tx).await?;
+    if status == "paid" && prior.as_deref() == Some(reference) {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        allowed && status == "pending" && prior.is_none(),
+        "Settlement requires reconciliation"
+    );
+    let updated = sqlx::query(
+        "UPDATE subscription_invoices SET status='paid',provider_tx_id=$2,paid_at=now()
+        WHERE id=$1 AND status='pending' AND voided_at IS NULL AND provider_tx_id IS NULL",
+    )
+    .bind(invoice)
+    .bind(reference)
+    .execute(&mut **tx)
+    .await?;
+    anyhow::ensure!(updated.rows_affected() == 1, "Concurrent settlement");
+    sqlx::query("UPDATE module_subscriptions s SET status='active',current_period_start=i.period_start,
+        current_period_end=i.period_end,next_charge_at=i.period_end,grace_until=NULL,dunning_attempts=0,
+        last_charge_error='',updated_at=now() FROM subscription_invoices i WHERE s.id=$1 AND i.id=$2")
+        .bind(sub).bind(invoice).execute(&mut **tx).await?;
+    sqlx::query(
+        "UPDATE license_grants g SET status='active',expires_at=s.current_period_end,
+        grace_until=NULL,rev_epoch=rev_epoch+1,updated_at=now() FROM module_subscriptions s
+        WHERE s.id=$1 AND g.id=s.license_id AND g.module_id=s.module_id AND g.buyer_id=s.buyer_id
+        AND g.plan_kind='subscription_active' AND g.status IN ('active','grace')",
+    )
+    .bind(sub)
+    .execute(&mut **tx)
+    .await?;
+    enqueue_subscription_webhook(tx, sub, "subscription.renewed", cycle).await?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn interval_days_maps_billing_cycles() {
-        assert_eq!(interval_days("monthly"), 30);
-        assert_eq!(interval_days("quarterly"), 90);
-        assert_eq!(interval_days("yearly"), 365);
+    #[tokio::test]
+    #[ignore = "requires disposable migrated fixture and RENEWAL_FIXTURE=1"]
+    async fn renewal_races() -> anyhow::Result<()> {
+        anyhow::ensure!(std::env::var("RENEWAL_FIXTURE").as_deref() == Ok("1"));
+        let cfg = crate::config::AppConfig::from_env()?;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(5)
+            .connect(&cfg.database_url)
+            .await?;
+        let state = AppState::new(pool, cfg)?;
+        let (module, seller): (Uuid, Uuid) =
+            sqlx::query_as("SELECT id,seller_id FROM modules LIMIT 1")
+                .fetch_one(&state.db)
+                .await?;
+        let buyer: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE id<>$1 LIMIT 1")
+            .bind(seller)
+            .fetch_one(&state.db)
+            .await?;
+        let plan:Uuid=sqlx::query_scalar("INSERT INTO module_subscription_plans(module_id,seller_id,code,title,billing_model,interval_unit,price_kopecks)
+    VALUES($1,$2,uuidv7()::text,'fixture','updates_support','monthly',10000) RETURNING id").bind(module).bind(seller).fetch_one(&state.db).await?;
+        for provider in ["cloudpayments", "tbank", "tochka", "yookassa"] {
+            let sub:Uuid=sqlx::query_scalar("INSERT INTO module_subscriptions(plan_id,module_id,seller_id,buyer_id,payment_provider,price_kopecks,
+            current_period_start,current_period_end,next_charge_at,auto_renew,mandate_at,mandate_amount,mandate_interval,payment_token_cipher)
+            VALUES($1,$2,$3,$4,$5,10000,'2024-01-01 UTC','2024-01-31 UTC',now(),true,now(),10000,'monthly','fake') RETURNING id")
+            .bind(plan).bind(module).bind(seller).bind(buyer).bind(provider).fetch_one(&state.db).await?;
+            tokio::try_join!(process_due_renewals(&state), process_due_renewals(&state))?;
+            let rows:Vec<(Uuid,bool)>=sqlx::query_as("SELECT id,period_end='2024-02-29 UTC' FROM subscription_invoices WHERE subscription_id=$1")
+            .bind(sub).fetch_all(&state.db).await?;
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].1);
+            let id = rows[0].0;
+            let mut tx = state.db.begin().await?;
+            assert!(
+                apply_verified_renewal(&mut tx, id, provider, "ref", 99, "RUB")
+                    .await
+                    .is_err()
+            );
+            assert!(
+                apply_verified_renewal(&mut tx, id, provider, "ref", 10000, "USD")
+                    .await
+                    .is_err()
+            );
+            assert!(apply_verified_renewal(&mut tx, id, provider, "ref", 10000, "RUB").await?);
+            assert!(!apply_verified_renewal(&mut tx, id, provider, "ref", 10000, "RUB").await?);
+            assert!(
+                apply_verified_renewal(&mut tx, id, provider, "another", 10000, "RUB")
+                    .await
+                    .is_err()
+            );
+            tx.commit().await?;
+            process_due_renewals(&state).await?;
+            let next:Uuid=sqlx::query_scalar("SELECT id FROM subscription_invoices WHERE subscription_id=$1 AND period_end='2024-03-31 UTC'").bind(sub).fetch_one(&state.db).await?;
+            set_buyer_subscription_state(&state, sub, Some(buyer), "canceled").await?;
+            let mut tx = state.db.begin().await?;
+            assert!(
+                apply_verified_renewal(&mut tx, next, provider, "additional", 10000, "RUB")
+                    .await
+                    .is_err()
+            );
+            tx.rollback().await?;
+            sqlx::query("DELETE FROM module_subscriptions WHERE id=$1")
+                .bind(sub)
+                .execute(&state.db)
+                .await?;
+        }
+        sqlx::query("DELETE FROM module_subscription_plans WHERE id=$1")
+            .bind(plan)
+            .execute(&state.db)
+            .await?;
+        Ok(())
     }
 }
