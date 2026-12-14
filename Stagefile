@@ -1,0 +1,9 @@
+:8080 {
+    header X-Robots-Tag "noindex, nofollow"
+    reverse_proxy web:8080 {
+        transport http {
+            keepalive 90s
+            keepalive_idle_conns_per_host 128
+        }
+    }
+}

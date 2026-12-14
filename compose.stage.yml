@@ -1,0 +1,45 @@
+name: miro-stage
+services:
+  db:
+    image: postgres:19-bookworm
+    environment:
+      POSTGRES_PASSWORD: ${STAGE_DB_PASSWORD:?run scripts/stage.sh}
+      POSTGRES_DB: stage
+    volumes: [stage-db:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "stage"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    networks: [sandbox]
+  proxy:
+    image: caddy:2-alpine
+    command: ["caddy","run","--config","/etc/caddy/Stagefile","--adapter","caddyfile"]
+    volumes: ["./Stagefile:/etc/caddy/Stagefile:ro,Z"]
+    ports: ["127.0.0.1:18587:8080"]
+    networks: [edge, sandbox]
+    depends_on: [web]
+  web:
+    image: ${STAGE_IMAGE:?set STAGE_IMAGE}
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      PRIMARY_ORIGIN: http://localhost:18587
+      DOCS_ORIGIN: http://docs.localhost:18587
+      DATABASE_URL: postgres://postgres:${STAGE_DB_PASSWORD}@db/stage
+      AUTH_SETTINGS_KEY: ${STAGE_KEY:?run scripts/stage.sh}
+      RELEASE_DIR: /app/releases
+      MONITOR_DIR: /app/monitor
+    networks: [sandbox]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+networks:
+  edge:
+    ipam:
+      config: [{subnet: "192.0.2.208/28"}]
+  sandbox:
+    internal: true
+    ipam:
+      config: [{subnet: "192.0.2.192/28"}]
+volumes:
+  stage-db:

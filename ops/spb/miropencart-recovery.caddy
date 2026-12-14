@@ -1,0 +1,65 @@
+# Only locally generated edge failures enter the private collector file.
+log {
+    output discard
+}
+log miro_edge {
+    no_hostname
+    output file {$MONITOR_EDGE_LOG:/var/log/miro-monitor/miro-edge.log} {
+        mode 0644
+        roll_size 4MiB
+        roll_keep 8
+        roll_uncompressed
+    }
+    format filter {
+        request delete
+        resp_headers delete
+        user_id delete
+    }
+}
+map {path} {miro_op} {
+    /readyz probe
+    ~^/(?:[a-z]{2}/)?(?:checkout|account/orders)/ payment
+    ~^/webhooks/ webhook
+    ~^/(?:[a-z]{2}/)?auth/ login
+    default page
+}
+# Standalone GET/HEAD recovery when the upstream cannot answer.
+handle_errors 425 502 503 504 {
+    log_name miro_edge
+    log_append miro_id {http.request.uuid}
+    log_append miro_site {host}
+    log_append miro_op {miro_op}
+    @too_early expression {err.status_code} == 425
+    respond @too_early "" 425
+    @miro_browser {
+        method GET HEAD
+        header Accept *text/html*
+        not header HX-Request *
+        not path /api/* /webhooks/* /static/* /media/* /readyz *.xml *.txt */download/* */documents/* */callback
+    }
+    handle @miro_browser {
+        map {path} {bureau_lang} {bureau_name} {bureau_title} {bureau_message} {bureau_home} {bureau_path} {
+            ~^/az(?:/|$) az "Tapıntılar bürosu" "Səhifə müvəqqəti əlçatan deyil" "Səhifəni bir az sonra açın." "Ana səhifə" /az/
+            ~^/be(?:/|$) be "Бюро знаходак" "Старонка часова недаступная" "Адкрыйце старонку крыху пазней." "Галоўная" /be/
+            ~^/de(?:/|$) de "Fundbüro" "Seite vorübergehend nicht verfügbar" "Öffne diese Seite etwas später erneut." "Startseite" /de/
+            ~^/en(?:/|$) en "Lost and found" "Page temporarily unavailable" "Try opening this page again in a moment." "Home" /en/
+            ~^/es(?:/|$) es "Objetos perdidos" "Página temporalmente no disponible" "Vuelve a abrir la página en unos momentos." "Inicio" /es/
+            ~^/fr(?:/|$) fr "Objets trouvés" "Page temporairement indisponible" "Réessayez d’ouvrir cette page dans un instant." "Accueil" /fr/
+            ~^/hy(?:/|$) hy "Գտածոների բաժին" "Էջը ժամանակավորապես անհասանելի է" "Մի փոքր անց կրկին բացեք էջը։" "Գլխավոր" /hy/
+            ~^/ka(?:/|$) ka "ნაპოვნი ნივთების ბიურო" "გვერდი დროებით მიუწვდომელია" "ცოტა ხანში ისევ გახსენით გვერდი." "მთავარი" /ka/
+            ~^/kk(?:/|$) kk "Табылған заттар бюросы" "Бет уақытша қолжетімсіз" "Бетті сәл кейінірек ашып көріңіз." "Басты бет" /kk/
+            ~^/uk(?:/|$) uk "Бюро знахідок" "Сторінка тимчасово недоступна" "Спробуйте відкрити сторінку трохи пізніше." "Головна" /uk/
+            ~^/uz(?:/|$) uz "Topilmalar byurosi" "Sahifa vaqtincha ishlamayapti" "Sahifani sal keyinroq oching." "Asosiy" /uz/
+            default ru "Бюро находок" "Страница временно недоступна" "Попробуйте открыть страницу чуть позже." "Главная" /
+        }
+        header {
+            Content-Type "text/html; charset=utf-8"
+            Cache-Control "no-store"
+            X-Robots-Tag noindex
+            Content-Language {bureau_lang}
+            Vary "Accept, HX-Request"
+        }
+        respond `<!doctype html><html lang="{bureau_lang}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{bureau_title}</title><body style="margin:0;background:#faf9f5;color:#17233a;font:1.1rem/1.5 system-ui"><main style="max-width:38rem;margin:12vh auto;padding:2rem"><p style="color:#2148ab">{bureau_name} / {err.status_code}</p><h1>{bureau_title}</h1><p><code>{http.request.uuid}</code></p><p>{bureau_message}</p><a style="color:#1745bd;padding:.5rem 0" href="{bureau_path}">{bureau_home} →</a></main></body></html>` {err.status_code}
+    }
+    respond "{err.status_code}" {err.status_code}
+}

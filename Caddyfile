@@ -48,6 +48,8 @@ xn--80ajijhifihgw.xn--p1ai, www.xn--80ajijhifihgw.xn--p1ai, www.miropencart.ru {
         header_up X-Real-IP {remote_host}
         header_up X-Miro-Request-Id {http.request.uuid}
         transport http {
+            keepalive 90s
+            keepalive_idle_conns_per_host 128
             dial_timeout 3s
             compression off
         }
