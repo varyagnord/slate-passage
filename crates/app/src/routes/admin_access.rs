@@ -63,7 +63,7 @@ const MANAGEMENT_PROOF:&str = "SELECT l.user_id FROM admin_live_sessions l
     WHERE l.token_hash=$1 AND l.user_id=$2
       AND CASE WHEN l.admin_password_only THEN s.password_at>clock_timestamp()-interval '10 minutes'
                ELSE l.key_fresh END FOR SHARE OF s";
-async fn management<'a>(s: &'a AppState, a: AdminSession) -> Result<Tx<'a>, AppError> {
+pub(super) async fn management<'a>(s: &'a AppState, a: AdminSession) -> Result<Tx<'a>, AppError> {
     owner(a)?;
     let mut tx = s.db.begin().await?;
     let fresh:Option<Uuid>=sqlx::query_scalar(MANAGEMENT_PROOF).bind(a.digest.as_slice()).bind(OWNER).fetch_optional(&mut *tx).await?;

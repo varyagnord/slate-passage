@@ -189,7 +189,8 @@ async fn process_due_renewals(state: &AppState) -> anyhow::Result<()> {
           FROM module_subscriptions s JOIN module_subscription_plans p
             ON p.id=s.plan_id AND p.seller_id=s.seller_id AND p.module_id=s.module_id
           JOIN modules m ON m.id=s.module_id AND m.seller_id=s.seller_id
-          WHERE p.support_kopecks IS NOT NULL AND s.current_period_end<=now()
+          WHERE p.support_kopecks IS NOT NULL AND (p.support_kopecks=0 OR p.support_schedule IS NOT NULL)
+            AND commerce_allowed(s.seller_id,s.price_kopecks) AND s.current_period_end<=now()
             AND s.status IN ('active','trialing') AND s.auto_renew AND s.next_charge_at<=now()
             AND p.enabled AND p.interval_unit=s.mandate_interval AND p.price_kopecks=s.mandate_amount
             AND NOT EXISTS (SELECT FROM subscription_invoices i WHERE i.subscription_id=s.id AND i.period_start=s.current_period_end)
@@ -272,13 +273,16 @@ pub async fn apply_verified_renewal(
     .execute(&mut **tx)
     .await?;
     anyhow::ensure!(updated.rows_affected() == 1, "Concurrent settlement");
-    sqlx::query("INSERT INTO subscription_receipt_jobs(invoice_id,kind,lines,electronic_kopecks,offset_kopecks,state)
-        SELECT id,'income',receipt_lines,amount_kopecks,0,'pending' FROM subscription_invoices WHERE id=$1
+    sqlx::query("INSERT INTO subscription_receipt_jobs(invoice_id,kind,lines,electronic_kopecks,offset_kopecks,state,installment,due_at)
+        SELECT id,'income',receipt_lines,amount_kopecks,0,'pending',1,now() FROM subscription_invoices WHERE id=$1
         UNION ALL
-        SELECT id,'support_offset',jsonb_build_array(line || jsonb_build_object('method',4)),0,
-               (line->>'amount_kopecks')::bigint,'awaiting_service'
-        FROM subscription_invoices CROSS JOIN LATERAL jsonb_array_elements(receipt_lines) line
-        WHERE id=$1 AND line->>'method'='1'")
+        SELECT i.id,'support_offset',jsonb_build_array(line || jsonb_build_object('method',4,'amount_kopecks',part.amount,
+            'label',left(line->>'label',104)||' · этап '||part.seq)),0,part.amount,'awaiting_service',part.seq,part.due
+        FROM subscription_invoices i JOIN module_subscriptions s ON s.id=i.subscription_id
+        JOIN module_subscription_plans p ON p.id=s.plan_id CROSS JOIN LATERAL jsonb_array_elements(i.receipt_lines) line
+        CROSS JOIN LATERAL support_installments((line->>'amount_kopecks')::bigint,i.period_start,i.period_end,
+            CASE WHEN p.support_schedule='monthly' THEN CASE p.interval_unit WHEN 'yearly' THEN 12 WHEN 'quarterly' THEN 3 ELSE 1 END ELSE 1 END) part
+        WHERE i.id=$1 AND line->>'method'='1'")
         .bind(invoice).execute(&mut **tx).await?;
     sqlx::query("UPDATE module_subscriptions s SET status='active',current_period_start=i.period_start,
         current_period_end=i.period_end,next_charge_at=i.period_end,grace_until=NULL,dunning_attempts=0,
@@ -318,8 +322,10 @@ mod tests {
             .bind(seller)
             .fetch_one(&state.db)
             .await?;
-        let plan:Uuid=sqlx::query_scalar("INSERT INTO module_subscription_plans(module_id,seller_id,code,title,billing_model,interval_unit,price_kopecks,support_kopecks)
-    VALUES($1,$2,uuidv7()::text,'fixture','updates_support','monthly',10000,3000) RETURNING id").bind(module).bind(seller).fetch_one(&state.db).await?;
+        sqlx::query("INSERT INTO seller_profiles(user_id,public_brand_name,tax_regime,legal_type,legal_name,verified_at,selling_state)
+        VALUES($1,'Fixture','usn_no_vat','ip','Fixture',now(),'active') ON CONFLICT DO NOTHING").bind(seller).execute(&state.db).await?;
+        let plan:Uuid=sqlx::query_scalar("INSERT INTO module_subscription_plans(module_id,seller_id,code,title,billing_model,interval_unit,price_kopecks,support_kopecks,support_schedule)
+    VALUES($1,$2,uuidv7()::text,'fixture','updates_support','monthly',10000,3000,'period') RETURNING id").bind(module).bind(seller).fetch_one(&state.db).await?;
         for provider in ["cloudpayments", "tbank", "tochka", "yookassa"] {
             let sub:Uuid=sqlx::query_scalar("INSERT INTO module_subscriptions(plan_id,module_id,seller_id,buyer_id,payment_provider,price_kopecks,
             current_period_start,current_period_end,next_charge_at,auto_renew,mandate_at,mandate_amount,mandate_interval,payment_token_cipher)
@@ -410,6 +416,7 @@ mod tests {
                     ("support_offset".into(), 0, 3000, "awaiting_service".into())
                 ]
             );
+            sqlx::query("DELETE FROM renewal_payments WHERE invoice_id=$1").bind(id).execute(&state.db).await?;
             sqlx::query("DELETE FROM subscription_receipt_jobs WHERE invoice_id=$1")
                 .bind(id)
                 .execute(&state.db)

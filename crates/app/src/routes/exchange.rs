@@ -84,6 +84,7 @@ pub struct CreateTaskForm {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct AdminSettingsForm {
+    pub revision: i64,
     pub enabled: String,
     pub fee_standard_bps: i32,
     pub fee_pro_bps: i32,
@@ -96,7 +97,7 @@ pub struct AdminSettingsForm {
     pub pro_head_start_minutes: i32,
     pub auto_accept_days: i32,
     pub require_ocmod_scan: String,
-    pub require_npd_check_before_payout: String,
+
     pub allow_b2b_nominal_escrow: String,
     pub notify_tg_max_on_new_task: String,
     pub anti_bypass_guard_enabled: String,
@@ -167,21 +168,23 @@ pub async fn index(
         false
     };
 
-    let (tasks, services) = tokio::try_join!(
+    let (tasks, services) = if settings.enabled { tokio::try_join!(
         exchange::list_public_tasks(&state, Some(&q.category), viewer_is_pro),
         exchange::list_fixed_services(&state),
-    )?;
+    )? } else { (vec![],vec![]) };
 
     let tpl = ExchangeIndexTemplate {
         lang,
         enabled: settings.enabled,
+        suggest: settings.ai_brief_enabled,
+        b2b: settings.allow_b2b_nominal_escrow,
         active_category: q.category,
         from_forum_slug: q.from_forum,
         signed_in: viewer.is_some(),
         viewer_is_pro,
-        fee_standard_pct: settings.fee_standard_bps / 100,
-        fee_pro_pct: settings.fee_pro_bps / 100,
-        fee_friendly_pct: settings.fee_friendly_bps / 100,
+        fee_standard_pct: (settings.fee_standard_bps as f64 / 100.0).to_string().replace(".", ","),
+        fee_pro_pct: (settings.fee_pro_bps as f64 / 100.0).to_string().replace(".", ","),
+        fee_friendly_pct: (settings.fee_friendly_bps as f64 / 100.0).to_string().replace(".", ","),
         tasks: tasks
             .into_iter()
             .map(|t| ExchangeTaskView {
@@ -243,7 +246,7 @@ pub async fn ai_brief_preview(
         query
     };
 
-    if !settings.ai_brief_enabled {
+    if !settings.enabled || !settings.ai_brief_enabled {
         if is_hx(&headers) {
             return Ok(Html("<div class=\"text-secondary small\">ИИ-бриф временно отключён администратором.</div>").into_response());
         }
@@ -373,10 +376,21 @@ pub async fn create_task(
         ));
     }
 
+    if form.budget_min_rub < 500 || form.budget_max_rub < form.budget_min_rub || form.budget_max_rub > 50_000_000 {
+        return Err(AppError::BadRequest("Проверьте границы бюджета. Минимум 500 ₽, верхняя граница не ниже минимальной.".into()));
+    }
     let min_rub = form.budget_min_rub.clamp(500, 50_000_000);
     let max_rub = form.budget_max_rub.clamp(min_rub, 50_000_000);
     let min_k = min_rub.saturating_mul(100);
     let max_k = max_rub.saturating_mul(100);
+    if checked(&form.is_urgent) || checked(&form.is_private_nda) || checked(&form.is_friendly_repeat) {
+        return Err(AppError::BadRequest("Продвижение и специальные тарифы пока недоступны.".into()));
+    }
+    let mut tx = state.db.begin().await?;
+    let settings = exchange::lock_intake(&mut tx).await?;
+    if form.settlement_mode=="b2b_elba_nominal" && !settings.allow_b2b_nominal_escrow {
+        return Err(AppError::BadRequest("Задачи с оплатой по счёту отключены.".into()));
+    }
     let is_urgent = checked(&form.is_urgent);
     let is_private_nda = checked(&form.is_private_nda);
     let is_friendly = checked(&form.is_friendly_repeat);
@@ -394,6 +408,11 @@ pub async fn create_task(
         Uuid::new_v4().simple().to_string()[..10].to_ascii_lowercase()
     );
 
+    if !matches!(form.category.as_str(),""|"custom-dev"|"54fz-payments"|"speed-cwv"|"erp-1c-sync")
+        || !(1..=180).contains(&form.deadline_days) || form.oc_version.chars().count()>80 || form.php_version.chars().count()>40
+        || !matches!(form.settlement_mode.as_str(),"b2c_cloudpayments"|"b2b_elba_nominal") {
+        return Err(AppError::BadRequest("Проверьте категорию, версии, способ оплаты и срок задачи.".into()));
+    }
     let category = if form.category.trim().is_empty() {
         "custom-dev"
     } else {
@@ -430,8 +449,9 @@ pub async fn create_task(
     .bind(is_friendly)
     .bind(boost_paid)
     .bind(settings.pro_head_start_minutes)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     state.cache.bump_exchange();
     if !is_private_nda {
@@ -457,6 +477,7 @@ pub async fn task_detail(
     Path(slug): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    if !exchange::load_settings_cached(&state).await?.enabled { return Err(AppError::NotFound); }
     let (viewer, task_opt) = tokio::try_join!(
         customer::current(&state, &headers),
         exchange::load_task_for_route(&state, &slug),
@@ -712,7 +733,7 @@ pub async fn deal_room(
                 d.title, d.settlement_channel, d.fee_tier,
                 d.gross_kopecks, d.applied_fee_bps, d.b2b_surcharge_bps,
                 d.platform_fee_kopecks, d.executor_net_kopecks,
-                d.payment_hold_status, d.payout_bank, d.npd_check_status, d.status
+                d.payment_hold_status, d.payout_bank, CASE WHEN commerce_allowed(d.executor_id,0) THEN 'Профиль проверен' ELSE 'Нужна проверка профиля' END AS npd_check_status, d.status
          FROM exchange_deals d
          JOIN users bu ON bu.id = d.buyer_id
          JOIN users eu ON eu.id = d.executor_id
@@ -957,7 +978,7 @@ pub async fn admin_index(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Extension(_actor): Extension<AdminSession>,
 ) -> Result<impl IntoResponse, AppError> {
-    let settings_fut = exchange::load_settings_cached(&state);
+    let settings_fut = exchange::load_settings(&state.db);
     let disputes_fut = async {
         sqlx::query_as::<_, AdminDisputeRow>(
             "SELECT disp.id, d.id AS deal_id, d.deal_number, d.title AS deal_title,
@@ -966,7 +987,7 @@ pub async fn admin_index(
                     disp.status
              FROM exchange_disputes disp
              JOIN exchange_deals d ON d.id = disp.deal_id
-             ORDER BY (disp.status = 'open') DESC, disp.created_at DESC
+             WHERE disp.status='open' ORDER BY disp.created_at
              LIMIT 30",
         )
         .fetch_all(&state.db)
@@ -975,9 +996,16 @@ pub async fn admin_index(
     };
     let (settings, disputes) = tokio::try_join!(settings_fut, disputes_fut)?;
 
+    let metrics:(i64,i64,i64,i64) = sqlx::query_as("SELECT
+        (SELECT count(*) FROM exchange_tasks WHERE status='open'),
+        (SELECT count(*) FROM exchange_deals WHERE status='awaiting_funding'),
+        (SELECT count(*) FROM exchange_settlement_queue WHERE state<>'confirmed'),
+        (SELECT count(*) FROM payout_npd_requests WHERE state='queued')").fetch_one(&state.db).await?;
     let tpl = AdminExchangeTemplate {
+        metrics,
         lang,
         settings: miropencart_templates::exchange::AdminExchangeSettingsView {
+            revision: settings.revision,
             enabled: settings.enabled,
             fee_standard_bps: settings.fee_standard_bps,
             fee_pro_bps: settings.fee_pro_bps,
@@ -1017,12 +1045,20 @@ pub async fn admin_index(
 
 pub async fn admin_save_settings(
     State(state): State<AppState>,
-    Extension(_actor): Extension<AdminSession>,
+    Extension(actor): Extension<AdminSession>,
     headers: HeaderMap,
     Form(form): Form<AdminSettingsForm>,
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
-    sqlx::query(
+    if !(0..=4000).contains(&form.fee_standard_bps) || !(0..=4000).contains(&form.fee_pro_bps)
+        || !(0..=2000).contains(&form.fee_friendly_bps) || !(0..=1000).contains(&form.b2b_surcharge_bps)
+        || !(0..=1440).contains(&form.pro_head_start_minutes) || !(1..=30).contains(&form.auto_accept_days)
+        || [form.pro_monthly_rub,form.urgent_boost_rub,form.bid_boost_rub,form.nda_private_rub].iter().any(|v|!(0..=50_000_000).contains(v)) {
+        return Err(AppError::BadRequest("Проверьте диапазоны ставок, сроков и цен.".into()));
+    }
+    let mut tx=super::admin_access::management(&state,actor).await?;
+    sqlx::query("SELECT set_config('miro.exchange_actor',$1,true)").bind(actor.user_id.to_string()).execute(&mut *tx).await?;
+    let saved=sqlx::query(
         "UPDATE exchange_settings
          SET enabled = $1,
              fee_standard_bps = $2,
@@ -1040,9 +1076,9 @@ pub async fn admin_save_settings(
              allow_b2b_nominal_escrow = $14,
              notify_tg_max_on_new_task = $15,
              anti_bypass_guard_enabled = $16,
-             ai_brief_enabled = $17,
+             ai_brief_enabled = $17, revision=revision+1,
              updated_at = now()
-         WHERE id = 1",
+         WHERE id = 1 AND revision=$18",
     )
     .bind(checked(&form.enabled))
     .bind(form.fee_standard_bps.clamp(0, 4000))
@@ -1056,13 +1092,18 @@ pub async fn admin_save_settings(
     .bind(form.pro_head_start_minutes.clamp(0, 1440))
     .bind(form.auto_accept_days.clamp(1, 30))
     .bind(checked(&form.require_ocmod_scan))
-    .bind(checked(&form.require_npd_check_before_payout))
+    .bind(true)
     .bind(checked(&form.allow_b2b_nominal_escrow))
     .bind(checked(&form.notify_tg_max_on_new_task))
     .bind(checked(&form.anti_bypass_guard_enabled))
     .bind(checked(&form.ai_brief_enabled))
-    .execute(&state.db)
+    .bind(form.revision)
+    .execute(&mut *tx)
     .await?;
+    if saved.rows_affected()!=1 {
+        return Err(AppError::BadRequest("Другой администратор изменил настройки. Обновите страницу.".into()));
+    }
+    tx.commit().await?;
 
     state.cache.bump_exchange();
     if is_hx(&headers) {
@@ -1083,7 +1124,8 @@ pub async fn admin_resolve_dispute(
     Form(form): Form<ResolveDisputeForm>,
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
-    exchange::resolve_dispute(&state, id, actor.user_id, form.buyer_refund_percent).await?;
+    let tx=super::admin_access::management(&state,actor).await?;
+    exchange::resolve_dispute(&state, tx, id, actor.user_id, form.buyer_refund_percent).await?;
     if is_hx(&headers) {
         return Ok(with_toast(
             Html("<span class=\"badge bg-success-subtle text-success border border-success-subtle\">Спор закрыт арбитром</span>").into_response(),
@@ -1099,6 +1141,7 @@ pub async fn ws_exchange_feed(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    if !exchange::load_settings_cached(&state).await?.enabled { return Err(AppError::NotFound); }
     require_same_origin(&state, &headers)?;
     let permit = state.chat_hub.acquire_slot().ok_or(AppError::Classified(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -1169,6 +1212,7 @@ pub async fn ws_exchange_task(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
+    if !exchange::load_settings_cached(&state).await?.enabled { return Err(AppError::NotFound); }
     let (viewer, task_opt) = tokio::try_join!(
         customer::current(&state, &headers),
         exchange::load_task_for_route(&state, &slug),

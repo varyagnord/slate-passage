@@ -25,6 +25,7 @@ BEGIN
  VALUES(seller,test_inn,today,npd_tax_limit()-10000,'fixture',owner_id);
  FOREACH profile IN ARRAY ARRAY['self_employed_npd','ip'] LOOP
     UPDATE seller_profiles SET legal_type=profile WHERE user_id=seller;
+    UPDATE payout_npd_requests SET state='active' WHERE seller_id=seller;
     FOREACH decision IN ARRAY ARRAY['npd_inactive','error','npd_active'] LOOP
       UPDATE taxpayer_checks SET status=decision WHERE inn=test_inn AND check_kind='fns_npd' AND check_date=today;
       IF (payout_tax_problem(seller) IS NULL) IS DISTINCT FROM (decision='npd_active') THEN

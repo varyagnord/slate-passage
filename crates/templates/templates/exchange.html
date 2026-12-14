@@ -1,34 +1,40 @@
 {% extends "base.html" %}
-{% block title %}Биржа Мир OpenCart — заказы и эскроу-сделки{% endblock %}
+{% block title %}Биржа Мир OpenCart — задачи и разработчики{% endblock %}
 {% block head_scripts %}<script defer src="{{ "/static/js/exchange-live.js"|asset }}"></script>{% endblock %}
 {% block content %}
 <div class="mx-auto max-w-6xl space-y-6">
   <header class="space-y-4">
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div class="space-y-1 max-w-3xl">
-        <h1 class="text-3xl font-extrabold tracking-tight text-(--ink)">Биржа Мир OpenCart</h1>
+        <h1 class="text-3xl font-extrabold tracking-tight text-(--ink)">Биржа задач OpenCart</h1>
         <p class="text-sm text-(--muted)">
-          Опишите задачу и выберите исполнителя. Резервирование денег через банк пока не подключено.
+          Найдите разработчика для магазина или предложите решение заказчику.
         </p>
       </div>
+      {% if enabled %}
+      {% if signed_in %}<a href="#new-task" class="primary-button lg:hidden">Создать задачу</a>
+      {% else %}<a href="{{ ""|locale_prefix }}/auth/login" class="primary-button lg:hidden">Войти и создать задачу</a>{% endif %}
+      {% endif %}
       {% if !enabled %}
       <div class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-        Биржа переведена в режим обслуживания.
+        Приём новых задач и откликов приостановлен. Уже открытые сделки доступны по их ссылкам.
       </div>
       {% endif %}
     </div>
 
+    {% if enabled %}
     <div class="border-b border-(--border) flex flex-wrap items-center justify-between gap-3">
       <nav aria-label="Категории биржи" class="flex items-center gap-6 overflow-x-auto text-sm">
         <a href="{{ ""|locale_prefix }}/exchange" class="pb-3 whitespace-nowrap border-b-2 {% if active_category.is_empty() %}border-(--accent) font-semibold text-(--ink){% else %}border-transparent text-(--muted){% endif %}">Все задачи</a>
         <a href="{{ ""|locale_prefix }}/exchange?category=54fz-payments" class="pb-3 whitespace-nowrap border-b-2 {% if active_category == "54fz-payments" %}border-(--accent) font-semibold text-(--ink){% else %}border-transparent text-(--muted){% endif %}">Оплата и 54-ФЗ</a>
-        <a href="{{ ""|locale_prefix }}/exchange?category=speed-cwv" class="pb-3 whitespace-nowrap border-b-2 {% if active_category == "speed-cwv" %}border-(--accent) font-semibold text-(--ink){% else %}border-transparent text-(--muted){% endif %}">Скорость и CWV</a>
+        <a href="{{ ""|locale_prefix }}/exchange?category=speed-cwv" class="pb-3 whitespace-nowrap border-b-2 {% if active_category == "speed-cwv" %}border-(--accent) font-semibold text-(--ink){% else %}border-transparent text-(--muted){% endif %}">Скорость сайта</a>
         <a href="{{ ""|locale_prefix }}/exchange?category=erp-1c-sync" class="pb-3 whitespace-nowrap border-b-2 {% if active_category == "erp-1c-sync" %}border-(--accent) font-semibold text-(--ink){% else %}border-transparent text-(--muted){% endif %}">1С / ERP</a>
       </nav>
       <p class="pb-2.5 text-xs font-mono text-(--muted) tabular-nums">
-        Комиссия: {{ fee_standard_pct }}% стандарт · {{ fee_pro_pct }}% PRO · {{ fee_friendly_pct }}% по знакомству
+        Комиссия исполнителя · {{ fee_standard_pct }}% стандарт · {{ fee_pro_pct }}% PRO
       </p>
     </div>
+    {% endif %}
   </header>
 
   {% if enabled %}
@@ -36,7 +42,8 @@
     <div class="lg:col-span-7 space-y-6">
       {% if tasks.is_empty() %}
       <div data-exchange-feed class="rounded-xl border border-(--border) bg-white p-6 text-sm text-(--muted)">
-        Пока нет открытых задач в этой категории.
+        <h2 class="text-lg font-bold text-(--ink)">Открытых задач пока нет</h2>
+        <p class="mt-2">Здесь появятся задания с бюджетом и сроком. {% if !active_category.is_empty() %}<a class="underline" href="{{ ""|locale_prefix }}/exchange">Посмотреть все категории</a>{% else %}Вы можете опубликовать первую задачу.{% endif %}</p>
       </div>
       {% else %}
       <div data-exchange-feed class="rounded-xl border border-(--border) bg-white divide-y divide-(--border) overflow-hidden">
@@ -62,8 +69,16 @@
       </div>
       {% endif %}
 
+      <section class="rounded-xl border border-(--border) bg-white p-6 space-y-4 text-sm">
+        <h2 class="text-lg font-bold text-(--ink)">Как устроена биржа</h2>
+        <p><strong>Заказчику</strong> · Укажите версию магазина, ожидаемый результат, бюджет и срок. Сравните отклики и обсудите этапы работы.</p>
+        <p><strong>Разработчику</strong> · Откройте задачу, опишите решение и назовите цену. Для сделки потребуется проверенный профиль исполнителя.</p>
+        <details><summary class="cursor-pointer font-semibold py-2">Что нельзя публиковать?</summary><p>Не указывайте пароли, ключи API, данные покупателей и реквизиты карт. Замените их в примерах и журналах ошибок.</p></details>
+        <p class="rounded-lg bg-amber-50 p-4 text-amber-900"><strong>Оплата пока недоступна.</strong> Банк не резервирует деньги. Не переводите средства напрямую и не начинайте работу до подтверждения оплаты.</p>
+      </section>
+      {% if !services.is_empty() %}
       <div class="space-y-3">
-        <h2 class="text-xl font-bold text-(--ink)">Фикс-услуги: модуль + установка под ключ</h2>
+        <h2 class="text-xl font-bold text-(--ink)">Модули с установкой</h2>
         <div class="grid gap-4 sm:grid-cols-2">
           {% for svc in services %}
           <article class="rounded-xl border border-(--border) bg-white overflow-hidden flex flex-col justify-between">
@@ -99,13 +114,18 @@
           {% endfor %}
         </div>
       </div>
+      {% endif %}
     </div>
 
-    <aside class="lg:col-span-5 rounded-xl border border-(--border) bg-white p-6 space-y-4">
-      <h2 class="text-lg font-bold text-(--ink)">Опубликовать задачу в эскроу</h2>
+    <aside id="new-task" class="scroll-mt-32 lg:col-span-5 rounded-xl border border-(--border) bg-white p-6 space-y-4">
+      <h2 class="text-lg font-bold text-(--ink)">Новая задача</h2>
+      {% if !signed_in %}
+      <p class="text-sm text-(--muted)">Войдите, чтобы описать задачу, получать отклики и выбрать разработчика.</p>
+      <a class="primary-button w-full" href="{{ ""|locale_prefix }}/auth/login">Войти и создать задачу</a>
+      {% else %}
       {% if !from_forum_slug.is_empty() %}
       <p class="border border-blue-200 bg-blue-50 rounded-lg px-3 py-2 text-xs text-blue-950">
-        Перенос вопроса с форума <code>{{ from_forum_slug }}</code> в безопасную сделку.
+        Перенос вопроса с форума <code>{{ from_forum_slug }}</code> в новую задачу.
       </p>
       {% endif %}
 
@@ -117,27 +137,39 @@
 
       <form id="exchange-create-form" method="post" action="{{ ""|locale_prefix }}/exchange/tasks" class="space-y-3 text-sm">
         <label class="block space-y-1">
+          <span class="font-medium text-(--ink)">Категория</span>
+          <select name="category" class="field-input w-full">
+            <option value="custom-dev">Разработка и другие задачи</option>
+            <option value="54fz-payments"{% if active_category=="54fz-payments" %} selected{% endif %}>Оплата и 54-ФЗ</option>
+            <option value="speed-cwv"{% if active_category=="speed-cwv" %} selected{% endif %}>Скорость сайта</option>
+            <option value="erp-1c-sync"{% if active_category=="erp-1c-sync" %} selected{% endif %}>1С / ERP</option>
+          </select>
+        </label>
+        <label class="block space-y-1">
           <span class="font-medium text-(--ink)">Заголовок задачи</span>
           <input name="title" required minlength="8" maxlength="140" class="field-input w-full" placeholder="Настроить чеки 54-ФЗ НДС 5% на ocStore 3">
         </label>
         <label class="block space-y-1">
           <span class="font-medium text-(--ink)">Техническое задание</span>
-          <textarea name="summary" rows="4" required minlength="20" class="field-input w-full" placeholder="Опишите сборку OpenCart, шаблон и желаемый результат..."
-                    hx-post="{{ ""|locale_prefix }}/api/v1/exchange/ai-brief"
+          <textarea name="summary" rows="4" required minlength="20" maxlength="8000" class="field-input w-full" placeholder="Опишите сборку OpenCart, шаблон и желаемый результат..."
+                    {% if suggest %}hx-post="{{ ""|locale_prefix }}/api/v1/exchange/ai-brief"
                     hx-trigger="input changed delay:850ms"
                     hx-include="#exchange-create-form"
                     hx-target="#exchange-ai-brief-panel"
-                    hx-swap="innerHTML"></textarea>
+                    hx-swap="innerHTML"{% endif %}></textarea>
+          <small>Не публикуйте доступы к магазину и персональные данные.</small>
         </label>
+        {% if suggest %}
         <div class="flex flex-wrap items-center justify-between gap-2">
           <button type="button"
                   class="secondary-button text-xs"
                   hx-post="{{ ""|locale_prefix }}/api/v1/exchange/ai-brief"
                   hx-include="#exchange-create-form"
                   hx-target="#exchange-ai-brief-panel"
-                  hx-swap="innerHTML">Оценить ИИ-архитектором + подобрать модули</button>
+                  hx-swap="innerHTML">Подобрать готовые модули</button>
         </div>
-        <div id="exchange-ai-brief-panel"></div>
+        <div id="exchange-ai-brief-panel" aria-live="polite"></div>
+        {% endif %}
         <div class="grid grid-cols-2 gap-3">
           <label class="block space-y-1">
             <span class="font-medium text-(--ink)">Сборка OpenCart</span>
@@ -163,19 +195,15 @@
           </label>
         </div>
         <label class="block space-y-1">
-          <span class="font-medium text-(--ink)">Расчёт и закрывающие документы</span>
+          <span class="font-medium text-(--ink)">Предпочитаемый способ оплаты</span>
           <select name="settlement_mode" class="field-input w-full">
-            <option value="b2c_cloudpayments">Картой / СБП (CloudPayments холд + чек 54-ФЗ)</option>
-            <option value="b2b_elba_nominal">Юрлицо / ИП: счёт Контур.Эльбы + Номинальный счёт</option>
+            <option value="b2c_cloudpayments">Картой</option>
+            {% if b2b %}<option value="b2b_elba_nominal">По счёту для ИП или компании</option>{% endif %}
           </select>
         </label>
-        <div class="space-y-1.5 text-xs text-(--muted)">
-          <label class="flex items-center gap-2"><input type="checkbox" name="is_urgent" value="1"> Срочный заказ + рассылка PRO-авторам в Telegram и MAX</label>
-          <label class="flex items-center gap-2"><input type="checkbox" name="is_private_nda" value="1"> Закрытый NDA-тендер (только для PRO)</label>
-          <label class="flex items-center gap-2"><input type="checkbox" name="is_friendly_repeat" value="1"> Сейф-сделка по знакомству (льготная комиссия {{ fee_friendly_pct }}%)</label>
-        </div>
         <button type="submit" class="primary-button w-full">Опубликовать задачу</button>
       </form>
+      {% endif %}
     </aside>
   </section>
   {% endif %}

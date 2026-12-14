@@ -7,7 +7,7 @@ use crate::{
         exchange_domain::{
             ExchangeEconomics, ExchangeFeePolicy, FeeTier, MilestoneStatus, OcmodGateStatus,
             SettlementChannel, calculate_dispute_split, calculate_exchange_economics,
-            can_accept_milestone, can_submit_bid, detect_contact_leak, npd_payout_allowed,
+            can_accept_milestone, can_submit_bid, detect_contact_leak,
         },
         release_scanner,
     },
@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
 pub struct ExchangeSettingsRow {
+    pub revision: i64,
     pub enabled: bool,
     pub fee_standard_bps: i32,
     pub fee_pro_bps: i32,
@@ -44,7 +45,8 @@ pub struct ExchangeSettingsRow {
 impl Default for ExchangeSettingsRow {
     fn default() -> Self {
         Self {
-            enabled: true,
+            revision: 1,
+            enabled: false,
             fee_standard_bps: 1200,
             fee_pro_bps: 800,
             fee_friendly_bps: 400,
@@ -252,7 +254,7 @@ pub struct AdminDisputeRow {
 
 pub async fn load_settings<'e>(db: impl PgExecutor<'e>) -> Result<ExchangeSettingsRow, AppError> {
     let row = sqlx::query_as::<_, ExchangeSettingsRow>(
-        "SELECT enabled, fee_standard_bps, fee_pro_bps, fee_friendly_bps, b2b_surcharge_bps,
+        "SELECT revision,enabled, fee_standard_bps, fee_pro_bps, fee_friendly_bps, b2b_surcharge_bps,
                 pro_monthly_kopecks, urgent_boost_kopecks, bid_boost_kopecks, nda_private_kopecks,
                 pro_head_start_minutes, auto_accept_days, require_ocmod_scan,
                 require_npd_check_before_payout, allow_b2b_nominal_escrow,
@@ -262,7 +264,7 @@ pub async fn load_settings<'e>(db: impl PgExecutor<'e>) -> Result<ExchangeSettin
     )
     .fetch_optional(db)
     .await?;
-    Ok(row.unwrap_or_default())
+    row.ok_or(AppError::NotFound)
 }
 
 pub async fn load_settings_cached(state: &AppState) -> Result<ExchangeSettingsRow, AppError> {
@@ -553,6 +555,26 @@ pub async fn list_fixed_services(state: &AppState) -> Result<Vec<ExchangeFixedSe
     Ok((*arc).clone())
 }
 
+pub async fn lock_intake(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<ExchangeSettingsRow, AppError> {
+    let enabled: bool = sqlx::query_scalar("SELECT enabled FROM exchange_settings WHERE id=1 FOR SHARE")
+        .fetch_one(&mut **tx).await?;
+    if !enabled {
+        return Err(AppError::BadRequest("Приём новых задач и откликов приостановлен.".into()));
+    }
+    load_settings(&mut **tx).await
+}
+
+async fn check_executor(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, seller: Uuid, amount: i64) -> Result<(), AppError> {
+    sqlx::query("SELECT user_id FROM seller_profiles WHERE user_id=$1 FOR UPDATE")
+        .bind(seller).execute(&mut **tx).await?;
+    let allowed: bool = sqlx::query_scalar("SELECT commerce_allowed($1,$2)")
+        .bind(seller).bind(amount).fetch_one(&mut **tx).await?;
+    if !allowed {
+        return Err(AppError::BadRequest("Нужна актуальная проверка профиля исполнителя и доступного лимита дохода.".into()));
+    }
+    Ok(())
+}
+
 pub async fn submit_bid(
     state: &AppState,
     task_id: Uuid,
@@ -562,14 +584,9 @@ pub async fn submit_bid(
     pitch: &str,
     boost: bool,
 ) -> Result<Uuid, AppError> {
-    let settings = load_settings_cached(state).await?;
-    if !settings.enabled {
-        return Err(AppError::Classified(
-            StatusCode::FORBIDDEN,
-            "Биржа временно отключена администратором",
-            "forbidden",
-        ));
-    }
+    if boost { return Err(AppError::BadRequest("Платное продвижение пока недоступно.".into())); }
+    let mut tx = state.db.begin().await?;
+    let settings = lock_intake(&mut tx).await?;
     let pitch_clean = pitch.trim();
     if pitch_clean.chars().count() < 15 || pitch_clean.chars().count() > 2500 {
         return Err(AppError::BadRequest("Опишите план работ от 15 до 2500 символов".into()));
@@ -583,7 +600,7 @@ pub async fn submit_bid(
         )));
     }
 
-    let mut tx = state.db.begin().await?;
+
     let (buyer_id, task_title, task_slug, status, is_private_nda, prev_bids): (
         Uuid,
         String,
@@ -705,18 +722,18 @@ pub async fn accept_bid_start_escrow(
     buyer_id: Uuid,
     settlement_mode: &str,
 ) -> Result<Uuid, AppError> {
-    let settings = load_settings_cached(state).await?;
     let mut tx = state.db.begin().await?;
+    let settings = lock_intake(&mut tx).await?;
 
-    let (task_buyer_id, task_title, task_slug, is_private_nda, is_friendly, status): (
+    let (task_buyer_id, task_title, task_slug, is_private_nda, is_friendly, status,requested_channel): (
         Uuid,
         String,
         String,
         bool,
         bool,
-        String,
+        String, String,
     ) = sqlx::query_as(
-        "SELECT buyer_id, title, slug, is_private_nda, is_friendly_repeat, status
+        "SELECT buyer_id, title, slug, is_private_nda, is_friendly_repeat, status,settlement_mode
          FROM exchange_tasks WHERE id = $1 FOR UPDATE",
     )
     .bind(task_id)
@@ -744,6 +761,7 @@ pub async fn accept_bid_start_escrow(
     .await?
     .ok_or(AppError::NotFound)?;
 
+    check_executor(&mut tx,executor_id,price_kopecks).await?;
     let has_pro: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM exchange_pro_subscriptions WHERE seller_id = $1 AND status = 'active' AND expires_at > now())",
     )
@@ -759,6 +777,10 @@ pub async fn accept_bid_start_escrow(
         FeeTier::Standard
     };
 
+    if settlement_mode!=requested_channel { return Err(AppError::BadRequest("Способ оплаты не совпадает с заявкой.".into())); }
+    if settlement_mode=="b2b_elba_nominal" && !settings.allow_b2b_nominal_escrow {
+        return Err(AppError::BadRequest("Оплата по счёту отключена. Согласуйте способ оплаты с исполнителем.".into()));
+    }
     let channel = if settlement_mode == "b2b_elba_nominal" && settings.allow_b2b_nominal_escrow {
         SettlementChannel::B2bElbaNominalEdo
     } else {
@@ -1011,14 +1033,13 @@ pub async fn accept_milestone(
     let settings = load_settings_cached(state).await?;
     let mut tx = state.db.begin().await?;
 
-    let (deal_buyer, executor_id, npd_status, mut deal_status, hold_status): (
+    let (deal_buyer, executor_id, mut deal_status, hold_status): (
         Uuid,
         Uuid,
-        String,
         String,
         String,
     ) = sqlx::query_as(
-        "SELECT buyer_id, executor_id, npd_check_status, status, payment_hold_status
+        "SELECT buyer_id, executor_id, status, payment_hold_status
          FROM exchange_deals WHERE id = $1 FOR UPDATE",
     )
     .bind(deal_id)
@@ -1039,17 +1060,7 @@ pub async fn accept_milestone(
         ));
     }
 
-    let seller_legal_type: String = sqlx::query_scalar(
-        "SELECT coalesce(legal_type, 'self_employed_npd') FROM seller_profiles WHERE user_id = $1",
-    )
-    .bind(executor_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .unwrap_or_else(|| "self_employed_npd".into());
-
-    if let Err(reason) = npd_payout_allowed(&seller_legal_type, &npd_status, settings.require_npd_check_before_payout) {
-        return Err(AppError::BadRequest(reason.into()));
-    }
+    check_executor(&mut tx,executor_id,0).await?;
 
     let (position, ms_status_str, scan_str, archive_name, scan_summary): (
         i32,
@@ -1293,11 +1304,11 @@ pub async fn create_deal_message(
 
 pub async fn resolve_dispute(
     state: &AppState,
+    mut tx: sqlx::Transaction<'_,sqlx::Postgres>,
     dispute_id: Uuid,
     admin_id: Uuid,
     buyer_refund_percent: i64,
 ) -> Result<(), AppError> {
-    let mut tx = state.db.begin().await?;
     let (deal_id, buyer_id, executor_id, deal_number, gross_kopecks, base_bps, b2b_bps, status): (
         Uuid,
         Uuid,
@@ -1330,6 +1341,7 @@ pub async fn resolve_dispute(
     )
     .ok_or_else(|| AppError::BadRequest("Процент возврата должен быть от 0 до 100".into()))?;
 
+    if split.executor_net_kopecks>0 { check_executor(&mut tx,executor_id,0).await?; }
     let disp_status = if buyer_refund_percent == 100 {
         "resolved_buyer_refund"
     } else if buyer_refund_percent == 0 {

@@ -42,13 +42,15 @@ pub struct ExchangeFixedServiceView {
 pub struct ExchangeIndexTemplate {
     pub lang: String,
     pub enabled: bool,
+    pub suggest: bool,
+    pub b2b: bool,
     pub active_category: String,
     pub from_forum_slug: String,
     pub signed_in: bool,
     pub viewer_is_pro: bool,
-    pub fee_standard_pct: i32,
-    pub fee_pro_pct: i32,
-    pub fee_friendly_pct: i32,
+    pub fee_standard_pct: String,
+    pub fee_pro_pct: String,
+    pub fee_friendly_pct: String,
     pub tasks: Vec<ExchangeTaskView>,
     pub services: Vec<ExchangeFixedServiceView>,
 }
@@ -216,6 +218,7 @@ pub struct AdminDisputeView {
 #[derive(Template)]
 #[template(path = "admin_exchange.html")]
 pub struct AdminExchangeTemplate {
+    pub metrics: (i64,i64,i64,i64),
     pub lang: String,
     pub settings: AdminExchangeSettingsView,
     pub disputes: Vec<AdminDisputeView>,
@@ -224,6 +227,7 @@ pub struct AdminExchangeTemplate {
 /// Decoupled Askama view model for Admin Exchange settings so templates stay crate-independent.
 #[derive(Debug, Clone)]
 pub struct AdminExchangeSettingsView {
+    pub revision: i64,
     pub enabled: bool,
     pub fee_standard_bps: i32,
     pub fee_pro_bps: i32,

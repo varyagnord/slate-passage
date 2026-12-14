@@ -451,7 +451,7 @@ pub async fn submit(
         Some((buyer.id, test)),
     )
     .await? };
-    if pilot.is_some() && !sqlx::query_scalar::<_,bool>("SELECT npd_capacity($1,$2)")
+    if pilot.is_some() && !sqlx::query_scalar::<_,bool>("SELECT commerce_allowed($1,$2)")
         .bind(product.seller_id).bind(quote.total).fetch_one(&mut *tx).await? {
         return Err(AppError::BadRequest("Продажа приостановлена до сверки лимита НПД.".into()));
     }
@@ -1427,7 +1427,7 @@ async fn handle_webhook(
                     WHERE n.order_id=$1 AND p.closed_at IS NULL FOR SHARE OF p)
                 AND EXISTS(SELECT FROM seller_profiles WHERE user_id=$2 AND tax_regime='npd'
                        AND selling_state IN ('active','grace_period'))
-                AND payout_tax_problem($2) IS NULL AND npd_capacity($2,0)")
+                AND commerce_allowed($2,0)")
                 .bind(order.id).bind(seller).fetch_one(&mut **tx).await?;
             if !allowed || !super::npd::kkt_ready() {return Ok(13);}
         }

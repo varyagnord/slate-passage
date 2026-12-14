@@ -22,11 +22,8 @@
       {% if is_buyer && status == "open" %}
       <form method="post" action="{{ ""|locale_prefix }}/exchange/tasks/{{ slug }}/accept" class="flex flex-wrap items-center justify-end gap-2 pt-1">
         <input type="hidden" name="bid_id" value="{{ b.id }}">
-        <select name="settlement_mode" class="field-input text-xs">
-          <option value="{{ settlement_mode }}">Стандартный канал ({{ settlement_mode }})</option>
-          <option value="b2c_cloudpayments">CloudPayments Холд + 54-ФЗ</option>
-          <option value="b2b_elba_nominal">Контур.Эльба B2B + Номинальный счёт</option>
-        </select>
+        <input type="hidden" name="settlement_mode" value="{{ settlement_mode }}">
+        <p class="text-xs">Выбор исполнителя создаст сделку. Деньги не списываются и не резервируются.</p>
         <button type="submit" class="primary-button text-xs">Выбрать исполнителя</button>
         <p class="text-xs">Платёж пока не резервируется. Начинайте работу только после подтверждения оплаты.</p>
       </form>

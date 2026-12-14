@@ -25,6 +25,7 @@ export async function checkNpdRegister({owner,site,post,sql,ownerId,payBank,bik,
     INSERT INTO customer_sessions VALUES(decode('${digest(accountToken)}','hex'),'${seller}',now()+interval '1 hour',now()+interval '1 hour');
     INSERT INTO seller_profiles(user_id,public_brand_name,tax_regime,legal_type,legal_name,inn,verified_at,selling_state,npd_own_work_confirmed_at)
        VALUES ('${seller}','НПД автор','npd','self_employed_npd','Автор фикстуры','${ownInn}',now(),'active',now());
+    UPDATE payout_npd_requests SET state='active' WHERE seller_id='${seller}';
     INSERT INTO taxpayer_checks(inn,check_kind,check_date,status,raw_payload)
        VALUES ('${ownInn}','fns_npd',(now() AT TIME ZONE 'Europe/Moscow')::date,'npd_active','{}');
     INSERT INTO payout_npd_evidence(seller_id,inn,business_day,outside_income,evidence_ref,owner_id)

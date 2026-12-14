@@ -72,7 +72,7 @@ pub(super) async fn pilot(
 ) -> sqlx::Result<Option<Pilot>> {
     sqlx::query_as("SELECT p.id,s.inn AS seller_inn,p.card_buyer,p.invoice_buyer,p.invoice_inn
         FROM npd_pilots p JOIN seller_profiles s ON s.user_id=p.seller_id JOIN modules m ON m.id=p.module_id AND m.seller_id=s.user_id
-        WHERE p.module_id=$1 AND p.closed_at IS NULL AND s.tax_regime='npd' AND s.selling_state IN ('active','grace_period') AND payout_tax_problem(s.user_id) IS NULL")
+        WHERE p.module_id=$1 AND p.closed_at IS NULL AND s.tax_regime='npd' AND s.selling_state IN ('active','grace_period') AND commerce_allowed(s.user_id,0)")
         .bind(module).fetch_optional(conn).await
 }
 
@@ -145,7 +145,7 @@ pub async fn open(
           AND p.tax_regime='npd' AND p.legal_type IN ('ip','self_employed_npd') AND p.inn<>$4
           AND c.email_verified_at IS NOT NULL AND b.email_verified_at IS NOT NULL
           AND NOT c.is_anonymized AND NOT b.is_anonymized
-          AND c.id<>m.seller_id AND b.id<>m.seller_id AND payout_tax_problem(p.user_id) IS NULL FOR UPDATE OF p")
+          AND c.id<>m.seller_id AND b.id<>m.seller_id AND commerce_allowed(p.user_id,0) FOR UPDATE OF p")
         .bind(f.module).bind(f.card_buyer).bind(f.invoice_buyer).bind(inn).fetch_optional(&mut *tx).await?
         .ok_or_else(||bad("Проверьте модуль, договор, статус НПД и подтверждённые кабинеты покупателей."))?;
     if crate::services::esignature::seller_agreement(&mut *tx, seller, false)

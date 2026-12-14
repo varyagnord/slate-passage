@@ -164,6 +164,13 @@
       <label class="block text-sm">Из них за поддержку, ₽
         <input class="field-input mt-1" type="number" name="support_rub" min="0" max="100000000" required aria-describedby="plan-split">
       </label>
+      <label class="block text-sm sm:col-span-2">Когда оказывается поддержка по договору
+        <select class="field-input mt-1" name="support_schedule" aria-describedby="plan-split">
+          <option value="">Без поддержки или ежемесячный тариф</option>
+          <option value="monthly">Каждый месяц отдельным этапом</option>
+          <option value="period">Единая услуга за весь период</option>
+        </select>
+      </label>
       <p class="sm:col-span-2 text-sm text-(--muted)" id="plan-split">Укажите 0, если продаёте только права на ПО. Остаток цены относится к правам, предоставляемым сразу. Для предоплаты поддержки потребуется чек зачёта после оказания услуги.</p>
       <div class="grid grid-cols-2 gap-3">
         <label class="block text-sm">Пробный период, дней

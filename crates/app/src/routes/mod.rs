@@ -11,6 +11,8 @@ mod payout_review;
 mod alternatives;
 mod bank_events;
 mod bank_trials;
+#[cfg(test)]
+mod renewal_transport;
 pub mod admin;
 pub(crate) mod admin_ai_growth;
 pub(crate) mod admin_modules;

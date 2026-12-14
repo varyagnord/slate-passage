@@ -2,7 +2,7 @@
 // to the installed package path and CHROMIUM to a Chromium executable.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -69,6 +69,46 @@ try {
   assert.equal(cabinet.status(),200);
   assert.match(await cabinet.text(),/href="\/admin"/);
   console.log('PASS owner password login and author cabinet');
+  await owner.goto(site+'/admin/exchange');
+  const exchangeForm=owner.locator('form[action="/admin/exchange/settings"]');
+  await exchangeForm.waitFor({timeout:5000});
+  const intake=exchangeForm.locator('[name=enabled]');
+  const publicExchange=await browser.newPage();
+  const testBuyer=await browser.newPage({viewport:{width:390,height:900}});
+  const fixtureSession=randomBytes(32);
+  sql(`INSERT INTO users(username,display_name,ref_code) VALUES('fixture_market','Тестовый покупатель','market-fixture'); INSERT INTO customer_sessions SELECT decode('${createHash('sha256').update(fixtureSession).digest('hex')}','hex'),id,now()+interval '1 hour',now()+interval '1 hour' FROM users WHERE username='fixture_market'`);
+  await testBuyer.context().addCookies([{url:site,name:'miropencart-customer',value:fixtureSession.toString('base64url')}]);
+  const task={title:'Проверить скорость магазина',summary:'Ускорить открытие карточки товара на телефоне',category:'speed-cwv',budget_min_rub:'500',budget_max_rub:'900',deadline_days:'10',settlement_mode:'b2c_cloudpayments'};
+  for(const enabled of [false,true]) {
+    await intake.setChecked(enabled);
+    const saved=owner.waitForResponse(r=>r.url().endsWith('/admin/exchange/settings'));
+    await exchangeForm.locator('button[type=submit]').click();
+    assert.ok([200,303].includes((await saved).status()));
+    for(const width of [1440,390]) {
+      await publicExchange.setViewportSize({width,height:960});
+      await publicExchange.goto(site+'/exchange');
+      assert.equal(await publicExchange.locator('h1').count(),1);
+      assert.equal(await publicExchange.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      assert.equal((await publicExchange.locator('main').innerText()).includes('приостановлен'),!enabled);
+    }
+    const sent=await post(testBuyer,'/exchange/tasks',task);
+    if (!enabled) assert.ok([400,403].includes(sent.status()),'disabled intake '+sent.status());
+    else {
+      assert.equal(sent.status(),303);
+      assert.equal(sql("select count(*) from exchange_tasks where category='speed-cwv' and title='Проверить скорость магазина'"),'1');
+      await testBuyer.goto(site+'/exchange?category=speed-cwv');
+      assert.equal(await testBuyer.locator('#exchange-create-form select[name=category]').inputValue(),'speed-cwv');
+      assert.equal(await testBuyer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      if (process.env.EXCHANGE_PREVIEWS) await testBuyer.screenshot({path:process.env.EXCHANGE_PREVIEWS+'/buyer.png',fullPage:true});
+    }
+    await owner.reload();
+    assert.equal(await intake.isChecked(),enabled);
+  }
+  assert.equal(sql('select count(*) from exchange_settings_history'),'2');
+  if (process.env.EXCHANGE_PREVIEWS) await owner.screenshot({path:process.env.EXCHANGE_PREVIEWS+'/admin.png',fullPage:true});
+  await testBuyer.close();
+  await publicExchange.close();
+  console.log('PASS exchange intake, audit, desktop and narrow viewport');
   if (process.env.SUBSCRIPTION_FIXTURE==='1') {
     const id=sql("select m.id from modules m join users u on u.id=m.seller_id where u.username='alfa_it' limit 1");
     assert.match(id,/^[a-f0-9-]{36}$/);

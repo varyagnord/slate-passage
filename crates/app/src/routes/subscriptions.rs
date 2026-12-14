@@ -25,6 +25,8 @@ pub struct UpsertPlanForm {
     pub price_rub: i64,
     pub support_rub: i64,
     #[serde(default)]
+    pub support_schedule: String,
+    #[serde(default)]
     pub trial_days: i16,
     #[serde(default = "default_grace")]
     pub grace_days: i16,
@@ -82,12 +84,18 @@ pub async fn seller_upsert_plan(
     {
         return Err(AppError::BadRequest("Проверьте код, название, сроки и долю поддержки. Для срочной лицензии часть цены должна относиться к праву использования.".into()));
     }
+    let schedule = match (form.support_rub,form.interval_unit.as_str(),form.support_schedule.as_str()) {
+        (0,_,_)=>None,
+        (_,"monthly",_)=>Some("period"),
+        (_,_,v @ ("monthly"|"period"))=>Some(v),
+        _=>return Err(AppError::BadRequest("Укажите по договору, когда оказывается поддержка.".into())),
+    };
     let saved = sqlx::query(
         "INSERT INTO module_subscription_plans
-            (module_id, seller_id, code, title, billing_model, interval_unit, price_kopecks, trial_days, grace_days, enabled,support_kopecks)
-         SELECT id, seller_id, $3,$4,$5,$6,$7,$8,$9,$10,$11 FROM modules WHERE id=$1 AND seller_id=$2
+            (module_id, seller_id, code, title, billing_model, interval_unit, price_kopecks, trial_days, grace_days, enabled,support_kopecks,support_schedule)
+         SELECT id, seller_id, $3,$4,$5,$6,$7,$8,$9,$10,$11,$12 FROM modules WHERE id=$1 AND seller_id=$2
          ON CONFLICT (module_id,code) DO UPDATE SET
-            support_kopecks=EXCLUDED.support_kopecks,
+            support_kopecks=EXCLUDED.support_kopecks,support_schedule=EXCLUDED.support_schedule,
             title = EXCLUDED.title,
             billing_model = EXCLUDED.billing_model,
             interval_unit = EXCLUDED.interval_unit,
@@ -109,6 +117,7 @@ pub async fn seller_upsert_plan(
     .bind(form.grace_days)
     .bind(form.enabled.is_some())
     .bind(form.support_rub * 100)
+    .bind(schedule)
     .execute(&state.db)
     .await.map_err(|e|{
         if e.as_database_error().and_then(|db|db.constraint())==Some("subscribed_terms") {

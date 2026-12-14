@@ -231,23 +231,6 @@ pub fn calculate_dispute_split(
     })
 }
 
-pub fn npd_payout_allowed(
-    seller_legal_type: &str,
-    npd_status: &str,
-    require_npd_check: bool,
-) -> Result<(), &'static str> {
-    if !require_npd_check || seller_legal_type != "self_employed_npd" {
-        return Ok(());
-    }
-    match npd_status {
-        "npd_active" => Ok(()),
-        "npd_inactive_blocked" => {
-            Err("Выплата заморожена по 422-ФЗ: статус самозанятого в ФНС НПД неактивен")
-        }
-        _ => Err("Требуется актуальная проверка ИНН в ФНС НПД перед выплатой по этапу"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

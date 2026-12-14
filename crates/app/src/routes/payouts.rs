@@ -149,7 +149,7 @@ pub async fn admin(
     owner(a)?;
     let checks_fut = async {
         sqlx::query_as::<_, (String, String, String)>(
-            "SELECT u.display_name,q.check_date::text,CASE q.state WHEN 'expired' THEN 'Проверка устарела' WHEN 'active' THEN 'Статус подтверждён' WHEN 'inactive' THEN 'Статус отсутствует' WHEN 'error' THEN 'Ошибка сервиса' ELSE CASE WHEN q.check_date<(now() AT TIME ZONE 'Europe/Moscow')::date THEN 'Запросите проверку на сегодня' ELSE 'Ожидает проверки' END END FROM payout_npd_requests q JOIN users u ON u.id=q.seller_id ORDER BY q.id DESC LIMIT 50",
+            "SELECT u.display_name,q.check_date::text,CASE WHEN q.check_date<(now() AT TIME ZONE 'Europe/Moscow')::date THEN 'Проверка устарела' WHEN q.reason='invalid_input' THEN 'Проверьте ИНН и дату' WHEN q.reason='rate_limit' AND q.state='queued' THEN 'Лимит ФНС, повтор автоматически' ELSE CASE q.state WHEN 'expired' THEN 'Проверка устарела' WHEN 'active' THEN 'Статус подтверждён' WHEN 'inactive' THEN 'Статус отсутствует' WHEN 'error' THEN 'Ошибка сервиса' ELSE CASE WHEN q.check_date<(now() AT TIME ZONE 'Europe/Moscow')::date THEN 'Запросите проверку на сегодня' ELSE 'Ожидает проверки' END END END FROM payout_npd_requests q JOIN users u ON u.id=q.seller_id ORDER BY q.id DESC LIMIT 50",
         )
         .fetch_all(&s.db)
         .await
@@ -715,12 +715,17 @@ pub async fn npd(
 ) -> Result<Redirect, AppError> {
     let mut tx = s.db.begin().await?;
     strong(&mut tx, a).await?;
-    let inn:String=sqlx::query_scalar("SELECT inn FROM seller_profiles WHERE user_id=$1 AND verified_at IS NOT NULL AND inn IS NOT NULL AND (legal_type='self_employed_npd' OR legal_type='ip' AND tax_regime='npd')").bind(f.seller).fetch_optional(&mut *tx).await?.ok_or_else(||bad("Нужен проверенный профиль самозанятого."))?;
+    let inn:String=sqlx::query_scalar("SELECT inn FROM seller_profiles WHERE user_id=$1 AND verified_at IS NOT NULL AND inn IS NOT NULL AND (legal_type='self_employed_npd' OR legal_type='ip' AND tax_regime='npd') FOR UPDATE").bind(f.seller).fetch_optional(&mut *tx).await?.ok_or_else(||bad("Нужен проверенный профиль самозанятого."))?;
+    if inn.len()!=12 {return Err(bad("Для НПД нужен ИНН из 12 цифр."));}
     crate::services::commission::validate_inn_checksum(&inn)
         .map_err(|_| bad("Проверьте ИНН автора."))?;
-    sqlx::query("INSERT INTO payout_npd_requests(seller_id,inn,check_date,requested_by) VALUES($1,$2,(now() AT TIME ZONE 'Europe/Moscow')::date,$3)
-        ON CONFLICT(seller_id,inn,check_date) DO UPDATE SET state='queued',next_attempt=now(),attempts=0 WHERE payout_npd_requests.state='error'")
-        .bind(f.seller).bind(inn).bind(a.user_id).execute(&mut *tx).await?;
+    let queued=sqlx::query("INSERT INTO payout_npd_requests(seller_id,inn,check_date,requested_by,priority) VALUES($1,$2,(now() AT TIME ZONE 'Europe/Moscow')::date,$3,5)
+        ON CONFLICT(seller_id,inn,check_date) DO UPDATE SET state='queued',next_attempt=now(),attempts=0,priority=5,
+            requested_by=excluded.requested_by,queued_at=now(),reason='',generation=payout_npd_requests.generation+1 WHERE payout_npd_requests.state<>'queued'")
+        .bind(f.seller).bind(&inn).bind(a.user_id).execute(&mut *tx).await?;
+    if queued.rows_affected()==1 {
+        sqlx::query("UPDATE taxpayer_checks SET status='error' WHERE inn=$1 AND check_kind='fns_npd' AND check_date=(now() AT TIME ZONE 'Europe/Moscow')::date").bind(&inn).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(Redirect::to("/admin/payouts#npd"))
 }
