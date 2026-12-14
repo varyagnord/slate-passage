@@ -212,13 +212,15 @@ pub async fn download(
     let mut content_len = file.size;
     let body = if method == axum::http::Method::HEAD {
         Body::empty()
-    } else if !free && watermark_enabled && let Some(buyer_id) = buyer && file.size <= MAX_UPLOAD as i64 {
+    } else if !free && watermark_enabled && let Some(buyer_id) = buyer {
+        static LIMIT:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(2);
+        let permit=LIMIT.acquire().await.map_err(anyhow::Error::from)?;
+        if file.size > MAX_UPLOAD as i64 {return Err(missing())}
         let raw_bytes = fs::read(&path).await.map_err(|_| missing())?;
-        let (final_bytes, wm_meta_opt) =
-            match crate::services::archive_watermark::watermark_zip_bytes(&raw_bytes, module) {
-                Ok((wm_bytes, meta)) => (wm_bytes, Some(meta)),
-                Err(_) => (raw_bytes, None),
-            };
+        let (final_bytes, meta) = tokio::task::spawn_blocking(move || {
+            let _permit=permit;
+            crate::services::archive_watermark::watermark_zip_bytes(&raw_bytes, module)
+        }).await.map_err(anyhow::Error::from)??;
         content_len = final_bytes.len() as i64;
         let mut tx = state.db.begin().await?;
         let mut include = commercial;
@@ -234,7 +236,7 @@ pub async fn download(
             sqlx::query("INSERT INTO module_file_issues(id,module_id,seller_id,file_id,version,label,free) VALUES($1,$2,$3,$4,$5,$6,$7)")
                 .bind(issue_id).bind(module).bind(seller).bind(file.id).bind(&file.version).bind(&file.label).bind(free).execute(&mut *tx).await?;
         }
-        if let Some(meta) = wm_meta_opt {
+        {
             let order_id: Option<Uuid> = if let Some(item) = entitlement {
                 sqlx::query_scalar("SELECT order_id FROM order_items WHERE id = $1")
                     .bind(item)
@@ -262,7 +264,7 @@ pub async fn download(
             .bind(&meta.chaff_seed_hex)
             .bind(&meta.watermarked_sha256)
             .execute(&mut *tx)
-            .await;
+            .await?;
         }
         tx.commit().await?;
         Body::from(final_bytes)

@@ -56,9 +56,9 @@ pub async fn has_active_update_entitlement(
             SELECT 1 FROM module_subscriptions
             WHERE module_id = $1 AND buyer_id = $2
               AND (
-                status IN ('trialing', 'active')
+                (status IN ('trialing', 'active') AND current_period_end > now())
                 OR (status = 'past_due' AND grace_until > now())
-                OR (status = 'canceled' AND current_period_end > now())
+                OR (status IN ('paused','canceled') AND current_period_end > now())
               )
         )",
     )
@@ -145,7 +145,7 @@ pub async fn enqueue_subscription_webhook(
     .bind(r.endpoint_generation)
     .bind(payload)
     .execute(&mut **tx)
-    .await;
+    .await?;
 
     Ok(())
 }
@@ -158,14 +158,16 @@ pub async fn set_buyer_subscription_state(
     next_status: &str,
 ) -> anyhow::Result<()> {
     let mut tx = state.db.begin().await?;
+    let buyer_id = buyer_id.ok_or_else(||anyhow::anyhow!("Не указан покупатель"))?;
+    anyhow::ensure!(matches!(next_status,"paused"|"canceled"), "Недопустимый статус");
     let updated = sqlx::query(
         "UPDATE module_subscriptions
          SET status = $3,
              auto_renew = FALSE,
              canceled_at = CASE WHEN $3 = 'canceled' THEN now() ELSE canceled_at END,
              updated_at = now()
-         WHERE id = $1 AND ($2::uuid IS NULL OR buyer_id = $2)
-           AND status IN ('trialing', 'active', 'past_due')",
+         WHERE id = $1 AND buyer_id = $2
+           AND (status IN ('trialing', 'active', 'past_due') OR (status='paused' AND $3='canceled'))",
     )
     .bind(subscription_id)
     .bind(buyer_id)
@@ -179,7 +181,7 @@ pub async fn set_buyer_subscription_state(
         } else {
             "subscription.paused"
         };
-        let _ = enqueue_subscription_webhook(&mut tx, subscription_id, evt, 0).await;
+        enqueue_subscription_webhook(&mut tx, subscription_id, evt, 0).await?;
     }
     tx.commit().await?;
     state.cache.bump_licensing();

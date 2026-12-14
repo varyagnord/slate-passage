@@ -573,7 +573,7 @@ async fn main() -> anyhow::Result<()> {
     let worker_pool_size = std::env::var("DB_WORKER_POOL_SIZE")
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
-        .filter(|value| (1..=16).contains(value))
+        .filter(|value| (4..=16).contains(value))
         .unwrap_or(4);
 
     let pool = PgPoolOptions::new()

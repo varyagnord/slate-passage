@@ -58,3 +58,18 @@ pub mod editorial_ai;
 pub mod licensing_hub;
 pub mod subscriptions;
 pub mod archive_watermark;
+
+/// Dedicated keys must never be derived from a public constant or another
+/// service's secret. A missing key disables the affected cryptographic operation.
+pub(crate) fn service_key(name: &str) -> anyhow::Result<[u8; 32]> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    #[cfg(test)]
+    if std::env::var_os(name).is_none() {
+        use sha2::{Digest, Sha256};
+        return Ok(Sha256::digest(format!("test-only:{name}")).into());
+    }
+    let raw = std::env::var(name).map_err(|_| anyhow::anyhow!("{name} is not configured"))?;
+    let key = STANDARD.decode(raw.trim()).map_err(|_| anyhow::anyhow!("invalid {name} encoding"))?;
+    anyhow::ensure!(key.len()==32 && key.iter().any(|b| *b!=0), "invalid {name} key");
+    Ok(key.try_into().map_err(|_|anyhow::anyhow!("invalid key length"))?)
+}

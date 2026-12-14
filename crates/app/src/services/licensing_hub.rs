@@ -34,20 +34,7 @@ use crate::state::AppState;
 const SEAL_AAD: &[u8] = b"miropencart/licensing-ed25519/v1";
 
 fn seal_cipher() -> anyhow::Result<Aes256Gcm> {
-    let raw = std::env::var("LICENSING_MASTER_KEY")
-        .or_else(|_| std::env::var("SELLER_WEBHOOK_KEY"))
-        .unwrap_or_else(|_| "bWlyb3BlbmNhcnQtbGljZW5zaW5nLWtlbS0zMmJ5dGU".to_owned());
-    let decoded = URL_SAFE_NO_PAD
-        .decode(raw.trim())
-        .or_else(|_| STANDARD.decode(raw.trim()))
-        .unwrap_or_else(|_| Sha256::digest(raw.as_bytes()).to_vec());
-    let mut key = [0u8; 32];
-    if decoded.len() >= 32 {
-        key.copy_from_slice(&decoded[..32]);
-    } else {
-        let digest = Sha256::digest(&decoded);
-        key.copy_from_slice(&digest[..32]);
-    }
+    let key = super::service_key("LICENSING_MASTER_KEY")?;
     Aes256Gcm::new_from_slice(&key).map_err(|_| anyhow::anyhow!("Invalid licensing cipher key"))
 }
 
@@ -137,21 +124,19 @@ pub async fn ensure_module_signing_key(
     let module_salt = URL_SAFE_NO_PAD.encode(salt_bytes);
     let key_id = format!("ed25519_{}", &sha256_hex(&pub_b64)[..10]);
 
-    sqlx::query(
+    Ok(sqlx::query_as(
         "INSERT INTO module_signing_keys
             (module_id, key_id, ed25519_public_b64, ed25519_pkcs8_cipher, module_salt, lease_ttl_days)
          VALUES ($1, $2, $3, $4, $5, 14)
-         ON CONFLICT (module_id) DO NOTHING",
+         ON CONFLICT (module_id) DO SELECT RETURNING key_id,ed25519_public_b64,module_salt,lease_ttl_days",
     )
     .bind(module_id)
     .bind(&key_id)
     .bind(&pub_b64)
     .bind(&sealed_pkcs8)
     .bind(&module_salt)
-    .execute(&state.db)
-    .await?;
-
-    Ok((key_id, pub_b64, module_salt, 14))
+    .fetch_one(&state.db)
+    .await?)
 }
 
 /// Canonicalizes a host string (strips scheme, `www.`, trailing slash, port, lowercases).
@@ -322,7 +307,7 @@ pub async fn verify_and_issue_lease(
 
     let now_ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let active_status = match g.status.as_str() {
-        "active" => true,
+        "active" => g.expires_epoch.is_none_or(|ts|ts>now_ts),
         "grace" => g.grace_epoch.is_some_and(|gt| gt > now_ts),
         _ => false,
     };
@@ -381,6 +366,7 @@ pub async fn verify_and_issue_lease(
         .map_err(|_| anyhow::anyhow!("Invalid Ed25519 PKCS#8 key"))?;
 
     let default_lease = now_ts + i64::from(lease_days) * 86_400;
+    let default_lease = if g.status=="grace" {default_lease.min(g.grace_epoch.unwrap_or(now_ts))} else {default_lease};
     let lease_until = g.expires_epoch.map_or(default_lease, |exp| exp.min(default_lease));
     let payload = LeasePayload {
         lic: clean_key,
@@ -412,7 +398,7 @@ pub async fn verify_and_issue_lease(
         cache_hit: false,
     };
 
-    if let Ok(serialized) = serde_json::to_vec(&resp) {
+    if lease_until > now_ts + 300 && let Ok(serialized) = serde_json::to_vec(&resp) {
         state
             .cache
             .store_license_verify(cache_key, Bytes::from(serialized))
@@ -475,17 +461,20 @@ pub async fn assign_deferred_domain(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query(
+    let assigned = sqlx::query(
         "UPDATE order_items
          SET bound_domains = array_append(bound_domains, $2),
+             license_domains = license_domains || jsonb_build_array(jsonb_build_object('main',$2::text,'test',$3::text)),
              assigned_slots = assigned_slots + 1,
              pending_slots = GREATEST(0, pending_slots - 1)
-         WHERE id = $1",
+         WHERE id = $1 AND pending_slots > 0 AND NOT ($2 = ANY(bound_domains))",
     )
     .bind(item_id)
     .bind(&clean_main)
+    .bind(clean_test.as_deref())
     .execute(&mut *tx)
     .await?;
+    anyhow::ensure!(assigned.rows_affected()==1,"Домен уже назначен или свободных мест нет");
 
     // Dispatch `license.domains_assigned` to seller webhook if enabled
     let integration: Option<(Uuid, bool)> = sqlx::query_as(
@@ -519,7 +508,7 @@ pub async fn assign_deferred_domain(
         .bind(gen_id)
         .bind(payload)
         .execute(&mut *tx)
-        .await;
+        .await?;
     }
 
     tx.commit().await?;
@@ -660,23 +649,7 @@ pub async fn check_module_update(
     } else {
         sha256_hex(&key_clean)
     };
-    let cache_key = format!("upd:{}:{}:{}", slug, cur_ver, &key_hash[..key_hash.len().min(16)]);
-
-    if let Some(cached) = state.cache.get_license_verify(&cache_key).await
-        && let Ok(v) = serde_json::from_slice::<Value>(&cached)
-    {
-        return Ok(CheckUpdateResponse {
-            ok: v["ok"].as_bool().unwrap_or(true),
-            module_slug: slug.to_owned(),
-            latest_version: v["latest_version"].as_str().unwrap_or("").to_owned(),
-            update_available: v["update_available"].as_bool().unwrap_or(false),
-            updates_entitled: v["updates_entitled"].as_bool().unwrap_or(false),
-            changelog_summary: v["changelog_summary"].as_str().unwrap_or("").to_owned(),
-            download_page_url: v["download_page_url"].as_str().unwrap_or("").to_owned(),
-            cache_hit: true,
-        });
-    }
-
+    // Entitlement is specific to the grant and can change on cancellation or refund.
     let mod_row: Option<(Uuid, String, Option<String>)> = sqlx::query_as(
         "SELECT m.id, m.current_version,
                 (SELECT m.changelog_md FROM module_releases r
@@ -702,26 +675,17 @@ pub async fn check_module_update(
         });
     };
 
-    let updates_entitled = if !key_clean.is_empty() {
-        let buyer_id: Option<Uuid> = sqlx::query_scalar(
-            "SELECT buyer_id FROM license_grants
-             WHERE license_key_hash = $1 AND module_id = $2 AND status IN ('active', 'grace')
-             LIMIT 1",
-        )
-        .bind(&key_hash)
-        .bind(module_id)
-        .fetch_optional(&state.db)
-        .await?;
-        if let Some(b_id) = buyer_id {
-            crate::services::subscriptions::has_active_update_entitlement(state, module_id, b_id)
-                .await
-                .unwrap_or(true)
-        } else {
-            false
-        }
-    } else {
-        false
-    };
+    let updates_entitled: bool = !key_clean.is_empty() && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT 1 FROM license_grants g
+         WHERE g.license_key_hash=$1 AND g.module_id=$2
+         AND (g.status='active' OR (g.status='grace' AND g.grace_until>now()))
+         AND (g.expires_at IS NULL OR g.expires_at>now())
+         AND (g.plan_kind='perpetual' OR EXISTS (
+           SELECT FROM module_subscriptions s WHERE s.license_id=g.id AND s.buyer_id=g.buyer_id
+             AND s.module_id=g.module_id AND (
+             (s.status IN ('active','trialing','canceled','paused') AND s.current_period_end>now())
+             OR (s.status='past_due' AND s.grace_until>now())))))")
+        .bind(&key_hash).bind(module_id).fetch_one(&state.db).await?;
 
     let origin = state.config.primary_origin.as_str().trim_end_matches('/');
     let resp = CheckUpdateResponse {
@@ -739,9 +703,6 @@ pub async fn check_module_update(
         cache_hit: false,
     };
 
-    if let Ok(bytes) = serde_json::to_vec(&resp) {
-        state.cache.store_license_verify(cache_key, Bytes::from(bytes)).await;
-    }
     Ok(resp)
 }
 
@@ -882,7 +843,7 @@ final class MiroLicenseGuard_{class_suffix} {{
 /// Listens on PG 19 `license_invalidations` channel to evict Moka L1 license entries across nodes in real time.
 pub async fn invalidation_listener(state: AppState) {
     loop {
-        if let Ok(mut listener) = PgListener::connect_with(&state.db).await
+        if let Ok(mut listener) = PgListener::connect(&state.config.database_url).await
             && listener.listen("license_invalidations").await.is_ok()
         {
             while let Ok(notif) = listener.recv().await {
@@ -929,4 +890,44 @@ mod tests {
         );
         assert!(pub_key.verify(msg, sig.as_ref()).is_ok());
     }
+}
+
+/// Invoked in the same transaction as the first pending -> paid transition.
+/// Expanding slots in SQL avoids one database round trip per purchased copy.
+pub async fn issue_paid_grants(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, order: Uuid) -> anyhow::Result<()> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(qty),0)::bigint FROM order_items WHERE order_id=$1 AND builtin_license")
+        .bind(order).fetch_one(&mut **tx).await?;
+    if count == 0 {return Ok(())}
+    anyhow::ensure!((1..=32767).contains(&count),"invalid license count");
+    let mut keys=Vec::with_capacity(count as usize);
+    let mut hashes=Vec::with_capacity(count as usize);
+    let mut masked=Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let (key,hash,mask)=generate_license_key()?;
+        keys.push(seal_bytes(key.as_bytes())?);
+        hashes.push(hash);
+        masked.push(mask);
+    }
+    sqlx::query(
+        "WITH slots AS (
+          SELECT i.id,i.module_id,i.seller_id,o.buyer_id,slot,i.license_subdomains,
+                 i.license_domains->(slot-1) AS domains,row_number() OVER (ORDER BY i.id,slot) AS idx
+          FROM order_items i JOIN orders o ON o.id=i.order_id
+          CROSS JOIN LATERAL generate_series(1,i.qty) slot
+          WHERE i.order_id=$1 AND o.status='paid' AND i.builtin_license
+        )
+        INSERT INTO license_grants(order_id,order_item_id,module_id,seller_id,buyer_id,slot_index,
+          license_key_hash,license_key_cipher,license_key_masked,status,main_domain,test_domain,allow_subdomains)
+        SELECT $1,id,module_id,seller_id,buyer_id,slot::smallint,
+               ($2::text[])[idx],($3::bytea[])[idx],($4::text[])[idx],
+               CASE WHEN domains->>'main' IS NULL THEN 'pending_domain' ELSE 'active' END,
+               domains->>'main',domains->>'test',license_subdomains FROM slots
+        ON CONFLICT (order_item_id,slot_index) DO NOTHING")
+        .bind(order).bind(hashes).bind(keys).bind(masked).execute(&mut **tx).await?;
+    Ok(())
+}
+
+pub fn buyer_key(ciphertext: &[u8]) -> anyhow::Result<String> {
+    Ok(String::from_utf8(open_bytes(ciphertext)?)?)
 }

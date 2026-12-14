@@ -31,8 +31,8 @@ async fn view(
     prefix: &str,
     secret: Option<String>,
 ) -> Result<Response, AppError> {
-    let title: String =
-        sqlx::query_scalar("SELECT title FROM modules WHERE id=$1 AND seller_id=$2")
+    let (title,builtin,deferred,watermark):(String,bool,bool,bool) =
+        sqlx::query_as("SELECT title, licensing_mode='builtin_ed25519', allow_deferred_domains,watermark_enabled FROM modules WHERE id=$1 AND seller_id=$2")
             .bind(module)
             .bind(owner)
             .fetch_optional(&state.db)
@@ -111,6 +111,7 @@ curl -fsS '{resource}/purchases/ITEM_ID/messages' \
         text,
         prefix: prefix.into(),
         config: IntegrationConfig {
+            builtin,deferred,watermark,
             endpoint,
             enabled,
             amounts,
@@ -142,6 +143,9 @@ pub(super) async fn settings(
 #[derive(Deserialize)]
 pub(super) struct SettingsForm {
     action: String,
+    builtin: Option<String>,
+    deferred: Option<String>,
+    watermark: Option<String>,
     #[serde(default)]
     endpoint: String,
     enabled: Option<String>,
@@ -202,6 +206,23 @@ pub(super) async fn change(
     }
     let mut secret = None;
     match form.action.as_str() {
+        "license_settings" => {
+            if form.builtin.is_some() {
+                crate::services::service_key("LICENSING_MASTER_KEY")?;
+            }
+            if form.watermark.is_some() {
+                crate::services::service_key("WATERMARK_MASTER_KEY")?;
+            }
+            let changed=sqlx::query("UPDATE modules SET
+                licensing_mode=CASE WHEN $2 THEN 'builtin_ed25519' WHEN licensing_mode='builtin_ed25519' THEN 'disabled' ELSE licensing_mode END,
+                allow_deferred_domains=$2 AND $3,watermark_enabled=$4,updated_at=now()
+                WHERE id=$1 AND (NOT $2 OR (activation_sku IS NULL AND licensing_mode<>'seller_webhook'))")
+                .bind(module).bind(form.builtin.is_some()).bind(form.deferred.is_some()).bind(form.watermark.is_some())
+                .execute(&mut *tx).await?;
+            if changed.rows_affected()!=1 {
+                return Err(AppError::BadRequest("Модуль использует внешнюю активацию".into()));
+            }
+        }
         "save" => {
             let url = form.endpoint.trim();
             let url = if url.is_empty() {

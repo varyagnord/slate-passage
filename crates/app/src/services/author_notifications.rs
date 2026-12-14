@@ -745,7 +745,7 @@ async fn build_outbox_buttons(
 
 pub async fn worker(state: AppState) {
     let mut cleanup_tick: u32 = 0;
-    let mut listener = sqlx::postgres::PgListener::connect_with(&state.db).await.ok();
+    let mut listener = sqlx::postgres::PgListener::connect(&state.config.database_url).await.ok();
     if let Some(ref mut l) = listener {
         let _ = l.listen("messenger_outbox").await;
     }
@@ -807,7 +807,7 @@ pub async fn worker(state: AppState) {
                 if let Some(ref mut l) = listener {
                     let wait = tokio::time::timeout(Duration::from_secs(4), l.recv()).await;
                     if matches!(wait, Ok(Err(_))) {
-                        listener = sqlx::postgres::PgListener::connect_with(&state.db).await.ok();
+                        listener = sqlx::postgres::PgListener::connect(&state.config.database_url).await.ok();
                         if let Some(ref mut nl) = listener {
                             let _ = nl.listen("messenger_outbox").await;
                         }

@@ -589,7 +589,7 @@ pub async fn delete_draft(
 
 /// Background worker using PG 19 `LISTEN editorial_drafts` + scheduled publication flush.
 pub async fn worker(state: AppState) {
-    let mut listener = PgListener::connect_with(&state.db).await.ok();
+    let mut listener = PgListener::connect(&state.config.database_url).await.ok();
     if let Some(ref mut l) = listener {
         let _ = l.listen("editorial_drafts").await;
     }

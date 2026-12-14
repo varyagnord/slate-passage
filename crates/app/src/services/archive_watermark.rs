@@ -52,14 +52,8 @@ pub struct ForensicInspectionResult {
     pub ast_marker_found: bool,
 }
 
-fn wm_master_key() -> [u8; 32] {
-    let raw = std::env::var("WATERMARK_MASTER_KEY")
-        .or_else(|_| std::env::var("SELLER_WEBHOOK_KEY"))
-        .unwrap_or_else(|_| "miropencart-watermark-default-kdf".to_owned());
-    let digest = Sha256::digest(raw.as_bytes());
-    let mut key = [0u8; 32];
-    key.copy_from_slice(&digest[..32]);
-    key
+fn wm_master_key() -> anyhow::Result<[u8;32]> {
+    super::service_key("WATERMARK_MASTER_KEY")
 }
 
 fn crc32_ieee(data: &[u8]) -> u32 {
@@ -75,7 +69,7 @@ fn crc32_ieee(data: &[u8]) -> u32 {
 }
 
 fn seal_token(issue_token: &[u8; 16], module_id: Uuid) -> anyhow::Result<Vec<u8>> {
-    let cipher = Aes256Gcm::new_from_slice(&wm_master_key())
+    let cipher = Aes256Gcm::new_from_slice(&wm_master_key()?)
         .map_err(|_| anyhow::anyhow!("wm cipher init failed"))?;
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|_| anyhow::anyhow!("entropy failed"))?;
@@ -100,7 +94,7 @@ fn seal_token(issue_token: &[u8; 16], module_id: Uuid) -> anyhow::Result<Vec<u8>
 fn open_token(blob: &[u8]) -> Option<([u8; 16], Uuid)> {
     let (nonce, ct) = blob.split_at_checked(12)?;
     let nonce: [u8; 12] = nonce.try_into().ok()?;
-    let cipher = Aes256Gcm::new_from_slice(&wm_master_key()).ok()?;
+    let cipher = Aes256Gcm::new_from_slice(&wm_master_key().ok()?).ok()?;
     let plain = cipher
         .decrypt(
             Nonce::from(nonce).as_ref(),
@@ -120,8 +114,8 @@ fn open_token(blob: &[u8]) -> Option<([u8; 16], Uuid)> {
 }
 
 /// Derives a deterministic 64-bit Tardos-style collusion-resistant codeword for a buyer/issue.
-pub fn derive_tardos_codeword(issue_token: &[u8; 16], module_id: Uuid) -> [u8; 8] {
-    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&wm_master_key())
+pub fn derive_tardos_codeword(issue_token: &[u8; 16], module_id: Uuid) -> anyhow::Result<[u8; 8]> {
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&wm_master_key()?)
         .expect("HMAC accepts 32-byte key");
     mac.update(b"tardos-v1:");
     mac.update(issue_token);
@@ -129,7 +123,7 @@ pub fn derive_tardos_codeword(issue_token: &[u8; 16], module_id: Uuid) -> [u8; 8
     let out = mac.finalize().into_bytes();
     let mut cw = [0u8; 8];
     cw.copy_from_slice(&out[..8]);
-    cw
+    Ok(cw)
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -212,7 +206,7 @@ fn try_embed_xml_channel(
     if target_method == 0 {
         xml_bytes.extend_from_slice(raw_slice);
     } else {
-        let mut dec = DeflateDecoder::new(raw_slice);
+        let dec = DeflateDecoder::new(raw_slice);
         dec.take((MAX_XML_INFLATE + 1) as u64).read_to_end(&mut xml_bytes).ok()?;
         if xml_bytes.len() > MAX_XML_INFLATE {
             return None;
@@ -357,7 +351,7 @@ pub fn watermark_zip_bytes(
     let mut chaff_seed = [0u8; 8];
     getrandom::fill(&mut issue_token).map_err(|_| anyhow::anyhow!("entropy failed"))?;
     getrandom::fill(&mut chaff_seed).map_err(|_| anyhow::anyhow!("entropy failed"))?;
-    let tardos = derive_tardos_codeword(&issue_token, module_id);
+    let tardos = derive_tardos_codeword(&issue_token, module_id)?;
     let sealed_blob = seal_token(&issue_token, module_id)?;
 
     let mut entries: Vec<Vec<u8>> = Vec::with_capacity(cd_entries_count);

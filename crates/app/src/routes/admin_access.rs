@@ -56,10 +56,17 @@ pub(super) async fn audited(
         .await?;
     Ok(())
 }
+// Elevated operations use a fresh factor even when password-only accounts
+// remain signed in for ordinary browsing.
+const MANAGEMENT_PROOF:&str = "SELECT l.user_id FROM admin_live_sessions l
+    JOIN admin_sessions s ON s.token_hash=l.token_hash
+    WHERE l.token_hash=$1 AND l.user_id=$2
+      AND CASE WHEN l.admin_password_only THEN s.password_at>clock_timestamp()-interval '10 minutes'
+               ELSE l.key_fresh END FOR SHARE OF s";
 async fn management<'a>(s: &'a AppState, a: AdminSession) -> Result<Tx<'a>, AppError> {
     owner(a)?;
     let mut tx = s.db.begin().await?;
-    let fresh:Option<Uuid>=sqlx::query_scalar("SELECT user_id FROM admin_live_sessions WHERE token_hash=$1 AND user_id=$2 AND confirmed FOR SHARE").bind(a.digest.as_slice()).bind(OWNER).fetch_optional(&mut *tx).await?;
+    let fresh:Option<Uuid>=sqlx::query_scalar(MANAGEMENT_PROOF).bind(a.digest.as_slice()).bind(OWNER).fetch_optional(&mut *tx).await?;
     fresh.ok_or(AppError::Classified(
         StatusCode::PRECONDITION_REQUIRED,
         "Подтвердите вход в разделе «Безопасность» и повторите действие.",
@@ -108,7 +115,7 @@ pub async fn verify(
     let json = h.get("accept").is_some_and(|v| v == "application/json");
     if json {
         owner(a)?;
-        if a.fresh {
+        if sqlx::query_scalar::<_,Uuid>(MANAGEMENT_PROOF).bind(a.digest.as_slice()).bind(OWNER).fetch_optional(&s.db).await?.is_some() {
             return Ok(Json(serde_json::json!({"ready":true})).into_response());
         }
     }

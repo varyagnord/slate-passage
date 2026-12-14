@@ -464,12 +464,12 @@ impl SiteCache {
             .build();
 
         // L1 Moka cache for /api/v1/license/verify (5-min TTL + 45s negative cache against brute force)
-        let license_verify = Cache::builder()
+        let license_verify = Cache::builder().support_invalidation_closures()
             .max_capacity(50_000)
             .time_to_live(Duration::from_secs(300))
             .time_to_idle(Duration::from_secs(180))
             .build();
-        let license_negative = Cache::builder()
+        let license_negative = Cache::builder().support_invalidation_closures()
             .max_capacity(50_000)
             .time_to_live(Duration::from_secs(45))
             .build();
@@ -652,11 +652,7 @@ impl SiteCache {
     /// Returns `true` if this webhook callback ID has not been seen in the last 10 minutes (atomic L1 dedupe).
     pub async fn claim_callback_once(&self, provider: &str, callback_id: &str) -> bool {
         let key = format!("{provider}:{callback_id}");
-        if self.callback_dedupe.get(&key).await.is_some() {
-            return false;
-        }
-        self.callback_dedupe.insert(key, ()).await;
-        true
+        self.callback_dedupe.entry(key).or_insert(()).await.is_fresh()
     }
 
     pub fn purge_all(&self) {
@@ -1219,6 +1215,19 @@ mod tests {
         headers.insert(header::SET_COOKIE, HeaderValue::from_static("sid=123"));
         assert!(!response_cacheable(PageScope::Home, StatusCode::OK, &headers));
         assert!(!response_cacheable(PageScope::Module, StatusCode::OK, &headers));
+    }
+
+    #[tokio::test]
+    async fn duplicate_callbacks_have_one_winner_and_revocation_clears_both_caches() {
+        let cache=SiteCache::new(1<<24,1<<23,Duration::from_secs(60),Duration::from_secs(300));
+        let claims=futures_util::future::join_all((0..32).map(|_| cache.claim_callback_once("max","evt"))).await;
+        assert_eq!(claims.into_iter().filter(|v|*v).count(),1);
+        assert!(cache.claim_callback_once("telegram","evt").await);
+        cache.store_license_verify("hash:module".into(), Bytes::from_static(b"lease")).await;
+        cache.mark_license_negative("hash:other".into()).await;
+        cache.invalidate_license_prefix("hash").await;
+        assert!(cache.get_license_verify("hash:module").await.is_none());
+        assert!(!cache.is_license_negatively_cached("hash:other").await);
     }
 
     #[tokio::test]

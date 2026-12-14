@@ -72,7 +72,7 @@ COPY --from=planner /app/recipe.json recipe.json
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     RUSTFLAGS="-Z unstable-options --jobs-frontend=${RUST_FRONTEND_JOBS} --jobs-backend=0 --jobs-linker=0 -C linker=clang -C link-arg=-fuse-ld=lld" \
-    cargo chef cook --release --jobs "$(nproc)" --recipe-path recipe.json
+    CARGO_BUILD_JOBS="$(nproc)" cargo chef cook --release --recipe-path recipe.json
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY migrations ./migrations
@@ -84,7 +84,7 @@ COPY scripts/compressible-extensions.txt ./scripts/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     RUSTFLAGS="-Z unstable-options --jobs-frontend=${RUST_FRONTEND_JOBS} --jobs-backend=0 --jobs-linker=0 -C linker=clang -C link-arg=-fuse-ld=lld" \
-    cargo build --release --jobs "$(nproc)" --bin miropencart-app \
+    cargo build --locked --release --jobs "$(nproc)" --bin miropencart-app \
     && install -Dm755 target/release/miropencart-app /out/miropencart-app
 
 FROM debian:trixie-slim AS runtime

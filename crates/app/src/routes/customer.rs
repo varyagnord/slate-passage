@@ -592,8 +592,8 @@ pub async fn account(
             .map_err(AppError::from)
         },
         async {
-            sqlx::query_as::<_, (Uuid, String, String, String, String, Option<String>, Option<String>, i16, i16)>(
-                "SELECT g.id, m.title, m.slug, g.license_key_masked, g.status, g.main_domain, g.test_domain,
+            sqlx::query_as::<_, (Uuid, String, String, String, Vec<u8>, String, Option<String>, Option<String>, i16, i16)>(
+                "SELECT g.id, m.title, m.slug, g.license_key_masked, g.license_key_cipher, g.status, g.main_domain, g.test_domain,
                         g.domain_changes_used, m.max_domain_changes
                  FROM license_grants g
                  JOIN modules m ON m.id = g.module_id
@@ -649,7 +649,7 @@ pub async fn account(
     let licenses = raw_licenses
         .into_iter()
         .map(
-            |(id, module_title, module_slug, license_key, status, main_domain, test_domain, domain_changes_used, max_domain_changes)| {
+            |(id, module_title, module_slug, masked, sealed, status, main_domain, test_domain, domain_changes_used, max_domain_changes)| {
                 let status_label = match status.as_str() {
                     "pending_domain" => "Ждёт указания домена",
                     "active" => "Активна",
@@ -661,7 +661,7 @@ pub async fn account(
                     id: id.to_string(),
                     module_title,
                     module_slug,
-                    license_key,
+                    license_key: crate::services::licensing_hub::buyer_key(&sealed).unwrap_or(masked),
                     status,
                     status_label,
                     main_domain: main_domain.unwrap_or_default(),

@@ -90,12 +90,14 @@ pub async fn buyer_assign_domain(
     let Some(buyer) = customer::current(&state, &headers).await? else {
         return Ok(Redirect::to("/auth/login").into_response());
     };
-    let test_opt = (!form.test_domain.trim().is_empty()).then_some(form.test_domain.as_str());
+    let main = super::cloud_checkout::parse_domain(form.main_domain.trim())?;
+    let test = (!form.test_domain.trim().is_empty()).then(||super::cloud_checkout::parse_domain(form.test_domain.trim())).transpose()?;
+    let test_opt = test.as_deref();
     let domain = licensing_hub::assign_deferred_domain(
         &state,
         buyer.id,
         license_id,
-        &form.main_domain,
+        &main,
         test_opt,
     )
     .await
@@ -131,22 +133,24 @@ pub async fn buyer_request_transfer(
     let Some(buyer) = customer::current(&state, &headers).await? else {
         return Ok(Redirect::to("/auth/login").into_response());
     };
-    let new_main = licensing_hub::canonical_host(&form.new_main_domain);
+    let new_main = super::cloud_checkout::parse_domain(form.new_main_domain.trim())?;
     if new_main.is_empty() || !new_main.contains('.') {
         return Err(AppError::BadRequest("Укажите корректный новый домен".into()));
     }
     let new_test = (!form.new_test_domain.trim().is_empty())
-        .then(|| licensing_hub::canonical_host(&form.new_test_domain));
+        .then(|| super::cloud_checkout::parse_domain(form.new_test_domain.trim())).transpose()?;
+    if new_test.as_ref()==Some(&new_main){return Err(AppError::BadRequest("Домены должны отличаться".into()));}
 
+    let mut tx = state.db.begin().await?;
     let row: Option<(Uuid, Option<String>, Option<String>, i16, i16, String)> = sqlx::query_as(
         "SELECT g.seller_id, g.main_domain, g.test_domain, g.domain_changes_used, m.max_domain_changes, g.license_key_hash
          FROM license_grants g
          JOIN modules m ON m.id = g.module_id
-         WHERE g.id = $1 AND g.buyer_id = $2 AND g.status IN ('active', 'grace')",
+         WHERE g.id = $1 AND g.buyer_id = $2 AND g.status IN ('active', 'grace') FOR UPDATE OF g",
     )
     .bind(license_id)
     .bind(buyer.id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
 
     let Some((seller_id, old_main, old_test, used, max_allowed, key_hash)) = row else {
@@ -154,7 +158,6 @@ pub async fn buyer_request_transfer(
     };
 
     if used < max_allowed {
-        let mut tx = state.db.begin().await?;
         sqlx::query(
             "UPDATE license_grants
              SET main_domain = $2,
@@ -201,8 +204,9 @@ pub async fn buyer_request_transfer(
         .bind(&old_test)
         .bind(new_test.as_deref())
         .bind(form.reason.trim())
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
     }
 
     Ok(Redirect::to("/account?notice=domain_transfer_submitted").into_response())

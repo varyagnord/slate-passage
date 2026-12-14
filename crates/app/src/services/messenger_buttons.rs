@@ -38,16 +38,8 @@ pub enum InlineButton {
 
 pub type ButtonMatrix = Vec<Vec<InlineButton>>;
 
-fn signing_secret() -> Vec<u8> {
-    std::env::var("MESSENGER_BUTTON_HMAC_KEY")
-        .or_else(|_| std::env::var("AUTHOR_NOTIFY_KEY"))
-        .or_else(|_| std::env::var("SESSION_SECRET"))
-        .unwrap_or_else(|_| "miropencart-ephemeral-callback-key".to_owned())
-        .into_bytes()
-}
-
-pub fn sign_token(short_code: &str, chat_id: i64, action_kind: &str, target_id: Uuid, version: i32) -> String {
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&signing_secret())
+pub fn sign_token(short_code: &str, chat_id: i64, action_kind: &str, target_id: Uuid, version: i32) -> anyhow::Result<String> {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&super::service_key("MESSENGER_BUTTON_HMAC_KEY")?)
         .expect("HMAC accepts arbitrary key length");
     mac.update(short_code.as_bytes());
     mac.update(b":");
@@ -59,7 +51,7 @@ pub fn sign_token(short_code: &str, chat_id: i64, action_kind: &str, target_id: 
     mac.update(b":");
     mac.update(&version.to_le_bytes());
     let digest = mac.finalize().into_bytes();
-    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
+    Ok(digest.iter().take(16).map(|b| format!("{b:02x}")).collect())
 }
 
 /// Issues a compact callback token guaranteed to stay well under Telegram's 64-byte limit (`b:<12chars>` = 14 bytes).
@@ -80,7 +72,7 @@ pub async fn issue_action_token(
     let mut rand_bytes = [0u8; 9];
     getrandom::fill(&mut rand_bytes).map_err(|_| anyhow::anyhow!("entropy failed"))?;
     let short_code = format!("b:{}", URL_SAFE_NO_PAD.encode(rand_bytes));
-    let hmac_hex = sign_token(&short_code, chat_id, action_kind, target_id, expected_version);
+    let hmac_hex = sign_token(&short_code, chat_id, action_kind, target_id, expected_version)?;
 
     sqlx::query(
         "INSERT INTO messenger_action_tokens
@@ -413,7 +405,7 @@ pub async fn handle_callback(
         &tok.action_kind,
         tok.target_id,
         tok.expected_version,
-    );
+    )?;
     let valid_hmac = bool::from(expected_hmac.as_bytes().ct_eq(tok.hmac_hex.as_bytes()));
     if !valid_hmac || tok.chat_id != cb.chat_id {
         let _ = answer_and_update_card(
@@ -596,13 +588,13 @@ pub async fn handle_callback(
             } else {
                 "canceled"
             };
-            let _ = crate::services::subscriptions::set_buyer_subscription_state(
+            crate::services::subscriptions::set_buyer_subscription_state(
                 state,
                 tok.target_id,
                 tok.actor_user_id,
                 next_status,
             )
-            .await;
+            .await?;
             let label = if next_status == "paused" {
                 "⏸ Автопродление подписки поставлено на паузу."
             } else {
@@ -753,8 +745,8 @@ mod tests {
     #[test]
     fn hmac_signature_is_deterministic_and_binds_version() {
         let target = Uuid::nil();
-        let a = sign_token("b:123456789012", 42, "editorial_publish", target, 1);
-        let b = sign_token("b:123456789012", 42, "editorial_publish", target, 2);
+        let a = sign_token("b:123456789012", 42, "editorial_publish", target, 1).unwrap();
+        let b = sign_token("b:123456789012", 42, "editorial_publish", target, 2).unwrap();
         assert_ne!(a, b);
         assert_eq!(a.len(), 32);
     }

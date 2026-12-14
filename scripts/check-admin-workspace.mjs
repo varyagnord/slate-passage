@@ -33,6 +33,8 @@ export async function checkAdminWorkspace({owner, site, post, sql, mail}) {
   await owner.goto(site+'/admin/messages');
   await owner.getByRole('link',{name:'Непрочитанные',exact:true}).click();
   await owner.waitForURL(site+'/admin/messages?unread=true');
+  // HTMX pushes history before the view transition swaps the DOM.
+  await owner.locator('#admin-inbox-results').filter({hasText:'Непрочитанных'}).waitFor();
   assert.match(await owner.locator('#admin-inbox-results').textContent(),/Непрочитанных/);
 
   await owner.setViewportSize({width:375,height:812});

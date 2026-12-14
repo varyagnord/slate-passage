@@ -107,9 +107,14 @@
 
   <section id="licensing" class="surface mt-4 scroll-mt-24 space-y-3">
     <h2 class="text-xl font-bold">Мир OpenCart Licensing — встроенный сервер лицензий Ed25519</h2>
-    <p class="text-sm text-(--muted)">
-      Для каждого модуля генерируется уникальная пара ключей Ed25519 и соль <code>module_salt</code>. Клиентский магазин работает по оффлайн-лизу (по умолчанию 14 дней) и не зависит от доступности сети; проверка лицензии встраивается внутрь бизнес-кода до кодирования в ionCube / SourceGuardian.
-    </p>
+    <form method="post" class="my-4 grid gap-3 text-sm">
+      <input type="hidden" name="action" value="license_settings">
+      <label><input type="checkbox" name="builtin" {% if config.builtin %}checked{% endif %}> {{ "Выдавать лицензию на каждую купленную копию"|tr }}</label>
+      <label><input type="checkbox" name="deferred" {% if config.deferred %}checked{% endif %}> {{ "Разрешить покупателю указать домен после оплаты"|tr }}</label>
+      <label><input type="checkbox" name="watermark" {% if config.watermark %}checked{% endif %}> {{ "Маркировать платные архивы при скачивании"|tr }}</label>
+      <p class="text-(--muted)">{{ "Условия выдачи лицензий применяются к новым заказам. Для проверки ключа в магазине подключите PHP SDK."|tr }}</p>
+      <button type="submit" class="primary-button justify-self-start">{{ "Сохранить настройки лицензирования"|tr }}</button>
+    </form>
     <div class="flex flex-wrap gap-2">
       <a class="primary-button" href="/seller/modules/{{ module }}/licensing/sdk.php">Скачать MiroLicenseGuard.php (OC 2.3 / 3.x / 4.x)</a>
       <a class="admin-link" href="/seller/modules/{{ module }}/licensing" target="_blank" rel="noopener">Получить Ed25519-ключ и inline-сниппет (JSON)</a>

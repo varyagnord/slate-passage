@@ -1358,6 +1358,9 @@ mod integration_text;
 pub use integration_text::IntegrationText;
 
 pub struct IntegrationConfig {
+    pub builtin: bool,
+    pub deferred: bool,
+    pub watermark: bool,
     pub endpoint: String,
     pub enabled: bool,
     pub amounts: bool,

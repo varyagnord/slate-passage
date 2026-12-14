@@ -369,8 +369,8 @@ pub async fn run_cycle(state: &AppState, trigger: &str) -> Result<CycleSummary, 
     let cfg = load_config(state).await?;
 
     // Исключаем параллельные прогоны через advisory lock на отдельном соединении транзакции
-    let mut lock_conn = state.db.acquire().await?;
-    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1, $2)")
+    let mut lock_conn = state.db.begin().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
         .bind(FORUM_AI_LOCK_NS)
         .bind(FORUM_AI_LOCK_KEY)
         .fetch_one(&mut *lock_conn)
@@ -387,11 +387,7 @@ pub async fn run_cycle(state: &AppState, trigger: &str) -> Result<CycleSummary, 
     }
 
     let result = run_cycle_inner(state, &cfg, trigger, started).await;
-    let _ = sqlx::query("SELECT pg_advisory_unlock($1, $2)")
-        .bind(FORUM_AI_LOCK_NS)
-        .bind(FORUM_AI_LOCK_KEY)
-        .execute(&mut *lock_conn)
-        .await;
+    lock_conn.commit().await?;
     result
 }
 

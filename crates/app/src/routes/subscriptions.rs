@@ -59,7 +59,7 @@ pub async fn seller_upsert_plan(
 
     if !matches!(form.billing_model.as_str(), "active_license" | "updates_support")
         || !matches!(form.interval_unit.as_str(), "monthly" | "quarterly" | "yearly")
-        || form.price_rub < 100
+        || !(100..=100_000_000).contains(&form.price_rub)
     {
         return Err(AppError::BadRequest("Проверьте параметры тарифа подписки (минимум 100 ₽)".into()));
     }

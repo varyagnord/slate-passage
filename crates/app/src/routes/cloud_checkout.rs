@@ -113,6 +113,8 @@ struct Product {
     checkout_ready: bool,
     protection_type: String,
     domain_policy: String,
+    builtin_license: bool,
+    allow_subdomains: bool,
     allow_deferred_domains: bool,
     collect_domains: bool,
     collect_test_domains: bool,
@@ -131,7 +133,8 @@ impl Product {
         self.activation_sku.is_some()
             || self.collect_domains
             || self.protection_type != "none"
-            || self.domain_policy != "none"
+            || self.builtin_license
+            || matches!(self.domain_policy.as_str(),"required_at_checkout"|"optional_after_purchase")
     }
 
     fn supports_test_domains(&self) -> bool {
@@ -149,7 +152,8 @@ async fn get_product(
 ) -> Result<Product, AppError> {
     let source = "SELECT id,seller_id,category_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
         coalesce(domain_policy, CASE WHEN protection_type <> 'none' THEN 'main_and_test' ELSE 'none' END) AS domain_policy,
-        coalesce((SELECT allow_deferred_domains FROM seller_module_integrations WHERE module_id=modules.id), modules.allow_deferred_domains, false) AS allow_deferred_domains,
+        licensing_mode='builtin_ed25519' AS builtin_license, allow_subdomains,
+        (licensing_mode='builtin_ed25519' AND activation_sku IS NULL AND (allow_deferred_domains OR domain_policy='optional_after_purchase')) AS allow_deferred_domains,
         coalesce((SELECT collect_domains FROM seller_module_integrations WHERE module_id=modules.id),false) AS collect_domains,
         coalesce((SELECT collect_test_domains FROM seller_module_integrations WHERE module_id=modules.id),false) AS collect_test_domains,
         (SELECT staff_fee_bps FROM users WHERE id=modules.seller_id) AS staff_fee_bps,
@@ -415,8 +419,9 @@ pub async fn submit(
             ("immediate", assigned, (form.quantity - assigned).max(0))
         }
     } else {
-        ("none", 0, 0)
+        ("immediate", 0, 0)
     };
+    if product.builtin_license {crate::services::service_key("LICENSING_MASTER_KEY")?;}
     let active:Option<Uuid>=sqlx::query_scalar(
         "SELECT o.id FROM orders o JOIN order_items i ON i.order_id=o.id
          LEFT JOIN business_orders b ON b.order_id=o.id AND o.provider='bank_invoice'
@@ -424,11 +429,11 @@ pub async fn submit(
          WHERE o.buyer_id=$1 AND i.module_id=$2 AND o.status='pending' AND i.qty=$3
            AND coalesce(p.smoke,false)=$5 AND coalesce(p.is_test,b.is_test)=$6
            AND i.bound_domains=$4 AND i.license_domains=$7 AND o.provider=$8
-           AND i.activation_mode=$9 AND (
+           AND i.activation_mode=$9 AND i.builtin_license=$10 AND i.license_subdomains=$11 AND (
              b.order_id IS NOT NULL OR p.checked_at IS NOT NULL OR p.expires_at>now())
          ORDER BY o.created_at,o.id LIMIT 1"
     ).bind(buyer.id).bind(product.id).bind(form.quantity).bind(&bound).bind(smoke).bind(test).bind(serde_json::Value::Array(pairs.clone()))
-        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(activation_mode).fetch_optional(&mut *tx).await?;
+        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(activation_mode).bind(product.builtin_license).bind(product.allow_subdomains).fetch_optional(&mut *tx).await?;
     if let Some(active)=active.filter(|_|!npd) {
         return Ok(visitor::no_store(Redirect::to(&format!("/account/orders/{active}"))));
     }
@@ -569,13 +574,13 @@ pub async fn submit(
         .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(buyer_kind).bind(quote.total)
         .bind(if is_bank {"not_required"} else {"pending_payment"}).bind(fiscal).execute(&mut *tx).await?;
     sqlx::query(
-        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
+        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots,builtin_license,license_subdomains)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)"
     ).bind(form.request_id).bind(product.id).bind(product.seller_id).bind(form.quantity).bind(quote.unit)
         .bind(quote.percent).bind(quote.total).bind(split.platform_fee_total_kopecks).bind(split.seller_net_kopecks)
         .bind(fee_bps).bind(schedule_id).bind(applied_vat_code).bind(requires_agent_vat_journal)
         .bind(&sale_legal_model).bind(bound).bind(serde_json::Value::Array(pairs)).bind(seller_agreement_id)
-        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).execute(&mut *tx).await?;
+        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).bind(product.builtin_license).bind(product.allow_subdomains).execute(&mut *tx).await?;
     if let Some(route)=settlement {
         route.freeze(&mut tx,form.request_id).await?;
         if let Some(pilot)=pilot {
@@ -614,7 +619,7 @@ fn invalid_domain() -> AppError {
     )
 }
 
-fn parse_domain(raw: &str) -> Result<String, AppError> {
+pub(super) fn parse_domain(raw: &str) -> Result<String, AppError> {
     let host = raw.strip_prefix("https://").or_else(|| raw.strip_prefix("http://")).unwrap_or(raw);
     let host = host.trim_end_matches('/').trim_end_matches('.');
     if host.is_empty() || host.len() > 253 || host.contains([':', '/', '@', '?', '#', '\\', '%']) {
@@ -1492,6 +1497,7 @@ pub(crate) async fn complete_payment(
         ).bind(order_id).bind(hold_days).execute(&mut **tx).await?;
         sqlx::query("UPDATE modules m SET sales_count=sales_count+i.qty FROM order_items i WHERE m.id=i.module_id AND i.order_id=$1")
             .bind(order_id).execute(&mut **tx).await?;
+        crate::services::licensing_hub::issue_paid_grants(tx,order_id).await?;
         activation_events(state,tx, order_id, "grant").await?;
         crate::services::seller_integrations::record_purchase(tx, order_id,
             crate::services::seller_integrations::PurchaseEvent::Paid).await?;
@@ -1865,4 +1871,54 @@ pub(super) async fn reconcile_receipts(tx: &mut Transaction<'_,Postgres>, order:
          FROM cloudpayments_orders p WHERE p.order_id=o.id AND o.id=$1 AND NOT p.is_test AND o.status IN ('paid','refunded')",
     ).bind(order).execute(&mut **tx).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod commerce_integration {
+    use super::*;
+    #[tokio::test]
+    #[ignore="requires disposable PostgreSQL 19 with all migrations"]
+    async fn checkout_roundtrip() -> anyhow::Result<()> {
+        let cfg=crate::config::AppConfig::from_env()?;
+        let pool=sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&cfg.database_url).await?;
+        let state=AppState::new(pool,cfg)?;
+        let mut tx=state.db.begin().await?;
+        let (module,seller):(Uuid,Uuid)=sqlx::query_as("SELECT id,seller_id FROM modules LIMIT 1").fetch_one(&mut *tx).await?;
+        let buyer:Uuid=sqlx::query_scalar("SELECT id FROM users WHERE id<>$1 LIMIT 1").bind(seller).fetch_one(&mut *tx).await?;
+        let id:Uuid=sqlx::query_scalar("INSERT INTO orders(buyer_id,provider,total_kopecks,status) VALUES($1,'cloudpayments',20000,'pending') RETURNING id").bind(buyer).fetch_one(&mut *tx).await?;
+        sqlx::query("INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,builtin_license,activation_mode,pending_slots,sale_legal_model) VALUES($1,$2,$3,2,10000,20000,0,20000,true,'deferred',2,'direct_platform')")
+            .bind(id).bind(module).bind(seller).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO cloudpayments_orders(order_id,email,is_test,expires_at) VALUES($1,'test@example.invalid',false,now()+interval '1 hour')").bind(id).execute(&mut *tx).await?;
+        let mut n=Notification{invoice_id:Some(id),account_id:Some(buyer),amount:"199.99".into(),currency:Some("RUB".into()),test_mode:Some("0".into()),status:Some("Completed".into()),transaction_id:"77331199001".into(),payment_transaction_id:None,operation_type:Some("Payment".into()),date_time:None};
+        let terminal=CallbackTerminal::Current;
+        assert_eq!(handle_webhook(&state,&mut tx,"check",&n,terminal).await?,12);
+        n.amount="200.00".into();
+        assert_eq!(handle_webhook(&state,&mut tx,"pay",&n,terminal).await?,13);
+        for event in ["check","check","pay","pay","fail"] {
+            assert_eq!(handle_webhook(&state,&mut tx,event,&n,terminal).await?,0,"{event}");
+        }
+        let grants:Vec<(String,Vec<u8>)>=sqlx::query_as("SELECT license_key_hash,license_key_cipher FROM license_grants WHERE order_id=$1 AND status='pending_domain'").bind(id).fetch_all(&mut *tx).await?;
+        assert_eq!(grants.len(),2);
+        for (hash,sealed) in grants {
+            let key=crate::services::licensing_hub::buyer_key(&sealed)?;
+            assert_eq!(hash,crate::services::licensing_hub::sha256_hex(&key));
+        }
+        n.operation_type=Some("Refund".into());
+        n.payment_transaction_id=Some(n.transaction_id.clone());
+        n.transaction_id="77331199002".into();
+        n.amount="50".into();
+        for _ in 0..2 {assert_eq!(handle_webhook(&state,&mut tx,"refund",&n,terminal).await?,0);}
+        n.amount="150".into();
+        assert_eq!(handle_webhook(&state,&mut tx,"refund",&n,terminal).await?,13);
+        n.transaction_id="77331199003".into();
+        for _ in 0..2 {assert_eq!(handle_webhook(&state,&mut tx,"refund",&n,terminal).await?,0);}
+        let result:(i64,i64,i64)=sqlx::query_as("SELECT
+           (SELECT count(*) FROM license_grants WHERE order_id=$1 AND status='revoked'),
+           (SELECT count(*) FROM cloudpayments_refunds WHERE order_id=$1),
+           (SELECT sum(amount_kopecks)::bigint FROM ledger_entries WHERE order_id=$1 AND entry_type='refund_debit')")
+           .bind(id).fetch_one(&mut *tx).await?;
+        assert_eq!(result,(2,2,-20000));
+        tx.rollback().await?;
+        Ok(())
+    }
 }

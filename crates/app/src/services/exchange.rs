@@ -773,18 +773,15 @@ pub async fn accept_bid_start_escrow(
         "EX-{}",
         Uuid::new_v4().simple().to_string()[..8].to_ascii_uppercase()
     );
-    let initial_hold_status = if channel == SettlementChannel::B2bElbaNominalEdo {
-        "b2b_invoice_issued"
-    } else {
-        "held_in_escrow"
-    };
+    // Selection of a bid is never evidence of bank settlement.
+    let initial_hold_status = "pending_hold";
 
     let deal_id: Uuid = sqlx::query_scalar(
         "INSERT INTO exchange_deals
             (deal_number, task_id, buyer_id, executor_id, title, settlement_channel, fee_tier,
              gross_kopecks, applied_fee_bps, b2b_surcharge_bps, platform_fee_kopecks,
              executor_net_kopecks, payment_hold_status, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'in_progress')
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'awaiting_funding')
          RETURNING id",
     )
     .bind(&deal_number)
@@ -805,7 +802,7 @@ pub async fn accept_bid_start_escrow(
 
     sqlx::query(
         "INSERT INTO exchange_milestones (deal_id, position, title, amount_kopecks, status)
-         VALUES ($1, 1, 'Выполнение работы по ТЗ и проверка OCMOD-архива', $2, 'in_progress')",
+         VALUES ($1, 1, 'Выполнение работы по ТЗ и проверка OCMOD-архива', $2, 'pending')",
     )
     .bind(deal_id)
     .bind(econ.gross_kopecks)
@@ -859,7 +856,7 @@ pub async fn accept_bid_start_escrow(
             AuthorEventKind::Sale,
             Some(&format!("ex_deal:{deal_id}")),
             "Ваш отклик выбран — открыта эскроу-сделка!",
-            &format!("Сделка {deal_number}: {task_title}\nК выплате на руки: {} ₽", econ.executor_net_kopecks / 100),
+            &format!("Сделка {deal_number}: {task_title}\nОжидается подтверждение оплаты. После выполнения работы вы получите {} ₽", econ.executor_net_kopecks / 100),
             &deal_url,
         )
         .await;
@@ -924,7 +921,7 @@ pub async fn scan_and_submit_milestone(
             "forbidden",
         ));
     }
-    if deal_status != "in_progress" {
+    if deal_status != "in_progress" || !matches!(payment_hold_status.as_str(),"held_in_escrow"|"b2b_funded_nominal") {
         return Err(AppError::BadRequest(
             "Загрузка архива доступна только для активной сделки в работе".into(),
         ));
@@ -1036,7 +1033,7 @@ pub async fn accept_milestone(
             "forbidden",
         ));
     }
-    if deal_status != "in_progress" {
+    if deal_status != "in_progress" || !matches!(hold_status.as_str(),"held_in_escrow"|"b2b_funded_nominal") {
         return Err(AppError::BadRequest(
             "Приёмка этапа недоступна: сделка уже завершена или находится в арбитраже".into(),
         ));
