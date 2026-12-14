@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ text.title }} · {{ title }}{% endblock %}
 {% block content %}
-<div class="mx-auto max-w-5xl">
-  <a class="admin-link" href="{{ prefix }}/{{ module }}">{{ text.back }}</a>
+<div class="mx-auto max-w-5xl space-y-4">
+  {% if prefix == "/seller/modules" %}{% include "workspace_nav.html" %}{% endif %}
+  <a class="admin-link" href="{{ prefix }}/{{ module }}">← {{ text.back }}</a>
   <h1 class="mt-4 text-3xl font-bold">{{ text.title }}</h1>
   <p class="mt-1 break-words text-(--muted)">{{ title }}</p>
   {% if !secret.is_empty() %}
@@ -13,6 +14,9 @@
   {% endif %}
   <nav class="mt-4 flex flex-wrap gap-2" aria-label="{{ text.title }}">
     <a class="admin-link" href="#webhook">{{ text.webhook }}</a>
+    <a class="admin-link" href="#licensing">Сервер лицензий и SDK</a>
+    <a class="admin-link" href="#subscriptions">Подписки (Recurring)</a>
+    <a class="admin-link" href="#watermark">Инспектор сливов (4 слоя)</a>
     <a class="admin-link" href="#api">{{ text.api }}</a>
     <a class="admin-link" href="#help">{{ text.help }}</a>
   </nav>
@@ -101,6 +105,80 @@
     </ul>
   </section>
 
+  <section id="licensing" class="surface mt-4 scroll-mt-24 space-y-3">
+    <h2 class="text-xl font-bold">Мир OpenCart Licensing — встроенный сервер лицензий Ed25519</h2>
+    <p class="text-sm text-(--muted)">
+      Для каждого модуля генерируется уникальная пара ключей Ed25519 и соль <code>module_salt</code>. Клиентский магазин работает по оффлайн-лизу (по умолчанию 14 дней) и не зависит от доступности сети; проверка лицензии встраивается внутрь бизнес-кода до кодирования в ionCube / SourceGuardian.
+    </p>
+    <div class="flex flex-wrap gap-2">
+      <a class="primary-button" href="/seller/modules/{{ module }}/licensing/sdk.php">Скачать MiroLicenseGuard.php (OC 2.3 / 3.x / 4.x)</a>
+      <a class="admin-link" href="/seller/modules/{{ module }}/licensing" target="_blank" rel="noopener">Получить Ed25519-ключ и inline-сниппет (JSON)</a>
+    </div>
+    <ol class="list-decimal pl-5 text-sm space-y-1">
+      <li>Скопируйте скачанный <code>MiroLicenseGuard.php</code> в каталог модуля или вклейте проверку <code>verifyOfflineLease()</code> внутрь бизнес-контроллера до кодирования в ionCube / SourceGuardian.</li>
+      <li>При активации ключа в админке OpenCart вызывайте <code>POST /api/v1/license/activate</code> — сервер вернёт подписанный Ed25519-лиз (<code>lease_b64</code> + <code>signature_b64</code>).</li>
+      <li>На каждом запросе проверяйте лиз локально через <code>sodium_crypto_sign_verify_detached</code>, а при приближении срока истечения продлевайте через <code>POST /api/v1/license/verify</code>.</li>
+      <li>Для проверки выхода новой версии и статуса подписки на обновления вызывайте <code>POST /api/v1/license/check-update</code>.</li>
+    </ol>
+  </section>
+
+  <section id="subscriptions" class="surface mt-4 scroll-mt-24 space-y-3">
+    <h2 class="text-xl font-bold">Тарифы подписок модуля (Recurring Billing + 54-ФЗ)</h2>
+    <p class="text-sm text-(--muted)">
+      Настройте ежемесячную, квартальную или годовую подписку: <code>updates_support</code> (установленный модуль работает бессрочно, оплачиваются свежие релизы и поддержка) или <code>active_license</code> (SaaS-подписка с grace-окном и dunning T+1/T+3/T+5). Статусы автоматически синхронизируются с сервером лицензий, вебхуками <code>subscription.*</code> и Pull API <code>GET /api/v1/seller/subscriptions/{id}</code>.
+    </p>
+    <form method="post" action="/seller/modules/{{ module }}/subscriptions" class="grid gap-3 sm:grid-cols-2">
+      <label class="block text-sm">Код тарифа (латиница)
+        <input class="field-input mt-1 font-mono" name="code" placeholder="pro-monthly" maxlength="32" required>
+      </label>
+      <label class="block text-sm">Название тарифа на витрине
+        <input class="field-input mt-1" name="title" placeholder="Подписка на обновления и поддержку" maxlength="100" required>
+      </label>
+      <label class="block text-sm">Модель подписки
+        <select name="billing_model" class="field-input mt-1">
+          <option value="updates_support">updates_support — обновления и поддержка</option>
+          <option value="active_license">active_license — SaaS-подписка на работу</option>
+        </select>
+      </label>
+      <label class="block text-sm">Период списания
+        <select name="interval_unit" class="field-input mt-1">
+          <option value="monthly">Ежемесячно</option>
+          <option value="quarterly">Раз в квартал</option>
+          <option value="yearly">Ежегодно</option>
+        </select>
+      </label>
+      <label class="block text-sm">Цена за период (₽, от 100 ₽)
+        <input class="field-input mt-1" type="number" name="price_rub" min="100" value="990" required>
+      </label>
+      <div class="grid grid-cols-2 gap-3">
+        <label class="block text-sm">Триал (дн.)
+          <input class="field-input mt-1" type="number" name="trial_days" min="0" max="30" value="0">
+        </label>
+        <label class="block text-sm">Grace-окно (дн.)
+          <input class="field-input mt-1" type="number" name="grace_days" min="1" max="30" value="5">
+        </label>
+      </div>
+      <label class="flex items-center gap-2 text-sm sm:col-span-2">
+        <input type="checkbox" name="enabled" value="1" checked>
+        <span>Включить тариф для покупателей</span>
+      </label>
+      <button type="submit" class="primary-button justify-self-start sm:col-span-2">Сохранить тариф подписки</button>
+    </form>
+  </section>
+
+  <section id="watermark" class="surface mt-4 scroll-mt-24 space-y-3">
+    <h2 class="text-xl font-bold">4-слойный криминалистический инспектор слитых архивов</h2>
+    <p class="text-sm text-(--muted)">
+      Каждое скачивание платного архива <code>.ocmod.zip</code> в реальном времени (&lt; 10 мс) получает 4 независимых zero-PII слоя маркировки: ZIP Extra Field <code>0x4D43</code> (AES-256-GCM), перестановку Central Directory по коду Лемера, 64-битный Tardos-код в младших битах DOS mtime и AST-безопасную метку в <code>install.xml</code> + EOCD. Загрузите подозрительный слитый ZIP до 32 МиБ для атрибуции заказа:
+    </p>
+    <form method="post" action="/seller/modules/{{ module }}/watermark-inspect" enctype="multipart/form-data" class="flex flex-wrap items-end gap-3">
+      <label class="block text-sm">Подозрительный .zip архив (до 32 МиБ)
+        <input class="field-input mt-1" type="file" name="archive" accept=".zip,application/zip" required>
+      </label>
+      <button type="submit" class="secondary-button">Проверить 4 слоя водяного знака</button>
+    </form>
+  </section>
+
   <section id="help" class="surface mt-4 scroll-mt-24">
     <h2 class="text-xl font-bold">{{ text.help }}</h2>
     <p class="mt-3">{{ text.guide_hook }}</p>
@@ -112,7 +190,8 @@ if ($event['test']) {
     exit;
 }
 if ($event['type'] === 'order.paid') {
-    // Replace the example with your stored licence for $event['data']['item_id'].
+    // Проверьте $event['data']['activation_mode'] ('immediate' | 'deferred').
+    // При 'deferred' ждите вебхук 'license.domains_assigned' после привязки домена в /account.
     header('Content-Type: application/json');
     echo \MiroOpenCart\Webhook::message('Activation key: EXAMPLE');
 }</code></pre>

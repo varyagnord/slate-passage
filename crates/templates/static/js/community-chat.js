@@ -34,14 +34,18 @@
   const maxLength = 600;
 
   const atBottom = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= edge;
-  const newestId = (window) => window.messages.at(-1)?.id;
+  const newestId = (win) => win?.messages?.at(-1)?.id;
 
   function controls() {
     const enabled = displayed?.enabled ?? true;
     const canJump = displayed?.newer || unread || !atBottom() || connectionFailed;
     olderButton.disabled = !displayed?.older || !enabled || pending !== null;
     latestButton.disabled = !canJump || pending !== null;
-    latestButton.textContent = unread ? panel.dataset.unread : connectionFailed ? panel.dataset.reload : panel.dataset.latest;
+    latestButton.textContent = unread
+      ? panel.dataset.unread
+      : connectionFailed
+        ? panel.dataset.reload
+        : panel.dataset.latest;
     input.disabled = !enabled;
     fileInput.disabled = sending || !enabled;
     send.disabled = !enabled || sending;
@@ -112,7 +116,9 @@
       viewport.scrollTop = viewport.scrollHeight;
     } else if (anchor) {
       const matching = Array.from(list.children).find(row => row.dataset.messageId === anchor.dataset.messageId);
-      viewport.scrollTop += matching.getBoundingClientRect().top - viewportTop - distance;
+      if (matching) {
+        viewport.scrollTop += matching.getBoundingClientRect().top - viewportTop - distance;
+      }
     } else {
       viewport.scrollTop = oldTop;
     }
@@ -136,12 +142,181 @@
     }
   }
 
+  function applyLiveMessages(incoming) {
+    if (!displayed || !displayed.enabled || !Array.isArray(incoming) || incoming.length === 0) return;
+    const fresh = incoming.filter(m => m && m.id && !latestIds.has(m.id));
+    if (!fresh.length) return;
+    for (const m of fresh) latestIds.add(m.id);
+
+    if (displayed.newer) {
+      unread = true;
+      controls();
+      return;
+    }
+
+    const follow = atBottom();
+    const limit = displayed.limit || 30;
+    const merged = [...displayed.messages, ...fresh];
+    const trimmed = merged.length > limit;
+    const nextMessages = trimmed ? merged.slice(merged.length - limit) : merged;
+    const next = {
+      ...displayed,
+      older: displayed.older || trimmed,
+      newer: false,
+      messages: nextMessages,
+    };
+    if (follow) {
+      unread = false;
+      render(next, true);
+    } else {
+      unread = true;
+      render(next, false);
+    }
+    controls();
+  }
+
+  function applyHideMessage(id) {
+    if (!displayed || !id) return;
+    latestIds.delete(id);
+    if (!displayed.messages.some(m => m.id === id)) return;
+    const next = {
+      ...displayed,
+      messages: displayed.messages.filter(m => m.id !== id),
+    };
+    render(next, false);
+    controls();
+  }
+
+  // Fallback HTTP polling (active only while WebSocket is disconnected or unavailable)
   let pollDelayMs = 10000;
   let pollTimer = null;
   let inViewport = !('IntersectionObserver' in window);
   let hasLoadedOnce = false;
   const MIN_POLL_MS = 10000;
   const MAX_POLL_MS = 60000;
+
+  // WebSocket live transport state
+  let ws = null;
+  let wsConnected = false;
+  let wsReconnectTimer = null;
+  let wsBackoffMs = 1000;
+  const WS_MAX_BACKOFF_MS = 15000;
+
+  function clearPoll() {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function clearWsReconnect() {
+    if (wsReconnectTimer !== null) {
+      clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = null;
+    }
+  }
+
+  function closeWs() {
+    clearWsReconnect();
+    wsConnected = false;
+    if (ws) {
+      const old = ws;
+      ws = null;
+      old.onopen = old.onmessage = old.onclose = old.onerror = null;
+      try { old.close(1000); } catch {}
+    }
+  }
+
+  function schedulePoll() {
+    clearPoll();
+    if (wsConnected || !inViewport || document.hidden) return;
+    pollTimer = window.setTimeout(async () => {
+      pollTimer = null;
+      if (wsConnected || !inViewport || document.hidden) return;
+      await read('latest', null, false);
+      schedulePoll();
+    }, pollDelayMs);
+  }
+
+  function buildWsUrl() {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = new URL(`${proto}//${window.location.host}/chat/ws`);
+    if (displayed && !displayed.newer) {
+      const last = newestId(displayed);
+      if (last) url.searchParams.set('after', last);
+      if (typeof displayed.generation === 'number') {
+        url.searchParams.set('gen', String(displayed.generation));
+      }
+    }
+    return url.toString();
+  }
+
+  function connectWs() {
+    if (typeof WebSocket !== 'function' || !inViewport || document.hidden) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    clearWsReconnect();
+
+    let socket;
+    try {
+      socket = new WebSocket(buildWsUrl());
+    } catch {
+      schedulePoll();
+      return;
+    }
+    ws = socket;
+
+    socket.onopen = () => {
+      if (ws !== socket) return;
+      wsConnected = true;
+      wsBackoffMs = 1000;
+      clearPoll();
+      if (connectionFailed) {
+        connectionFailed = false;
+        status.textContent = '';
+        controls();
+      }
+    };
+
+    socket.onmessage = (event) => {
+      if (ws !== socket) return;
+      let msg;
+      try { msg = JSON.parse(event.data); } catch { return; }
+      if (!msg || typeof msg.type !== 'string') return;
+
+      if (msg.type === 'hello') {
+        if (displayed && (displayed.generation !== msg.generation || displayed.enabled !== msg.enabled)) {
+          read('latest', null, true);
+        }
+      } else if (msg.type === 'message' && msg.message) {
+        applyLiveMessages([msg.message]);
+      } else if (msg.type === 'batch' && Array.isArray(msg.messages)) {
+        applyLiveMessages(msg.messages);
+      } else if (msg.type === 'hide' && msg.id) {
+        applyHideMessage(msg.id);
+      } else if (msg.type === 'reset' || msg.type === 'sync') {
+        read('latest', null, true);
+      }
+    };
+
+    socket.onerror = () => {
+      // onclose handles backoff + HTTP fallback cleanly
+    };
+
+    socket.onclose = () => {
+      if (ws !== socket) return;
+      ws = null;
+      wsConnected = false;
+      if (!inViewport || document.hidden) return;
+      schedulePoll();
+      const jitter = Math.floor(Math.random() * 350);
+      const delay = Math.min(WS_MAX_BACKOFF_MS, wsBackoffMs) + jitter;
+      wsBackoffMs = Math.min(WS_MAX_BACKOFF_MS, wsBackoffMs * 2);
+      wsReconnectTimer = window.setTimeout(() => {
+        wsReconnectTimer = null;
+        connectWs();
+      }, delay);
+    };
+  }
 
   async function fetchWindow(direction, cursor, force) {
     const prevGen = displayed?.generation;
@@ -187,32 +362,18 @@
     }
   }
 
-  function clearPoll() {
-    if (pollTimer !== null) {
-      clearTimeout(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  function schedulePoll() {
-    clearPoll();
-    if (!inViewport || document.hidden) return;
-    pollTimer = window.setTimeout(async () => {
-      pollTimer = null;
-      if (!inViewport || document.hidden) return;
-      await read('latest', null, false);
-      schedulePoll();
-    }, pollDelayMs);
-  }
-
   function activateChat() {
     if (!inViewport || document.hidden) return;
     pollDelayMs = MIN_POLL_MS;
     clearPoll();
-    read('latest', null, !hasLoadedOnce).finally(() => {
-      hasLoadedOnce = true;
-      schedulePoll();
-    });
+    const initial = !hasLoadedOnce;
+    if (initial || !wsConnected) {
+      read('latest', null, initial).finally(() => {
+        hasLoadedOnce = true;
+        connectWs();
+        if (!wsConnected) schedulePoll();
+      });
+    }
   }
 
   function read(direction = 'latest', cursor = null, force = false) {
@@ -239,7 +400,10 @@
   olderButton.addEventListener('click', () => turn('before'));
   latestButton.addEventListener('click', () => {
     pollDelayMs = MIN_POLL_MS;
-    read('latest', null, true).finally(schedulePoll);
+    read('latest', null, true).finally(() => {
+      connectWs();
+      if (!wsConnected) schedulePoll();
+    });
   });
   viewport.addEventListener('scroll', () => {
     const currentTop = viewport.scrollTop;
@@ -293,14 +457,14 @@
       if (file && !uploadedId) {
         if (file.size > 20 * 1024 * 1024) { status.textContent = panel.dataset.imageLimit; return; }
         status.textContent = panel.dataset.imageProcessing;
-        const upload = await fetch('/chat/images', {method:'POST', body:file, headers:{Accept:'application/json'}});
+        const upload = await fetch('/chat/images', { method: 'POST', body: file, headers: { Accept: 'application/json' } });
         if (!upload.ok) {
           status.textContent = upload.status === 401 ? panel.dataset.imageLogin : panel.dataset.imageError;
           return;
         }
         uploadedId = (await upload.json()).id;
       }
-      const payload = new URLSearchParams({body});
+      const payload = new URLSearchParams({ body });
       if (uploadedId) payload.set('image_id', uploadedId);
       const response = await fetch(form.action, {
         method: 'POST',
@@ -308,12 +472,14 @@
         body: payload
       });
       if (response.status === 204) {
-        if (input.value.trim() === body) {form.reset(); input.required = true; uploadedId = undefined;}
+        if (input.value.trim() === body) { form.reset(); input.required = true; uploadedId = undefined; }
         status.textContent = panel.dataset.sent;
         pollDelayMs = MIN_POLL_MS;
-        if (pending) await pending;
-        await read('latest', null, true);
-        schedulePoll();
+        if (!wsConnected) {
+          if (pending) await pending;
+          await read('latest', null, true);
+          schedulePoll();
+        }
       } else if (response.status === 409) {
         if (pending) await pending;
         await read();
@@ -340,6 +506,7 @@
         activateChat();
       } else {
         clearPoll();
+        closeWs();
       }
     }, { rootMargin: '320px 0px' });
     observer.observe(panel);
@@ -359,9 +526,14 @@
       activateChat();
     } else if (document.hidden) {
       clearPoll();
+      closeWs();
     }
   });
   window.addEventListener('online', () => {
     if (inViewport && !document.hidden) activateChat();
+  });
+  window.addEventListener('pagehide', () => {
+    clearPoll();
+    closeWs();
   });
 })();

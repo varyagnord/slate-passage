@@ -1,33 +1,110 @@
 {% extends "base.html" %}
 {% import "identity_controls.html" as identity %}
 {% block title %}{{ "Кабинет — Мир OpenCart"|tr }}{% endblock %}
-{% block account %}
-<form method="post" action="/auth/logout"><button class="admin-link">{{ "Выйти"|tr }}</button></form>
-{% endblock %}
 {% block content %}
-<div class="mx-auto max-w-3xl space-y-5">
-  <header class="rounded-(--brand-radius) border border-(--border) bg-(--surface-warm) p-5"><h1 class="text-3xl font-bold tracking-tight">{{ "Кабинет"|tr }}</h1>
+<div class="mx-auto max-w-4xl space-y-5">
+  {% include "workspace_nav.html" %}
+  <header class="rounded-(--brand-radius) border border-(--border) bg-(--surface-warm) p-5"><h1 class="text-3xl font-bold tracking-tight">{{ "Кабинет покупателя"|tr }}</h1>
   <p class="mt-1 text-(--ink-secondary)">{{ display_name }}</p></header>
   {% if !note.is_empty() %}<p class="rounded-lg bg-blue-50 p-3 text-sm text-blue-950" role="status">{{ note|tr }}</p>{% endif %}
   {% if let Some(slug) = checkout %}<a class="primary-button" href="/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }}</a>{% endif %}
-  {% if seller %}<a class="admin-link" href="{{ "/seller/modules"|local_path }}">{{ "Кабинет автора"|tr }}</a>
-  <a class="admin-link" href="/seller/agreements">{{ "Договор автора"|tr }}</a>{% else %}<a class="admin-link" href="{{ ""|locale_prefix }}/authors/apply">{{ "Стать автором"|tr }}</a>{% endif %}
   <section id="library" class="surface"><h2 class="text-xl font-bold">{{ "Мои модули"|tr }}</h2>
   <ul class="divide-y">{% for item in library %}<li class="flex gap-4 py-4">{% if !item.cover.is_empty() %}<img class="h-14 w-16 rounded object-contain" src="{{ item.cover }}" width="64" height="56" loading="lazy" alt="">{% endif %}<div class="min-w-0">
   <strong>{% if item.page %}<a href="{{ ""|locale_prefix }}/module/{{ item.slug }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}</strong><p>{{ item.status|tr }} · v{{ item.version }}</p>
   {% if item.files.len()==1 %}{% for f in item.files %}<a class="primary-button" href="{{ f.href }}">{{ "Скачать"|tr }} · {{ f.version }}</a>{% endfor %}{% else if !item.files.is_empty() %}<details><summary class="admin-link cursor-pointer">{{ "Выбрать сборку"|tr }}</summary>{% for f in item.files %}<a class="admin-link" href="{{ f.href }}">{{ f.label }} · {{ f.version }} · {{ f.size }}</a>{% endfor %}</details>{% endif %}
   {% if !item.docs.is_empty() %}<a class="admin-link" href="{{ item.docs }}">{{ "Документация"|tr }}</a>{% endif %}{% if !item.order.is_empty() %}<a class="admin-link" href="{{ ""|locale_prefix }}/account/orders/{{ item.order }}">{{ "Открыть заказ"|tr }}</a>{% endif %}</div></li>{% else %}<li class="py-3">{{ "Здесь появятся купленные модули и бесплатные файлы, которые вы скачали после входа."|tr }}</li>{% endfor %}</ul>
-  {% if library_page>1 %}<a class="admin-link" href="?library_page={{ library_page-1 }}&amp;orders_page={{ orders_page }}#library">← {{ "Назад"|tr }}</a>{% endif %}{% if library_more %}<a class="admin-link" href="?library_page={{ library_page+1 }}&amp;orders_page={{ orders_page }}#library">{{ "Дальше"|tr }} →</a>{% endif %}</section>
+  {% if library_page>1 %}<a class="admin-link" href="?library_page={{ library_page-1 }}&amp;orders_page={{ orders_page }}#library" hx-get="?library_page={{ library_page-1 }}&amp;orders_page={{ orders_page }}" hx-target="#library" hx-select="#library" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">← {{ "Назад"|tr }}</a>{% endif %}{% if library_more %}<a class="admin-link" href="?library_page={{ library_page+1 }}&amp;orders_page={{ orders_page }}#library" hx-get="?library_page={{ library_page+1 }}&amp;orders_page={{ orders_page }}" hx-target="#library" hx-select="#library" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">{{ "Дальше"|tr }} →</a>{% endif %}</section>
   {% if !purchases.is_empty() || orders_page>1 %}
   <section class="surface" id="orders">
     <h2 class="text-lg font-bold">{{ "Мои заказы"|tr }}</h2>
     <ul class="mt-2 divide-y divide-slate-200">
       {% for (id,title,status,sandbox) in purchases %}
-      <li><a href="{{ ""|locale_prefix }}/account/orders/{{ id }}" class="flex flex-wrap justify-between gap-2 py-3 hover:underline">{{ title }}
+      <li><a href="{{ ""|locale_prefix }}/account/orders/{{ id }}" hx-preload="mousedown" class="flex flex-wrap justify-between gap-2 py-3 hover:underline">{{ title }}
         <span class="text-sm text-slate-600">{{ status|tr }}{% if *sandbox %} {{ "· тест"|tr }}{% endif %}</span></a></li>
       {% endfor %}
     </ul>
-    {% if orders_page>1 %}<a class="admin-link" href="?orders_page={{ orders_page-1 }}&amp;library_page={{ library_page }}#orders">← {{ "Назад"|tr }}</a>{% endif %}{% if orders_more %}<a class="admin-link" href="?orders_page={{ orders_page+1 }}&amp;library_page={{ library_page }}#orders">{{ "Дальше"|tr }} →</a>{% endif %}
+    {% if orders_page>1 %}<a class="admin-link" href="?orders_page={{ orders_page-1 }}&amp;library_page={{ library_page }}#orders" hx-get="?orders_page={{ orders_page-1 }}&amp;library_page={{ library_page }}" hx-target="#orders" hx-select="#orders" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">← {{ "Назад"|tr }}</a>{% endif %}{% if orders_more %}<a class="admin-link" href="?orders_page={{ orders_page+1 }}&amp;library_page={{ library_page }}#orders" hx-get="?orders_page={{ orders_page+1 }}&amp;library_page={{ library_page }}" hx-target="#orders" hx-select="#orders" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">{{ "Дальше"|tr }} →</a>{% endif %}
+  </section>
+  {% endif %}
+  {% if !licenses.is_empty() %}
+  <section class="surface space-y-3" id="licenses">
+    <h2 class="text-lg font-bold">{{ "Мои лицензии и домены"|tr }}</h2>
+    <ul class="divide-y divide-slate-200">
+      {% for lic in licenses %}
+      <li class="py-4 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <a href="{{ ""|locale_prefix }}/module/{{ lic.module_slug }}" class="font-semibold hover:underline">{{ lic.module_title }}</a>
+            <span class="ml-2 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs">{{ lic.status_label|tr }}</span>
+          </div>
+          <code class="rounded bg-slate-100 px-2 py-0.5 text-xs font-mono">{{ lic.license_key }}</code>
+        </div>
+        {% if lic.status == "pending_domain" %}
+        <form method="post"
+              action="/account/licenses/{{ lic.id }}/assign-domain"
+              hx-post="/account/licenses/{{ lic.id }}/assign-domain"
+              hx-target="this"
+              hx-swap="outerHTML"
+              class="grid gap-2 sm:grid-cols-3 items-end rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+          <label class="block text-xs font-medium">{{ "Основной домен"|tr }}
+            <input type="text" name="main_domain" placeholder="shop.ru" required class="field-input mt-1">
+          </label>
+          <label class="block text-xs font-medium">{{ "Тестовый домен (опционально)"|tr }}
+            <input type="text" name="test_domain" placeholder="dev.shop.ru" class="field-input mt-1">
+          </label>
+          <button type="submit" class="primary-button text-xs">{{ "Активировать домен"|tr }}</button>
+        </form>
+        {% else %}
+        <div class="text-sm text-slate-700 flex flex-wrap gap-x-4 gap-y-1">
+          <span>{{ "Основной:"|tr }} <strong class="font-mono">{{ lic.main_domain }}</strong></span>
+          {% if !lic.test_domain.is_empty() %}
+          <span>{{ "Тестовый:"|tr }} <strong class="font-mono">{{ lic.test_domain }}</strong></span>
+          {% endif %}
+          <span class="text-xs text-slate-500">{{ "Переносов:"|tr }} {{ lic.domain_changes_used }} / {{ lic.max_domain_changes }}</span>
+        </div>
+        <details class="text-xs">
+          <summary class="cursor-pointer admin-link inline-block">{{ "Перенести домен"|tr }}</summary>
+          <form method="post" action="/account/licenses/{{ lic.id }}/transfer" class="mt-2 grid gap-2 sm:grid-cols-3 items-end rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <label class="block">{{ "Новый основной домен"|tr }}
+              <input type="text" name="new_main_domain" placeholder="new-shop.ru" required class="field-input mt-1">
+            </label>
+            <label class="block">{{ "Новый тестовый домен"|tr }}
+              <input type="text" name="new_test_domain" placeholder="stage.new-shop.ru" class="field-input mt-1">
+            </label>
+            <label class="block">{{ "Причина (для автора)"|tr }}
+              <input type="text" name="reason" maxlength="200" placeholder="Переезд на новый бренд" class="field-input mt-1">
+            </label>
+            <button type="submit" class="secondary-button text-xs sm:col-span-3 justify-self-start">{{ "Отправить запрос на перенос"|tr }}</button>
+          </form>
+        </details>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+  {% if !subscriptions.is_empty() %}
+  <section class="surface space-y-3" id="subscriptions">
+    <h2 class="text-lg font-bold">{{ "Мои подписки на модули"|tr }}</h2>
+    <ul class="divide-y divide-slate-200">
+      {% for sub in subscriptions %}
+      <li class="py-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="space-y-0.5">
+          <p class="font-semibold">{{ sub.module_title }} · <span class="font-normal text-slate-600">{{ sub.plan_title }}</span></p>
+          <p class="text-xs text-slate-600">
+            {{ sub.status_label|tr }} · {{ sub.price_kopecks }} · {{ "оплачено до"|tr }} {{ sub.period_end }}
+            {% if sub.cancel_at_period_end %} · <strong>{{ "автопродление отключено"|tr }}</strong>{% endif %}
+          </p>
+        </div>
+        {% if sub.status == "active" || sub.status == "trialing" || sub.status == "past_due" %}
+        <form method="post" action="/account/subscriptions/{{ sub.id }}/state" class="flex flex-wrap gap-2">
+          <button type="submit" name="action" value="pause" class="admin-link text-xs">{{ "Пауза"|tr }}</button>
+          <button type="submit" name="action" value="cancel" class="admin-link text-xs text-rose-700">{{ "Отменить автопродление"|tr }}</button>
+        </form>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
   </section>
   {% endif %}
   <section class="surface space-y-3">
@@ -37,9 +114,25 @@
     {% if !has_password %}
     <form method="post" action="/auth/forgot">
       <input type="hidden" name="email" value="{{ email }}" />
-      <button class="admin-link">{{ "Установите пароль"|tr }}</button>
+      <button type="submit" class="admin-link">{{ "Установите пароль"|tr }}</button>
     </form>
     {% endif %}
+    <form method="post" action="/account/dm-email"
+          hx-post="/account/dm-email"
+          hx-trigger="change from:input[type=checkbox], submit"
+          hx-swap="none"
+          hx-sync="this:replace"
+          hx-disable="find button"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+      <label class="flex items-start gap-2.5 text-sm text-slate-800">
+        <input type="checkbox" name="dm_email_notifications" value="1" class="mt-1"{% if dm_email_notifications %} checked{% endif %}>
+        <span>
+          <strong>{{ "Уведомления о личных сообщениях на почту"|tr }}</strong>
+          <span class="block text-xs text-slate-600">{{ "Когда автор ответит в диалоге по модулю, вы получите письмо и сможете ответить прямо на него."|tr }}</span>
+        </span>
+      </label>
+      <button type="submit" class="secondary-button whitespace-nowrap shrink-0">{{ "Сохранить"|tr }}</button>
+    </form>
     {% else %}
     <p class="text-sm text-slate-700">{{ "Подтвердите email, чтобы также входить с паролем."|tr }}</p>
     {% if fresh %}
@@ -47,7 +140,7 @@
       <label class="block text-sm font-medium">Email
         <input class="field-input mt-1" name="email" value="{{ email }}" type="email" autocomplete="email" maxlength="254" required />
       </label>
-      <button class="primary-button">{{ "Отправить ссылку"|tr }}</button>
+      <button type="submit" class="primary-button">{{ "Отправить ссылку"|tr }}</button>
     </form>
     {% endif %}
     {% endif %}

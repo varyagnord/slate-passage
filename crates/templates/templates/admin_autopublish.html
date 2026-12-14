@@ -1,0 +1,425 @@
+{% extends "admin_shell.html" %}
+{% block title %}Автопубликатор (Telegram, MAX, Дзен) — Администрирование{% endblock %}
+{% block head_scripts %}
+<script defer src="{{ "/static/js/media-gateway-live.js"|asset }}"></script>
+{% endblock %}
+{% block admin_content %}
+<div class="space-y-6" data-autopublish-console data-ws-url="/admin/autopublish/ws" data-outbox-url="/admin/autopublish/outbox">
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-bold">Автопубликатор новостей и событий</h1>
+      <p class="mt-1 text-sm text-slate-600">
+        Кросспостинг в Telegram-каналы, каналы/чаты MAX и кэшируемая в Moka L1 лента Дзен RSS 2.0 с тихими часами, графом маршрутизации и live-очередью.
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700" data-ap-ws-state>Live WebSocket…</span>
+      <a href="/admin/news" class="admin-link">Редактор новостей</a>
+      <a href="{{ settings.dzen_feed_url }}" target="_blank" rel="noopener" class="admin-link">Открыть /news/dzen.xml ↗</a>
+    </div>
+  </header>
+
+  {% if !notice.is_empty() %}
+  <p role="status" class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
+    {% if notice == "settings_saved" %}Глобальные настройки автопубликатора и Дзен RSS сохранены. Кэш Moka L1 обновлён.
+    {% else if notice == "channel_saved" %}Канал автопубликации сохранён. Токен зашифрован AES-GCM.
+    {% else if notice == "channel_toggled" %}Статус канала обновлён.
+    {% else if notice == "channel_deleted" %}Канал и связанные правила маршрутизации удалены.
+    {% else if notice == "route_saved" %}Правило маршрутизации добавлено в граф.
+    {% else if notice == "route_deleted" %}Правило удалено из графа маршрутизации.
+    {% else if notice == "retried" %}Запись возвращена в очередь отправки.
+    {% else if notice == "cancelled" %}Запланированная публикация отменена.
+    {% else if notice == "test_queued" %}Тестовый пост поставлен в очередь.
+    {% else %}Изменения сохранены.{% endif %}
+  </p>
+  {% endif %}
+
+  <!-- Секция 1: Глобальные настройки и мониторинг Дзен RSS 2.0 -->
+  <div class="grid gap-6 xl:grid-cols-12">
+    <section class="surface xl:col-span-7 space-y-4">
+      <h2 class="text-lg font-bold">Режим работы, тихие часы (МСК) и Дзен RSS 2.0</h2>
+      <form method="post" action="/admin/autopublish/settings" class="space-y-4">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="flex items-center gap-2 rounded-lg border border-slate-200 p-3 text-sm font-medium">
+            <input type="checkbox" name="enabled" value="1"{% if settings.enabled %} checked{% endif %}>
+            <span>Включить автопубликатор (TG / MAX)</span>
+          </label>
+          <label class="flex items-center gap-2 rounded-lg border border-slate-200 p-3 text-sm font-medium">
+            <input type="checkbox" name="dzen_feed_enabled" value="1"{% if settings.dzen_feed_enabled %} checked{% endif %}>
+            <span>Отдавать ленту Дзен RSS (/news/dzen.xml)</span>
+          </label>
+        </div>
+
+        <div class="grid gap-3 sm:grid-cols-4">
+          <label class="flex items-center gap-2 text-sm sm:col-span-2">
+            <input type="checkbox" name="quiet_hours_enabled" value="1"{% if settings.quiet_hours_enabled %} checked{% endif %}>
+            <span>Тихие часы (МСК)</span>
+          </label>
+          <label class="block text-xs">С часа (0–23)
+            <input type="number" name="quiet_start_hour" min="0" max="23" value="{{ settings.quiet_start_hour }}" class="field-input mt-1" required>
+          </label>
+          <label class="block text-xs">До часа (0–23)
+            <input type="number" name="quiet_end_hour" min="0" max="23" value="{{ settings.quiet_end_hour }}" class="field-input mt-1" required>
+          </label>
+        </div>
+
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="block text-xs">Мин. интервал между постами в канал (мин.)
+            <input type="number" name="min_interval_minutes" min="0" max="1440" value="{{ settings.min_interval_minutes }}" class="field-input mt-1" required>
+          </label>
+          <label class="block text-xs">UTM-кампания по умолчанию (utm_campaign)
+            <input type="text" name="default_utm_campaign" maxlength="80" value="{{ settings.default_utm_campaign }}" class="field-input mt-1">
+          </label>
+        </div>
+
+        <div class="border-t border-slate-200 pt-4 space-y-3">
+          <h3 class="text-sm font-semibold">Параметры Дзен RSS 2.0</h3>
+          <label class="block text-xs">Заголовок канала Дзен
+            <input type="text" name="dzen_feed_title" maxlength="140" value="{{ settings.dzen_feed_title }}" class="field-input mt-1" required>
+          </label>
+          <label class="block text-xs">Описание канала Дзен
+            <textarea name="dzen_feed_description" maxlength="400" rows="2" class="field-input mt-1">{{ settings.dzen_feed_description }}</textarea>
+          </label>
+          <div class="grid gap-3 sm:grid-cols-2 items-end">
+            <label class="block text-xs">Секретный токен фида (?token=…, опционально)
+              <input type="password" name="dzen_token" maxlength="128" autocomplete="new-password" placeholder="{% if settings.dzen_has_token %}Токен установлен — оставьте пустым для сохранения{% else %}12–128 символов для закрытого RSS{% endif %}" class="field-input mt-1">
+            </label>
+            {% if settings.dzen_has_token %}
+            <label class="flex items-center gap-2 text-xs text-rose-700 pb-2">
+              <input type="checkbox" name="clear_dzen_token" value="1">
+              <span>Удалить токен (сделать RSS открытым)</span>
+            </label>
+            {% endif %}
+          </div>
+        </div>
+
+        <button type="submit" class="primary-button">Сохранить настройки</button>
+      </form>
+    </section>
+
+    <aside class="surface xl:col-span-5 space-y-4">
+      <h2 class="text-lg font-bold">Статус Дзен RSS 2.0</h2>
+      <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-slate-600">Адрес фида:</span>
+          <button type="button" class="admin-link text-xs" data-copy-text="{{ settings.dzen_feed_url }}">Копировать URL</button>
+        </div>
+        <code class="block break-all rounded bg-white p-2 text-xs text-slate-800">{{ settings.dzen_feed_url }}{% if settings.dzen_has_token %}?token=ВАШ_ТОКЕН{% endif %}</code>
+        <p class="text-slate-600">
+          Включено публикаций в фид: <strong data-dzen-count>{{ settings.dzen_items_count }}</strong> · Кэшируется в Moka L1 с поддержкой <code>ETag / 304</code>.
+        </p>
+        <p class="text-slate-600">
+          Последний обход краулера:
+          <strong data-dzen-last-fetch>{% if settings.dzen_last_fetched_at.is_empty() %}ещё не фиксировался{% else %}{{ settings.dzen_last_fetched_at }} МСК{% endif %}</strong>
+          {% if !settings.dzen_last_user_agent.is_empty() %}
+          <span class="block truncate text-slate-500" data-dzen-ua>UA: {{ settings.dzen_last_user_agent }}</span>
+          {% else %}
+          <span class="block truncate text-slate-500" data-dzen-ua></span>
+          {% endif %}
+        </p>
+      </div>
+      <div class="rounded-lg border border-blue-100 bg-blue-50/70 p-3 text-xs text-slate-700 space-y-1.5">
+        <p class="font-semibold text-blue-950">Правила Дзен и SEO:</p>
+        <p>• В <code>&lt;link&gt;</code> и <code>&lt;guid&gt;</code> передаётся чистый канонический URL без UTM, чтобы не ломать индексацию.</p>
+        <p>• В <code>&lt;content:encoded&gt;</code> попадает полный очищенный HTML (<code>ammonia::clean</code>) + обложка <code>&lt;enclosure&gt;</code>.</p>
+        <p>• Для Telegram и MAX автоматически подставляются UTM-метки канала и кнопка перехода.</p>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Секция 2: Каналы автопубликации -->
+  <section class="surface space-y-5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="text-lg font-bold">Подключённые каналы (Telegram / MAX)</h2>
+      <span class="text-xs text-slate-500">Токены ботов шифруются AES-256-GCM (AUTH_SETTINGS_KEY) и не выводятся повторно</span>
+    </div>
+
+    {% if !channels.is_empty() %}
+    <div class="grid gap-4 lg:grid-cols-2">
+      {% for ch in channels %}
+      <article class="rounded-lg border border-slate-200 p-4 space-y-3">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <span class="text-xs font-semibold uppercase tracking-wide text-blue-700">{{ ch.provider_label }}</span>
+            <h3 class="text-base font-bold">{{ ch.label }}</h3>
+            <p class="text-xs text-slate-500 font-mono">target: {{ ch.target_ref }} · utm_source: {% if ch.utm_source.is_empty() %}{{ ch.provider }}{% else %}{{ ch.utm_source }}{% endif %}</p>
+          </div>
+          <div id="channel-toggle-{{ ch.id }}" class="flex items-center gap-3">
+            <span class="text-xs">{% if ch.enabled %}<strong class="text-emerald-700">Активен</strong>{% else %}<strong class="text-amber-700">Приостановлен</strong>{% endif %}</span>
+            <form method="post" action="/admin/autopublish/channels/{{ ch.id }}/toggle"
+                  hx-post="/admin/autopublish/channels/{{ ch.id }}/toggle"
+                  hx-target="#channel-toggle-{{ ch.id }}"
+                  hx-swap="outerMorph">
+              <input type="hidden" name="enabled" value="{% if ch.enabled %}0{% else %}1{% endif %}">
+              <button type="submit" class="{% if ch.enabled %}secondary-button{% else %}primary-button{% endif %} text-xs">{% if ch.enabled %}Приостановить{% else %}Включить{% endif %}</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+          <span>Токен: <strong>{% if ch.has_token %}зашифрован{% else %}не задан{% endif %}</strong></span>
+          <span>Отправлено: <strong>{{ ch.sent_count }}</strong></span>
+          <span>Ошибок: <strong>{{ ch.fail_count }}</strong></span>
+          {% if !ch.last_published_at.is_empty() %}<span>Последний пост: {{ ch.last_published_at }}</span>{% endif %}
+        </div>
+
+        {% if !ch.last_error.is_empty() %}
+        <p class="rounded bg-rose-50 px-3 py-2 text-xs text-rose-800">Последняя ошибка: {{ ch.last_error }}</p>
+        {% endif %}
+
+        <div class="flex flex-wrap items-center gap-2 pt-1">
+          {% if ch.provider != "dzen_rss" %}
+          <form method="post" action="/admin/autopublish/test/{{ ch.id }}"
+                hx-post="/admin/autopublish/test/{{ ch.id }}"
+                hx-target="#autopublish-outbox-rows"
+                hx-swap="outerMorph">
+            <button type="submit" class="admin-link text-xs">Отправить тест</button>
+          </form>
+          {% endif %}
+          <details class="w-full pt-2">
+            <summary class="cursor-pointer text-xs font-medium text-blue-700">Редактировать шаблон, токен или удалить</summary>
+            <form method="post" action="/admin/autopublish/channels" class="mt-3 space-y-3 border-t border-slate-100 pt-3" data-ap-template-form>
+              <input type="hidden" name="id" value="{{ ch.id }}">
+              <input type="hidden" name="provider" value="{{ ch.provider }}">
+              <div class="grid gap-3 sm:grid-cols-2">
+                <label class="block text-xs">Название<input name="label" value="{{ ch.label }}" maxlength="80" class="field-input mt-1" required></label>
+                <label class="block text-xs">Идентификатор (@channel или chat_id)<input name="target_ref" value="{{ ch.target_ref }}" maxlength="160" class="field-input mt-1" required></label>
+              </div>
+              <div class="grid gap-3 sm:grid-cols-2">
+                <label class="block text-xs">Новый токен бота (оставьте пустым чтобы не менять)<input type="password" name="token" autocomplete="new-password" class="field-input mt-1"></label>
+                <label class="block text-xs">utm_source<input name="utm_source" value="{{ ch.utm_source }}" maxlength="60" class="field-input mt-1"></label>
+              </div>
+              <label class="block text-xs">Шаблон поста (<code>&#123;&#123;title&#125;&#125;</code>, <code>&#123;&#123;excerpt&#125;&#125;</code>, <code>&#123;&#123;url&#125;&#125;</code>, <code>&#123;&#123;tags&#125;&#125;</code>)
+                <textarea name="template_body" rows="3" maxlength="2000" class="field-input mt-1" data-ap-template-input>{{ ch.template_body }}</textarea>
+              </label>
+              <div class="rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs space-y-1">
+                <div class="flex items-center justify-between gap-2 text-slate-500">
+                  <span class="font-medium">Предпросмотр поста</span>
+                  <span class="tabular-nums" data-ap-template-counter>0 симв.</span>
+                </div>
+                <pre class="whitespace-pre-wrap break-words font-sans text-xs text-slate-800" data-ap-template-preview></pre>
+              </div>
+              <div class="grid gap-3 sm:grid-cols-3 items-center">
+                <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="attach_cover" value="1"{% if ch.attach_cover %} checked{% endif %} data-ap-attach-cover>Прикреплять обложку</label>
+                <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="include_link_button" value="1"{% if ch.include_link_button %} checked{% endif %}>Inline-кнопка</label>
+                <label class="block text-xs">Текст кнопки<input name="button_label" value="{{ ch.button_label }}" maxlength="64" class="field-input mt-1"></label>
+              </div>
+              <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="enabled" value="1"{% if ch.enabled %} checked{% endif %}>Канал включён</label>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button type="submit" class="primary-button text-xs">Сохранить канал</button>
+              </div>
+            </form>
+            <form method="post" action="/admin/autopublish/channels/{{ ch.id }}/delete" class="mt-3 border-t border-slate-100 pt-2.5 flex items-center justify-between gap-2">
+              <span class="text-xs text-slate-500">Удалит канал и все его правила в графе маршрутизации.</span>
+              <button type="submit" class="secondary-button text-xs text-rose-700" data-confirm-delete="Удалить канал «{{ ch.label }}» и его правила маршрутизации?">Удалить канал</button>
+            </form>
+          </details>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-sm text-slate-600">Пока нет подключённых каналов. Добавьте Telegram-канал или чат/канал MAX ниже.</p>
+    {% endif %}
+
+    <details class="rounded-lg border border-slate-200 bg-slate-50/70 p-4"{% if channels.is_empty() %} open{% endif %}>
+      <summary class="cursor-pointer font-semibold text-sm">+ Добавить канал автопубликации</summary>
+      <form method="post" action="/admin/autopublish/channels" class="mt-4 space-y-3" data-ap-template-form>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <label class="block text-xs">Платформа
+            <select name="provider" class="field-input mt-1">
+              <option value="telegram">Telegram-канал (Bot API)</option>
+              <option value="max">MAX канал / чат (platform-api2.max.ru)</option>
+            </select>
+          </label>
+          <label class="block text-xs">Название канала
+            <input name="label" maxlength="80" placeholder="Мир OpenCart Новости" class="field-input mt-1" required>
+          </label>
+          <label class="block text-xs">ID канала (@username или -100… / chat_id)
+            <input name="target_ref" maxlength="160" placeholder="@miropencart" class="field-input mt-1" required>
+          </label>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="block text-xs">Токен бота
+            <input type="password" name="token" autocomplete="new-password" placeholder="123456:AAH…" class="field-input mt-1" required>
+          </label>
+          <label class="block text-xs">utm_source
+            <input name="utm_source" maxlength="60" placeholder="telegram_news" class="field-input mt-1">
+          </label>
+        </div>
+        <label class="block text-xs">Шаблон поста
+          <textarea name="template_body" rows="3" maxlength="2000" class="field-input mt-1" data-ap-template-input>📢 &lt;b&gt;&#123;&#123;title&#125;&#125;&lt;/b&gt;
+
+&#123;&#123;excerpt&#125;&#125;
+
+&#123;&#123;tags&#125;&#125;</textarea>
+        </label>
+        <div class="rounded-md border border-slate-200 bg-white p-2.5 text-xs space-y-1">
+          <div class="flex items-center justify-between gap-2 text-slate-500">
+            <span class="font-medium">Предпросмотр поста</span>
+            <span class="tabular-nums" data-ap-template-counter>0 симв.</span>
+          </div>
+          <pre class="whitespace-pre-wrap break-words font-sans text-xs text-slate-800" data-ap-template-preview></pre>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-3 items-center">
+          <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="attach_cover" value="1" checked data-ap-attach-cover>Прикреплять обложку</label>
+          <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="include_link_button" value="1" checked>Кнопка перехода</label>
+          <label class="block text-xs">Текст кнопки<input name="button_label" value="Читать на сайте" maxlength="64" class="field-input mt-1"></label>
+        </div>
+        <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="enabled" value="1" checked>Сразу включить</label>
+        <button type="submit" class="primary-button text-xs">Добавить канал</button>
+      </form>
+    </details>
+  </section>
+
+  <!-- Секция 3: Граф маршрутизации -->
+  <section class="surface space-y-4">
+    <div>
+      <h2 class="text-lg font-bold">Граф маршрутизации событий (Moka L1)</h2>
+      <p class="text-xs text-slate-600">Сопоставляет тип события и категорию каталога с целевыми каналами и задержкой публикации.</p>
+    </div>
+
+    {% if !routes.is_empty() %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs border-collapse">
+        <thead>
+          <tr class="border-b border-slate-200 text-slate-500">
+            <th class="py-2 pr-3">Источник</th>
+            <th class="py-2 pr-3">Категория</th>
+            <th class="py-2 pr-3">Канал</th>
+            <th class="py-2 pr-3">Приоритет</th>
+            <th class="py-2 pr-3">Задержка</th>
+            <th class="py-2 pr-3">Авто</th>
+            <th class="py-2"></th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for rt in routes %}
+          <tr>
+            <td class="py-2 pr-3 font-medium">{{ rt.source_label }}</td>
+            <td class="py-2 pr-3 font-mono">{% if rt.category_slug.is_empty() %}* (все){% else %}{{ rt.category_slug }}{% endif %}</td>
+            <td class="py-2 pr-3">{{ rt.channel_label }}</td>
+            <td class="py-2 pr-3 tabular-nums">{{ rt.priority }}</td>
+            <td class="py-2 pr-3 tabular-nums">{{ rt.delay_minutes }} мин.</td>
+            <td class="py-2 pr-3">{% if rt.auto_publish %}Да{% else %}Ручной{% endif %}</td>
+            <td class="py-2 text-right">
+              <form method="post" action="/admin/autopublish/routes/{{ rt.id }}/delete">
+                <button type="submit" class="text-rose-700 hover:underline">Удалить</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if !channels.is_empty() %}
+    <form method="post" action="/admin/autopublish/routes" class="grid gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-6 items-end">
+      <label class="block text-xs">Событие
+        <select name="source_kind" class="field-input mt-1">
+          <option value="news">Новости сайта</option>
+          <option value="module_release">Новые релизы модулей</option>
+          <option value="forum_digest">Дайджест форума</option>
+          <option value="exchange_top">Крупные задачи Биржи</option>
+        </select>
+      </label>
+      <label class="block text-xs">Категория
+        <select name="category_slug" class="field-input mt-1">
+          <option value="">Любая категория (*)</option>
+          {% for (slug, name) in categories %}
+          <option value="{{ slug }}">{{ name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="block text-xs sm:col-span-2">Канал
+        <select name="channel_id" class="field-input mt-1">
+          {% for ch in channels %}
+          <option value="{{ ch.id }}">{{ ch.label }} ({{ ch.provider_label }})</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="block text-xs">Задержка (мин)
+        <input type="number" name="delay_minutes" min="0" max="1440" value="0" class="field-input mt-1">
+      </label>
+      <input type="hidden" name="priority" value="10">
+      <div class="flex flex-col gap-2">
+        <label class="flex items-center gap-1.5 text-xs"><input type="checkbox" name="auto_publish" value="1" checked>Автопост</label>
+        <button type="submit" class="primary-button text-xs justify-center">Добавить</button>
+      </div>
+    </form>
+    {% endif %}
+  </section>
+
+  <!-- Секция 4: Очередь отправки (обновляется через HTMX 4 и WebSocket) -->
+  <section class="surface space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="text-lg font-bold">Очередь и журнал автопубликаций</h2>
+      <button type="button" class="admin-link text-xs"
+              hx-get="/admin/autopublish/outbox"
+              hx-target="#autopublish-outbox-rows"
+              hx-swap="outerMorph">Обновить очередь</button>
+    </div>
+    {% block outbox_rows %}
+    <div id="autopublish-outbox-rows" class="overflow-x-auto">
+      {% if outbox.is_empty() %}
+      <p class="py-4 text-sm text-slate-500">Очередь автопубликаций пока пуста.</p>
+      {% else %}
+      <table class="w-full text-left text-xs border-collapse">
+        <thead>
+          <tr class="border-b border-slate-200 text-slate-500">
+            <th class="py-2 pr-3">Канал</th>
+            <th class="py-2 pr-3">Тип</th>
+            <th class="py-2 pr-3">Статус</th>
+            <th class="py-2 pr-3">Попытки</th>
+            <th class="py-2 pr-3">Запуск / Публикация (МСК)</th>
+            <th class="py-2 pr-3">Результат / Ошибка</th>
+            <th class="py-2"></th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for row in outbox %}
+          <tr>
+            <td class="py-2 pr-3 font-medium">{{ row.channel_label }}</td>
+            <td class="py-2 pr-3 font-mono">{{ row.source_kind }}</td>
+            <td class="py-2 pr-3">
+              <span class="font-semibold {% if row.status == "published" %}text-emerald-700{% else if row.status == "failed" %}text-rose-700{% else %}text-amber-700{% endif %}">
+                {{ row.status_label }}
+              </span>
+            </td>
+            <td class="py-2 pr-3 tabular-nums">{{ row.attempts }}</td>
+            <td class="py-2 pr-3 tabular-nums">{% if !row.published_at.is_empty() %}{{ row.published_at }}{% else %}{{ row.next_run_at }}{% endif %}</td>
+            <td class="py-2 pr-3 max-w-xs truncate">
+              {% if !row.external_url.is_empty() %}
+              <a href="{{ row.external_url }}" target="_blank" rel="noopener" class="text-blue-700 underline">Открыть пост ↗</a>
+              {% else if !row.last_error.is_empty() %}
+              <span class="text-rose-700" title="{{ row.last_error }}">{{ row.last_error }}</span>
+              {% else %}—{% endif %}
+            </td>
+            <td class="py-2 text-right">
+              {% if row.status == "queued" %}
+              <form method="post" action="/admin/autopublish/outbox/{{ row.id }}/cancel"
+                    hx-post="/admin/autopublish/outbox/{{ row.id }}/cancel"
+                    hx-target="#autopublish-outbox-rows"
+                    hx-swap="outerMorph">
+                <button type="submit" class="text-xs text-rose-700 hover:underline">Отменить</button>
+              </form>
+              {% else if row.status == "failed" || row.status == "skipped" || row.status == "cancelled" %}
+              <form method="post" action="/admin/autopublish/outbox/{{ row.id }}/retry"
+                    hx-post="/admin/autopublish/outbox/{{ row.id }}/retry"
+                    hx-target="#autopublish-outbox-rows"
+                    hx-swap="outerMorph">
+                <button type="submit" class="admin-link text-xs">Повторить</button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    </div>
+    {% endblock %}
+  </section>
+</div>
+{% endblock %}

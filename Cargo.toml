@@ -10,7 +10,7 @@ authors = ["ООО «АЛЬФА - ИТ» <support@miropencart.ru>"]
 license = "Proprietary"
 
 [workspace.dependencies]
-axum = { version = "0.8.9", features = ["multipart"] }
+axum = { version = "0.8.9", features = ["multipart", "ws"] }
 askama = { version = "0.16.1", features = ["serde_json"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "uuid", "json", "migrate", "macros"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "signal", "time", "process", "fs", "io-util"] }
@@ -24,7 +24,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false, features = ["ht
 argon2 = { version = "0.6.0", features = ["getrandom"] }
 cookie = "0.19.0-rc.0"
 getrandom = "0.4.3"
-reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls", "http2", "multipart", "query"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls", "http2", "multipart", "query", "stream"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 thiserror = "2.0.21"
@@ -36,3 +36,7 @@ base64 = "0.23.1"
 webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation"] }
 lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "aws-lc-rs", "webpki-roots"] }
 aes-gcm = "0.11.1"
+moka = { version = "0.12", features = ["future"] }
+bytes = "1"
+http-body-util = "0.1"
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }

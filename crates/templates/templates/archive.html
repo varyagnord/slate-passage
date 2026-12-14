@@ -1,5 +1,10 @@
 {% extends "base.html" %}
-{% block title %}{{ title }} · {{ "Модуль в архиве"|tr }}{% endblock %}
+{% import "social_metadata.html" as preview %}
+{% import "breadcrumbs.html" as crumbs %}
+{% block seo %}<meta name="description" content="{{ summary }}">{% endblock %}
+{% block social %}{{ preview::card(page, title, summary, "", "website") }}{% endblock %}
+{% block title %}{{ title }} · {{ "Модуль в архиве"|tr }} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block breadcrumbs %}{{ crumbs::trail(marketplace, title, "Каталог"|tr, "/catalog") }}{% endblock %}
 {% block content %}
 <article class="mx-auto max-w-3xl space-y-6"><header><p class="text-sm font-bold text-(--muted)">{{ "Модуль в архиве"|tr }}</p><h1 class="text-3xl font-bold">{{ title }}</h1><p class="mt-4">{{ summary }}</p></header>
 <p class="text-sm text-(--muted)">v{{ version }}{% for build in builds %} · {{ build }}{% endfor %}</p>

@@ -45,18 +45,32 @@ pub async fn docs_editor(
     Query(selection): Query<DocSelection>,
 ) -> Result<impl IntoResponse, AppError> {
     let path = docs_path(&state, &headers, id, admin.is_some()).await?;
-    let collection = sqlx::query_as::<_, (String, String)>(
-        "SELECT slug,title FROM module_docs_pages WHERE module_id=$1 ORDER BY sort_order,slug",
-    ).bind(id).fetch_all(&state.db).await?;
-    let (slug,title,source,markdown) = if let Some(slug) = selection.page {
-        let (title, html, markdown): (String, String, Option<String>) = sqlx::query_as(
-            "SELECT title,content_html,content_json->>'markdown' FROM module_docs_pages WHERE module_id=$1 AND slug=$2",
-        ).bind(id).bind(&slug).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
-        let is_markdown = markdown.is_some();
-        (slug, title, markdown.unwrap_or(html), is_markdown)
-    } else {
-        (String::new(), String::new(), String::new(), true)
+    let collection_fut = async {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT slug,title FROM module_docs_pages WHERE module_id=$1 ORDER BY sort_order,slug",
+        )
+        .bind(id)
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
     };
+    let page_fut = async {
+        if let Some(slug) = selection.page {
+            let (title, html, markdown): (String, String, Option<String>) = sqlx::query_as(
+                "SELECT title,content_html,content_json->>'markdown' FROM module_docs_pages WHERE module_id=$1 AND slug=$2",
+            )
+            .bind(id)
+            .bind(&slug)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or(AppError::NotFound)?;
+            let is_markdown = markdown.is_some();
+            Ok::<_, AppError>((slug, title, markdown.unwrap_or(html), is_markdown))
+        } else {
+            Ok((String::new(), String::new(), String::new(), true))
+        }
+    };
+    let (collection, (slug, title, source, markdown)) = tokio::try_join!(collection_fut, page_fut)?;
     Ok(super::visitor::no_store(HtmlTemplate(SellerEditorTemplate {
         lang,
         mode: "docs".into(),
@@ -145,25 +159,42 @@ pub async fn save_doc_page(
     .bind(source)
     .execute(&state.db)
     .await?;
+    state.cache.bump_content();
 
     Ok(Redirect::to(&format!("{path}?page={}",form.slug)))
 }
 
 pub async fn finance_dashboard(State(state): State<AppState>,headers:HeaderMap) -> Result<impl IntoResponse, AppError> {
-    let fiscal_cfg = crate::services::elba::load_fiscal_config(&state.db).await?;
-    let global_bps: Option<i16> = sqlx::query_scalar(
-        "SELECT fee_bps
-         FROM commission_schedules
-         WHERE scope_kind = 'global' AND effective_period @> now()
-         ORDER BY scope_priority ASC
-         LIMIT 1",
-    )
-    .fetch_optional(&state.db)
-    .await?;
-
-    let personal=if let Some(admin)=super::auth::admin_session(&state,&headers).await? {
-        sqlx::query_scalar::<_,Option<i16>>("SELECT staff_fee_bps FROM users WHERE id=$1").bind(admin.user_id).fetch_one(&state.db).await?
-    } else {None};
+    let fiscal_fut = async {
+        crate::services::elba::load_fiscal_config(&state.db)
+            .await
+            .map_err(AppError::from)
+    };
+    let global_bps_fut = async {
+        sqlx::query_scalar::<_, i16>(
+            "SELECT fee_bps
+             FROM commission_schedules
+             WHERE scope_kind = 'global' AND effective_period @> now()
+             ORDER BY scope_priority ASC
+             LIMIT 1",
+        )
+        .fetch_optional(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let personal_fut = async {
+        if let Some(admin) = super::auth::admin_session(&state, &headers).await? {
+            sqlx::query_scalar::<_, Option<i16>>("SELECT staff_fee_bps FROM users WHERE id=$1")
+                .bind(admin.user_id)
+                .fetch_one(&state.db)
+                .await
+                .map_err(AppError::from)
+        } else {
+            Ok(None)
+        }
+    };
+    let (fiscal_cfg, global_bps, personal) =
+        tokio::try_join!(fiscal_fut, global_bps_fut, personal_fut)?;
     let fee_bps = i64::from(personal.or(global_bps).unwrap_or(fiscal_cfg.default_agent_fee_bps)).clamp(0, 5000);
     let commission_percent = (fee_bps as f64) / 100.0;
     let seller_share_percent = ((10_000 - fee_bps) as f64) / 100.0;

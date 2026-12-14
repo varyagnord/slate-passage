@@ -271,8 +271,12 @@ pub async fn associate_order(
     module: Uuid,
 ) -> sqlx::Result<()> {
     sqlx::query("WITH attached AS (
-        INSERT INTO promotion_orders(order_id,visitor_id,attribution_latched,checkout_yclid,checkout_client_id)
-        SELECT $1,id,true,yclid,client_id FROM promotion_visitors WHERE id=$2 AND revoked_at IS NULL AND expires_at>now() AND policy_version=$4
+        INSERT INTO promotion_orders(
+            order_id,visitor_id,attribution_latched,checkout_yclid,checkout_client_id,
+            checkout_utm_source,checkout_utm_medium,checkout_utm_campaign
+        )
+        SELECT $1,id,true,yclid,client_id,utm_source,utm_medium,utm_campaign
+        FROM promotion_visitors WHERE id=$2 AND revoked_at IS NULL AND expires_at>now() AND policy_version=$4
         ON CONFLICT DO NOTHING RETURNING order_id,visitor_id)
         INSERT INTO promotion_events(event_key,event,visitor_id,order_id,module_id)
         SELECT 'market_checkout:'||order_id,'market_checkout',visitor_id,order_id,$3 FROM attached")
@@ -307,6 +311,37 @@ fn money(value: i64) -> String {
     format!("{}.{:02}", value / 100, value % 100)
 }
 
+fn build_offline_csv(events: &[Event]) -> String {
+    let mut csv = String::from("ClientId,Yclid,Target,DateTime,Price,Currency\n");
+    for e in events {
+        csv.push_str(&format!(
+            "{},{},market_paid,{},{},RUB\n",
+            e.client_id.as_deref().unwrap_or(""),
+            e.yclid.as_deref().unwrap_or(""),
+            e.occurred,
+            money(e.total.unwrap_or(0))
+        ));
+    }
+    csv
+}
+
+async fn update_event_status(
+    state: &AppState,
+    event_key: &str,
+    status: &str,
+    result: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE promotion_events SET status=$2,result=$3,due_at=now()+interval '10 minutes' WHERE event_key=$1",
+    )
+    .bind(event_key)
+    .bind(status)
+    .bind(result)
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
 pub async fn deliver(state: &AppState) -> anyhow::Result<()> {
     let Some(id) = counter(state).await? else {
         return Ok(());
@@ -320,16 +355,18 @@ pub async fn deliver(state: &AppState) -> anyhow::Result<()> {
     .fetch_one(&state.db)
     .await?;
     // Unknown deliveries require reconciliation. A second send could create a second goal.
-    let events=sqlx::query_as::<_,Event>(
+    let events = sqlx::query_as::<_, Event>(
         "WITH q AS (SELECT e.event_key FROM promotion_events e JOIN promotion_visitors v ON v.id=e.visitor_id
             LEFT JOIN promotion_order_attribution a ON a.order_id=e.order_id
             WHERE e.status='pending' AND e.due_at<=now() AND v.revoked_at IS NULL AND v.expires_at>now() AND v.policy_version=$2
-              AND (e.event<>'market_paid' OR NOT EXISTS (SELECT FROM promotion_crm_orders c WHERE c.order_id=e.order_id))
+              AND (e.event<>'market_paid' OR NOT EXISTS (
+                  SELECT FROM promotion_crm_orders c WHERE c.order_id=e.order_id AND c.status<>'skipped'
+              ))
               AND ((e.event='market_paid' AND EXISTS (SELECT FROM promotion_goals WHERE counter=$1 AND event=e.event))
                   OR (e.event<>'market_paid' AND $3))
               AND ((e.event='market_paid' AND (a.client_id IS NOT NULL OR a.yclid IS NOT NULL))
                   OR (e.event<>'market_paid' AND (CASE WHEN e.order_id IS NULL THEN v.client_id ELSE a.client_id END) IS NOT NULL))
-            ORDER BY e.due_at LIMIT 8 FOR UPDATE OF e SKIP LOCKED),
+            ORDER BY e.due_at LIMIT 50 FOR UPDATE OF e SKIP LOCKED),
           claimed AS (UPDATE promotion_events e SET status='unknown',result='Ожидает подтверждения отправки',attempts=attempts+1
             FROM q WHERE e.event_key=q.event_key RETURNING e.*)
           SELECT e.event_key,e.event,e.order_id,extract(epoch from e.occurred_at)::bigint AS occurred,
@@ -346,48 +383,68 @@ pub async fn deliver(state: &AppState) -> anyhow::Result<()> {
     } else {
         None
     };
+
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut offline_batch = Vec::new();
+    let mut mp_events = Vec::new();
+
     for event in events {
-        let age = time::OffsetDateTime::now_utc().unix_timestamp() - event.occurred;
-        let still_active: bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM promotion_events e JOIN promotion_visitors v ON v.id=e.visitor_id
-            WHERE e.event_key=$1 AND v.revoked_at IS NULL AND expires_at>now() AND v.policy_version=$2)")
-            .bind(&event.event_key).bind(CONSENT_VERSION).fetch_one(&state.db).await?;
-        let result = if !still_active {
-            Ok(("skipped", "Разрешение отозвано".into()))
+        let age = now - event.occurred;
+        let still_active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM promotion_events e JOIN promotion_visitors v ON v.id=e.visitor_id
+            WHERE e.event_key=$1 AND v.revoked_at IS NULL AND expires_at>now() AND v.policy_version=$2)",
+        )
+        .bind(&event.event_key)
+        .bind(CONSENT_VERSION)
+        .fetch_one(&state.db)
+        .await?;
+        if !still_active {
+            update_event_status(state, &event.event_key, "skipped", "Разрешение отозвано").await?;
         } else if event.event == "market_paid" && age <= 21 * 86400 {
-            match &token {
-                Some(Ok(token)) if token.write => offline(state, token, id, &event).await,
-                _ => Ok(("pending", "Нет прав на отправку конверсии".into())),
-            }
+            offline_batch.push(event);
         } else if event.event != "market_paid" && age <= 12 * 3600 {
-            measure(state, id, raw.as_deref().unwrap_or_default(), &event).await
+            mp_events.push(event);
         } else {
-            Ok(("skipped", "Истекло окно отправки".into()))
+            update_event_status(state, &event.event_key, "skipped", "Истекло окно отправки").await?;
+        }
+    }
+
+    if !offline_batch.is_empty() {
+        let batch_result = match &token {
+            Some(Ok(token)) if token.write => offline_batch_upload(state, token, id, &offline_batch).await,
+            _ => Ok(("pending", "Нет прав на отправку конверсии".into())),
         };
+        let (status, result) = batch_result.unwrap_or_else(|_| {
+            (
+                "unknown",
+                "Не удалось подтвердить отправку. Сверьте отчёт Метрики.".into(),
+            )
+        });
+        for event in &offline_batch {
+            update_event_status(state, &event.event_key, status, &result).await?;
+        }
+    }
+
+    for event in mp_events {
+        let result = measure(state, id, raw.as_deref().unwrap_or_default(), &event).await;
         let (status, result) = result.unwrap_or_else(|_| {
             (
                 "unknown",
                 "Не удалось подтвердить отправку. Сверьте отчёт Метрики.".into(),
             )
         });
-        sqlx::query("UPDATE promotion_events SET status=$2,result=$3,due_at=now()+interval '10 minutes' WHERE event_key=$1")
-            .bind(event.event_key).bind(status).bind(result).execute(&state.db).await?;
+        update_event_status(state, &event.event_key, status, &result).await?;
     }
     Ok(())
 }
 
-async fn offline(
+async fn offline_batch_upload(
     state: &AppState,
     token: &Credentials,
     counter: i64,
-    e: &Event,
+    events: &[Event],
 ) -> anyhow::Result<(&'static str, String)> {
-    let csv = format!(
-        "ClientId,Yclid,Target,DateTime,Price,Currency\n{},{},market_paid,{},{},RUB\n",
-        e.client_id.as_deref().unwrap_or(""),
-        e.yclid.as_deref().unwrap_or(""),
-        e.occurred,
-        money(e.total.unwrap_or(0))
-    );
+    let csv = build_offline_csv(events);
     let upload = request(
         state,
         Method::POST,
@@ -398,7 +455,7 @@ async fn offline(
         multipart::Form::new().part(
             "file",
             multipart::Part::text(csv)
-                .file_name("conversion.csv")
+                .file_name("conversions.csv")
                 .mime_str("text/csv")?,
         ),
     );
@@ -477,4 +534,39 @@ async fn measure(
 
 fn public_order_id(order: Uuid) -> String {
     super::challenge(&format!("promotion/purchase/{order}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_batched_offline_conversions_csv() {
+        let events = vec![
+            Event {
+                event_key: "market_paid:1".into(),
+                event: "market_paid".into(),
+                order_id: Some(Uuid::nil()),
+                occurred: 1_765_000_000,
+                client_id: Some("1700000001".into()),
+                yclid: Some("999888777".into()),
+                total: Some(149_000),
+            },
+            Event {
+                event_key: "market_paid:2".into(),
+                event: "market_paid".into(),
+                order_id: Some(Uuid::max()),
+                occurred: 1_765_000_120,
+                client_id: None,
+                yclid: Some("555444333".into()),
+                total: Some(49_050),
+            },
+        ];
+        let csv = build_offline_csv(&events);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "ClientId,Yclid,Target,DateTime,Price,Currency");
+        assert_eq!(lines[1], "1700000001,999888777,market_paid,1765000000,1490.00,RUB");
+        assert_eq!(lines[2], ",555444333,market_paid,1765000120,490.50,RUB");
+    }
 }

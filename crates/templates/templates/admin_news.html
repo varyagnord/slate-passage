@@ -28,6 +28,38 @@
       {% let media_action = "/admin/media/upload" %}
       {% let media_insert = "news-markdown" %}
       {% include "media_uploader.html" %}
+      <fieldset class="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+        <legend class="px-1 text-sm font-semibold text-slate-800">Автопубликация и лента Дзен RSS 2.0</legend>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="publish_tg" value="1"{% if selected.publish_tg %} checked{% endif %}>
+            <span>Отправить в Telegram</span>
+          </label>
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="publish_max" value="1"{% if selected.publish_max %} checked{% endif %}>
+            <span>Отправить в MAX</span>
+          </label>
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="publish_dzen_rss" value="1"{% if selected.publish_dzen_rss %} checked{% endif %}>
+            <span>Включить в Дзен RSS</span>
+          </label>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <label class="block text-sm">URL обложки (для TG и Дзен)
+            <input name="cover_url" value="{{ selected.cover_url }}" maxlength="400" placeholder="/media/..." class="field-input mt-1">
+          </label>
+          <label class="block text-sm">Рубрика Дзен
+            <input name="dzen_category" value="{{ selected.dzen_category }}" maxlength="64" placeholder="Технологии" class="field-input mt-1">
+          </label>
+          <label class="block text-sm">Теги через запятую (до 8)
+            <input name="tags_csv" value="{{ selected.tags_csv }}" maxlength="240" placeholder="OpenCart, релиз, оплата" class="field-input mt-1">
+          </label>
+        </div>
+        <p class="text-xs text-slate-600">
+          Каналы, тихие часы, UTM-шаблоны и мониторинг доставки настраиваются в разделе
+          <a href="/admin/autopublish" class="font-medium text-blue-700 underline">Автопубликатор (TG / MAX / Дзен)</a>.
+        </p>
+      </fieldset>
       <div class="flex flex-wrap gap-3">
         {% if selected.date.is_empty() %}<button class="admin-link" name="action" value="draft">Сохранить и посмотреть</button>{% endif %}
         <button class="primary-button" name="action" value="publish">{% if selected.date.is_empty() %}Опубликовать{% else %}Обновить публикацию{% endif %}</button>

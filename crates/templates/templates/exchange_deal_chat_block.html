@@ -1,0 +1,30 @@
+<div id="exchange-deal-chat-block" class="space-y-3" data-deal-id="{{ deal_id }}">
+  {% if messages.is_empty() %}
+  <p class="text-xs text-(--muted)" data-deal-chat-empty>Чат сделки открыт для заказчика и исполнителя. Обмен доступами и приёмка фиксируются в журнале эскроу.</p>
+  {% endif %}
+  <ol class="space-y-2.5 max-h-96 overflow-y-auto pr-1" data-deal-chat-list>
+    {% for msg in messages %}
+    <li id="deal-msg-{{ msg.id }}"
+        data-deal-msg-id="{{ msg.id }}"
+        class="rounded-xl p-3 text-sm {% if msg.is_own %}ml-auto max-w-[90%] border border-blue-200 bg-blue-50/80{% else %}max-w-[90%] border border-(--border) bg-stone-50{% endif %}">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-(--muted)">
+        <div class="flex flex-wrap items-center gap-2">
+          <strong class="font-semibold text-(--ink)">{{ msg.sender_name }}</strong>
+          {% if msg.origin_channel == "telegram" %}
+          <span class="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-800">Telegram</span>
+          {% else if msg.origin_channel == "max" %}
+          <span class="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-800">MAX</span>
+          {% else if msg.origin_channel == "email" %}
+          <span class="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800">Email</span>
+          {% endif %}
+          {% if msg.contact_leak_flagged %}
+          <span class="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">Фильтр контактов</span>
+          {% endif %}
+        </div>
+        <span class="font-mono text-[11px] tabular-nums">{{ msg.created_at }}</span>
+      </div>
+      <p class="mt-1.5 whitespace-pre-wrap break-words text-sm text-(--ink)">{{ msg.body }}</p>
+    </li>
+    {% endfor %}
+  </ol>
+</div>

@@ -75,6 +75,16 @@
     <label for="post-text" class="mb-1 block text-sm font-medium">Текст статьи (Markdown)</label>
     <textarea id="post-text" name="content" data-writing-input spellcheck="true" maxlength="20000" rows="12" required class="field-input">{{ draft_content }}</textarea>
   </div>
+  {% if !module_options.is_empty() %}
+  <div>
+    <label for="post-modules" class="mb-1 block text-sm font-medium">Связанные модули</label>
+    <select id="post-modules" name="module_slugs" multiple size="5" class="field-input">
+      {% for (slug, title) in module_options %}
+      <option value="{{ slug }}" {% if selected_modules.contains(slug) %}selected{% endif %}>{{ title }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% endif %}
   {% if assistant_enabled %}{% include "writing_tools.html" %}{% endif %}
   <button type="button" class="admin-link" data-preview-toggle aria-expanded="false" aria-controls="blog-preview" hidden>Предпросмотр</button>
   <div class="rounded-lg border border-(--border) p-4" id="blog-preview" data-writing-preview hidden>

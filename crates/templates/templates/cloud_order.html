@@ -1,11 +1,10 @@
 {% extends "base.html" %}
 {% block title %}{{ "Заказ — Мир OpenCart"|tr }}{% endblock %}
-{% block head_scripts %}{% if live_poll %}<script src="{{ "/static/js/htmx.min.js"|asset }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 <section class="mx-auto max-w-xl space-y-4">
   <a class="admin-link" href="{{ ""|locale_prefix }}/account">{{ "В кабинет"|tr }}</a>
   {% block order_card %}
-  <div id="order-card" class="surface space-y-4"{% if live_poll %} hx-get="{{ ""|locale_prefix }}/account/orders/{{ id }}" hx-trigger="every 5s [!document.hidden]" hx-swap="outerMorph transition:true" hx-status:4xx="swap:none" hx-status:5xx="swap:none"{% endif %}>
+  <div id="order-card" class="surface space-y-4"{% if live_poll %} data-order-ws-id="{{ id }}" hx-get="{{ ""|locale_prefix }}/account/orders/{{ id }}" hx-trigger="every 5s [!document.hidden && !window.__miroOrderWsOpen]" hx-swap="outerMorph transition:true" hx-status:4xx="swap:none" hx-status:5xx="swap:none"{% endif %}>
     <h1 class="text-2xl font-bold">{{ title }}</h1>
     <p class="text-sm text-slate-600" role="status">{{ status|tr }}</p>
     {% if smoke %}<p class="text-sm text-(--muted)">{{ "Закрытый заказ"|tr }}</p>{% endif %}
@@ -61,13 +60,13 @@
       <h2 class="font-semibold">{{ "Кассовые чеки"|tr }}</h2>
       <ul class="mt-2">
         {% for (kind,url) in receipts %}
-        <li><a class="admin-link" href="{{ url }}" rel="noreferrer" target="_blank">{% if *kind == "Income" %}{{ "Чек оплаты"|tr }}{% else %}{{ "Чек возврата"|tr }}{% endif %}</a></li>
+        <li><a class="admin-link" href="{{ url }}" rel="noopener noreferrer" target="_blank">{% if *kind == "Income" %}{{ "Чек оплаты"|tr }}{% else %}{{ "Чек возврата"|tr }}{% endif %}</a></li>
         {% endfor %}
       </ul>
     </section>
     {% endif %}
     {% if can_pay %}
-    <form method="post" action="/account/orders/{{ id }}"><button class="primary-button">{{ "Перейти к оплате"|tr }}</button></form>
+    <form method="post" action="/account/orders/{{ id }}"><button type="submit" class="primary-button">{{ "Перейти к оплате"|tr }}</button></form>
     {% endif %}
     {% if let Some(license) = license_status %}
     <section class="space-y-2 border-t border-(--border) pt-3">

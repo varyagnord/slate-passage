@@ -1,0 +1,63 @@
+<section id="exchange-deal-milestones-block" class="p-6 space-y-4">
+  <h2 class="text-base font-bold text-(--ink)">Этапы и автоскан .ocmod.zip перед приёмкой</h2>
+  <div class="divide-y divide-(--border) border-t border-(--border)">
+    {% for m in milestones %}
+    <article class="py-4 space-y-3" data-milestone-id="{{ m.id }}">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:flex-nowrap">
+        <h3 class="min-w-0 flex-1 text-base font-bold text-(--ink)">Этап {{ m.position }} · {{ m.title }}</h3>
+        <span class="font-mono text-sm font-bold text-(--ink) tabular-nums whitespace-nowrap shrink-0">{{ m.amount }} · {{ m.status }}</span>
+      </div>
+      {% if !m.deliverable_archive_name.is_empty() %}
+      <div class="overflow-x-auto border border-(--border) rounded-lg">
+        <table class="w-full text-left text-xs border-collapse">
+          <thead class="bg-stone-50 border-b border-(--border) text-(--muted)">
+            <tr>
+              <th class="py-2 px-3">Архив релиза</th>
+              <th class="py-2 px-3">Сводка автосканера OCMOD</th>
+              <th class="py-2 px-3 text-right">Статус</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="py-2 px-3 font-mono font-semibold text-(--ink)">{{ m.deliverable_archive_name }}</td>
+              <td class="py-2 px-3 text-(--muted)">{{ m.ocmod_scan_summary }}</td>
+              <td class="py-2 px-3 font-mono font-bold text-right {% if m.ocmod_scan_status == "critical_blocked" %}text-red-700{% else %}text-emerald-700{% endif %}">{{ m.ocmod_scan_status }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+      {% if !m.auto_accept_label.is_empty() %}
+      <p class="text-xs text-(--muted)">Автоприёмка: {{ m.auto_accept_label }}</p>
+      {% endif %}
+
+      <div class="flex flex-wrap gap-3 pt-1">
+        {% if is_executor && (m.status == "in_progress" || m.status == "submitted") %}
+        <form method="post"
+              action="{{ ""|locale_prefix }}/exchange/deals/{{ deal_id }}/milestones/{{ m.id }}/upload"
+              enctype="multipart/form-data"
+              hx-post="{{ ""|locale_prefix }}/exchange/deals/{{ deal_id }}/milestones/{{ m.id }}/upload"
+              hx-target="#exchange-deal-milestones-block"
+              hx-swap="outerMorph transition:true"
+              hx-disable="find button"
+              class="flex flex-wrap items-center gap-2">
+          <input type="file" name="archive" accept=".zip" required class="text-xs">
+          <button type="submit" class="secondary-button text-xs">Загрузить .ocmod.zip и сдать этап</button>
+        </form>
+        {% endif %}
+
+        {% if is_buyer && m.status == "submitted" %}
+        <form method="post"
+              action="{{ ""|locale_prefix }}/exchange/deals/{{ deal_id }}/milestones/{{ m.id }}/accept"
+              hx-post="{{ ""|locale_prefix }}/exchange/deals/{{ deal_id }}/milestones/{{ m.id }}/accept"
+              hx-target="#exchange-deal-milestones-block"
+              hx-swap="outerMorph transition:true"
+              hx-disable="find button">
+          <button type="submit" class="primary-button text-xs">Принять этап (ПЭП 63-ФЗ) и разблокировать эскроу</button>
+        </form>
+        {% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+</section>

@@ -1,0 +1,1343 @@
+use super::{
+    auth::{AdminSession, require_same_origin},
+    customer, visitor,
+};
+use crate::{
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    services::{
+        chat_hub::{ExchangeFeedEvent, WS_PING_INTERVAL, WS_PONG_TIMEOUT},
+        exchange::{
+            self, AdminDisputeRow, ExchangeBidRow, ExchangeDealDetailRow, ExchangeMilestoneRow,
+            ExchangeSettingsRow,
+        },
+        exchange_domain::{OcmodGateStatus, detect_contact_leak},
+    },
+    state::AppState,
+};
+use axum::{
+    Form, Json,
+    body::Bytes,
+    extract::{
+        Extension, Multipart, Path, Query, State,
+        ws::{Message as WsMessage, WebSocket, WebSocketUpgrade},
+    },
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Redirect, Response},
+};
+use miropencart_templates::{
+    Kopecks,
+    exchange::{
+        AdminDisputeView, AdminExchangeTemplate, ExchangeAiBriefPanelTemplate, ExchangeBidView,
+        ExchangeDealChatBlockTemplate, ExchangeDealMessageView, ExchangeDealMilestonesBlockTemplate,
+        ExchangeDealTemplate, ExchangeFixedServiceView, ExchangeIndexTemplate,
+        ExchangeMilestoneView, ExchangeTaskBidsBlockTemplate, ExchangeTaskDetailTemplate,
+        ExchangeTaskView, MatchedModuleView, SynergyNodeView,
+    },
+};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::{OwnedSemaphorePermit, broadcast};
+use uuid::Uuid;
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct FeedQuery {
+    pub category: String,
+    pub from_forum: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct BidForm {
+    pub price_rub: i64,
+    pub days: i32,
+    pub pitch: String,
+    pub boost: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct AcceptBidForm {
+    pub bid_id: Uuid,
+    pub settlement_mode: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct CreateTaskForm {
+    pub title: String,
+    pub summary: String,
+    pub category: String,
+    pub oc_version: String,
+    pub php_version: String,
+    pub theme_name: String,
+    pub budget_min_rub: i64,
+    pub budget_max_rub: i64,
+    pub deadline_days: i32,
+    pub settlement_mode: String,
+    pub is_urgent: String,
+    pub is_private_nda: String,
+    pub is_friendly_repeat: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct AdminSettingsForm {
+    pub enabled: String,
+    pub fee_standard_bps: i32,
+    pub fee_pro_bps: i32,
+    pub fee_friendly_bps: i32,
+    pub b2b_surcharge_bps: i32,
+    pub pro_monthly_rub: i64,
+    pub urgent_boost_rub: i64,
+    pub bid_boost_rub: i64,
+    pub nda_private_rub: i64,
+    pub pro_head_start_minutes: i32,
+    pub auto_accept_days: i32,
+    pub require_ocmod_scan: String,
+    pub require_npd_check_before_payout: String,
+    pub allow_b2b_nominal_escrow: String,
+    pub notify_tg_max_on_new_task: String,
+    pub anti_bypass_guard_enabled: String,
+    pub ai_brief_enabled: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct ResolveDisputeForm {
+    pub buyer_refund_percent: i64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct AiBriefQuery {
+    #[serde(alias = "summary")]
+    pub goal: String,
+    pub oc_version: String,
+}
+
+fn private_no_store(inner: impl IntoResponse) -> Response {
+    let mut resp = super::visitor::no_store(inner);
+    resp.headers_mut()
+        .insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
+    resp.headers_mut()
+        .insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    resp
+}
+
+fn checked(v: &str) -> bool {
+    matches!(v, "1" | "on" | "true")
+}
+
+fn is_hx(headers: &HeaderMap) -> bool {
+    headers.get("hx-request").is_some_and(|v| v == "true")
+}
+
+fn with_toast(mut resp: Response, message: &str, tone: &str) -> Response {
+    crate::delivery::vary_hx_request(&mut resp);
+    let trig = json!({ "miro:toast": { "message": message, "tone": tone } }).to_string();
+    if let Ok(val) = HeaderValue::from_str(&trig) {
+        resp.headers_mut()
+            .insert(axum::http::header::HeaderName::from_static("hx-trigger"), val);
+    }
+    resp
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct DealMessageForm {
+    pub body: String,
+    pub milestone_id: Option<Uuid>,
+}
+
+pub async fn index(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Query(q): Query<FeedQuery>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, AppError> {
+    let (settings, viewer) = tokio::try_join!(
+        exchange::load_settings_cached(&state),
+        customer::current(&state, &headers),
+    )?;
+    let viewer_is_pro = if let Some(u) = viewer.as_ref() {
+        exchange::is_pro_executor_cached(&state, u.id).await?
+    } else {
+        false
+    };
+
+    let (tasks, services) = tokio::try_join!(
+        exchange::list_public_tasks(&state, Some(&q.category), viewer_is_pro),
+        exchange::list_fixed_services(&state),
+    )?;
+
+    let tpl = ExchangeIndexTemplate {
+        lang,
+        enabled: settings.enabled,
+        active_category: q.category,
+        from_forum_slug: q.from_forum,
+        signed_in: viewer.is_some(),
+        viewer_is_pro,
+        fee_standard_pct: settings.fee_standard_bps / 100,
+        fee_pro_pct: settings.fee_pro_bps / 100,
+        fee_friendly_pct: settings.fee_friendly_bps / 100,
+        tasks: tasks
+            .into_iter()
+            .map(|t| ExchangeTaskView {
+                slug: t.slug,
+                title: t.title,
+                summary: t.summary,
+                buyer_name: t.buyer_name,
+                category: t.category,
+                oc_version: t.oc_version,
+                php_version: t.php_version,
+                theme_name: t.theme_name,
+                budget_min: Kopecks(t.budget_min_kopecks).to_string(),
+                budget_max: Kopecks(t.budget_max_kopecks).to_string(),
+                deadline_days: t.deadline_days,
+                settlement_mode: t.settlement_mode,
+                is_urgent: t.is_urgent,
+                is_friendly_repeat: t.is_friendly_repeat,
+                bids_count: t.bids_count,
+                created_at: t.created_at_label,
+                pro_head_start_active: t.pro_head_start_active,
+            })
+            .collect(),
+        services: services
+            .into_iter()
+            .map(|s| ExchangeFixedServiceView {
+                slug: s.slug,
+                module_slug: s.module_slug,
+                module_title: s.module_title,
+                author_name: s.author_name,
+                title: s.title,
+                description: s.description,
+                oc_versions: s.oc_versions,
+                module_price: Kopecks(s.module_price_kopecks).to_string(),
+                setup_price: Kopecks(s.setup_price_kopecks).to_string(),
+                turnaround_days: s.turnaround_days,
+                orders_count: s.orders_count,
+            })
+            .collect(),
+    };
+    Ok(HtmlTemplate(tpl))
+}
+
+pub async fn ai_brief_preview(
+    State(state): State<AppState>,
+    Query(query): Query<AiBriefQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    let settings = exchange::load_settings_cached(&state).await?;
+    let req: AiBriefQuery = if headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.contains("application/json"))
+    {
+        serde_json::from_slice(&body).unwrap_or(query)
+    } else if !body.is_empty() {
+        serde_urlencoded::from_bytes(&body).unwrap_or(query)
+    } else {
+        query
+    };
+
+    if !settings.ai_brief_enabled {
+        if is_hx(&headers) {
+            return Ok(Html("<div class=\"text-secondary small\">ИИ-бриф временно отключён администратором.</div>").into_response());
+        }
+        return Ok(Json(json!({ "enabled": false, "matches": [], "synergy_graph": [] })).into_response());
+    }
+    let (matches, synergy) = tokio::try_join!(
+        exchange::match_catalog_solutions_cached(&state, &req.goal),
+        exchange::synergy_graph_cached(&state, "", &req.oc_version, &req.goal),
+    )?;
+    if is_hx(&headers) {
+        let lower = req.goal.to_lowercase();
+        let (category, complexity, min_rub, max_rub, days) = if lower.contains("обмен")
+            || lower.contains("1с")
+            || lower.contains("api")
+            || lower.contains("crm")
+        {
+            ("integrations", "Средняя / высокая", 18000, 45000, 7)
+        } else if lower.contains("оплат") || lower.contains("чек") || lower.contains("эквайр") {
+            ("payment-delivery", "Средняя", 12000, 28000, 5)
+        } else if lower.contains("верст") || lower.contains("шаблон") || lower.contains("tema") {
+            ("themes", "Средняя", 9000, 22000, 4)
+        } else if lower.contains("seo") || lower.contains("скорост") || lower.contains("кэш") {
+            ("seo-perf", "Низкая / средняя", 7000, 18000, 3)
+        } else {
+            ("custom-dev", "Средняя", 10000, 25000, 5)
+        };
+        let checklist = vec![
+            format!("Совместимость со сборкой {}", if req.oc_version.trim().is_empty() { "ocStore 3.x / OpenCart 3.x" } else { req.oc_version.trim() }),
+            "Установка и удаление без правки core-файлов (через OCMOD)".to_owned(),
+            "Прохождение автосканера безопасности и тест на staging-копии".to_owned(),
+        ];
+        let matched_modules = matches
+            .into_iter()
+            .map(|m| MatchedModuleView {
+                slug: m.slug,
+                title: m.title,
+                summary: m.summary,
+                price: Kopecks(m.price_kopecks).to_string(),
+            })
+            .collect();
+        let synergy_nodes = synergy
+            .into_iter()
+            .map(|n| SynergyNodeView {
+                node_kind: n.node_kind,
+                slug: n.slug,
+                title: n.title,
+                subtitle: n.subtitle,
+                price: if n.price_kopecks > 0 { Kopecks(n.price_kopecks).to_string() } else { String::new() },
+            })
+            .collect();
+        let mut resp = HtmlTemplate(ExchangeAiBriefPanelTemplate {
+            category: category.to_owned(),
+            complexity: complexity.to_owned(),
+            suggested_budget_min: min_rub,
+            suggested_budget_max: max_rub,
+            suggested_days: days,
+            checklist,
+            matched_modules,
+            synergy_nodes,
+        })
+        .into_response();
+        crate::delivery::vary_hx_request(&mut resp);
+        return Ok(resp);
+    }
+
+    let payload: Vec<_> = matches
+        .into_iter()
+        .map(|m| {
+            json!({
+                "slug": m.slug,
+                "title": m.title,
+                "summary": m.summary,
+                "license_price": Kopecks(m.price_kopecks).to_string(),
+                "bundle_setup_price": "3 500 ₽"
+            })
+        })
+        .collect();
+    let synergy_payload: Vec<_> = synergy
+        .into_iter()
+        .map(|n| {
+            json!({
+                "node_kind": n.node_kind,
+                "slug": n.slug,
+                "title": n.title,
+                "subtitle": n.subtitle,
+                "price": if n.price_kopecks > 0 { Kopecks(n.price_kopecks).to_string() } else { String::new() },
+                "relevance": n.relevance
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "enabled": true,
+        "oc_version": req.oc_version,
+        "matches": payload,
+        "synergy_graph": synergy_payload
+    }))
+    .into_response())
+}
+
+pub async fn create_task(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(form): Form<CreateTaskForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let (user_opt, settings) = tokio::try_join!(
+        customer::current(&state, &headers),
+        exchange::load_settings_cached(&state),
+    )?;
+    let user = user_opt.ok_or(AppError::Unauthorized)?;
+    if !settings.enabled {
+        return Err(AppError::Classified(
+            StatusCode::FORBIDDEN,
+            "Биржа временно недоступна",
+            "forbidden",
+        ));
+    }
+
+    let title = form.title.trim();
+    let summary = form.summary.trim();
+    let title_len = title.chars().count();
+    let summary_len = summary.chars().count();
+    if !(8..=200).contains(&title_len) || !(20..=8000).contains(&summary_len) {
+        return Err(AppError::BadRequest(
+            "Заголовок должен быть от 8 до 200 символов, описание задачи — от 20 до 8000 символов".into(),
+        ));
+    }
+
+    let min_rub = form.budget_min_rub.clamp(500, 50_000_000);
+    let max_rub = form.budget_max_rub.clamp(min_rub, 50_000_000);
+    let min_k = min_rub.saturating_mul(100);
+    let max_k = max_rub.saturating_mul(100);
+    let is_urgent = checked(&form.is_urgent);
+    let is_private_nda = checked(&form.is_private_nda);
+    let is_friendly = checked(&form.is_friendly_repeat);
+    let settlement = if form.settlement_mode == "b2b_elba_nominal" && settings.allow_b2b_nominal_escrow {
+        "b2b_elba_nominal"
+    } else {
+        "b2c_cloudpayments"
+    };
+
+    let boost_paid = (if is_urgent { settings.urgent_boost_kopecks } else { 0 })
+        + (if is_private_nda { settings.nda_private_kopecks } else { 0 });
+
+    let slug = format!(
+        "task-{}",
+        Uuid::new_v4().simple().to_string()[..10].to_ascii_lowercase()
+    );
+
+    let category = if form.category.trim().is_empty() {
+        "custom-dev"
+    } else {
+        form.category.trim()
+    };
+    let oc_version = if form.oc_version.trim().is_empty() {
+        "ocStore 3.0.3.7"
+    } else {
+        form.oc_version.trim()
+    };
+
+    sqlx::query(
+        "INSERT INTO exchange_tasks
+            (slug, buyer_id, title, summary, spec_markdown, category, oc_version, php_version,
+             theme_name, budget_min_kopecks, budget_max_kopecks, deadline_days, settlement_mode,
+             is_urgent, is_private_nda, is_friendly_repeat, boost_paid_kopecks, visible_to_all_at)
+         VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                 now() + make_interval(mins => $17))",
+    )
+    .bind(&slug)
+    .bind(user.id)
+    .bind(title)
+    .bind(summary)
+    .bind(category)
+    .bind(oc_version)
+    .bind(if form.php_version.trim().is_empty() { "PHP 8.1" } else { form.php_version.trim() })
+    .bind(form.theme_name.trim())
+    .bind(min_k)
+    .bind(max_k)
+    .bind(form.deadline_days.clamp(1, 180))
+    .bind(settlement)
+    .bind(is_urgent)
+    .bind(is_private_nda)
+    .bind(is_friendly)
+    .bind(boost_paid)
+    .bind(settings.pro_head_start_minutes)
+    .execute(&state.db)
+    .await?;
+
+    state.cache.bump_exchange();
+    if !is_private_nda {
+        state.chat_hub.publish_exchange_feed(ExchangeFeedEvent::TaskCreated {
+            slug: slug.clone(),
+            title: title.to_owned(),
+            category: category.to_owned(),
+            budget_label: format!("{} – {}", Kopecks(min_k), Kopecks(max_k)),
+            oc_version: oc_version.to_owned(),
+            is_urgent,
+        });
+    }
+    Ok(Redirect::to(&miropencart_templates::locale::path(
+        &lang,
+        &format!("/exchange/tasks/{slug}"),
+    ))
+    .into_response())
+}
+
+pub async fn task_detail(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let (viewer, task_opt) = tokio::try_join!(
+        customer::current(&state, &headers),
+        exchange::load_task_for_route(&state, &slug),
+    )?;
+    let Some(task) = task_opt else {
+        return Err(AppError::NotFound);
+    };
+
+    if task.is_private_nda && viewer.as_ref().is_none_or(|v| v.id != task.buyer_id) {
+        let is_pro = if let Some(v) = viewer.as_ref() {
+            exchange::is_pro_executor_cached(&state, v.id).await?
+        } else {
+            false
+        };
+        if !is_pro {
+            return Err(AppError::Classified(
+                StatusCode::FORBIDDEN,
+                "Закрытый NDA-тендер доступен только PRO-исполнителям с подписанным ПЭП-договором",
+                "forbidden",
+            ));
+        }
+    }
+
+    let task_id = task.id;
+    let load_bids_from_db = |pool: sqlx::PgPool, tid: Uuid| async move {
+        sqlx::query_as::<_, ExchangeBidRow>(
+            "SELECT b.id, b.executor_id, coalesce(u.display_name, 'Исполнитель') AS executor_name,
+                    (s.seller_id IS NOT NULL) AS executor_pro,
+                    b.price_kopecks, b.days, b.pitch, b.is_boosted, b.contact_leak_flagged, b.status,
+                    to_char(b.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created_at_label
+             FROM exchange_bids b
+             JOIN users u ON u.id = b.executor_id
+             LEFT JOIN exchange_pro_subscriptions s
+               ON s.seller_id = b.executor_id AND s.status = 'active' AND s.expires_at > now()
+             WHERE b.task_id = $1
+             ORDER BY b.is_boosted DESC, b.created_at ASC",
+        )
+        .bind(tid)
+        .fetch_all(&pool)
+        .await
+        .map_err(AppError::from)
+    };
+
+    let bids = if task.is_private_nda {
+        load_bids_from_db(state.db.clone(), task_id).await?
+    } else {
+        let key = format!("exchange:bids:{}:{}", state.cache.exchange_epoch(), task_id);
+        let db = state.db.clone();
+        let cached = state
+            .cache
+            .get_or_load(
+                key,
+                |v: &Vec<ExchangeBidRow>| (v.len() * 256 + 64) as u32,
+                move || load_bids_from_db(db, task_id),
+            )
+            .await?;
+        (*cached).clone()
+    };
+
+    let is_buyer = viewer.as_ref().is_some_and(|u| u.id == task.buyer_id);
+    let tpl = ExchangeTaskDetailTemplate {
+        lang,
+        task_id: task_id.to_string(),
+        slug,
+        title: task.title,
+        summary: task.summary,
+        buyer_name: task.buyer_name,
+        category: task.category,
+        oc_version: task.oc_version,
+        php_version: task.php_version,
+        theme_name: task.theme_name,
+        budget_min: Kopecks(task.budget_min_kopecks).to_string(),
+        budget_max: Kopecks(task.budget_max_kopecks).to_string(),
+        deadline_days: task.deadline_days,
+        settlement_mode: task.settlement_mode,
+        is_urgent: task.is_urgent,
+        is_private_nda: task.is_private_nda,
+        is_friendly_repeat: task.is_friendly_repeat,
+        status: task.status,
+        created_at: task.created_at_label,
+        signed_in: viewer.is_some(),
+        is_buyer,
+        bids: bids
+            .into_iter()
+            .map(|b| ExchangeBidView {
+                id: b.id.to_string(),
+                executor_name: b.executor_name,
+                executor_pro: b.executor_pro,
+                price: Kopecks(b.price_kopecks).to_string(),
+                days: b.days,
+                pitch: b.pitch,
+                is_boosted: b.is_boosted,
+                contact_leak_flagged: b.contact_leak_flagged,
+                status: b.status,
+                created_at: b.created_at_label,
+            })
+            .collect(),
+    };
+
+    if task.is_private_nda {
+        Ok(private_no_store(HtmlTemplate(tpl)))
+    } else {
+        Ok(HtmlTemplate(tpl).into_response())
+    }
+}
+
+pub async fn post_bid(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<BidForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let user = customer::current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let (task_id, settlement_mode, status, is_private_nda): (Uuid, String, String, bool) =
+        sqlx::query_as(
+            "SELECT id, settlement_mode, status, is_private_nda
+             FROM exchange_tasks WHERE slug = $1",
+        )
+        .bind(&slug)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    let leaks = detect_contact_leak(&form.pitch);
+    if !leaks.is_empty() {
+        let settings = exchange::load_settings_cached(&state).await?;
+        if settings.anti_bypass_guard_enabled {
+            return Err(AppError::BadRequest(format!(
+                "Обнаружены контакты ({}): оставьте их после старта сделки в эскроу.",
+                leaks.join(", ")
+            )));
+        }
+    }
+
+    let pitch_len = form.pitch.trim().chars().count();
+    if !(10..=4000).contains(&pitch_len) {
+        return Err(AppError::BadRequest(
+            "Сопроводительный отклик должен быть от 10 до 4000 символов.".into(),
+        ));
+    }
+    let price_kopecks = form.price_rub.clamp(500, 50_000_000).saturating_mul(100);
+    let days = form.days.clamp(1, 365);
+
+    exchange::submit_bid(
+        &state,
+        task_id,
+        user.id,
+        price_kopecks,
+        days,
+        &form.pitch,
+        checked(&form.boost),
+    )
+    .await?;
+
+    if is_hx(&headers) {
+        let rows = sqlx::query_as::<_, ExchangeBidRow>(
+            "SELECT b.id, b.executor_id, coalesce(u.display_name, 'Исполнитель') AS executor_name,
+                    (s.seller_id IS NOT NULL) AS executor_pro,
+                    b.price_kopecks, b.days, b.pitch, b.is_boosted, b.contact_leak_flagged, b.status,
+                    to_char(b.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created_at_label
+             FROM exchange_bids b
+             JOIN users u ON u.id = b.executor_id
+             LEFT JOIN exchange_pro_subscriptions s
+               ON s.seller_id = b.executor_id AND s.status = 'active' AND s.expires_at > now()
+             WHERE b.task_id = $1
+             ORDER BY b.is_boosted DESC, b.created_at ASC",
+        )
+        .bind(task_id)
+        .fetch_all(&state.db)
+        .await?;
+        let bids = rows
+            .into_iter()
+            .map(|b| ExchangeBidView {
+                id: b.id.to_string(),
+                executor_name: b.executor_name,
+                executor_pro: b.executor_pro,
+                price: Kopecks(b.price_kopecks).to_string(),
+                days: b.days,
+                pitch: b.pitch,
+                is_boosted: b.is_boosted,
+                contact_leak_flagged: b.contact_leak_flagged,
+                status: b.status,
+                created_at: b.created_at_label,
+            })
+            .collect();
+        let resp = HtmlTemplate(ExchangeTaskBidsBlockTemplate {
+            slug,
+            settlement_mode,
+            status,
+            is_buyer: false,
+            bids,
+        })
+        .into_response();
+        let resp = if is_private_nda { private_no_store(resp) } else { visitor::no_store(resp) };
+        return Ok(with_toast(resp, "Отклик опубликован в тендере", "success"));
+    }
+
+    Ok(Redirect::to(&miropencart_templates::locale::path(
+        &lang,
+        &format!("/exchange/tasks/{slug}"),
+    ))
+    .into_response())
+}
+
+pub async fn accept_bid(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<AcceptBidForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let user = customer::current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let task_id: Uuid = sqlx::query_scalar("SELECT id FROM exchange_tasks WHERE slug = $1")
+        .bind(&slug)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    let deal_id = exchange::accept_bid_start_escrow(
+        &state,
+        task_id,
+        form.bid_id,
+        user.id,
+        &form.settlement_mode,
+    )
+    .await?;
+
+    Ok(private_no_store(Redirect::to(&miropencart_templates::locale::path(
+        &lang,
+        &format!("/exchange/deals/{deal_id}"),
+    ))))
+}
+
+pub async fn deal_room(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let user = customer::current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let deal = sqlx::query_as::<_, ExchangeDealDetailRow>(
+        "SELECT d.id, d.deal_number, d.buyer_id, coalesce(bu.display_name, 'Заказчик') AS buyer_name,
+                d.executor_id, coalesce(eu.display_name, 'Исполнитель') AS executor_name,
+                d.title, d.settlement_channel, d.fee_tier,
+                d.gross_kopecks, d.applied_fee_bps, d.b2b_surcharge_bps,
+                d.platform_fee_kopecks, d.executor_net_kopecks,
+                d.payment_hold_status, d.payout_bank, d.npd_check_status, d.status
+         FROM exchange_deals d
+         JOIN users bu ON bu.id = d.buyer_id
+         JOIN users eu ON eu.id = d.executor_id
+         WHERE d.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    if user.id != deal.buyer_id && user.id != deal.executor_id {
+        return Err(AppError::Classified(
+            StatusCode::FORBIDDEN,
+            "Доступ к сделке разрешён только её участникам",
+            "forbidden",
+        ));
+    }
+
+    let (milestones, deal_messages) = tokio::try_join!(
+        load_milestones_for_deal(&state, id),
+        exchange::load_deal_messages(&state.db, id),
+    )?;
+
+    let tpl = ExchangeDealTemplate {
+        lang,
+        deal_id: deal.id.to_string(),
+        deal_number: deal.deal_number,
+        title: deal.title,
+        buyer_name: deal.buyer_name,
+        executor_name: deal.executor_name,
+        is_buyer: user.id == deal.buyer_id,
+        is_executor: user.id == deal.executor_id,
+        settlement_channel: deal.settlement_channel,
+        fee_tier: deal.fee_tier,
+        gross: Kopecks(deal.gross_kopecks).to_string(),
+        total_fee_pct: (deal.applied_fee_bps + deal.b2b_surcharge_bps) / 100,
+        platform_fee: Kopecks(deal.platform_fee_kopecks).to_string(),
+        executor_net: Kopecks(deal.executor_net_kopecks).to_string(),
+        payment_hold_status: deal.payment_hold_status,
+        payout_bank: deal.payout_bank,
+        npd_check_status: deal.npd_check_status,
+        status: deal.status,
+        milestones,
+        messages: deal_messages
+            .into_iter()
+            .map(|m| ExchangeDealMessageView {
+                id: m.id.to_string(),
+                sender_name: m.sender_name,
+                is_own: m.sender_id == user.id,
+                origin_channel: m.origin_channel,
+                contact_leak_flagged: m.contact_leak_flagged,
+                body: m.body,
+                created_at: m.created_at_label,
+            })
+            .collect(),
+    };
+    Ok(private_no_store(HtmlTemplate(tpl)))
+}
+
+async fn load_milestones_for_deal(
+    state: &AppState,
+    deal_id: Uuid,
+) -> Result<Vec<ExchangeMilestoneView>, AppError> {
+    let rows = sqlx::query_as::<_, ExchangeMilestoneRow>(
+        "SELECT id, position, title, amount_kopecks, status,
+                coalesce(deliverable_archive_name, '') AS deliverable_archive_name,
+                ocmod_scan_status, coalesce(ocmod_scan_summary, '') AS ocmod_scan_summary,
+                act_pep_signed,
+                coalesce(to_char(auto_accept_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'), '') AS auto_accept_label
+         FROM exchange_milestones
+         WHERE deal_id = $1
+         ORDER BY position ASC",
+    )
+    .bind(deal_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|m| ExchangeMilestoneView {
+            id: m.id.to_string(),
+            position: m.position,
+            title: m.title,
+            amount: Kopecks(m.amount_kopecks).to_string(),
+            status: m.status,
+            deliverable_archive_name: m.deliverable_archive_name,
+            ocmod_scan_status: m.ocmod_scan_status,
+            ocmod_scan_summary: m.ocmod_scan_summary,
+            act_pep_signed: m.act_pep_signed,
+            auto_accept_label: m.auto_accept_label,
+        })
+        .collect())
+}
+
+pub async fn upload_milestone_deliverable(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path((deal_id, milestone_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let user = customer::current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+
+    let mut filename = String::from("deliverable.ocmod.zip");
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(field) = multipart.next_field().await.map_err(|_| AppError::BadRequest("Некорректный файл".into()))? {
+        if field.name() == Some("archive") {
+            if let Some(name) = field.file_name() {
+                let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+                let cleaned: String = base
+                    .chars()
+                    .filter(|c| !c.is_control() && !matches!(c, '"' | '\'' | ';'))
+                    .take(120)
+                    .collect();
+                if !cleaned.trim().is_empty() {
+                    filename = cleaned.trim().to_owned();
+                }
+            }
+            let data = field.bytes().await.map_err(|_| AppError::BadRequest("Ошибка чтения архива".into()))?;
+            bytes = data.to_vec();
+            break;
+        }
+    }
+    if bytes.len() < 4 || !filename.to_ascii_lowercase().ends_with(".zip") || &bytes[..2] != b"PK" {
+        return Err(AppError::BadRequest(
+            "Приложите корректный ZIP/OCMOD-архив (расширение .zip) для автосканера".into(),
+        ));
+    }
+
+    let (gate, summary) = exchange::scan_and_submit_milestone(
+        &state,
+        deal_id,
+        milestone_id,
+        user.id,
+        &filename,
+        &bytes,
+    )
+    .await?;
+
+    if gate == OcmodGateStatus::CriticalBlocked {
+        return Err(AppError::BadRequest(format!(
+            "Загрузка заблокирована автосканером OCMOD: {summary}"
+        )));
+    }
+
+    if is_hx(&headers) {
+        let milestones = load_milestones_for_deal(&state, deal_id).await?;
+        let resp = private_no_store(HtmlTemplate(ExchangeDealMilestonesBlockTemplate {
+            deal_id: deal_id.to_string(),
+            is_buyer: false,
+            is_executor: true,
+            milestones,
+        }));
+        return Ok(with_toast(resp, "Архив проверен автосканером и отправлен заказчику", "success"));
+    }
+
+    Ok(private_no_store(Redirect::to(&miropencart_templates::locale::path(
+        &lang,
+        &format!("/exchange/deals/{deal_id}"),
+    ))))
+}
+
+pub async fn accept_milestone(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path((deal_id, milestone_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let user = customer::current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+
+    exchange::accept_milestone(&state, deal_id, milestone_id, user.id).await?;
+
+    if is_hx(&headers) {
+        let milestones = load_milestones_for_deal(&state, deal_id).await?;
+        let resp = private_no_store(HtmlTemplate(ExchangeDealMilestonesBlockTemplate {
+            deal_id: deal_id.to_string(),
+            is_buyer: true,
+            is_executor: false,
+            milestones,
+        }));
+        return Ok(with_toast(resp, "Этап принят (ПЭП) и выплата разблокирована", "success"));
+    }
+
+    Ok(private_no_store(Redirect::to(&miropencart_templates::locale::path(
+        &lang,
+        &format!("/exchange/deals/{deal_id}"),
+    ))))
+}
+
+pub async fn post_deal_message(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(deal_id): Path<Uuid>,
+    headers: HeaderMap,
+    Form(form): Form<DealMessageForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let user = customer::current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    exchange::create_deal_message(&state, deal_id, user.id, &form.body, form.milestone_id).await?;
+
+    if is_hx(&headers) {
+        let rows = exchange::load_deal_messages(&state.db, deal_id).await?;
+        let messages = rows
+            .into_iter()
+            .map(|m| ExchangeDealMessageView {
+                id: m.id.to_string(),
+                sender_name: m.sender_name,
+                is_own: m.sender_id == user.id,
+                origin_channel: m.origin_channel,
+                contact_leak_flagged: m.contact_leak_flagged,
+                body: m.body,
+                created_at: m.created_at_label,
+            })
+            .collect();
+        let resp = private_no_store(HtmlTemplate(ExchangeDealChatBlockTemplate {
+            deal_id: deal_id.to_string(),
+            messages,
+        }));
+        return Ok(with_toast(resp, "Сообщение отправлено", "success"));
+    }
+
+    Ok(private_no_store(Redirect::to(&miropencart_templates::locale::path(
+        &lang,
+        &format!("/exchange/deals/{deal_id}#deal-chat"),
+    ))))
+}
+
+// ============================================================================
+// ADMIN CONSOLE (/admin/exchange)
+// ============================================================================
+
+pub async fn admin_index(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Extension(_actor): Extension<AdminSession>,
+) -> Result<impl IntoResponse, AppError> {
+    let settings_fut = exchange::load_settings_cached(&state);
+    let disputes_fut = async {
+        sqlx::query_as::<_, AdminDisputeRow>(
+            "SELECT disp.id, d.id AS deal_id, d.deal_number, d.title AS deal_title,
+                    d.gross_kopecks, (d.applied_fee_bps + d.b2b_surcharge_bps) AS total_fee_bps,
+                    disp.reason, coalesce(disp.ai_arbitration_summary, '') AS ai_arbitration_summary,
+                    disp.status
+             FROM exchange_disputes disp
+             JOIN exchange_deals d ON d.id = disp.deal_id
+             ORDER BY (disp.status = 'open') DESC, disp.created_at DESC
+             LIMIT 30",
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let (settings, disputes) = tokio::try_join!(settings_fut, disputes_fut)?;
+
+    let tpl = AdminExchangeTemplate {
+        lang,
+        settings: miropencart_templates::exchange::AdminExchangeSettingsView {
+            enabled: settings.enabled,
+            fee_standard_bps: settings.fee_standard_bps,
+            fee_pro_bps: settings.fee_pro_bps,
+            fee_friendly_bps: settings.fee_friendly_bps,
+            b2b_surcharge_bps: settings.b2b_surcharge_bps,
+            pro_monthly_kopecks: settings.pro_monthly_kopecks,
+            urgent_boost_kopecks: settings.urgent_boost_kopecks,
+            bid_boost_kopecks: settings.bid_boost_kopecks,
+            nda_private_kopecks: settings.nda_private_kopecks,
+            pro_head_start_minutes: settings.pro_head_start_minutes,
+            auto_accept_days: settings.auto_accept_days,
+            require_ocmod_scan: settings.require_ocmod_scan,
+            require_npd_check_before_payout: settings.require_npd_check_before_payout,
+            allow_b2b_nominal_escrow: settings.allow_b2b_nominal_escrow,
+            notify_tg_max_on_new_task: settings.notify_tg_max_on_new_task,
+            notify_email_bridge: settings.notify_email_bridge,
+            anti_bypass_guard_enabled: settings.anti_bypass_guard_enabled,
+            ai_brief_enabled: settings.ai_brief_enabled,
+        },
+        disputes: disputes
+            .into_iter()
+            .map(|d| AdminDisputeView {
+                id: d.id.to_string(),
+                deal_id: d.deal_id.to_string(),
+                deal_number: d.deal_number,
+                deal_title: d.deal_title,
+                gross: Kopecks(d.gross_kopecks).to_string(),
+                total_fee_pct: d.total_fee_bps / 100,
+                reason: d.reason,
+                ai_summary: d.ai_arbitration_summary,
+                status: d.status,
+            })
+            .collect(),
+    };
+    Ok(HtmlTemplate(tpl))
+}
+
+pub async fn admin_save_settings(
+    State(state): State<AppState>,
+    Extension(_actor): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(form): Form<AdminSettingsForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    sqlx::query(
+        "UPDATE exchange_settings
+         SET enabled = $1,
+             fee_standard_bps = $2,
+             fee_pro_bps = $3,
+             fee_friendly_bps = $4,
+             b2b_surcharge_bps = $5,
+             pro_monthly_kopecks = $6,
+             urgent_boost_kopecks = $7,
+             bid_boost_kopecks = $8,
+             nda_private_kopecks = $9,
+             pro_head_start_minutes = $10,
+             auto_accept_days = $11,
+             require_ocmod_scan = $12,
+             require_npd_check_before_payout = $13,
+             allow_b2b_nominal_escrow = $14,
+             notify_tg_max_on_new_task = $15,
+             anti_bypass_guard_enabled = $16,
+             ai_brief_enabled = $17,
+             updated_at = now()
+         WHERE id = 1",
+    )
+    .bind(checked(&form.enabled))
+    .bind(form.fee_standard_bps.clamp(0, 4000))
+    .bind(form.fee_pro_bps.clamp(0, 4000))
+    .bind(form.fee_friendly_bps.clamp(0, 2000))
+    .bind(form.b2b_surcharge_bps.clamp(0, 1000))
+    .bind(form.pro_monthly_rub.clamp(0, 50_000_000).saturating_mul(100))
+    .bind(form.urgent_boost_rub.clamp(0, 50_000_000).saturating_mul(100))
+    .bind(form.bid_boost_rub.clamp(0, 50_000_000).saturating_mul(100))
+    .bind(form.nda_private_rub.clamp(0, 50_000_000).saturating_mul(100))
+    .bind(form.pro_head_start_minutes.clamp(0, 1440))
+    .bind(form.auto_accept_days.clamp(1, 30))
+    .bind(checked(&form.require_ocmod_scan))
+    .bind(checked(&form.require_npd_check_before_payout))
+    .bind(checked(&form.allow_b2b_nominal_escrow))
+    .bind(checked(&form.notify_tg_max_on_new_task))
+    .bind(checked(&form.anti_bypass_guard_enabled))
+    .bind(checked(&form.ai_brief_enabled))
+    .execute(&state.db)
+    .await?;
+
+    state.cache.bump_exchange();
+    if is_hx(&headers) {
+        return Ok(with_toast(
+            Html("<span class=\"badge bg-success-subtle text-success border border-success-subtle\">Настройки Биржи сохранены</span>").into_response(),
+            "Тарифы и правила Биржи сохранены",
+            "success",
+        ));
+    }
+    Ok(Redirect::to("/admin/exchange").into_response())
+}
+
+pub async fn admin_resolve_dispute(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AdminSession>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Form(form): Form<ResolveDisputeForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    exchange::resolve_dispute(&state, id, actor.user_id, form.buyer_refund_percent).await?;
+    if is_hx(&headers) {
+        return Ok(with_toast(
+            Html("<span class=\"badge bg-success-subtle text-success border border-success-subtle\">Спор закрыт арбитром</span>").into_response(),
+            "Решение арбитража применено",
+            "success",
+        ));
+    }
+    Ok(Redirect::to("/admin/exchange").into_response())
+}
+
+pub async fn ws_exchange_feed(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let permit = state.chat_hub.acquire_slot().ok_or(AppError::Classified(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Сервер перегружен, лента Биржи временно работает без live-обновлений.",
+        "exchange_feed_ws_capacity",
+    ))?;
+    Ok(ws.max_message_size(1024).on_upgrade(move |socket| {
+        serve_exchange_feed_ws(socket, state, permit)
+    }))
+}
+
+async fn serve_exchange_feed_ws(
+    mut socket: WebSocket,
+    state: AppState,
+    _permit: OwnedSemaphorePermit,
+) {
+    let mut sub = state.chat_hub.subscribe_exchange_feed();
+    let mut ping_ticker = tokio::time::interval(WS_PING_INTERVAL);
+    ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping_ticker.tick().await;
+    let mut last_seen = tokio::time::Instant::now();
+
+    loop {
+        tokio::select! {
+            ev = sub.recv() => {
+                let text = match ev {
+                    Ok(ref feed_ev) => serde_json::to_string(feed_ev).ok(),
+                    Err(broadcast::error::RecvError::Lagged(_)) => Some(json!({ "type": "sync" }).to_string()),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if let Some(payload) = text
+                    && socket.send(WsMessage::Text(payload.into())).await.is_err()
+                {
+                    break;
+                }
+            }
+            _ = ping_ticker.tick() => {
+                if last_seen.elapsed() > WS_PONG_TIMEOUT {
+                    break;
+                }
+                if socket.send(WsMessage::Ping(Bytes::from_static(b"miro"))).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(WsMessage::Pong(_))) => last_seen = tokio::time::Instant::now(),
+                    Some(Ok(WsMessage::Ping(data))) => {
+                        last_seen = tokio::time::Instant::now();
+                        if socket.send(WsMessage::Pong(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Text(_))) => last_seen = tokio::time::Instant::now(),
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(WsMessage::Binary(_))) => {}
+                }
+            }
+        }
+    }
+    let _ = socket.send(WsMessage::Close(None)).await;
+}
+
+pub async fn ws_exchange_task(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let (viewer, task_opt) = tokio::try_join!(
+        customer::current(&state, &headers),
+        exchange::load_task_for_route(&state, &slug),
+    )?;
+    let Some(task) = task_opt else {
+        return Err(AppError::NotFound);
+    };
+    if task.is_private_nda && viewer.as_ref().is_none_or(|v| v.id != task.buyer_id) {
+        let is_pro = if let Some(v) = viewer.as_ref() {
+            exchange::is_pro_executor_cached(&state, v.id).await?
+        } else {
+            false
+        };
+        if !is_pro {
+            return Err(AppError::Classified(
+                StatusCode::FORBIDDEN,
+                "Закрытый NDA-тендер доступен только PRO-исполнителям",
+                "forbidden",
+            ));
+        }
+    }
+    let permit = state.chat_hub.acquire_slot().ok_or(AppError::Classified(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Сервер перегружен, обновления тендера временно недоступны.",
+        "exchange_task_ws_capacity",
+    ))?;
+    Ok(ws.max_message_size(1024).on_upgrade(move |socket| {
+        serve_exchange_task_ws(socket, state, task.id, permit)
+    }))
+}
+
+async fn serve_exchange_task_ws(
+    mut socket: WebSocket,
+    state: AppState,
+    task_id: Uuid,
+    _permit: OwnedSemaphorePermit,
+) {
+    let mut sub = state.chat_hub.subscribe_exchange_task(task_id);
+    let mut ping_ticker = tokio::time::interval(WS_PING_INTERVAL);
+    ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping_ticker.tick().await;
+    let mut last_seen = tokio::time::Instant::now();
+
+    loop {
+        tokio::select! {
+            ev = sub.recv() => {
+                let text = match ev {
+                    Ok(ref task_ev) => serde_json::to_string(task_ev).ok(),
+                    Err(broadcast::error::RecvError::Lagged(_)) => Some(json!({ "type": "sync" }).to_string()),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if let Some(payload) = text
+                    && socket.send(WsMessage::Text(payload.into())).await.is_err()
+                {
+                    break;
+                }
+            }
+            _ = ping_ticker.tick() => {
+                if last_seen.elapsed() > WS_PONG_TIMEOUT {
+                    break;
+                }
+                if socket.send(WsMessage::Ping(Bytes::from_static(b"miro"))).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(WsMessage::Pong(_))) => last_seen = tokio::time::Instant::now(),
+                    Some(Ok(WsMessage::Ping(data))) => {
+                        last_seen = tokio::time::Instant::now();
+                        if socket.send(WsMessage::Pong(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Text(_))) => last_seen = tokio::time::Instant::now(),
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(WsMessage::Binary(_))) => {}
+                }
+            }
+        }
+    }
+    let _ = socket.send(WsMessage::Close(None)).await;
+}
+
+pub async fn ws_exchange_deal(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Path(deal_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let user = customer::current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let participants: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT buyer_id, executor_id FROM exchange_deals WHERE id = $1",
+    )
+    .bind(deal_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((buyer_id, executor_id)) = participants else {
+        return Err(AppError::NotFound);
+    };
+    if user.id != buyer_id && user.id != executor_id {
+        return Err(AppError::Classified(
+            StatusCode::FORBIDDEN,
+            "Доступ к комнате сделки разрешён только её участникам",
+            "forbidden",
+        ));
+    }
+    let permit = state.chat_hub.acquire_slot().ok_or(AppError::Classified(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Сервер перегружен, обновления сделки временно недоступны.",
+        "exchange_deal_ws_capacity",
+    ))?;
+    Ok(ws.max_message_size(2048).on_upgrade(move |socket| {
+        serve_exchange_deal_ws(socket, state, deal_id, permit)
+    }))
+}
+
+async fn serve_exchange_deal_ws(
+    mut socket: WebSocket,
+    state: AppState,
+    deal_id: Uuid,
+    _permit: OwnedSemaphorePermit,
+) {
+    let mut sub = state.chat_hub.subscribe_exchange_deal(deal_id);
+    let mut ping_ticker = tokio::time::interval(WS_PING_INTERVAL);
+    ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping_ticker.tick().await;
+    let mut last_seen = tokio::time::Instant::now();
+
+    loop {
+        tokio::select! {
+            ev = sub.recv() => {
+                let text = match ev {
+                    Ok(ref deal_ev) => serde_json::to_string(deal_ev).ok(),
+                    Err(broadcast::error::RecvError::Lagged(_)) => Some(json!({ "type": "sync" }).to_string()),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if let Some(payload) = text
+                    && socket.send(WsMessage::Text(payload.into())).await.is_err()
+                {
+                    break;
+                }
+            }
+            _ = ping_ticker.tick() => {
+                if last_seen.elapsed() > WS_PONG_TIMEOUT {
+                    break;
+                }
+                if socket.send(WsMessage::Ping(Bytes::from_static(b"miro"))).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(WsMessage::Pong(_))) => last_seen = tokio::time::Instant::now(),
+                    Some(Ok(WsMessage::Ping(data))) => {
+                        last_seen = tokio::time::Instant::now();
+                        if socket.send(WsMessage::Pong(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Text(_))) => last_seen = tokio::time::Instant::now(),
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(WsMessage::Binary(_))) => {}
+                }
+            }
+        }
+    }
+    let _ = socket.send(WsMessage::Close(None)).await;
+}

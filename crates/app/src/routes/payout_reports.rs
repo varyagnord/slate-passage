@@ -85,6 +85,16 @@ pub async fn publish(
         return Err(bad("Нет начислений для отчёта."));
     }
     tx.commit().await?;
+    let _ = crate::services::author_notifications::enqueue_event(
+        &s.db,
+        f.seller,
+        crate::services::author_notifications::AuthorEventKind::Payout,
+        Some(&format!("payout_report:{version}")),
+        &format!("Опубликован отчёт агента за {}", f.month),
+        "Проверьте расчёт начислений и примите отчёт в кабинете выплат.",
+        "/seller/payouts#reports",
+    )
+    .await;
     Ok(Redirect::to("/admin/payouts#reports"))
 }
 #[derive(Deserialize)]

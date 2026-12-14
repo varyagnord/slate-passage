@@ -3,7 +3,10 @@ use std::collections::BTreeSet;
 use axum::{
     Json,
     body::Bytes,
-    extract::{Extension, Path, State},
+    extract::{
+        Extension, Path, State,
+        ws::{Message as WsMessage, WebSocket, WebSocketUpgrade},
+    },
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
@@ -20,7 +23,10 @@ use super::{auth::require_same_origin, customer, visitor};
 use crate::{
     error::{AppError, HtmlTemplate},
     i18n::ActiveLang,
-    services::{elba, pricing},
+    services::{
+        chat_hub::{OrderEvent, WS_PING_INTERVAL, WS_PONG_TIMEOUT},
+        elba, pricing,
+    },
     state::AppState,
 };
 
@@ -106,16 +112,32 @@ struct Product {
     activation_sku: Option<String>,
     checkout_ready: bool,
     protection_type: String,
+    domain_policy: String,
+    allow_deferred_domains: bool,
     collect_domains: bool,
     collect_test_domains: bool,
     direct_seller: bool,
     seller_npd: bool,
     staff_fee_bps: Option<i16>,
+    custom_commission_bps: Option<i16>,
 }
 
 impl Product {
     fn direct_full_payment(&self) -> bool {
         self.direct_seller && self.protection_type == "none" && self.activation_sku.is_none()
+    }
+
+    fn requires_domains(&self) -> bool {
+        self.activation_sku.is_some()
+            || self.collect_domains
+            || self.protection_type != "none"
+            || self.domain_policy != "none"
+    }
+
+    fn supports_test_domains(&self) -> bool {
+        self.collect_test_domains
+            || self.domain_policy == "main_and_test"
+            || (self.protection_type != "none" && self.domain_policy != "main_only")
     }
 }
 
@@ -126,9 +148,12 @@ async fn get_product(
     allow_draft: bool,
 ) -> Result<Product, AppError> {
     let source = "SELECT id,seller_id,category_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
+        coalesce(domain_policy, CASE WHEN protection_type <> 'none' THEN 'main_and_test' ELSE 'none' END) AS domain_policy,
+        coalesce((SELECT allow_deferred_domains FROM seller_module_integrations WHERE module_id=modules.id), modules.allow_deferred_domains, false) AS allow_deferred_domains,
         coalesce((SELECT collect_domains FROM seller_module_integrations WHERE module_id=modules.id),false) AS collect_domains,
         coalesce((SELECT collect_test_domains FROM seller_module_integrations WHERE module_id=modules.id),false) AS collect_test_domains,
         (SELECT staff_fee_bps FROM users WHERE id=modules.seller_id) AS staff_fee_bps,
+        modules.custom_commission_bps,
         EXISTS(SELECT FROM seller_profiles sp WHERE sp.user_id=modules.seller_id
           AND (sp.tax_regime='npd' OR sp.legal_type='self_employed_npd')) AS seller_npd,
         EXISTS(
@@ -225,7 +250,7 @@ pub async fn checkout(
     Ok(visitor::no_store(HtmlTemplate(CheckoutTemplate {
         lang,
         slug,
-        title: product.title,
+        title: product.title.clone(),
         unit_price: Kopecks(if smoke { CLOSED_TEST_PRICE } else { price }),
         discounts: discounts
             .into_iter()
@@ -237,8 +262,9 @@ pub async fn checkout(
         request_id: Uuid::now_v7().to_string(),
         demo: false,
         test: if card {!npd && state.config.cloudpayments_mode == "test"} else {company.is_some_and(|(s,_)|s.test)},
-        needs_domain: product.activation_sku.is_some() || product.collect_domains,
-        needs_test_domain: product.collect_test_domains,
+        needs_domain: product.requires_domains(),
+        needs_test_domain: product.supports_test_domains(),
+        allow_deferred_domains: product.allow_deferred_domains,
         verified_email: buyer.email_verified && buyer.email.is_some(),
         receipt_email: buyer.email.unwrap_or_default(),
         smoke,
@@ -355,38 +381,54 @@ pub async fn submit(
     }else{None};
     let mut bound = Vec::new();
     let mut pairs = Vec::new();
-    if product.activation_sku.is_some() || product.collect_domains {
-        let main = ordered_domains(&form.domains, form.quantity)?;
-        let development = if product.collect_test_domains && !form.test_domains.trim().is_empty() {
-            if form.test_domains.lines().count() > main.len() {
-                return Err(AppError::BadRequest("Укажите по одному тестовому домену на строку".into()));
-            }
-            form.test_domains.lines().map(|line| {
-                if line.trim().is_empty() { Ok(None) } else { parse_domain(line.trim()).map(Some) }
-            }).collect::<Result<Vec<_>, _>>()?
+    let needs_domain = product.requires_domains();
+    let deferred_requested = needs_domain
+        && product.allow_deferred_domains
+        && form
+            .deferred_activation
+            .as_deref()
+            .is_some_and(|v| matches!(v, "1" | "on" | "true"));
+    let (activation_mode, assigned_slots, pending_slots): (&'static str, i32, i32) = if needs_domain {
+        if deferred_requested && form.domains.trim().is_empty() {
+            ("deferred", 0, form.quantity)
         } else {
-            Vec::new()
-        };
-        for (index, domain) in main.iter().enumerate() {
-            let development = development.get(index).and_then(Option::as_ref);
-            if development.is_some_and(|v| v == domain || main.contains(v)) {
-                return Err(AppError::BadRequest("Тестовый домен должен отличаться от рабочих доменов".into()));
+            let main = ordered_domains(&form.domains, form.quantity)?;
+            let development = if product.supports_test_domains() && !form.test_domains.trim().is_empty() {
+                if form.test_domains.lines().count() > main.len() {
+                    return Err(AppError::BadRequest("Укажите по одному тестовому домену на строку".into()));
+                }
+                form.test_domains.lines().map(|line| {
+                    if line.trim().is_empty() { Ok(None) } else { parse_domain(line.trim()).map(Some) }
+                }).collect::<Result<Vec<_>, _>>()?
+            } else {
+                Vec::new()
+            };
+            for (index, domain) in main.iter().enumerate() {
+                let development = development.get(index).and_then(Option::as_ref);
+                if development.is_some_and(|v| v == domain || main.contains(v)) {
+                    return Err(AppError::BadRequest("Тестовый домен должен отличаться от рабочих доменов".into()));
+                }
+                pairs.push(serde_json::json!({"main":domain,"test":development}));
             }
-            pairs.push(serde_json::json!({"main":domain,"test":development}));
+            let assigned = main.len() as i32;
+            bound = main;
+            ("immediate", assigned, (form.quantity - assigned).max(0))
         }
-        bound = main;
-    }
+    } else {
+        ("none", 0, 0)
+    };
     let active:Option<Uuid>=sqlx::query_scalar(
         "SELECT o.id FROM orders o JOIN order_items i ON i.order_id=o.id
          LEFT JOIN business_orders b ON b.order_id=o.id AND o.provider='bank_invoice'
          LEFT JOIN cloudpayments_orders p ON p.order_id=o.id
          WHERE o.buyer_id=$1 AND i.module_id=$2 AND o.status='pending' AND i.qty=$3
            AND coalesce(p.smoke,false)=$5 AND coalesce(p.is_test,b.is_test)=$6
-           AND i.bound_domains=$4 AND i.license_domains=$7 AND o.provider=$8 AND (
+           AND i.bound_domains=$4 AND i.license_domains=$7 AND o.provider=$8
+           AND i.activation_mode=$9 AND (
              b.order_id IS NOT NULL OR p.checked_at IS NOT NULL OR p.expires_at>now())
          ORDER BY o.created_at,o.id LIMIT 1"
     ).bind(buyer.id).bind(product.id).bind(form.quantity).bind(&bound).bind(smoke).bind(test).bind(serde_json::Value::Array(pairs.clone()))
-        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).fetch_optional(&mut *tx).await?;
+        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(activation_mode).fetch_optional(&mut *tx).await?;
     if let Some(active)=active.filter(|_|!npd) {
         return Ok(visitor::no_store(Redirect::to(&format!("/account/orders/{active}"))));
     }
@@ -424,6 +466,14 @@ pub async fn submit(
 
     let (fee_bps, schedule_id): (i16, Option<Uuid>) = if let Some(bps) = fixed_sale_fee(&sale_legal_model, product.staff_fee_bps) {
         (bps, None)
+    } else if let Some(custom_bps) = product.custom_commission_bps {
+        let base_bps = custom_bps.clamp(0, 5000);
+        let total_bps = if sale_legal_model == "sublicense_platform" {
+            base_bps.saturating_add(fiscal_cfg.sublicense_extra_fee_bps).min(5000)
+        } else {
+            base_bps
+        };
+        (total_bps, None)
     } else {
         let sched: Option<(Uuid, i16)> = sqlx::query_as(
             "SELECT id, fee_bps
@@ -519,12 +569,13 @@ pub async fn submit(
         .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(buyer_kind).bind(quote.total)
         .bind(if is_bank {"not_required"} else {"pending_payment"}).bind(fiscal).execute(&mut *tx).await?;
     sqlx::query(
-        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)"
+        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
     ).bind(form.request_id).bind(product.id).bind(product.seller_id).bind(form.quantity).bind(quote.unit)
         .bind(quote.percent).bind(quote.total).bind(split.platform_fee_total_kopecks).bind(split.seller_net_kopecks)
         .bind(fee_bps).bind(schedule_id).bind(applied_vat_code).bind(requires_agent_vat_journal)
-        .bind(&sale_legal_model).bind(bound).bind(serde_json::Value::Array(pairs)).bind(seller_agreement_id).execute(&mut *tx).await?;
+        .bind(&sale_legal_model).bind(bound).bind(serde_json::Value::Array(pairs)).bind(seller_agreement_id)
+        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).execute(&mut *tx).await?;
     if let Some(route)=settlement {
         route.freeze(&mut tx,form.request_id).await?;
         if let Some(pilot)=pilot {
@@ -716,36 +767,114 @@ pub async fn order(
         && (!row.npd_kkt || super::npd::card_ready(&state))
         && payment_credentials(&state,row.npd_kkt,row.is_test,row.terminal_public_id.as_deref()).is_some()
         && (!row.smoke || smoke_target(&state,&row.slug,&buyer));
-    let invoice=if row.provider=="bank_invoice" {
-        let (billing,received,reconciliation,reason,deadline,number,doc_status):(
-            sqlx::types::Json<elba::Billing>,i64,String,String,String,String,String
-        )=sqlx::query_as(
+    let paid = row.status == "paid" && !row.is_test;
+    let invoice_fut = async {
+        if row.provider != "bank_invoice" {
+            return Ok::<Option<InvoiceDetails>, AppError>(None);
+        }
+        let (billing, received, reconciliation, reason, deadline, number, doc_status): (
+            sqlx::types::Json<elba::Billing>,
+            i64,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = sqlx::query_as(
             "SELECT b.billing_snapshot,b.amount_received,b.reconciliation,b.reconciliation_reason,
                     to_char(b.expires_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),d.document_number,d.status
-             FROM business_orders b JOIN elba_documents d ON d.order_id=b.order_id AND d.kind='bill' WHERE b.order_id=$1"
-        ).bind(id).fetch_one(&state.db).await?;
-        let action=if !reason.is_empty(){reason}else if row.status=="cancelled"{"Счёт отменён.".into()}else{match doc_status.as_str(){
-            "approval"=>"Счёт ожидает подтверждения администратора.",
-            "issued" if row.expires && row.status=="pending"=>"Срок оплаты истёк. Если платёж уже отправлен, дождитесь сверки.",
-            "issued" if row.status=="pending"=>"Счёт выставлен. После поступления оплаты статус обновится.",
-            "issued"=>"",
-            "review"|"failed"=>"Бухгалтер проверяет счёт.",
-            _=>"Готовим счёт.",
-        }.into()};
-        let bank=billing.0.bank;
-        Some(InvoiceDetails{
-            number,issuer:elba::ISSUER_NAME,inn:elba::ISSUER_INN,kpp:elba::ISSUER_KPP, bank:bank.name,
-            account:bank.account,bik:bank.bik,correspondent:bank.correspondent,
-            amount_received:(received>0).then_some(Kopecks(received)),deadline,
-            show_details:doc_status=="issued" && reconciliation!="review" && !row.expires && !row.is_test && row.status=="pending",
+             FROM business_orders b JOIN elba_documents d ON d.order_id=b.order_id AND d.kind='bill' WHERE b.order_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+        let action = if !reason.is_empty() {
+            reason
+        } else if row.status == "cancelled" {
+            "Счёт отменён.".into()
+        } else {
+            match doc_status.as_str() {
+                "approval" => "Счёт ожидает подтверждения администратора.",
+                "issued" if row.expires && row.status == "pending" => {
+                    "Срок оплаты истёк. Если платёж уже отправлен, дождитесь сверки."
+                }
+                "issued" if row.status == "pending" => {
+                    "Счёт выставлен. После поступления оплаты статус обновится."
+                }
+                "issued" => "",
+                "review" | "failed" => "Бухгалтер проверяет счёт.",
+                _ => "Готовим счёт.",
+            }
+            .into()
+        };
+        let bank = billing.0.bank;
+        Ok(Some(InvoiceDetails {
+            number,
+            issuer: elba::ISSUER_NAME,
+            inn: elba::ISSUER_INN,
+            kpp: elba::ISSUER_KPP,
+            bank: bank.name,
+            account: bank.account,
+            bik: bank.bik,
+            correspondent: bank.correspondent,
+            amount_received: (received > 0).then_some(Kopecks(received)),
+            deadline,
+            show_details: doc_status == "issued"
+                && reconciliation != "review"
+                && !row.expires
+                && !row.is_test
+                && row.status == "pending",
             action,
-        })
-    } else {None};
-    let documents=sqlx::query_as::<_,(Uuid,String,bool)>(
-        "SELECT id,kind,pdf IS NOT NULL FROM elba_documents WHERE order_id=$1 AND status='issued'
-         AND (kind<>'bill' OR $2<>'cancelled') ORDER BY kind='bill' DESC,id"
-    ).bind(id).bind(&row.status).fetch_all(&state.db).await?.into_iter().map(|(id,kind,available)|
-        (id.to_string(),miropencart_templates::document_kind(&kind),available)).collect();
+        }))
+    };
+    let docs_fut = async {
+        let rows = sqlx::query_as::<_, (Uuid, String, bool)>(
+            "SELECT id,kind,pdf IS NOT NULL FROM elba_documents WHERE order_id=$1 AND status='issued'
+             AND (kind<>'bill' OR $2<>'cancelled') ORDER BY kind='bill' DESC,id",
+        )
+        .bind(id)
+        .bind(&row.status)
+        .fetch_all(&state.db)
+        .await?;
+        Ok::<Vec<(String, &'static str, bool)>, AppError>(
+            rows.into_iter()
+                .map(|(doc_id, kind, available)| {
+                    (
+                        doc_id.to_string(),
+                        miropencart_templates::document_kind(&kind),
+                        available,
+                    )
+                })
+                .collect(),
+        )
+    };
+    let receipts_fut = async {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT kind,receipt_url FROM cloudkassir_receipts
+            WHERE order_id=$1 AND confirmed_at IS NOT NULL AND NOT $2 ORDER BY received_at",
+        )
+        .bind(id)
+        .bind(row.is_test)
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let files_fut = async {
+        if paid {
+            super::downloads::available(&state, row.module_id, false, Some(buyer.id)).await
+        } else {
+            Ok(Vec::new())
+        }
+    };
+    let can_review_fut = async {
+        if paid && !row.is_test && !row.smoke {
+            super::reviews::can_review(&state, &row.slug, Some(buyer.id)).await
+        } else {
+            Ok(false)
+        }
+    };
+    let (invoice, documents, receipts, files, can_review) =
+        tokio::try_join!(invoice_fut, docs_fut, receipts_fut, files_fut, can_review_fut)?;
     let status = match row.status.as_str() {
         "pending" if row.expires => "Срок ссылки истёк. Если оплата прошла, ожидаем подтверждение.",
         "pending" => "Ожидается подтверждение оплаты",
@@ -766,33 +895,22 @@ pub async fn order(
     } else {
         ""
     };
-    let receipts: Vec<(String, String)> = sqlx::query_as(
-        "SELECT kind,receipt_url FROM cloudkassir_receipts
-        WHERE order_id=$1 AND confirmed_at IS NOT NULL AND NOT $2 ORDER BY received_at",
-    )
-    .bind(id).bind(row.is_test)
-    .fetch_all(&state.db)
-    .await?;
-    let paid = row.status=="paid" && !row.is_test;
-    let files = if paid {
-        super::downloads::available(&state,row.module_id,false,Some(buyer.id)).await?
-    } else { Vec::new() };
-    let license_status = match (row.status.as_str(),row.is_test,files.is_empty()) {
-        ("paid",true,_) => Some("Тестовая оплата сохранена. Доступ к лицензии не менялся."),
-        ("paid",false,false) => Some("Лицензия в вашем кабинете. Архив доступен для скачивания."),
-        ("paid",false,true) => Some("Готовим архив лицензии. Если он не появился, напишите продавцу."),
-        ("refunded",false,_) => Some("Доступ к лицензии закрыт после полного возврата."),
+    let license_status = match (row.status.as_str(), row.is_test, files.is_empty()) {
+        ("paid", true, _) => Some("Тестовая оплата сохранена. Доступ к лицензии не менялся."),
+        ("paid", false, false) => Some("Лицензия в вашем кабинете. Архив доступен для скачивания."),
+        ("paid", false, true) => {
+            Some("Готовим архив лицензии. Если он не появился, напишите продавцу.")
+        }
+        ("refunded", false, _) => Some("Доступ к лицензии закрыт после полного возврата."),
         _ => None,
     };
     let receipt_pending = matches!(row.receipt_status.as_str(), "submitted" | "refund_submitted");
     let live_poll = row.within_poll_window
         && ((row.status == "pending" && !row.expires) || row.activation_pending || receipt_pending);
     let refunded = (row.refunded > 0).then_some(Kopecks(row.refunded));
-    let review_url = if paid && !row.is_test && !row.smoke
-        && super::reviews::can_review(&state, &row.slug, Some(buyer.id)).await?
-    {
-        Some(miropencart_templates::locale::path(&lang, &format!("/module/{}#section-reviews", row.slug)))
-    } else { None };
+    let review_url = can_review.then(|| {
+        miropencart_templates::locale::path(&lang, &format!("/module/{}#section-reviews", row.slug))
+    });
     if headers.contains_key("hx-request") {
         let mut response = visitor::no_store(HtmlTemplate(CloudOrderCardBlockTemplate {
             invoice,
@@ -852,6 +970,90 @@ pub async fn order(
     }));
     crate::delivery::vary_hx_request(&mut response);
     Ok(response)
+}
+
+pub async fn ws_order(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let buyer = customer::current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM orders WHERE id = $1 AND buyer_id = $2)",
+    )
+    .bind(id)
+    .bind(buyer.id)
+    .fetch_one(&state.db)
+    .await?;
+    if !owned {
+        return Err(AppError::Forbidden);
+    }
+    let permit = state.chat_hub.acquire_slot().ok_or(AppError::Classified(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Сервер перегружен, автообновление заказа временно недоступно.",
+        "order_ws_capacity",
+    ))?;
+    Ok(ws.max_message_size(1024).on_upgrade(move |socket| {
+        serve_order_ws(socket, state, id, permit)
+    }))
+}
+
+async fn serve_order_ws(
+    mut socket: WebSocket,
+    state: AppState,
+    order_id: Uuid,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+) {
+    let mut sub = state.chat_hub.subscribe_order(order_id);
+    let mut ping_ticker = tokio::time::interval(WS_PING_INTERVAL);
+    ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping_ticker.tick().await;
+    let mut last_seen = tokio::time::Instant::now();
+
+    loop {
+        tokio::select! {
+            ev = sub.recv() => {
+                let outbound = match ev {
+                    Ok(ref order_ev) => serde_json::to_string(order_ev).ok(),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        Some(json!({ "type": "status_changed" }).to_string())
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                if let Some(text) = outbound
+                    && socket.send(WsMessage::Text(text.into())).await.is_err()
+                {
+                    break;
+                }
+            }
+            _ = ping_ticker.tick() => {
+                if last_seen.elapsed() > WS_PONG_TIMEOUT {
+                    break;
+                }
+                if socket.send(WsMessage::Ping(Bytes::from_static(b"miro"))).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(WsMessage::Pong(_))) => last_seen = tokio::time::Instant::now(),
+                    Some(Ok(WsMessage::Ping(data))) => {
+                        last_seen = tokio::time::Instant::now();
+                        if socket.send(WsMessage::Pong(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    _ => { last_seen = tokio::time::Instant::now(); }
+                }
+            }
+        }
+    }
+    let _ = socket.send(WsMessage::Close(None)).await;
 }
 
 #[derive(sqlx::FromRow)]
@@ -1081,6 +1283,44 @@ pub async fn webhook(
     }
     if code == 0 {
         tx.commit().await?;
+        if matches!(event.as_str(), "pay" | "fail" | "refund") {
+            let row: Option<(Uuid, String, bool, String)> = sqlx::query_as(
+                "SELECT o.id,
+                        o.status,
+                        coalesce(o.fiscal_receipt_status, '') IN ('submitted', 'pending', 'refund_submitted') AS receipt_pending,
+                        coalesce((
+                            SELECT e.kind
+                            FROM marketplace_activation_events e
+                            JOIN order_items i ON i.id = e.item_id
+                            WHERE i.order_id = o.id
+                            ORDER BY e.id DESC
+                            LIMIT 1
+                        ), '') AS activation
+                 FROM orders o
+                 WHERE o.provider = 'cloudpayments'
+                   AND (o.id = $1 OR ($1 IS NULL AND $2::text IS NOT NULL AND o.external_payment_id = $2))
+                 LIMIT 1",
+            )
+            .bind(payload.invoice_id)
+            .bind(payload.payment_transaction_id.as_deref())
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+            if let Some((oid, status, receipt_pending, activation)) = row {
+                let paid = status == "paid";
+                state.chat_hub.publish_order(
+                    oid,
+                    OrderEvent::StatusChanged {
+                        order_id: oid.to_string(),
+                        status,
+                        paid,
+                        receipt_pending,
+                        activation,
+                    },
+                );
+            }
+        }
     }
     if code != 0 && event != "check" {
         let mut res=StatusCode::CONFLICT.into_response();res.extensions_mut().insert(crate::monitor::Cause("provider_payload"));return Ok(res);
@@ -1255,6 +1495,7 @@ pub(crate) async fn complete_payment(
         activation_events(state,tx, order_id, "grant").await?;
         crate::services::seller_integrations::record_purchase(tx, order_id,
             crate::services::seller_integrations::PurchaseEvent::Paid).await?;
+        crate::services::author_notifications::enqueue_order_paid_tx(tx, order_id).await?;
     }
     Ok(())
 }
@@ -1344,7 +1585,7 @@ async fn refund(
         if sale_legal_model == "direct_platform" {
             sqlx::query(
                 "INSERT INTO ledger_entries(user_id,order_id,entry_type,amount_kopecks,idempotency_key)
-                 VALUES (NULL::uuid,$1,'refund_debit',-$2,'cloud-refund:'||$3||':direct')
+                 VALUES (NULL::uuid,$1,'refund_debit',-$2::bigint,'cloud-refund:'||$3||':direct')
                  ON CONFLICT (idempotency_key) DO NOTHING",
             )
             .bind(order.id)
@@ -1505,7 +1746,7 @@ async fn receive_receipt(
     let matched: Option<(Uuid,Uuid,i64,Option<String>,bool)> = sqlx::query_as(
         "SELECT o.id,o.buyer_id,o.total_kopecks,p.terminal_public_id,p.is_test
          FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
-         WHERE p.fiscal_source=$3 AND (o.id=$1 OR ($1 IS NULL AND $2 IS NOT NULL AND (
+         WHERE p.fiscal_source=$3 AND (o.id=$1 OR ($1 IS NULL AND $2::text IS NOT NULL AND (
            o.external_payment_id=$2 OR p.checked_transaction_id=$2 OR EXISTS (
              SELECT 1 FROM cloudpayments_refunds f WHERE f.order_id=o.id AND f.transaction_id=$2)
          ))) FOR UPDATE OF o,p",
@@ -1548,6 +1789,36 @@ async fn receive_receipt(
     }
     reconcile_receipts(&mut tx,order).await?;
     tx.commit().await?;
+    if let Ok(Some((status, receipt_pending, activation))) = sqlx::query_as::<_, (String, bool, String)>(
+        "SELECT o.status,
+                coalesce(o.fiscal_receipt_status, '') IN ('submitted', 'pending', 'refund_submitted'),
+                coalesce((
+                    SELECT e.kind
+                    FROM marketplace_activation_events e
+                    JOIN order_items i ON i.id = e.item_id
+                    WHERE i.order_id = o.id
+                    ORDER BY e.id DESC
+                    LIMIT 1
+                ), '')
+         FROM orders o
+         WHERE o.id = $1",
+    )
+    .bind(order)
+    .fetch_optional(&state.db)
+    .await
+    {
+        let paid = status == "paid";
+        state.chat_hub.publish_order(
+            order,
+            OrderEvent::StatusChanged {
+                order_id: order.to_string(),
+                status,
+                paid,
+                receipt_pending,
+                activation,
+            },
+        );
+    }
     Ok(Json(json!({"code":0})).into_response())
 }
 

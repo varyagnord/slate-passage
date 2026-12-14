@@ -62,8 +62,10 @@ fn settings_view(settings: Settings) -> miropencart_templates::AiSettingsView {
         advisor: settings.advisor,
         docs: settings.docs,
         docs_voice: settings.docs_voice,
+        docs_voice_streaming: settings.docs_voice_streaming,
         docs_voice_dictation: settings.docs_voice_mode == ai_provider::DocsVoiceMode::Dictate,
         audio_model: settings.audio_model,
+        audio_realtime_model: settings.audio_realtime_model,
         drafts: settings.drafts,
         writing: settings.writing,
         translation: settings.translation,
@@ -82,10 +84,13 @@ pub struct Change {
     advisor: Option<String>,
     docs: Option<String>,
     docs_voice: Option<String>,
+    docs_voice_streaming: Option<String>,
     #[serde(default)]
     docs_voice_mode: ai_provider::DocsVoiceMode,
     #[serde(default)]
     audio_model: String,
+    #[serde(default)]
+    audio_realtime_model: String,
     drafts: Option<String>,
     writing: Option<String>,
     translation: Option<String>,
@@ -115,8 +120,20 @@ pub async fn save(
         advisor: form.advisor.is_some(),
         docs: form.docs.is_some(),
         docs_voice: form.docs.is_some() && form.docs_voice.is_some(),
+        docs_voice_streaming: form.docs.is_some()
+            && form.docs_voice.is_some()
+            && form.docs_voice_streaming.is_some(),
         docs_voice_mode: form.docs_voice_mode,
-        audio_model: if form.audio_model.trim().is_empty() { Settings::default().audio_model } else { form.audio_model.trim().into() },
+        audio_model: if form.audio_model.trim().is_empty() {
+            Settings::default().audio_model
+        } else {
+            form.audio_model.trim().into()
+        },
+        audio_realtime_model: if form.audio_realtime_model.trim().is_empty() {
+            Settings::default().audio_realtime_model
+        } else {
+            form.audio_realtime_model.trim().into()
+        },
         drafts: form.drafts.is_some(),
         writing: form.writing.is_some(),
         translation: form.translation.is_some(),
@@ -136,6 +153,7 @@ pub async fn save(
     }
     if !model_ok(&settings.model)
         || !model_ok(&settings.audio_model)
+        || !model_ok(&settings.audio_realtime_model)
         || !model_ok(&settings.embedding_model)
         || (enabled && settings.model.is_empty())
         || (settings.vector && settings.embedding_model.is_empty())
@@ -195,6 +213,8 @@ pub async fn save(
          ON CONFLICT (singleton) DO UPDATE SET settings=excluded.settings,
          secret_ciphertext=CASE WHEN $3 THEN NULL ELSE coalesce(excluded.secret_ciphertext,ai_settings.secret_ciphertext) END")
         .bind(sqlx::types::Json(settings)).bind(encrypted).bind(forget).execute(&state.db).await?;
+    state.cache.bump_ai_growth();
+    state.cache.bump_layout();
     Ok(Redirect::to("/admin/ai"))
 }
 

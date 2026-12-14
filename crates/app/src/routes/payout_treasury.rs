@@ -248,9 +248,30 @@ pub async fn event(
             eligible(&mut tx, id).await?;
         }
         sqlx::query("INSERT INTO payout_instruction_events(instruction_id,kind,evidence,actor) VALUES($1,$2,$3,$4)")
-            .bind(id).bind(f.kind).bind(f.evidence.trim()).bind(a.user_id).execute(&mut *tx).await?;
+            .bind(id).bind(&f.kind).bind(f.evidence.trim()).bind(a.user_id).execute(&mut *tx).await?;
     }
+    let notify_meta: Option<(Uuid, i64)> = if state != f.kind && f.kind == "submitted" {
+        sqlx::query_as("SELECT seller_id, amount FROM payout_instructions WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+    } else {
+        None
+    };
     tx.commit().await?;
+    if let Some((seller_id, amount_kopecks)) = notify_meta {
+        let rub = format!("{}.{:02} ₽", amount_kopecks / 100, (amount_kopecks % 100).abs());
+        let _ = crate::services::author_notifications::enqueue_event(
+            &s.db,
+            seller_id,
+            crate::services::author_notifications::AuthorEventKind::Payout,
+            Some(&format!("payout_submitted:{id}")),
+            &format!("Выплата на {rub} отправлена в банк"),
+            "Платёжное поручение передано в обработку банка.",
+            "/seller/payouts",
+        )
+        .await;
+    }
     Ok(Redirect::to(HOME))
 }
 #[derive(Deserialize)]
@@ -366,6 +387,30 @@ pub async fn statement(
         SELECT $5,order_id,'payout_withdrawal',delta,'payout:'||$6::uuid::text||':'||item_id::text,'Сверено с банковской выпиской' FROM amounts WHERE delta<>0")
         .bind(id).bind(returning).bind(prior).bind(cents).bind(seller).bind(posting).execute(&mut *tx).await?;
     tx.commit().await?;
+    if !returning || prior + cents == total {
+        let rub = format!("{}.{:02} ₽", cents / 100, (cents % 100).abs());
+        let (title, summary) = if returning {
+            (
+                format!("Возврат выплаты {rub} по банковской выписке"),
+                "Средства возвращены банком и учтены на балансе автора.",
+            )
+        } else {
+            (
+                format!("Выплата {rub} исполнена банком"),
+                "Платёж сверен с банковской выпиской.",
+            )
+        };
+        let _ = crate::services::author_notifications::enqueue_event(
+            &s.db,
+            seller,
+            crate::services::author_notifications::AuthorEventKind::Payout,
+            Some(&format!("payout_{kind}:{id}:{}", f.operation.trim())),
+            &title,
+            summary,
+            "/seller/payouts",
+        )
+        .await;
+    }
     Ok(Redirect::to(HOME))
 }
 
@@ -612,10 +657,10 @@ pub async fn bank_draft(
         Ok(_) => "Банк присвоил номер черновику".to_owned(),
         Err(err) => match err.downcast_ref::<reqwest::Error>() {
             Some(e) if e.is_timeout() => "Превышено время ожидания ответа банка".to_owned(),
-            Some(e) if e.status().is_some() => {
-                format!("Ответ банка HTTP {}", e.status().unwrap().as_u16())
-            }
-            Some(_) => "Ошибка соединения с банком".to_owned(),
+            Some(e) => match e.status() {
+                Some(status) => format!("Ответ банка HTTP {}", status.as_u16()),
+                None => "Ошибка соединения с банком".to_owned(),
+            },
             None => "Банк не вернул ожидаемый номер черновика".to_owned(),
         },
     };

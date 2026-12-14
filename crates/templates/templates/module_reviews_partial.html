@@ -1,0 +1,7 @@
+<hx-partial hx-target="#section-reviews" hx-swap="innerMorph transition:true">
+{% if !notice.is_empty() %}
+<p class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-900" role="status">{{ notice }}</p>
+{% endif %}
+{% include "module_reviews_block.html" %}
+</hx-partial>
+<hx-partial hx-target="#module-reviews-tab-count" hx-swap="textContent">{% if reviews_count > 0 %} ({{ reviews_count }}){% endif %}</hx-partial>

@@ -36,17 +36,17 @@
   {% for link in marketplace|nav_links %}
   {% if link.id == "catalog" && !sections.is_empty() %}
   <div class="catalog-nav">
-    <a href="{{ link.href }}" data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}</a>
+    <a href="{{ link.href }}" hx-preload="mousedown" data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}</a>
     <details data-catalog-menu>
       <summary aria-label="{{ "Разделы каталога"|tr }}"><span aria-hidden="true"></span></summary>
       <div class="catalog-nav-panel">
-        <a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog">{{ "Все модули"|tr }}</a>
-        {% for (slug,title) in sections.iter() %}<a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog/{{ slug }}" data-catalog-section="{{ slug }}"{% if page.is_catalog_section(slug) %} aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}
+        <a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog" hx-preload="mousedown">{{ "Все модули"|tr }}</a>
+        {% for (slug,title) in sections.iter() %}<a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog/{{ slug }}" hx-preload="mousedown" data-catalog-section="{{ slug }}"{% if page.is_catalog_section(slug) %} aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}
       </div>
     </details>
   </div>
   {% else %}
-  <a href="{{ link.href }}" data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}</a>
+  <a href="{{ link.href }}" hx-preload="mousedown" data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}{% if link.id == "forum" %}<span class="live-counter-badge" data-live-counter="forum" hidden>0</span>{% else if link.id == "exchange" %}<span class="live-counter-badge" data-live-counter="exchange" hidden>0</span>{% endif %}</a>
   {% endif %}
   {% endfor %}
 </nav>
@@ -60,7 +60,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   {% if !page.canonical.is_empty() %}<link rel="canonical" href="{{ page.canonical }}">{% endif %}
-  {% if page.noindex %}<meta name="robots" content="noindex,follow">{% endif %}
+  {% if page.noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}
+  {% if !page.prev_url.is_empty() && !page.noindex %}<link rel="prev" href="{{ page.prev_url }}">{% endif %}
+  {% block pagination_next %}{% endblock %}
   {% for link in page.alternates %}<link rel="alternate" hreflang="{{ link.code }}" href="{{ link.url }}">{% endfor %}
   {% if !page.default_url.is_empty() %}<link rel="alternate" hreflang="x-default" href="{{ page.default_url }}">{% endif %}
   {% if page.news_feed && !page.market_origin.is_empty() && !page.noindex %}<link rel="alternate" type="application/rss+xml" title="{{ "Новости сайта"|tr }}" href="{{ page.market_origin }}/news/rss.xml">{% endif %}
@@ -69,17 +71,24 @@
   {% block social %}{{ social::card(page, "Мир OpenCart", "Модули и документация для OpenCart"|tr, "", "website") }}{% endblock %}
   {% endif %}
   {% if page.route == "/" && !page.on_docs && page.locale == "ru" && !page.market_origin.is_empty() %}
-  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"{{ page.market_origin }}/#site","name":"Мир OpenCart","url":"{{ page.market_origin }}/","publisher":{"@id":"{{ page.market_origin }}/#organization"}},{"@type":"Organization","@id":"{{ page.market_origin }}/#organization","name":"Мир OpenCart","legalName":"ООО «АЛЬФА - ИТ»","url":"{{ page.market_origin }}/","logo":"{{ page.market_origin }}{{ "/static/brand.svg"|asset }}"}]}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"{{ page.market_origin }}/#site","name":"Мир OpenCart","url":"{{ page.market_origin }}/","inLanguage":"ru","publisher":{"@id":"{{ page.market_origin }}/#organization"},"potentialAction":{"@type":"SearchAction","target":{"@type":"EntryPoint","urlTemplate":"{{ page.market_origin }}/catalog?q={search_term_string}"},"query-input":"required name=search_term_string"}},{"@type":"Organization","@id":"{{ page.market_origin }}/#organization","name":"Мир OpenCart","legalName":"ООО «АЛЬФА - ИТ»","taxID":"2900000310","url":"{{ page.market_origin }}/","logo":{"@type":"ImageObject","url":"{{ page.market_origin }}{{ "/static/brand-logo-512.png"|asset }}","width":512,"height":512},"address":{"@type":"PostalAddress","postalCode":"166000","addressCountry":"RU","addressRegion":"НАО","addressLocality":"г. Нарьян-Мар","streetAddress":"ул. Октябрьская, д. 11, кв. 6"},"contactPoint":{"@type":"ContactPoint","contactType":"customer support","url":"{{ page.market_origin }}/contact-admin","availableLanguage":["Russian"]},"sameAs":["https://miropencart.ru","https://xn--80ajghddoeb5c.xn--p1ai"]}]}</script>
   {% endif %}
   {% block seo %}{% endblock %}
   <link rel="icon" type="image/svg+xml" sizes="any" href="{{ "/static/brand.svg"|asset }}" />
   <title>{% block title %}{{ "Мир OpenCart — Маркетплейс модулей"|tr }}{% endblock %}</title>
+  <link rel="preload" href="{{ "/static/fonts/onest-cyrillic-ruble.woff2"|asset }}" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="{{ "/static/fonts/onest-latin.woff2"|asset }}" as="font" type="font/woff2" crossorigin />
+  {% block head_preload %}{% endblock %}
   <link rel="stylesheet" href="{{ "/static/css/app.generated.css"|asset }}" />
   {% if (page.route=="/admin" || page.route.starts_with("/admin/")) && page.route!="/admin/login" && page.route!="/admin/access" && page.route!="/admin/passkey" %}<script defer src="{{ "/static/js/admin-help.js"|asset }}"></script>{% endif %}
+  <script src="{{ "/static/js/htmx.min.js"|asset }}" defer fetchpriority="low"></script>
+  <script src="{{ "/static/js/hx-preload.min.js"|asset }}" defer fetchpriority="low"></script>
+  <script src="{{ "/static/js/live-hub.js"|asset }}" defer fetchpriority="low"></script>
   {% block head_scripts %}{% endblock %}
   <script src="{{ "/static/js/navigation.js"|asset }}" defer fetchpriority="low" data-search-src="{{ "/static/js/module-search.js"|asset }}"{% if !page.vitals_group().is_empty() %} data-vitals-page="{{ page.vitals_group() }}" data-vitals-src="{{ "/static/js/web-vitals.js"|asset }}" data-analytics-src="{{ "/static/js/promotion-analytics.js"|asset }}"{% endif %}></script>
 </head>
-<body{% if !page.signed_in && !page.on_docs %} data-public-replay{% endif %} class="antialiased selection:bg-(--surface-subtle) selection:text-(--accent)">
+<body{% if !page.signed_in && !page.on_docs %} data-public-replay{% endif %}{% if page.signed_in && !page.on_docs %} data-user-signed-in="1"{% endif %} class="antialiased selection:bg-(--surface-subtle) selection:text-(--accent)">
+  <div id="hx-top-progress" class="hx-top-progress" aria-hidden="true"></div>
   <header class="sticky top-0 z-30 border-b border-(--border) bg-white">
     <div class="mx-auto flex min-h-16 max-w-7xl items-center gap-2 px-4 sm:gap-4 sm:px-6 lg:grid lg:grid-cols-[minmax(12rem,1fr)_minmax(0,42.5rem)_minmax(12rem,1fr)] lg:gap-5">
       <a href="{{ marketplace }}{{ ""|locale_prefix }}/" data-site-home class="mr-auto inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md text-lg font-extrabold tracking-tight whitespace-nowrap text-(--ink) focus-visible:outline-2 focus-visible:outline-(--accent) md:mr-0 lg:text-xl">
@@ -99,8 +108,80 @@
         {% block account %}
         {% if page.on_docs %}
         <a href="{{ marketplace }}{{ header_locale_prefix }}/account" class="primary-button min-h-11 whitespace-nowrap">{{ "Аккаунт"|tr }}</a>
-        {% else if page.signed_in %}
-        <a href="{{ header_locale_prefix }}/account" class="primary-button min-h-11 whitespace-nowrap">{{ "Кабинет"|tr }}</a>
+        {% else if page.has_account_menu() %}
+        <details class="account-switcher" data-account-menu>
+          <summary class="account-trigger">
+            <span class="account-avatar" aria-hidden="true">{{ page.viewer_initial() }}</span>
+            <span class="account-trigger-label">{{ page.trigger_label()|tr }}</span>
+            <span class="live-counter-badge" data-live-counter="total" hidden>0</span>
+            <span class="account-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="account-menu">
+            <div class="account-menu-head">
+              <strong class="account-menu-name">{% if !page.viewer_name.is_empty() %}{{ page.viewer_name }}{% else %}{{ "Кабинет"|tr }}{% endif %}</strong>
+              {% let role_line = page.role_summary() %}
+              {% if !role_line.is_empty() %}<span class="account-menu-role">{{ role_line|tr }}</span>{% endif %}
+            </div>
+            <div class="account-menu-group" role="group" aria-label="{{ "Кабинеты"|tr }}">
+              {% if page.signed_in %}
+              <a class="account-menu-item" href="{{ "/account"|local_path }}"{% if page.in_account() %} aria-current="page"{% endif %}>
+                <span class="account-menu-item-row">
+                  <strong>{{ "Кабинет покупателя"|tr }}</strong>
+                  {% if page.in_account() %}<span class="account-menu-current">{{ "Открыт"|tr }}</span>{% endif %}
+                </span>
+                <small>{{ "Покупки, файлы и заказы"|tr }}</small>
+              </a>
+              {% endif %}
+              {% if page.is_seller %}
+              <a class="account-menu-item" href="{{ "/seller/modules"|local_path }}"{% if page.in_seller_cabinet() %} aria-current="page"{% endif %}>
+                <span class="account-menu-item-row">
+                  <strong>{{ "Кабинет автора"|tr }}</strong>
+                  {% if page.in_seller_cabinet() %}<span class="account-menu-current">{{ "Открыт"|tr }}</span>{% endif %}
+                </span>
+                <small>{{ "Модули, статистика и продажи"|tr }}</small>
+              </a>
+              {% endif %}
+              {% if page.is_admin %}
+              <a class="account-menu-item" href="/admin">
+                <span class="account-menu-item-row">
+                  <strong>{{ "Админка площадки"|tr }}</strong>
+                </span>
+                <small>{{ "Модерация, витрина и настройки"|tr }}</small>
+              </a>
+              {% endif %}
+              {% if page.signed_in && !page.is_seller %}
+              <a class="account-menu-item" href="{{ "/authors/apply"|local_path }}">
+                <span class="account-menu-item-row">
+                  <strong>{{ "Стать автором"|tr }}</strong>
+                </span>
+                <small>{{ "Публиковать и продавать модули"|tr }}</small>
+              </a>
+              {% endif %}
+            </div>
+            {% if page.is_seller %}
+            <div class="account-menu-shortcuts" role="group" aria-label="{{ "Разделы автора"|tr }}">
+              <a href="{{ "/seller/modules"|local_path }}" hx-preload="mousedown">{{ "Мои модули"|tr }}</a>
+              <a href="{{ "/seller/messages"|local_path }}" hx-preload="mousedown">{{ "Диалоги"|tr }}<span class="live-counter-badge" data-live-counter="dm" hidden>0</span></a>
+              <a href="{{ "/seller/notifications"|local_path }}" hx-preload="mousedown">{{ "Уведомления"|tr }}</a>
+              <a href="{{ "/seller/videos"|local_path }}" hx-preload="mousedown">{{ "Видео"|tr }}</a>
+              <a href="{{ "/seller/payouts"|local_path }}" hx-preload="mousedown">{{ "Выплаты"|tr }}</a>
+              <a href="{{ "/seller/agreements"|local_path }}" hx-preload="mousedown">{{ "Договор"|tr }}</a>
+            </div>
+            {% endif %}
+            <div class="account-menu-foot">
+              {% if page.signed_in %}
+              <form method="post" action="/auth/logout">
+                <button class="account-menu-logout" type="submit">{% if page.is_admin %}{{ "Выйти из аккаунта"|tr }}{% else %}{{ "Выйти"|tr }}{% endif %}</button>
+              </form>
+              {% endif %}
+              {% if page.is_admin %}
+              <form method="post" action="/admin/logout">
+                <button class="account-menu-logout" type="submit">{% if page.signed_in %}{{ "Выйти из админки"|tr }}{% else %}{{ "Выйти"|tr }}{% endif %}</button>
+              </form>
+              {% endif %}
+            </div>
+          </div>
+        </details>
         {% else %}
         <a href="{{ header_locale_prefix }}/auth/login" class="primary-button min-h-11 whitespace-nowrap">{{ "Войти"|tr }}</a>
         {% endif %}
@@ -123,7 +204,7 @@
   </main>
 
   {% block before_footer %}{% endblock %}
-  <footer class="mt-20 border-t border-(--border) bg-(--surface-warm)">
+  <footer class="cv-auto-footer mt-20 border-t border-(--border) bg-(--surface-warm)">
     <div class="brand-footer mx-auto grid max-w-7xl gap-6 px-4 py-10 text-sm text-(--muted) sm:grid-cols-2 sm:px-6 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
       <div>
         <p class="font-semibold text-(--ink)" lang="ru">ООО «АЛЬФА - ИТ» · ИНН 2900000310 · ОГРН 1232900006239</p>
@@ -165,5 +246,16 @@
       </div>
     </div>
   </footer>
+  {% if !page.vitals_group().is_empty() %}
+  <aside class="consent-bar" data-consent-bar hidden role="region" aria-label="{{ "Настройки аналитики"|tr }}">
+    <p class="consent-bar-text">{{ "Мы используем Яндекс Метрику для анализа посещений и заказов. Вы можете изменить выбор в подвале сайта."|tr }} <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/privacy" class="underline hover:text-(--accent)">{{ "Политика ПДн (152-ФЗ)"|tr }}</a></p>
+    <form method="post" action="/api/v1/promotion/choice" data-consent-form class="consent-bar-actions">
+      <input type="hidden" name="back" value="{{ page.canonical }}">
+      <button type="submit" name="analytics" value="yes" class="primary-button min-h-10 px-4 text-xs">{{ "Разрешить аналитику"|tr }}</button>
+      <button type="submit" name="analytics" value="no" class="consent-bar-decline">{{ "Отключить аналитику"|tr }}</button>
+    </form>
+  </aside>
+  {% endif %}
+  <div id="live-toast-stack" class="live-toast-stack" aria-live="polite" aria-atomic="true"></div>
 </body>
 </html>

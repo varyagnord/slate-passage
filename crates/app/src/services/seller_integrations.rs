@@ -212,11 +212,15 @@ struct Purchase {
     platform_fee_kopecks: i64,
     seller_net_kopecks: i64,
     domains: Value,
+    activation_mode: String,
+    assigned_slots: i32,
+    pending_slots: i32,
     endpoint_generation: Uuid,
     enabled: bool,
     send_amounts: bool,
     send_domains: bool,
     reply_template: String,
+    deferred_reply_template: String,
     reply_lang: String,
 }
 
@@ -241,7 +245,8 @@ pub async fn record_purchase(
                 CASE WHEN jsonb_array_length(i.license_domains)>0 THEN i.license_domains ELSE
                     coalesce((SELECT jsonb_agg(jsonb_build_object('main', d, 'test', NULL::text)) FROM unnest(i.bound_domains) d),'[]'::jsonb)
                 END AS domains,
-                s.endpoint_generation,s.enabled,s.send_amounts,s.send_domains,s.reply_template,s.reply_lang
+                i.activation_mode, i.assigned_slots, i.pending_slots,
+                s.endpoint_generation,s.enabled,s.send_amounts,s.send_domains,s.reply_template,s.deferred_reply_template,s.reply_lang
          FROM order_items i JOIN modules m ON m.id=i.module_id AND m.seller_id=i.seller_id
          JOIN seller_module_integrations s ON s.module_id=m.id
          JOIN users u ON u.id=i.seller_id AND u.is_seller AND u.seller_status='approved' AND NOT u.is_anonymized
@@ -265,7 +270,10 @@ pub async fn record_purchase(
         if item.enabled {
             let mut payload = json!({
                 "order_id":order, "item_id":item.id, "module_id":item.module_id,
-                "module_title":item.title, "quantity":item.qty, "status":status
+                "module_title":item.title, "quantity":item.qty, "status":status,
+                "activation_mode": item.activation_mode,
+                "assigned_slots": item.assigned_slots,
+                "pending_slots": item.pending_slots
             });
             if item.send_amounts {
                 payload["amounts"] = json!({
@@ -291,8 +299,13 @@ pub async fn record_purchase(
             ).bind(item.module_id).bind(item.seller_id).bind(item.id).bind(kind).bind(&key)
                 .bind(item.endpoint_generation).bind(payload).execute(&mut **tx).await?;
         }
-        if matches!(event, PurchaseEvent::Paid) && !item.reply_template.is_empty() {
-            let reply = render_template(&item.reply_template, &item.title, order, item.qty);
+        let active_tpl = if item.activation_mode == "deferred" && !item.deferred_reply_template.is_empty() {
+            &item.deferred_reply_template
+        } else {
+            &item.reply_template
+        };
+        if matches!(event, PurchaseEvent::Paid) && !active_tpl.is_empty() {
+            let reply = render_template(active_tpl, &item.title, order, item.qty);
             purchase_message(
                 tx,
                 item.id,

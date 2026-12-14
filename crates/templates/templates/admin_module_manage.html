@@ -1,0 +1,575 @@
+{% extends "admin_shell.html" %}
+{% block title %}{{ title }} — Управление модулем — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="staff-page-head">
+  <div class="min-w-0">
+    <p class="text-xs text-(--muted)">
+      <a class="hover:underline" href="/admin/modules">← К реестру модулей</a>
+      · <code>{{ slug }}</code>
+      · обновлён {{ updated_at }} МСК
+    </p>
+    <div class="mt-1 flex flex-wrap items-center gap-2.5">
+      <h1 class="text-2xl md:text-3xl font-bold tracking-tight">{{ title }}</h1>
+      <span class="staff-badge is-{{ status_tone }}">{{ status_label }}</span>
+      {% if !sla_badge_label.is_empty() %}<span class="staff-badge is-{{ sla_badge_tone }}">{{ sla_badge_label }}</span>{% endif %}
+      {% if is_featured %}<span class="staff-badge is-ok">На витрине{% if featured_rank != 0 %} #{{ featured_rank }}{% endif %}</span>{% endif %}
+      {% if has_custom_commission %}<span class="staff-badge is-warn">Инд. комиссия {{ commission_pct }}</span>{% endif %}
+    </div>
+  </div>
+  <div class="flex flex-wrap items-center gap-2">
+    {% if status_code == "published" %}
+    <a class="admin-link" href="/module/{{ slug }}" target="_blank" rel="noopener">Открыть на витрине ↗</a>
+    {% endif %}
+    {% if can_edit_any %}
+    <a class="primary-button" href="/admin/modules/{{ id }}">Редактировать карточку</a>
+    {% endif %}
+  </div>
+</div>
+
+{% if !notice.is_empty() %}
+<p class="staff-notice mt-4" role="status">{{ notice }}</p>
+{% endif %}
+
+{% if !anomaly_flags.is_empty() %}
+<div class="staff-alert-bar mt-4" role="status">
+  <strong>Обнаружены сигналы риска:</strong>
+  {% for flag in anomaly_flags %}<span class="staff-badge is-danger">{{ flag }}</span>{% endfor %}
+  {% if !previous_price_label.is_empty() %}<span class="text-xs">Прежняя цена: {{ previous_price_label }}</span>{% endif %}
+</div>
+{% endif %}
+
+<nav class="staff-tabs mt-5" aria-label="Разделы управления модулем">
+  <a class="staff-tab{% if tab == "overview" %} is-active{% endif %}" href="/admin/modules/{{ id }}/manage?tab=overview" {% if tab == "overview" %}aria-current="page"{% endif %}>Обзор и модерация</a>
+  <a class="staff-tab{% if tab == "content" %} is-active{% endif %}" href="/admin/modules/{{ id }}/manage?tab=content" {% if tab == "content" %}aria-current="page"{% endif %}>Контент, SEO и переводы</a>
+  <a class="staff-tab{% if tab == "releases" %} is-active{% endif %}" href="/admin/modules/{{ id }}/manage?tab=releases" {% if tab == "releases" %}aria-current="page"{% endif %}>Релизы и файлы <span class="staff-tab-count tabular-nums">{{ releases.len() }}</span></a>
+  <a class="staff-tab{% if tab == "finance" %} is-active{% endif %}" href="/admin/modules/{{ id }}/manage?tab=finance" {% if tab == "finance" %}aria-current="page"{% endif %}>Финансы и права</a>
+  <a class="staff-tab{% if tab == "reviews" %} is-active{% endif %}" href="/admin/modules/{{ id }}/manage?tab=reviews" {% if tab == "reviews" %}aria-current="page"{% endif %}>Отзывы <span class="staff-tab-count tabular-nums">{{ reviews_count }}</span></a>
+  <a class="staff-tab{% if tab == "audit" %} is-active{% endif %}" href="/admin/modules/{{ id }}/manage?tab=audit" {% if tab == "audit" %}aria-current="page"{% endif %}>Журнал аудита <span class="staff-tab-count tabular-nums">{{ audit.len() }}</span></a>
+</nav>
+
+{% if tab == "overview" %}
+<div class="staff-kpis mt-5">
+  <article class="surface">
+    <h2 class="text-xs text-(--muted)">Цена · Комиссия</h2>
+    <p class="mt-1.5 text-xl font-bold tabular-nums">{% if is_free %}Бесплатно{% else %}{{ price }}{% endif %}</p>
+    <p class="mt-0.5 text-xs text-(--muted)">
+      Комиссия: {{ commission_pct }}{% if has_custom_commission %} (индивидуальная){% else %} (по тарифу){% endif %}
+    </p>
+  </article>
+  <article class="surface">
+    <h2 class="text-xs text-(--muted)">Продажи за 30 дней</h2>
+    <p class="mt-1.5 text-xl font-bold tabular-nums">{{ sales_30d }} · {{ revenue_30d }}</p>
+    <p class="mt-0.5 text-xs text-(--muted)">Возвратов за 30 дней: <span class="tabular-nums">{{ refunds_30d }}</span></p>
+  </article>
+  <article class="surface">
+    <h2 class="text-xs text-(--muted)">Качество и релиз</h2>
+    <p class="mt-1.5 text-xl font-bold tabular-nums">★ {{ rating }} <span class="text-sm font-normal text-(--muted)">({{ reviews_count }})</span></p>
+    <p class="mt-0.5 text-xs text-(--muted)">Версия: {% if !current_version.is_empty() %}v{{ current_version }}{% else %}—{% endif %} · Документация: {{ docs_pages_count }} стр.</p>
+  </article>
+  <article class="surface">
+    <h2 class="text-xs text-(--muted)">Автор</h2>
+    <p class="mt-1.5 text-base font-bold truncate">{{ author_name }}</p>
+    <p class="mt-0.5 text-xs text-(--muted)">@{{ author_username }} · {{ author_legal }} · {{ author_trust }}</p>
+  </article>
+</div>
+
+<div class="staff-dashboard-grid mt-5">
+  <section class="surface space-y-4">
+    <div>
+      <h2 class="text-lg font-bold">Модерация и аварийное снятие</h2>
+      <p class="mt-1 text-xs text-(--muted)">
+        {% if !moderated_at.is_empty() %}Последняя модерация: {{ moderated_at }} МСК. {% endif %}
+        Все решения фиксируются в журнале аудита и сразу обновляют публичный кэш каталога.
+      </p>
+    </div>
+
+    {% if !moderation_note.is_empty() %}
+    <div class="rounded-lg border border-(--border) p-3 text-sm">
+      <div class="text-xs font-semibold text-(--muted)">Текущее примечание модератора</div>
+      <p class="mt-1">{{ moderation_note }}</p>
+    </div>
+    {% endif %}
+
+    {% if can_moderate %}
+    <form method="post" action="/admin/modules/{{ id }}/moderate" class="space-y-3">
+      <input type="hidden" name="return_to" value="/admin/modules/{{ id }}/manage">
+      <label class="grid gap-1 text-sm">
+        <span>Типовая причина</span>
+        <select class="field-input" name="reason_code">
+          <option value="">— Выберите причину —</option>
+          {% for opt in reasons %}
+          <option value="{{ opt.code }}" {% if opt.code == moderation_reason_code.as_str() %}selected{% endif %}>{{ opt.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="grid gap-1 text-sm">
+        <span>Комментарий автору и в аудит</span>
+        <textarea class="field-input" name="reason_text" rows="4" maxlength="1500" placeholder="Опишите замечания, требования по безопасности или причину приостановки">{{ moderation_note }}</textarea>
+      </label>
+      <label class="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notify_author" value="1" checked>
+        <span>Уведомить автора по email ({{ author_email }})</span>
+      </label>
+
+      <div class="flex flex-wrap gap-2 pt-2">
+        {% if status_code != "published" %}
+        <button class="primary-button" type="submit" name="action" value="{% if status_code == "archived" %}restore{% else %}approve{% endif %}">{% if status_code == "archived" %}Восстановить публикацию{% else %}Одобрить и опубликовать{% endif %}</button>
+        {% endif %}
+        {% if status_code != "draft" %}
+        <button class="staff-btn-secondary" type="submit" name="action" value="request_changes">Вернуть на доработку</button>
+        {% endif %}
+        {% if status_code != "rejected" && status_code != "published" %}
+        <button class="staff-btn-warn" type="submit" name="action" value="reject">Отклонить</button>
+        {% endif %}
+      </div>
+
+      <details class="pt-3 border-t border-(--border)"{% if status_code == "archived" %} open{% endif %}>
+        <summary class="text-sm font-semibold cursor-pointer">Двухуровневый Kill-Switch (снятие с витрины)</summary>
+        <p class="mt-2 text-xs text-(--muted)">
+          <strong>Мягкое снятие</strong> убирает модуль из каталога, поиска и новых покупок, но сохраняет скачивание уже оплатившим клиентам.
+          <strong>Жёсткая блокировка</strong> дополнительно закрывает выдачу архивов (вредоносный код, критическая уязвимость, DMCA).
+        </p>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button class="staff-btn-warn text-sm" type="submit" name="action" value="suspend_soft">Мягкое снятие (сохранить доступ покупателям)</button>
+          <button class="staff-btn-danger text-sm" type="submit" name="action" value="suspend_hard">Жёсткая блокировка (закрыть скачивания)</button>
+        </div>
+      </details>
+    </form>
+    {% else %}
+    <p class="text-sm text-(--muted)">У вашей учётной записи доступ только на просмотр. Для модерации нужно право <code>modules.moderate</code>.</p>
+    {% endif %}
+  </section>
+
+  <section class="surface space-y-4">
+    <div>
+      <h2 class="text-lg font-bold">Витрина, раздел и бейдж</h2>
+      <p class="mt-1 text-xs text-(--muted)">Управляйте размещением модуля на главной странице, приоритетом сортировки и редакционным бейджем.</p>
+    </div>
+
+    {% if can_edit_any %}
+    <form method="post" action="/admin/modules/{{ id }}/merchandising" class="space-y-3">
+      <input type="hidden" name="return_to" value="/admin/modules/{{ id }}/manage">
+      <label class="grid gap-1 text-sm">
+        <span>Основной раздел каталога</span>
+        <select class="field-input" name="category_id">
+          {% for (cat_id, cat_name) in categories %}
+          <option value="{{ cat_id }}" {% if *cat_id == category_id %}selected{% endif %}>{{ cat_name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="is_featured" value="1" {% if is_featured %}checked{% endif %}>
+        <span>Закрепить в подборке на витрине (Featured)</span>
+      </label>
+      <label class="grid gap-1 text-sm">
+        <span>Приоритет показа (от −100 до 1000)</span>
+        <input class="field-input tabular-nums" type="number" name="featured_rank" value="{{ featured_rank }}" min="-100" max="1000">
+      </label>
+      <label class="grid gap-1 text-sm">
+        <span>Редакционный бейдж</span>
+        <select class="field-input" name="admin_badge">
+          <option value="" {% if admin_badge.is_empty() %}selected{% endif %}>Без бейджа</option>
+          <option value="verified" {% if admin_badge == "verified" %}selected{% endif %}>Проверен площадкой</option>
+          <option value="editors_choice" {% if admin_badge == "editors_choice" %}selected{% endif %}>Выбор редакции</option>
+          <option value="partner" {% if admin_badge == "partner" %}selected{% endif %}>Официальный партнёр</option>
+        </select>
+      </label>
+      <button class="primary-button" type="submit">Сохранить настройки витрины</button>
+    </form>
+    {% else %}
+    <p class="text-sm text-(--muted)">Для изменения категории и витрины требуется право <code>modules.edit_any</code>.</p>
+    {% endif %}
+
+    <div class="pt-3 border-t border-(--border) space-y-1.5 text-xs text-(--muted)">
+      <div>Правовой статус автора: <strong class="text-(--ink)">{{ author_legal }}</strong>{% if !author_inn.is_empty() %} · ИНН {{ author_inn }}{% endif %}</div>
+      <div>Статус продавца: <strong class="text-(--ink)">{{ author_status }}</strong> · Уровень доверия: <strong class="text-(--ink)">{{ author_trust }}</strong></div>
+      <div>Архив для покупателей: <strong class="text-(--ink)">{% if keep_buyer_downloads %}разрешён{% else %}заблокирован{% endif %}</strong></div>
+    </div>
+  </section>
+</div>
+
+{% else if tab == "content" %}
+<div class="surface mt-5 space-y-5">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h2 class="text-lg font-bold">Контент, документация, SEO и переводы</h2>
+      <p class="text-xs text-(--muted)">Администратор с правом <code>modules.edit_any</code> может напрямую редактировать карточку, галерею, документацию и аналоги любого автора — все правки пишутся в аудит.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      {% if can_edit_any %}
+      <a class="primary-button text-sm" href="/admin/modules/{{ id }}">Редактор карточки и галереи</a>
+      <a class="admin-link text-sm" href="/admin/modules/{{ id }}/docs">Документация ({{ docs_pages_count }})</a>
+      <a class="admin-link text-sm" href="/admin/modules/{{ id }}/alternatives">Аналоги и замены</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="staff-meta-grid">
+    <div class="staff-kv">
+      <span>Краткий анонс</span>
+      <p class="text-sm mt-1">{{ short_summary }}</p>
+    </div>
+    <div class="staff-kv">
+      <span>SEO-метаданные</span>
+      <p class="text-xs mt-1"><strong>Title:</strong> {% if !search_title.is_empty() %}{{ search_title }}{% else %}<em>по умолчанию (название модуля)</em>{% endif %}</p>
+      <p class="text-xs mt-1"><strong>Description:</strong> {% if !search_description.is_empty() %}{{ search_description }}{% else %}<em>по умолчанию (краткий анонс)</em>{% endif %}</p>
+    </div>
+    <div class="staff-kv">
+      <span>Готовые локализации</span>
+      <p class="text-sm mt-1">
+        {% if locales_ready.is_empty() %}Только исходный язык (RU){% else %}{% for l in locales_ready %}<span class="staff-badge is-muted mr-1">{{ l }}</span>{% endfor %}{% endif %}
+      </p>
+    </div>
+    <div class="staff-kv">
+      <span>Совместимость</span>
+      <p class="text-xs mt-1"><strong>OpenCart:</strong> {% if compatible_builds.is_empty() %}не указана{% else %}{% for b in compatible_builds %}{% if !loop.first %}, {% endif %}{{ b }}{% endfor %}{% endif %}</p>
+      <p class="text-xs mt-1"><strong>PHP:</strong> {% if compatible_php.is_empty() %}не указана{% else %}{% for p in compatible_php %}{% if !loop.first %}, {% endif %}{{ p }}{% endfor %}{% endif %}</p>
+    </div>
+  </div>
+
+  {% if !description_excerpt.is_empty() %}
+  <div class="pt-3 border-t border-(--border)">
+    <h3 class="text-sm font-semibold">Фрагмент описания</h3>
+    <p class="mt-1.5 text-sm text-(--muted) leading-relaxed">{{ description_excerpt }}</p>
+  </div>
+  {% endif %}
+</div>
+
+{% else if tab == "releases" %}
+<div class="surface mt-5 space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-lg font-bold">Релизы, карантин и откат версий</h2>
+      <p class="text-xs text-(--muted)">Покупателям выдаются только одобренные релизы. Помещение активной версии в карантин автоматически переключает выдачу на последний одобренный релиз.</p>
+    </div>
+    {% if can_edit_any %}
+    <a class="admin-link text-sm" href="/admin/modules/{{ id }}#releases">Загрузить новый архив →</a>
+    {% endif %}
+  </div>
+
+  {% if releases.is_empty() %}
+  <p class="text-sm text-(--muted)">Для этого модуля ещё не загружен ни один ZIP-архив.</p>
+  {% else %}
+  <div class="staff-table-scroll" tabindex="0" role="region" aria-label="Архивы релизов модуля">
+    <table class="w-full text-sm">
+      <caption class="sr-only">Список загруженных версий, статусов карантина и контрольных сумм модуля</caption>
+      <thead>
+        <tr>
+          <th scope="col">Версия</th>
+          <th scope="col">Статус и проверка</th>
+          <th scope="col">Файл · Размер · SHA-256</th>
+          <th scope="col">Загружен, МСК</th>
+          <th scope="col" class="text-right">Управление</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-(--border)">
+        {% for rel in releases %}
+        <tr>
+          <td class="whitespace-nowrap align-top">
+            <div class="font-semibold tabular-nums">v{{ rel.version }}</div>
+            <div class="text-xs text-(--muted)">{{ rel.label }}</div>
+            {% if rel.is_current %}<span class="staff-badge is-ok mt-1">Текущая на витрине</span>{% endif %}
+          </td>
+          <td class="align-top">
+            <div class="flex flex-wrap gap-1.5">
+              <span class="staff-badge is-{{ rel.release_status_tone }}">{{ rel.release_status_label }}</span>
+              <span class="staff-badge is-{{ rel.scan_status_tone }}">{{ rel.scan_status_label }}{% if rel.scan_notes_count > 0 %} ({{ rel.scan_notes_count }}){% endif %}</span>
+              {% if !rel.scan_scanned_at.is_empty() %}
+              <span class="staff-badge is-muted">{{ rel.scan_package_format }}</span>
+              {% endif %}
+            </div>
+            {% if !rel.scan_stats_label.is_empty() %}
+            <p class="mt-1 text-xs text-(--muted) tabular-nums">{{ rel.scan_stats_label }} · {{ rel.scan_scanned_at }} МСК</p>
+            {% endif %}
+            {% if !rel.quarantine_reason.is_empty() %}
+            <p class="mt-1 text-xs text-red-700 max-w-sm">{{ rel.quarantine_reason }}</p>
+            {% endif %}
+            {% if !rel.scan_findings.is_empty() || !rel.scan_ocmod_targets.is_empty() || !rel.scan_ocmod_name.is_empty() %}
+            <details class="staff-scan-report mt-2" {% if rel.scan_status == "blocked" || rel.scan_status == "warning" %}open{% endif %}>
+              <summary class="text-xs font-semibold cursor-pointer">
+                Отчёт сканера ZIP/OCMOD
+                {% if rel.scan_critical_count > 0 %} · крит.: {{ rel.scan_critical_count }}{% endif %}
+                {% if rel.scan_warning_count > 0 %} · предупр.: {{ rel.scan_warning_count }}{% endif %}
+              </summary>
+              <div class="mt-2 space-y-2 text-xs">
+                {% if !rel.scan_ocmod_name.is_empty() || !rel.scan_ocmod_targets.is_empty() %}
+                <div class="p-2 rounded border border-(--border) bg-slate-50 space-y-1">
+                  {% if !rel.scan_ocmod_name.is_empty() %}
+                  <div><strong>Метаданные:</strong> {{ rel.scan_ocmod_name }}</div>
+                  {% endif %}
+                  {% if !rel.scan_ocmod_targets.is_empty() %}
+                  <div>
+                    <strong>Изменяемые файлы OpenCart ({{ rel.scan_ocmod_targets.len() }}):</strong>
+                    <ul class="mt-1 space-y-0.5 font-mono text-[11px] text-(--muted)">
+                      {% for target in rel.scan_ocmod_targets %}
+                      <li class="truncate">{{ target }}</li>
+                      {% endfor %}
+                    </ul>
+                  </div>
+                  {% endif %}
+                </div>
+                {% endif %}
+                {% if !rel.scan_findings.is_empty() %}
+                <ul class="space-y-1.5">
+                  {% for f in rel.scan_findings %}
+                  <li class="staff-scan-finding">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="staff-badge is-{{ f.severity_tone }}">{{ f.severity_label }}</span>
+                      <strong>{{ f.title }}</strong>
+                      {% if !f.file.is_empty() %}
+                      <code class="text-[11px] text-(--muted)">{{ f.file }}{{ f.line_label }}</code>
+                      {% endif %}
+                    </div>
+                    {% if !f.detail.is_empty() %}
+                    <p class="mt-0.5 text-(--muted)">{{ f.detail }}</p>
+                    {% endif %}
+                    {% if !f.snippet.is_empty() %}
+                    <pre class="staff-code-snippet mt-1"><code>{{ f.snippet }}</code></pre>
+                    {% endif %}
+                  </li>
+                  {% endfor %}
+                </ul>
+                {% endif %}
+              </div>
+            </details>
+            {% endif %}
+          </td>
+          <td class="align-top">
+            <div><code>{{ rel.filename }}</code></div>
+            <div class="text-xs text-(--muted) tabular-nums" title="{{ rel.sha256_full }}">{{ rel.size_label }} · SHA {{ rel.sha256_short }}</div>
+          </td>
+          <td class="whitespace-nowrap tabular-nums align-top">{{ rel.created_at }}</td>
+          <td class="text-right align-top">
+            <div class="staff-release-actions">
+              <a class="admin-link text-xs" href="/admin/modules/{{ id }}/releases/{{ rel.file_id }}/download">Скачать ZIP</a>
+              {% if can_moderate %}
+              <form method="post" action="/admin/modules/{{ id }}/releases/{{ rel.release_id }}/scan" class="inline">
+                <button class="staff-btn-secondary text-xs" type="submit">Пересканировать</button>
+              </form>
+              {% endif %}
+              {% if can_moderate && !rel.is_current && rel.release_status == "approved" %}
+              <form method="post" action="/admin/modules/{{ id }}/releases/{{ rel.release_id }}/rollback" class="inline">
+                <button class="staff-btn-secondary text-xs" type="submit">Сделать текущей (Откат)</button>
+              </form>
+              {% endif %}
+              {% if can_moderate %}
+              <details class="inline-block text-left">
+                <summary class="admin-link text-xs cursor-pointer">Статус релиза</summary>
+                <form method="post" action="/admin/modules/{{ id }}/releases/{{ rel.release_id }}/status" class="mt-2 p-3 rounded-lg border border-(--border) bg-white space-y-2 min-w-64">
+                  <label class="grid gap-1 text-xs">
+                    <span>Новый статус</span>
+                    <select class="field-input text-xs" name="release_status">
+                      <option value="approved" {% if rel.release_status == "approved" %}selected{% endif %}>Одобрен (выдаётся покупателям)</option>
+                      <option value="quarantined" {% if rel.release_status == "quarantined" %}selected{% endif %}>На карантине (скрыт от покупателей)</option>
+                      <option value="revoked" {% if rel.release_status == "revoked" %}selected{% endif %}>Отозван (скомпрометирован / битый)</option>
+                    </select>
+                  </label>
+                  <label class="grid gap-1 text-xs">
+                    <span>Причина</span>
+                    <input class="field-input text-xs" type="text" name="reason_text" value="{{ rel.quarantine_reason }}" maxlength="500" placeholder="Обязательна для карантина и отзыва">
+                  </label>
+                  <label class="flex items-center gap-1.5 text-xs">
+                    <input type="checkbox" name="notify_author" value="1" checked>
+                    <span>Уведомить автора</span>
+                  </label>
+                  <button class="primary-button text-xs" type="submit">Применить</button>
+                </form>
+              </details>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+
+{% else if tab == "finance" %}
+<div class="staff-dashboard-grid mt-5">
+  <section class="surface space-y-4">
+    <div>
+      <h2 class="text-lg font-bold">Индивидуальная комиссия модуля</h2>
+      <p class="mt-1 text-xs text-(--muted)">
+        Текущая ставка: <strong class="text-(--ink)">{{ commission_pct }}</strong>
+        {% if has_custom_commission %}(переопределена индивидуально){% else %}(действует общий тариф / расписание){% endif %}.
+        Применяется на реальном чекауте для всех новых заказов; для B2B-сублицензии автоматически добавляется надбавка сублицензии.
+      </p>
+    </div>
+
+    {% if can_pricing %}
+    <form method="post" action="/admin/modules/{{ id }}/commission" class="space-y-3">
+      <label class="grid gap-1 text-sm">
+        <span>Комиссия площадки, % (от 0 до 50; пусто — сброс на тариф по умолчанию)</span>
+        <input class="field-input tabular-nums" type="text" name="commission_pct" value="{{ custom_commission_pct }}" placeholder="Например, 10 или 12.5" maxlength="10">
+      </label>
+      <label class="grid gap-1 text-sm">
+        <span>Основание изменения (обязательно в аудит)</span>
+        <input class="field-input" type="text" name="reason_text" required maxlength="500" placeholder="Например, партнёрское соглашение №14 или промо-ставка">
+      </label>
+      <label class="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notify_author" value="1">
+        <span>Уведомить автора по email</span>
+      </label>
+      <button class="primary-button" type="submit">Сохранить ставку комиссии</button>
+    </form>
+    {% else %}
+    <p class="text-sm text-(--muted)">Для изменения комиссии требуется право <code>modules.pricing</code>.</p>
+    {% endif %}
+
+    <div class="pt-3 border-t border-(--border) text-xs text-(--muted) space-y-1">
+      <div>Текущая цена: <strong class="text-(--ink)">{% if is_free %}Бесплатно{% else %}{{ price }}{% endif %}</strong>{% if !previous_price_label.is_empty() %} (ранее: {{ previous_price_label }}){% endif %}</div>
+      <div>Показатели за 30 дней: <strong class="text-(--ink) tabular-nums">{{ sales_30d }} продаж · {{ revenue_30d }} · возвратов: {{ refunds_30d }}</strong></div>
+      {% if can_edit_any %}
+      <div><a class="admin-link text-xs" href="/admin/modules/{{ id }}#pricing">Управлять скидками и промокодами →</a></div>
+      {% endif %}
+    </div>
+  </section>
+
+  <div class="space-y-5">
+    <section class="surface space-y-4">
+      <div>
+        <h2 class="text-lg font-bold">Уровень доверия автора (Trust Tier)</h2>
+        <p class="mt-1 text-xs text-(--muted)">
+          Автор: <strong class="text-(--ink)">{{ author_name }} (@{{ author_username }})</strong> · {{ author_legal }}{% if !author_inn.is_empty() %} · ИНН {{ author_inn }}{% endif %}.
+          Для статусов «Усиленная проверка» и «Ограничен» новые ZIP-релизы автора автоматически попадают в карантин до проверки модератором.
+        </p>
+      </div>
+
+      {% if can_moderate %}
+      <form method="post" action="/admin/modules/{{ id }}/trust-tier" class="space-y-3">
+        <label class="grid gap-1 text-sm">
+          <span>Уровень доверия</span>
+          <select class="field-input" name="trust_tier">
+            <option value="trusted" {% if author_trust_code == "trusted" %}selected{% endif %}>Доверенный (быстрая публикация релизов)</option>
+            <option value="standard" {% if author_trust_code == "standard" %}selected{% endif %}>Стандарт</option>
+            <option value="probation" {% if author_trust_code == "probation" %}selected{% endif %}>Усиленная проверка (автокарантин релизов)</option>
+            <option value="suspended" {% if author_trust_code == "suspended" %}selected{% endif %}>Ограничен (автокарантин релизов)</option>
+          </select>
+        </label>
+        <label class="grid gap-1 text-sm">
+          <span>Причина изменения</span>
+          <input class="field-input" type="text" name="reason_text" required maxlength="500" placeholder="Например, подтверждённое качество релизов или рост жалоб">
+        </label>
+        <label class="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="notify_author" value="1">
+          <span>Уведомить автора по email</span>
+        </label>
+        <button class="staff-btn-secondary" type="submit">Обновить уровень доверия</button>
+      </form>
+      {% else %}
+      <p class="text-sm text-(--muted)">Для смены уровня доверия требуется право <code>modules.moderate</code>.</p>
+      {% endif %}
+    </section>
+
+    <section class="surface space-y-4">
+      <div>
+        <h2 class="text-lg font-bold">Передача прав на модуль другому автору</h2>
+        <p class="mt-1 text-xs text-(--muted)">
+          Передаёт управление модулем и будущие продажи другому подтверждённому автору. Все прежние заказы и выплаты остаются за исходным владельцем.
+        </p>
+      </div>
+
+      {% if can_transfer %}
+      <form method="post" action="/admin/modules/{{ id }}/transfer" class="space-y-3">
+        <label class="grid gap-1 text-sm">
+          <span>Новый владелец (@username или UUID)</span>
+          <input class="field-input" type="text" name="target_author" required maxlength="80" placeholder="@new_author или UUID пользователя">
+        </label>
+        <label class="grid gap-1 text-sm">
+          <span>Основание переноса (обязательно)</span>
+          <input class="field-input" type="text" name="reason_text" required maxlength="500" placeholder="Например, тикет #482: передача прав студии по соглашению сторон">
+        </label>
+        <label class="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="notify_author" value="1" checked>
+          <span>Отправить уведомление о передаче прав</span>
+        </label>
+        <button class="staff-btn-warn" type="submit">Перенести владельца модуля</button>
+      </form>
+      {% else %}
+      <p class="text-sm text-(--muted)">Передача прав доступна только при наличии права <code>modules.transfer</code>.</p>
+      {% endif %}
+    </section>
+  </div>
+</div>
+
+{% else if tab == "reviews" %}
+<div class="surface mt-5 space-y-4">
+  <h2 class="text-lg font-bold">Отзывы покупателей ({{ reviews_count }})</h2>
+  {% if reviews.is_empty() %}
+  <p class="text-sm text-(--muted)">По этому модулю пока нет отзывов.</p>
+  {% else %}
+  <ul class="divide-y divide-(--border)">
+    {% for rev in reviews %}
+    <li class="py-3 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <div>
+          <strong>{{ rev.author }}</strong>
+          <span class="ml-2 tabular-nums font-semibold">★ {{ rev.rating }}/5</span>
+          {% if rev.verified %}<span class="ml-1.5 staff-badge is-ok">Подтверждённая покупка</span>{% endif %}
+        </div>
+        <span class="text-xs text-(--muted) tabular-nums">{{ rev.created_at }}</span>
+      </div>
+      <p class="text-sm whitespace-pre-line">{{ rev.body }}</p>
+      {% if !rev.reply.is_empty() %}
+      <p class="text-xs text-(--muted) pl-3 border-l-2 border-(--border)"><strong>Ответ автора:</strong> {{ rev.reply }}</p>
+      {% endif %}
+      {% if can_moderate %}
+      <details class="pt-1">
+        <summary class="admin-link text-xs cursor-pointer">Удалить отзыв (спам / нарушение)</summary>
+        <form method="post" action="/admin/modules/{{ id }}/reviews/{{ rev.id }}/delete" class="mt-2 flex flex-wrap items-center gap-2">
+          <input class="field-input text-xs min-w-64" type="text" name="reason_text" required maxlength="500" placeholder="Причина удаления отзыва (в аудит)">
+          <button class="staff-btn-danger text-xs" type="submit">Удалить и пересчитать рейтинг</button>
+        </form>
+      </details>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+
+{% else %}
+<div class="surface mt-5 space-y-4">
+  <div>
+    <h2 class="text-lg font-bold">Журнал аудита модуля</h2>
+    <p class="text-xs text-(--muted)">Неизменяемая история всех решений модераторов, смены комиссий, переносов прав и правок администраторов.</p>
+  </div>
+  {% if audit.is_empty() %}
+  <p class="text-sm text-(--muted)">Записей аудита по этому модулю пока нет.</p>
+  {% else %}
+  <div class="staff-table-scroll" tabindex="0" role="region" aria-label="Журнал аудита модуля">
+    <table class="w-full text-sm">
+      <caption class="sr-only">История административных действий по модулю</caption>
+      <thead>
+        <tr>
+          <th scope="col">Дата, МСК</th>
+          <th scope="col">Сотрудник</th>
+          <th scope="col">Действие</th>
+          <th scope="col">Причина и комментарий</th>
+          <th scope="col">Изменения</th>
+          <th scope="col">Письмо</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-(--border)">
+        {% for row in audit %}
+        <tr>
+          <td class="whitespace-nowrap tabular-nums">{{ row.at }}</td>
+          <td class="whitespace-nowrap font-medium">{{ row.actor }}</td>
+          <td class="whitespace-nowrap">{{ row.action_label }}</td>
+          <td>
+            {% if !row.reason_label.is_empty() %}<div class="text-xs font-semibold">{{ row.reason_label }}</div>{% endif %}
+            {% if !row.reason_text.is_empty() %}<div class="text-xs text-(--muted)">{{ row.reason_text }}</div>{% else %}<span class="text-xs text-(--muted)">—</span>{% endif %}
+          </td>
+          <td class="text-xs text-(--muted)">{% if !row.diff_summary.is_empty() %}{{ row.diff_summary }}{% else %}—{% endif %}</td>
+          <td class="whitespace-nowrap text-xs">{% if row.notified %}Отправлено{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

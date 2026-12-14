@@ -51,11 +51,28 @@ RUN curl -fsSL --retry 3 "https://codeload.github.com/gost-engine/engine/tar.gz/
     && install -Dm755 "$(find build -name gost.so -print -quit)" /opt/miro-gost/gost.so \
     && OPENSSL_ENGINES=/opt/miro-gost openssl engine -t gost
 
-FROM rust:trixie AS builder
+FROM rust:trixie AS chef
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang lld && rm -rf /var/lib/apt/lists/*
 COPY rust-toolchain.toml ./
 RUN rustup show active-toolchain
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo install cargo-chef --version 0.1.73 --locked
+
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
+ENV SQLX_OFFLINE=true
+ARG RUST_FRONTEND_JOBS=0
+COPY --from=planner /app/recipe.json recipe.json
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    RUSTFLAGS="-Z unstable-options --jobs-frontend=${RUST_FRONTEND_JOBS} --jobs-backend=0 --jobs-linker=0 -C linker=clang -C link-arg=-fuse-ld=lld" \
+    cargo chef cook --release --jobs "$(nproc)" --recipe-path recipe.json
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY migrations ./migrations
@@ -64,12 +81,10 @@ COPY docs/legal ./docs/legal
 COPY docs/design/design-tokens.json ./docs/design/design-tokens.json
 COPY docs/design/references/logo-planet-living-earth.svg ./docs/design/references/logo-planet-living-earth.svg
 COPY scripts/compressible-extensions.txt ./scripts/
-ENV SQLX_OFFLINE=true
-ARG RUST_FRONTEND_JOBS=0
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/app/target,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     RUSTFLAGS="-Z unstable-options --jobs-frontend=${RUST_FRONTEND_JOBS} --jobs-backend=0 --jobs-linker=0 -C linker=clang -C link-arg=-fuse-ld=lld" \
-    cargo build --locked --release --jobs "$(nproc)" --bin miropencart-app \
+    cargo build --release --jobs "$(nproc)" --bin miropencart-app \
     && install -Dm755 target/release/miropencart-app /out/miropencart-app
 
 FROM debian:trixie-slim AS runtime

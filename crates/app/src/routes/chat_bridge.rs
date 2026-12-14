@@ -36,15 +36,7 @@ fn open_token(p: &str, bytes: &[u8]) -> anyhow::Result<String> {
 }
 
 async fn client(s: &AppState, p: &str) -> anyhow::Result<reqwest::Client> {
-    let mut b = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12));
-    if p=="max" && let Some(pem)=sqlx::query_scalar::<_,String>("SELECT pem_body FROM russian_ca_certificates WHERE id='russian_trusted_root_ca' AND sha256=$1")
-        .bind(std::env::var("SBER_ROOT_CA_SHA256").unwrap_or_default()).fetch_optional(&s.db).await? {
-        b=b.tls_certs_merge([reqwest::Certificate::from_pem(pem.as_bytes())?]);
-    }
-    Ok(b.build()?)
+    crate::services::author_notifications::build_http_client(s, p).await
 }
 
 #[derive(Deserialize)]
@@ -373,21 +365,24 @@ async fn ingest(s: &AppState) -> anyhow::Result<bool> {
         None
     };
     let mut tx = s.db.begin().await?;
-    let count=sqlx::query("INSERT INTO homepage_chat_messages(external_provider,external_group,external_message,external_author,body,attachment)
+    let inserted_id: Option<Uuid> = sqlx::query_scalar("INSERT INTO homepage_chat_messages(external_provider,external_group,external_message,external_author,body,attachment)
         SELECT i.provider,i.group_id,i.remote_id,$2,$3,$4 FROM chat_bridge_inbox i JOIN chat_bridge_channels c ON c.provider=i.provider AND c.generation=i.generation AND c.enabled
         WHERE i.id=$1 AND i.attempts=$5 AND i.state='working'
          AND EXISTS(SELECT FROM site_settings WHERE key='community_chat_enabled' AND value='true')
-         AND i.chat_generation=(SELECT generation FROM homepage_chat_generation FOR SHARE) ON CONFLICT DO NOTHING")
-        .bind(id).bind(m.author).bind(m.body).bind(attachment).bind(attempts).execute(&mut *tx).await?.rows_affected();
+         AND i.chat_generation=(SELECT generation FROM homepage_chat_generation FOR SHARE) ON CONFLICT DO NOTHING RETURNING id")
+        .bind(id).bind(m.author).bind(m.body).bind(attachment).bind(attempts).fetch_optional(&mut *tx).await?;
     sqlx::query(
         "UPDATE chat_bridge_inbox SET state=$2,payload=''::bytea WHERE id=$1 AND attempts=$3",
     )
     .bind(id)
-    .bind(if count == 1 { "done" } else { "skipped" })
+    .bind(if inserted_id.is_some() { "done" } else { "skipped" })
     .bind(attempts)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    if let Some(msg_id) = inserted_id {
+        s.chat_hub.publish_community_message(msg_id);
+    }
     Ok(true)
 }
 

@@ -14,6 +14,24 @@ pub async fn key(state: &AppState) -> sqlx::Result<Option<String>> {
     .await
 }
 
+/// Мгновенно ставит публичный путь в очередь IndexNow (используется после применения AI Growth предложений).
+pub async fn enqueue_path(db: &sqlx::PgPool, on_docs: bool, path: &str) -> sqlx::Result<()> {
+    if !path.starts_with('/') || path.len() > 240 {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO public_indexnow_jobs (on_docs, path)
+         VALUES ($1, $2)
+         ON CONFLICT (on_docs, path) DO UPDATE
+         SET revision = uuidv7(), due_at = now(), attempts = 0, last_error = NULL",
+    )
+    .bind(on_docs)
+    .bind(path)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 struct PageRevision {
     on_docs: bool,
@@ -30,7 +48,7 @@ async fn reconcile(state: &AppState) -> Result<(), AppError> {
         .await?;
     let rows = sqlx::query_as::<_, PageRevision>(
         "SELECT on_docs,CASE WHEN lang='ru' THEN path ELSE '/'||lang||path END AS path, revision
-         FROM public_search_pages WHERE on_docs OR path ~ '^/(module|catalog|blog|news)/'
+         FROM public_search_pages WHERE on_docs OR path ~ '^/(module|catalog|integrations|blog|news|authors)/'
          UNION ALL SELECT false,'/module/'||slug||'/reviews/'||anchor,md5(row(v.*)::text) FROM public_video_reviews v",
     ).fetch_all(&mut *tx).await?;
     let rows: Vec<_> = rows
@@ -90,12 +108,12 @@ async fn deliver(state: &AppState, on_docs: bool, key: &str) -> anyhow::Result<(
     let groups: Option<serde_json::Value> = sqlx::query_scalar("SELECT value FROM site_settings WHERE key='promotion_indexnow_groups'")
         .fetch_optional(&state.db).await?;
     let groups: Vec<String> = groups.and_then(|data|serde_json::from_value(data).ok())
-        .unwrap_or_else(|| ["docs","module","catalog","blog","news"].map(str::to_owned).into());
+        .unwrap_or_else(|| ["docs","module","catalog","blog","news","authors"].map(str::to_owned).into());
     let jobs = sqlx::query_as::<_, Job>(
         "WITH ready AS (
             SELECT on_docs,path FROM public_indexnow_jobs WHERE on_docs=$1 AND due_at<=now()
             AND (CASE WHEN on_docs THEN 'docs'
-                 WHEN split_part(path,'/',2) IN ('module','catalog','blog','news') THEN split_part(path,'/',2)
+                 WHEN split_part(path,'/',2) IN ('module','catalog','blog','news','authors') THEN split_part(path,'/',2)
                  ELSE split_part(path,'/',3) END)=ANY($2)
             ORDER BY due_at,path LIMIT 100 FOR UPDATE SKIP LOCKED
          ) UPDATE public_indexnow_jobs j SET due_at=now()+interval '2 minutes'

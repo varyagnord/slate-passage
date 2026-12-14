@@ -1,0 +1,47 @@
+{% if can_review %}
+<details class="rounded-xl border border-(--border) bg-white px-5">
+  <summary class="min-h-11 cursor-pointer py-3 font-semibold">{{ "Оставить отзыв"|tr }}</summary>
+  <form method="post" action="/module/{{ slug }}/reviews" class="space-y-3 pb-5"
+        hx-post="/module/{{ slug }}/reviews" hx-swap="none" hx-disable="find button">
+    <label class="block">{{ "Оценка"|tr }}
+      <select name="rating" class="field-input mt-1 max-w-36" required>
+        <option value="">—</option><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option>
+      </select>
+    </label>
+    <label class="block">{{ "Ваш отзыв"|tr }}
+      <textarea name="body" class="field-input mt-1" rows="4" minlength="5" maxlength="2000" required></textarea>
+    </label>
+    <button type="submit" class="primary-button">{{ "Опубликовать отзыв"|tr }}</button>
+  </form>
+</details>
+{% endif %}
+{% if reviews.is_empty() %}
+<p class="rounded-xl border border-(--border) bg-white p-5 text-sm text-(--muted)">{{ "Отзывы пока не добавлены."|tr }}</p>
+{% endif %}
+{% for rev in reviews %}
+<article class="{% if loop.index > 3 %}cv-auto-review {% endif %}rounded-xl border border-(--border) bg-white p-5 sm:p-6">
+  <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+    <span class="font-semibold text-(--ink)">{{ rev.author }}{% if is_demo %} <span class="font-normal text-(--muted)">{{ "· Пример отзыва"|tr }}</span>{% else if rev.verified %} <span class="font-normal text-(--muted)">{{ "· Подтверждённая покупка"|tr }}</span>{% else if rev.free %} <span class="font-normal text-(--muted)">{{ "· Файл получен на площадке"|tr }}</span>{% endif %}{% if let Some(version) = rev.reviewed_version %} <span class="font-normal text-(--muted)">· v{{ version }}</span>{% endif %}</span>
+    <span class="font-semibold tabular-nums text-(--rating-ink)">★ {{ rev.stars }}/5</span>
+  </div>
+  <p class="mt-3 text-sm leading-relaxed text-(--ink-secondary)">{{ rev.body }}</p>
+  {% if let Some(reply) = rev.seller_reply %}
+  <div class="mt-4 rounded-lg bg-(--surface-subtle) p-4 text-sm leading-relaxed text-(--ink-secondary)">
+    <p class="mb-1 font-semibold text-(--ink)">{{ "Ответ автора"|tr }}</p>
+    <p>{{ reply }}</p>
+  </div>
+  {% endif %}
+  {% if can_reply %}
+  <details class="mt-3">
+    <summary class="min-h-11 cursor-pointer py-2">{{ "Ответ автора"|tr }}</summary>
+    <form method="post" action="/module/{{ slug }}/reviews/{{ rev.id }}/reply" class="space-y-3"
+          hx-post="/module/{{ slug }}/reviews/{{ rev.id }}/reply" hx-swap="none" hx-disable="find button">
+      <label class="block">{{ "Ответ автора"|tr }}
+        <textarea name="reply" class="field-input mt-1" rows="3" maxlength="2000" required>{% if let Some(reply) = rev.seller_reply %}{{ reply }}{% endif %}</textarea>
+      </label>
+      <button type="submit" class="primary-button">{{ "Сохранить"|tr }}</button>
+    </form>
+  </details>
+  {% endif %}
+</article>
+{% endfor %}

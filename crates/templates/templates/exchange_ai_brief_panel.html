@@ -1,0 +1,64 @@
+<div class="rounded-xl border border-blue-200 bg-blue-50/60 p-4 space-y-3 text-xs">
+  <div class="flex flex-wrap items-start justify-between gap-2">
+    <div>
+      <p class="font-bold text-blue-950">ИИ-архитектор ТЗ · категория <code class="font-mono">{{ category }}</code> ({{ complexity }})</p>
+      <p class="mt-0.5 text-blue-900 tabular-nums font-mono">
+        Оценка бюджета: {{ suggested_budget_min }} – {{ suggested_budget_max }} ₽ · Срок: ~{{ suggested_days }} дн.
+      </p>
+    </div>
+    <button type="button"
+            class="secondary-button text-xs"
+            data-apply-ai-brief
+            data-min="{{ suggested_budget_min }}"
+            data-max="{{ suggested_budget_max }}"
+            data-days="{{ suggested_days }}">
+      Подставить оценку в форму
+    </button>
+  </div>
+
+  {% if !checklist.is_empty() %}
+  <ul class="list-disc pl-4 space-y-1 text-blue-950">
+    {% for item in checklist %}
+    <li>{{ item }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if !matched_modules.is_empty() %}
+  <div class="border-t border-blue-200/80 pt-2.5 space-y-1.5">
+    <p class="font-semibold text-blue-950">Готовые модули в каталоге (можно закрыть задачу без разработки с нуля):</p>
+    <ul class="space-y-1">
+      {% for m in matched_modules %}
+      <li class="flex flex-wrap items-baseline justify-between gap-2 rounded bg-white/80 px-2.5 py-1.5 border border-blue-100">
+        <a href="/module/{{ m.slug }}" class="font-semibold text-(--accent) hover:underline">{{ m.title }}</a>
+        <span class="font-mono font-bold text-(--ink) tabular-nums">{{ m.price }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+
+  {% if !synergy_nodes.is_empty() %}
+  <div class="border-t border-blue-200/80 pt-2.5 space-y-1.5">
+    <p class="font-semibold text-blue-950">Связанные материалы из графа знаний (Модули / Фикс-услуги / Форум):</p>
+    <ul class="space-y-1">
+      {% for node in synergy_nodes %}
+      <li class="flex flex-wrap items-baseline justify-between gap-2 rounded bg-white/80 px-2.5 py-1 border border-blue-100">
+        <div>
+          <span class="font-mono text-[10px] uppercase text-(--muted)">{{ node.node_kind }}</span>
+          {% if node.node_kind == "module" %}
+          <a href="/module/{{ node.slug }}" class="font-medium text-(--ink) hover:underline">{{ node.title }}</a>
+          {% else if node.node_kind == "forum_topic" %}
+          <a href="/forum/topic/{{ node.slug }}" class="font-medium text-(--ink) hover:underline">{{ node.title }}</a>
+          {% else %}
+          <span class="font-medium text-(--ink)">{{ node.title }}</span>
+          {% endif %}
+          {% if !node.subtitle.is_empty() %}<span class="text-(--muted)"> · {{ node.subtitle }}</span>{% endif %}
+        </div>
+        {% if !node.price.is_empty() %}<span class="font-mono font-semibold tabular-nums">{{ node.price }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+</div>

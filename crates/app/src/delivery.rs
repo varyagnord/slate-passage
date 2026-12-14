@@ -9,11 +9,17 @@ use std::{
 };
 
 use axum::{
+    body::Body,
     extract::{OriginalUri, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use http_body_util::BodyExt;
+use sha2::{Digest, Sha256};
+
+const MAX_ETAG_HTML_BYTES: usize = 2 * 1024 * 1024;
 
 pub async fn readiness(State(state): State<crate::state::AppState>) -> impl IntoResponse {
     let healthy = tokio::time::timeout(std::time::Duration::from_secs(2),
@@ -50,47 +56,228 @@ pub fn vary_hx_request(response: &mut Response) {
     }
 }
 
+pub fn compute_weak_etag(bytes: &[u8]) -> String {
+    let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(bytes));
+    format!("W/\"{}\"", &digest[..24.min(digest.len())])
+}
+
+pub fn etag_matches_if_none_match(etag: &str, headers: &HeaderMap) -> bool {
+    let target = etag.trim();
+    let target_norm = target.strip_prefix("W/").unwrap_or(target);
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|token| {
+            let trimmed = token.trim();
+            trimmed.strip_prefix("W/").unwrap_or(trimmed)
+        })
+        .any(|candidate| candidate == "*" || candidate == target_norm)
+}
+
+pub fn speculation_rules_json() -> &'static str {
+    r#"{"prefetch":[{"source":"document","where":{"and":[{"href_matches":["/","/catalog","/catalog/*","/integrations/*","/module/*","/exchange","/exchange/tasks/*","/authors","/authors/*","/blog","/blog/*","/news","/news/*","/forum","/forum/*","/en/*","/de/*","/fr/*","/es/*","/pt-br/*","/zh-cn/*","/uk/*"]},{"not":{"href_matches":["/admin","/admin/*","/account","/account/*","/seller","/seller/*","/auth/*","/checkout/*","/messages/*","/chat/*","/exchange/deals/*","/api/*","/webhooks/*","/lang/*","*/download/*","*/_assistant/*","/forum/new","/forum/preview","*/join","*/solution","*/report","/*?q=*"]}},{"not":{"selector_matches":"[rel~=nofollow], [download], [target=_blank], [data-no-prefetch]"}}]},"eagerness":"moderate"}],"prerender":[{"source":"document","where":{"and":[{"href_matches":["/module/*","/catalog","/catalog/*","/integrations/*","/exchange","/authors/*","/blog/*","/news/*"]},{"not":{"href_matches":["/admin","/admin/*","/account","/account/*","/seller","/seller/*","/auth/*","/checkout/*","/messages/*","/chat/*","/exchange/deals/*","/api/*","/webhooks/*","/lang/*","*/download/*","*/_assistant/*","/forum/new","/forum/preview","*/join","*/solution","*/report","/*?q=*"]}},{"not":{"selector_matches":"[rel~=nofollow], [download], [target=_blank], [data-no-prefetch]"}}]},"eagerness":"conservative"}]}"#
+}
+
+pub async fn speculation_rules(headers: HeaderMap) -> Response {
+    let body = speculation_rules_json();
+    let etag = compute_weak_etag(body.as_bytes());
+    let unchanged = etag_matches_if_none_match(&etag, &headers);
+    let mut response = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        (
+            [(header::CONTENT_TYPE, "application/speculationrules+json; charset=utf-8")],
+            body,
+        )
+            .into_response()
+    };
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600, stale-while-revalidate=86400"),
+    );
+    response.headers_mut().insert(
+        header::VARY,
+        HeaderValue::from_static("Accept-Encoding"),
+    );
+    response
+}
+
+pub fn early_hints_link_header() -> Option<HeaderValue> {
+    let css = miropencart_templates::asset_url("/static/css/app.generated.css");
+    let font_ru = miropencart_templates::asset_url("/static/fonts/onest-cyrillic-ruble.woff2");
+    let font_latin = miropencart_templates::asset_url("/static/fonts/onest-latin.woff2");
+    let value = format!(
+        "<{css}>; rel=preload; as=style, <{font_ru}>; rel=preload; as=font; type=\"font/woff2\"; crossorigin, <{font_latin}>; rel=preload; as=font; type=\"font/woff2\"; crossorigin"
+    );
+    HeaderValue::from_str(&value).ok()
+}
+
+fn is_html_response(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"))
+}
+
 pub fn public_document(
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     content_type: &'static str,
     body: String,
 ) -> Response {
-    use axum::{http::{StatusCode, header}, response::IntoResponse};
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use sha2::{Digest, Sha256};
-
-    // Weak validators identify the XML across gzip, Brotli and Zstandard.
-    let etag = format!("W/\"{}\"", URL_SAFE_NO_PAD.encode(Sha256::digest(body.as_bytes())));
-    let unchanged = headers.get_all(header::IF_NONE_MATCH).iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .any(|value| value == "*" || value.strip_prefix("W/").unwrap_or(value) == &etag[2..]);
+    // Weak validators identify the document across gzip, Brotli and Zstandard.
+    let etag = compute_weak_etag(body.as_bytes());
+    let unchanged = etag_matches_if_none_match(&etag, headers);
     let mut response = if unchanged {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         ([(header::CONTENT_TYPE, content_type)], body).into_response()
     };
-    if let Ok(value) = header::HeaderValue::from_str(&etag) {
+    if let Ok(value) = HeaderValue::from_str(&etag) {
         response.headers_mut().insert(header::ETAG, value);
     }
-    response.headers_mut().insert(header::CACHE_CONTROL,
-        header::HeaderValue::from_static("public, max-age=0, must-revalidate"));
-    response.headers_mut().insert(header::VARY, header::HeaderValue::from_static("Accept-Encoding"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=0, must-revalidate"),
+    );
+    response.headers_mut().insert(
+        header::VARY,
+        HeaderValue::from_static("Accept-Encoding"),
+    );
     response
 }
 
-pub fn page_cache(path: &str, response: &mut Response) {
-    let headers = response.headers_mut();
-    if !headers.contains_key(header::CACHE_CONTROL) {
-        let revalidate = matches!(path, "/" | "/catalog" | "/authors" | "/blog" | "/news");
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(if revalidate {
-            "private, no-cache"
-        } else { "private, no-store" }));
+pub fn is_public_cacheable_path(on_docs: bool, path: &str) -> bool {
+    if on_docs {
+        return !path.starts_with("/api/") && !path.contains("/_assistant/");
     }
-    if path == "/catalog" || path.starts_with("/catalog/") || path.starts_with("/forum/") {
+    if path.starts_with("/admin")
+        || path.starts_with("/auth/")
+        || path.starts_with("/account")
+        || path.starts_with("/seller")
+        || path.starts_with("/checkout")
+        || path.starts_with("/messages")
+        || path.starts_with("/chat")
+        || path.starts_with("/exchange/deals")
+        || path.starts_with("/api/")
+        || path.starts_with("/webhooks/")
+        || path == "/forum/new"
+        || path == "/forum/preview"
+    {
+        return false;
+    }
+    matches!(
+        path,
+        "/" | "/catalog" | "/exchange" | "/authors" | "/blog" | "/news" | "/forum" | "/contact-admin"
+    ) || path.starts_with("/catalog/")
+        || path.starts_with("/integrations/")
+        || path.starts_with("/module/")
+        || path.starts_with("/exchange/tasks/")
+        || path.starts_with("/authors/")
+        || path.starts_with("/blog/")
+        || path.starts_with("/news/")
+        || path.starts_with("/forum/")
+        || path.starts_with("/legal/")
+}
+
+pub fn page_cache(on_docs: bool, path: &str, signed_in: bool, response: &mut Response) {
+    let public_ok =
+        !signed_in && response.status().is_success() && is_public_cacheable_path(on_docs, path);
+    let html = is_html_response(response.headers());
+    let headers = response.headers_mut();
+    if !public_ok {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    } else {
+        if !headers.contains_key(header::CACHE_CONTROL) {
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=0, must-revalidate"),
+            );
+        }
+        if html {
+            if !headers.contains_key(header::LINK)
+                && let Some(link) = early_hints_link_header()
+            {
+                headers.insert(header::LINK, link);
+            }
+            if !headers.contains_key("speculation-rules") {
+                headers.insert(
+                    HeaderName::from_static("speculation-rules"),
+                    HeaderValue::from_static("\"/speculation-rules.json\""),
+                );
+            }
+        }
+    }
+    if path == "/catalog"
+        || path.starts_with("/catalog/")
+        || path.starts_with("/integrations/")
+        || path == "/forum"
+        || path.starts_with("/forum/")
+        || path == "/exchange"
+    {
         vary_hx_request(response);
     }
+}
+
+pub async fn apply_public_html_etag(
+    req_headers: &HeaderMap,
+    is_head: bool,
+    response: Response,
+) -> Response {
+    if response.status() != StatusCode::OK {
+        return response;
+    }
+    let headers = response.headers();
+    if headers.contains_key(header::ETAG)
+        || headers.contains_key(header::SET_COOKIE)
+        || !is_html_response(headers)
+    {
+        return response;
+    }
+    if let Some(cc) = headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()) {
+        let lower = cc.to_ascii_lowercase();
+        if lower.contains("private") || lower.contains("no-store") {
+            return response;
+        }
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(collected) = body.collect().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let bytes = collected.to_bytes();
+    if bytes.len() > MAX_ETAG_HTML_BYTES {
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+    let etag = compute_weak_etag(&bytes);
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        parts.headers.insert(header::ETAG, value);
+    }
+    if !parts.headers.contains_key(header::VARY) {
+        parts.headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    if etag_matches_if_none_match(&etag, req_headers) {
+        parts.status = StatusCode::NOT_MODIFIED;
+        parts.headers.remove(header::CONTENT_LENGTH);
+        parts.headers.insert(
+            HeaderName::from_static("x-miro-cache"),
+            HeaderValue::from_static("BYPASS-304"),
+        );
+        return Response::from_parts(parts, Body::empty());
+    }
+    if is_head {
+        if let Ok(len) = HeaderValue::from_str(&bytes.len().to_string()) {
+            parts.headers.insert(header::CONTENT_LENGTH, len);
+        }
+        return Response::from_parts(parts, Body::empty());
+    }
+    Response::from_parts(parts, Body::from(bytes))
 }
 use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 use tower_http::{
@@ -273,5 +460,58 @@ impl Backend for FreshSidecars {
             }
             Ok(metadata)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speculation_rules_is_valid_json_and_excludes_private_routes() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(speculation_rules_json()).expect("valid speculation rules json");
+        let prefetch = parsed.get("prefetch").and_then(|v| v.as_array()).expect("prefetch rules");
+        let prerender = parsed.get("prerender").and_then(|v| v.as_array()).expect("prerender rules");
+        assert_eq!(prefetch.len(), 1);
+        assert_eq!(prerender.len(), 1);
+        assert_eq!(prefetch[0]["eagerness"], "moderate");
+        assert_eq!(prerender[0]["eagerness"], "conservative");
+        let raw = speculation_rules_json();
+        for excluded in ["/admin/*", "/account/*", "/seller/*", "/checkout/*", "*/download/*"] {
+            assert!(raw.contains(excluded), "missing exclusion {excluded}");
+        }
+    }
+
+    #[test]
+    fn early_hints_header_preloads_css_and_onest_fonts() {
+        let header_val = early_hints_link_header().expect("link header");
+        let text = header_val.to_str().expect("utf8 link header");
+        assert!(text.contains("app.generated.css>; rel=preload; as=style"));
+        assert!(text.contains("onest-cyrillic-ruble.woff2>; rel=preload; as=font; type=\"font/woff2\"; crossorigin"));
+        assert!(text.contains("onest-latin.woff2>; rel=preload; as=font; type=\"font/woff2\"; crossorigin"));
+    }
+
+    #[test]
+    fn etag_matching_supports_weak_strong_lists_and_wildcard() {
+        let etag = compute_weak_etag(b"<html>hello</html>");
+        assert!(etag.starts_with("W/\""));
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag).unwrap());
+        assert!(etag_matches_if_none_match(&etag, &headers));
+
+        let strong = etag.strip_prefix("W/").unwrap();
+        headers.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_str(&format!("\"other\", {strong}")).unwrap(),
+        );
+        assert!(etag_matches_if_none_match(&etag, &headers));
+
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+        assert!(etag_matches_if_none_match(&etag, &headers));
+
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("W/\"different\""));
+        assert!(!etag_matches_if_none_match(&etag, &headers));
     }
 }

@@ -1,6 +1,21 @@
 const FORMATS = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'];
 const HOLD_MS = 300;
 const MAX_MS = 59_800;
+const TARGET_RATE = 24_000;
+const CHUNK_SAMPLES = 3840; // ~160ms at 24 kHz mono PCM16 LE (7,680 bytes)
+
+const PCM_WORKLET_CODE = `
+class PcmStreamProcessor extends AudioWorkletProcessor {
+  process(inputs) {
+    const channel = inputs[0]?.[0];
+    if (channel && channel.length) {
+      this.port.postMessage(channel.slice(0));
+    }
+    return true;
+  }
+}
+registerProcessor('miro-pcm-stream', PcmStreamProcessor);
+`;
 
 function recorderFor(stream) {
   for (const mimeType of FORMATS) {
@@ -20,7 +35,38 @@ async function recordingType(blob) {
   return '';
 }
 
-export function mountVoiceComposer(form, submit) {
+function downsampleToInt16(input, inputRate, targetRate) {
+  if (!input.length) return new Int16Array(0);
+  if (inputRate === targetRate) {
+    const out = new Int16Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      const s = Math.max(-1, Math.min(1, input[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+  const ratio = inputRate / targetRate;
+  const length = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Int16Array(length);
+  for (let i = 0; i < length; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = input[idx] ?? 0;
+    const b = input[Math.min(idx + 1, input.length - 1)] ?? a;
+    const s = Math.max(-1, Math.min(1, a + (b - a) * frac));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out;
+}
+
+function streamWsUrl(endpoint) {
+  const url = new URL(endpoint, location.href);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return url.href;
+}
+
+export function mountVoiceComposer(form, submit, options = {}) {
   const find = name => form.querySelector('[data-composer-' + name + ']');
   const input = find('input');
   const frame = form.querySelector('.voice-composer-frame');
@@ -30,8 +76,10 @@ export function mountVoiceComposer(form, submit) {
   const busy = find('busy');
   const clock = find('clock');
   const wave = find('wave');
+  const liveText = find('live-text');
   const messages = form.dataset;
-  const canRecord = Boolean(mic && navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+  const canRecord = Boolean(mic && navigator.mediaDevices?.getUserMedia && (window.MediaRecorder || window.AudioContext || window.webkitAudioContext));
+  const canStream = Boolean(options.streamEndpoint && window.WebSocket && (window.AudioContext || window.webkitAudioContext));
   let current;
   let request;
   let press;
@@ -44,6 +92,35 @@ export function mountVoiceComposer(form, submit) {
     send.disabled = !input.value.trim() || phase !== 'idle';
   }
 
+  function insertDraft(text) {
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    const before = input.value.slice(0, start);
+    const after = input.value.slice(end);
+    const prefix = before && /\S$/.test(before) ? ' ' : '';
+    const suffix = after && /^\S/.test(after) ? ' ' : '';
+    const room = input.maxLength - before.length - after.length - prefix.length - suffix.length;
+    if (room > 0) input.setRangeText(prefix + text.slice(0, room) + suffix, start, end, 'end');
+    grow();
+  }
+
+  function renderLivePreview(text, active) {
+    if (!liveText) return;
+    if (!text) {
+      liveText.textContent = '';
+      liveText.hidden = true;
+      return;
+    }
+    liveText.hidden = false;
+    liveText.textContent = text;
+    if (active) {
+      const cursor = document.createElement('span');
+      cursor.className = 'voice-stream-cursor';
+      cursor.setAttribute('aria-hidden', 'true');
+      liveText.append(cursor);
+    }
+  }
+
   function state(next, message = '') {
     if (phase === 'idle' && next !== 'idle') frame.style.minBlockSize = frame.getBoundingClientRect().height + 'px';
     phase = next;
@@ -53,6 +130,7 @@ export function mountVoiceComposer(form, submit) {
     input.hidden = send.hidden = !idle;
     busy.hidden = idle;
     wave.hidden = clock.hidden = !recording;
+    if (idle) renderLivePreview('', false);
     if (mic) {
       // Keep the pointer target mounted while a hold is waiting for browser permission.
       mic.hidden = !canRecord || (!idle && !recording && next !== 'permission');
@@ -87,15 +165,7 @@ export function mountVoiceComposer(form, submit) {
     try {
       await submit(body, type, controller.signal, {
         setDraft(text, insert = false) {
-          if (!insert) return;
-          const start = input.selectionStart;
-          const end = input.selectionEnd;
-          const before = input.value.slice(0, start);
-          const after = input.value.slice(end);
-          const prefix = before && /\S$/.test(before) ? ' ' : '';
-          const suffix = after && /^\S/.test(after) ? ' ' : '';
-          const room = input.maxLength - before.length - after.length - prefix.length - suffix.length;
-          if (room > 0) input.setRangeText(prefix + text.slice(0, room) + suffix, start, end, 'end');
+          if (insert) insertDraft(text);
         },
         setMessage(text) { find('message').textContent = text; },
       });
@@ -109,17 +179,54 @@ export function mountVoiceComposer(form, submit) {
     }
   }
 
-  function release(session) {
+  function releaseAudio(session) {
     clearInterval(session.clock);
     clearTimeout(session.deadline);
     cancelAnimationFrame(session.animation);
     session.resizeObserver?.disconnect();
+    try { session.worklet?.disconnect(); } catch {}
+    try { session.processor?.disconnect(); } catch {}
+    try { session.sink?.disconnect(); } catch {}
+    try { session.source?.disconnect(); } catch {}
+    if (session.workletUrl) {
+      URL.revokeObjectURL(session.workletUrl);
+      session.workletUrl = undefined;
+    }
     session.stream?.getTracks().forEach(track => track.stop());
     if (session.audio?.state !== 'closed') session.audio?.close().catch(() => {});
   }
 
+  function release(session) {
+    releaseAudio(session);
+    if (session.ws && session.ws.readyState < WebSocket.CLOSING) {
+      try { session.ws.close(); } catch {}
+    }
+  }
+
   function stop(session, discard = false) {
-    if (discard) current = undefined;
+    if (discard) {
+      current = undefined;
+      if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+        try { session.ws.send(JSON.stringify({type: 'cancel'})); } catch {}
+      }
+      if (session.recorder && session.recorder.state !== 'inactive') session.recorder.stop();
+      release(session);
+      return;
+    }
+    if (session.streaming) {
+      if (session.committed) return;
+      session.committed = true;
+      session.flushPcm?.();
+      releaseAudio(session);
+      state('sending', messages.processing);
+      cancel.focus();
+      if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+        try { session.ws.send(JSON.stringify({type: 'commit'})); } catch {}
+      } else {
+        session.finishStreaming?.('');
+      }
+      return;
+    }
     if (session.recorder && session.recorder.state !== 'inactive') session.recorder.stop();
     release(session);
   }
@@ -199,7 +306,9 @@ export function mountVoiceComposer(form, submit) {
     try {
       const analyser = session.audio.createAnalyser();
       analyser.fftSize = 512;
-      session.audio.createMediaStreamSource(session.stream).connect(analyser);
+      const source = session.source || session.audio.createMediaStreamSource(session.stream);
+      session.source = source;
+      source.connect(analyser);
       const samples = new Float32Array(analyser.fftSize);
       let last = 0;
       const draw = now => {
@@ -219,6 +328,236 @@ export function mountVoiceComposer(form, submit) {
     } catch {}
   }
 
+  function startRecorderFallback(session, held) {
+    if (!window.MediaRecorder) {
+      stop(session, true);
+      state('idle', messages.noMic);
+      focusMic();
+      return;
+    }
+    const recorder = recorderFor(session.stream);
+    session.recorder = recorder;
+    const chunks = [];
+    recorder.ondataavailable = ({data}) => { if (data.size) chunks.push(data); };
+    recorder.onstop = async () => {
+      release(session);
+      if (current !== session) return;
+      const blob = new Blob(chunks);
+      const type = blob.size ? await recordingType(blob).catch(() => '') : '';
+      if (current !== session) return;
+      current = undefined;
+      if (!type) {
+        state('idle', messages.empty);
+        focusMic();
+        return;
+      }
+      await sendValue(blob, type);
+    };
+    recorder.onerror = () => {
+      if (current !== session) return;
+      stop(session, true);
+      state('idle', messages.noMic);
+      focusMic();
+    };
+    recorder.start(250);
+    beginRecordingUi(session, held);
+  }
+
+  function beginRecordingUi(session, held) {
+    const started = performance.now();
+    const tick = () => {
+      const seconds = Math.min(60, Math.floor((performance.now() - started) / 1000));
+      clock.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    };
+    state('recording', messages.recordingLabel);
+    if (!held) focusMic();
+    tick();
+    startMeter(session);
+    session.clock = setInterval(tick, 250);
+    session.deadline = setTimeout(() => stop(session), MAX_MS);
+  }
+
+  async function attachPcmCapture(session, onChunk) {
+    const ctx = session.audio;
+    const source = session.source || ctx.createMediaStreamSource(session.stream);
+    session.source = source;
+    const rate = ctx.sampleRate || 48_000;
+    let pending = [];
+    let pendingLen = 0;
+
+    const pushFloat = floatChunk => {
+      const int16 = downsampleToInt16(floatChunk, rate, TARGET_RATE);
+      if (!int16.length) return;
+      pending.push(int16);
+      pendingLen += int16.length;
+      if (pendingLen >= CHUNK_SAMPLES) flush();
+    };
+
+    const flush = () => {
+      if (!pendingLen) return;
+      const merged = new Int16Array(pendingLen);
+      let offset = 0;
+      for (const piece of pending) {
+        merged.set(piece, offset);
+        offset += piece.length;
+      }
+      pending = [];
+      pendingLen = 0;
+      onChunk(merged.buffer);
+    };
+
+    session.flushPcm = flush;
+
+    if (ctx.audioWorklet && typeof Blob !== 'undefined') {
+      try {
+        const blob = new Blob([PCM_WORKLET_CODE], {type: 'application/javascript'});
+        const url = URL.createObjectURL(blob);
+        session.workletUrl = url;
+        await ctx.audioWorklet.addModule(url);
+        const node = new AudioWorkletNode(ctx, 'miro-pcm-stream');
+        node.port.onmessage = event => {
+          if (event.data instanceof Float32Array) pushFloat(event.data);
+        };
+        const sink = ctx.createGain();
+        sink.gain.value = 0;
+        source.connect(node);
+        node.connect(sink);
+        sink.connect(ctx.destination);
+        session.worklet = node;
+        session.sink = sink;
+        return;
+      } catch {
+        if (session.workletUrl) {
+          URL.revokeObjectURL(session.workletUrl);
+          session.workletUrl = undefined;
+        }
+      }
+    }
+
+    // Fallback for browsers without AudioWorklet support.
+    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    const sink = ctx.createGain();
+    sink.gain.value = 0;
+    processor.onaudioprocess = event => {
+      pushFloat(event.inputBuffer.getChannelData(0));
+    };
+    source.connect(processor);
+    processor.connect(sink);
+    sink.connect(ctx.destination);
+    session.processor = processor;
+    session.sink = sink;
+  }
+
+  async function tryRealtimeStream(session, held) {
+    return new Promise(resolve => {
+      let settled = false;
+      let partial = '';
+      let doneHandled = false;
+      const ws = new WebSocket(streamWsUrl(options.streamEndpoint));
+      ws.binaryType = 'arraybuffer';
+      session.ws = ws;
+
+      const handshakeTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { ws.close(); } catch {}
+          resolve(false);
+        }
+      }, 4500);
+
+      const finishStreaming = async finalText => {
+        if (doneHandled) return;
+        doneHandled = true;
+        const transcript = (finalText || partial).trim();
+        release(session);
+        if (current !== session) return;
+        current = undefined;
+        if (!transcript) {
+          state('idle', messages.empty);
+          focusMic();
+          return;
+        }
+        if (options.dictate) {
+          state('idle');
+          insertDraft(transcript);
+          options.onDictated?.(transcript);
+          input.focus();
+          return;
+        }
+        options.onInstantTranscript?.(transcript);
+        await sendValue(JSON.stringify({question: transcript}), 'application/json');
+      };
+
+      session.finishStreaming = finishStreaming;
+
+      ws.onmessage = async event => {
+        if (current !== session) return;
+        let msg;
+        try { msg = JSON.parse(event.data); } catch { return; }
+        if (msg.type === 'ready' && !settled) {
+          settled = true;
+          clearTimeout(handshakeTimer);
+          session.streaming = true;
+          try {
+            await attachPcmCapture(session, buffer => {
+              if (current === session && !session.committed && ws.readyState === WebSocket.OPEN) {
+                ws.send(buffer);
+              }
+            });
+            beginRecordingUi(session, held);
+            resolve(true);
+          } catch {
+            session.streaming = false;
+            try { ws.close(); } catch {}
+            resolve(false);
+          }
+          return;
+        }
+        if (msg.type === 'delta' && typeof msg.delta === 'string') {
+          partial += msg.delta;
+          renderLivePreview(partial, !session.committed);
+        } else if (msg.type === 'completed') {
+          await finishStreaming(typeof msg.transcript === 'string' ? msg.transcript : partial);
+        } else if (msg.type === 'error') {
+          if (!settled) {
+            settled = true;
+            clearTimeout(handshakeTimer);
+            try { ws.close(); } catch {}
+            resolve(false);
+          } else {
+            doneHandled = true;
+            release(session);
+            if (current === session) {
+              current = undefined;
+              state('idle', msg.message || messages.noMic);
+              focusMic();
+            }
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(handshakeTimer);
+          resolve(false);
+        }
+      };
+
+      ws.onclose = () => {
+        clearTimeout(handshakeTimer);
+        if (!settled) {
+          settled = true;
+          resolve(false);
+          return;
+        }
+        if (current === session && !doneHandled) {
+          void finishStreaming(partial);
+        }
+      };
+    });
+  }
+
   async function start(held = false) {
     if (phase !== 'idle') return;
     const session = {held};
@@ -226,7 +565,7 @@ export function mountVoiceComposer(form, submit) {
     state('permission', messages.opening);
     try {
       const Audio = window.AudioContext || window.webkitAudioContext;
-      if (Audio && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (Audio && (canStream || !matchMedia('(prefers-reduced-motion: reduce)').matches)) {
         try {
           session.audio = new Audio();
           session.audio.resume().catch(() => {});
@@ -237,42 +576,11 @@ export function mountVoiceComposer(form, submit) {
         release(session);
         return;
       }
-      const recorder = recorderFor(session.stream);
-      session.recorder = recorder;
-      const chunks = [];
-      recorder.ondataavailable = ({data}) => { if (data.size) chunks.push(data); };
-      recorder.onstop = async () => {
-        release(session);
-        if (current !== session) return;
-        const blob = new Blob(chunks);
-        const type = blob.size ? await recordingType(blob).catch(() => '') : '';
-        if (current !== session) return;
-        current = undefined;
-        if (!type) {
-          state('idle', messages.empty);
-          focusMic();
-          return;
-        }
-        await sendValue(blob, type);
-      };
-      recorder.onerror = () => {
-        if (current !== session) return;
-        stop(session, true);
-        state('idle', messages.noMic);
-        focusMic();
-      };
-      recorder.start(250);
-      const started = performance.now();
-      const tick = () => {
-        const seconds = Math.min(60, Math.floor((performance.now() - started) / 1000));
-        clock.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-      };
-      state('recording', messages.recordingLabel);
-      if (!held) focusMic();
-      tick();
-      startMeter(session);
-      session.clock = setInterval(tick, 250);
-      session.deadline = setTimeout(() => stop(session), MAX_MS);
+      if (canStream && session.audio) {
+        const started = await tryRealtimeStream(session, held);
+        if (started || current !== session) return;
+      }
+      startRecorderFallback(session, held);
     } catch (error) {
       if (current !== session) return;
       stop(session, true);

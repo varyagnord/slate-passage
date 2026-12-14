@@ -149,6 +149,8 @@ async fn save(
     }
     tx.commit().await?;
     state.presentation.layout.invalidate();
+    state.cache.bump_catalog();
+    state.cache.bump_layout();
     Ok(Redirect::to("/admin/categories"))
 }
 
@@ -160,9 +162,28 @@ pub const HAS_MODULES: &str = "EXISTS (
     )
 )";
 
-pub async fn navigation(state: &AppState) -> sqlx::Result<Vec<(String, String)>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT c.slug,c.name_ru FROM categories c WHERE c.published AND c.show_in_menu AND {HAS_MODULES}
-         ORDER BY c.sort_order,c.name_ru,c.slug"
-    ))).fetch_all(&state.db).await
+pub async fn navigation(state: &AppState) -> Result<Vec<(String, String)>, AppError> {
+    let key = format!(
+        "cat:nav:{}:{}",
+        state.cache.catalog_epoch(),
+        state.cache.layout_epoch()
+    );
+    let db = state.db.clone();
+    let cached = state
+        .cache
+        .get_or_load::<Vec<(String, String)>, _, _>(
+            key,
+            |rows| (rows.len() * 96 + 64) as u32,
+            move || async move {
+                let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT c.slug,c.name_ru FROM categories c WHERE c.published AND c.show_in_menu AND {HAS_MODULES}
+                     ORDER BY c.sort_order,c.name_ru,c.slug"
+                )))
+                .fetch_all(&db)
+                .await?;
+                Ok(rows)
+            },
+        )
+        .await?;
+    Ok((*cached).clone())
 }

@@ -1,19 +1,24 @@
 {% extends "base.html" %}
+{% import "social_metadata.html" as preview %}
 {% import "breadcrumbs.html" as crumbs %}
+{% block seo %}{% if !description.is_empty() %}<meta name="description" content="{{ description }}">{% endif %}{% endblock %}
+{% block social %}{{ preview::card(page, title, description, "", "website") }}{% endblock %}
 {% block title %}{{ title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
 {% block breadcrumbs %}{% if document_heading %}{{ crumbs::trail(marketplace, title) }}{% else %}{{ crumbs::trail(marketplace, "Связь с администрацией"|tr) }}{% endif %}{% endblock %}
 
 {% block content %}
 <article class="surface mx-auto max-w-4xl">
   {% if !document_heading %}<h1 class="text-2xl font-bold text-slate-900">{{ title }}</h1>{% endif %}
-  <div class="prose legal-prose leading-relaxed text-slate-700">{{ body_html|safe }}</div>
+  <div class="prose legal-prose leading-relaxed text-slate-700" hx-ignore>{{ body_html|safe }}</div>
   {% if !document_heading %}
-  <form method="post" action="/contact-admin" class="mt-5 space-y-4">
+  <form id="contact-admin-form" method="post" action="/contact-admin"
+        hx-post="/contact-admin" hx-swap="outerMorph transition:true" hx-disable="find button"
+        class="mt-5 space-y-4">
     <label class="block text-sm">{{ "Email для ответа"|tr }}<input class="field-input mt-2" type="email" name="contact_email" required maxlength="254"></label>
-    <label class="block text-sm">{{ "Раздел"|tr }}<select class="field-input mt-2" name="category"><option value="order">{{ "Заказы"|tr }}</option><option value="moderation">{{ "Модерация"|tr }}</option><option value="payouts">{{ "Выплаты"|tr }}</option><option value="privacy">{{ "Персональные данные"|tr }}</option><option value="other">{{ "Другое"|tr }}</option></select></label>
+    <label class="block text-sm">{{ "Раздел"|tr }}<select class="field-input mt-2" name="category"><option value="order_dispute">{{ "Заказы"|tr }}</option><option value="moderation">{{ "Модерация"|tr }}</option><option value="payout">{{ "Выплаты"|tr }}</option><option value="privacy_152fz">{{ "Персональные данные"|tr }}</option><option value="partnership">{{ "Партнёрство"|tr }}</option><option value="other">{{ "Другое"|tr }}</option></select></label>
     <label class="block text-sm">{{ "Тема"|tr }}<input class="field-input mt-2" name="subject" required maxlength="160"></label>
     <label class="block text-sm">{{ "Сообщение"|tr }}<textarea class="field-input mt-2" name="message" rows="5" required maxlength="4000"></textarea></label>
-    <button class="primary-button">{{ "Отправить обращение"|tr }}</button>
+    <button type="submit" class="primary-button">{{ "Отправить обращение"|tr }}</button>
   </form>
   {% endif %}
 </article>

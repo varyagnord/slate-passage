@@ -280,6 +280,8 @@ pub(super) async fn patch(
     tx.commit().await?;
     state.presentation.layout.invalidate();
     state.presentation.advisor.invalidate();
+    state.cache.bump_catalog();
+    state.cache.bump_layout();
     Ok(respond(StatusCode::OK, response))
 }
 
@@ -315,13 +317,26 @@ pub(super) async fn upload(
         let make_current = changes.make_current.unwrap_or(false);
         seller_products::update_api(&mut tx, module, token.seller_id, &changes.apply(current))
             .await?;
+        let (release, file) =
+            downloads::store_archive(&state, &mut tx, module, token.seller_id, archive).await?;
         if make_current {
-            sqlx::query("UPDATE modules SET current_version=$2 WHERE id=$1")
-                .bind(module)
-                .bind(&version)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "UPDATE modules SET current_version=$2
+                 WHERE id=$1 AND EXISTS (SELECT 1 FROM module_releases WHERE id=$3 AND release_status='approved')",
+            )
+            .bind(module)
+            .bind(&version)
+            .bind(release)
+            .execute(&mut *tx)
+            .await?;
         }
+        let latest = card(&mut tx, &token, false).await?;
+        let response =
+            json!({"release_id":release,"file_id":file,"version":version,"revision":latest.revision});
+        save_result(&mut tx, &token, "release", key, &hash, &response).await?;
+        tx.commit().await?;
+        state.cache.bump_catalog();
+        return Ok(respond(StatusCode::CREATED, response));
     }
     let (release, file) =
         downloads::store_archive(&state, &mut tx, module, token.seller_id, archive).await?;
@@ -330,6 +345,7 @@ pub(super) async fn upload(
         json!({"release_id":release,"file_id":file,"version":version,"revision":latest.revision});
     save_result(&mut tx, &token, "release", key, &hash, &response).await?;
     tx.commit().await?;
+    state.cache.bump_catalog();
     Ok(respond(StatusCode::CREATED, response))
 }
 

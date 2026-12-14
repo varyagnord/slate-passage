@@ -1,7 +1,115 @@
 {% extends "base.html" %}
 {% import "breadcrumbs.html" as crumbs %}
-{% block seo %}<meta name="description" content="{{ t.snippet }}">{% endblock %}
-{% block title %}{{ t.title }} · {{ "Форум"|tr }}{% endblock %}
-{% block breadcrumbs %}{% let category_url="/forum/".to_owned()+t.category.as_str() %}{{ crumbs::trail(marketplace,t.title,"Форум"|tr,"/forum",t.category_name,category_url.as_str()) }}{% endblock %}
-{% block head_scripts %}{% include "forum_scripts.html" %}{% endblock %}
-{% block content %}{% include "forum_discussion.html" %}{% endblock %}
+{% block seo %}<meta name="description" content="{{ t.snippet }}">{% if !page.noindex %}<script type="application/ld+json">{{ t.qa_json|safe }}</script>{% endif %}{% endblock %}
+{% block title %}{{ t.title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block breadcrumbs %}{{ crumbs::trail(marketplace, t.title, "Форум"|tr, "/forum", t.category_name, "/forum/{}"|format(t.category)) }}{% endblock %}
+{% block content %}
+<div class="forum-wrap forum-thread" data-forum-topic-id="{{ t.id }}">
+  <article class="forum-question-card">
+    <header class="forum-question-head">
+      <div class="forum-question-top">
+        <span class="forum-avatar forum-avatar-lg" aria-hidden="true">{{ t.author_initial }}</span>
+        <div class="min-w-0 flex-1">
+          <h1>{{ t.title }}</h1>
+          <p class="forum-meta">
+            <strong>{{ t.author }}</strong> · {{ t.author_role }} · {{ t.date }}
+            · <span class="tabular-nums">{{ t.views }}</span> {{ "просм."|tr }}
+            · <span id="forum-replies-count" class="tabular-nums">{{ t.count }}</span> {{ "отв."|tr }}
+            {% if t.locked %} · <strong class="text-slate-700">{{ "Обсуждение закрыто"|tr }}</strong>{% endif %}
+          </p>
+        </div>
+      </div>
+
+      <div class="forum-question-actions">
+        {% let action = "{}{}/vote"|format(""|locale_prefix, t.path) %}
+        {% let post_id = "" %}
+        {% let votes = t.votes %}
+        {% let voted = t.voted %}
+        {% let signed_in = t.signed_in %}
+        {% let label = "Полезно" %}
+        {% include "forum_vote_btn.html" %}
+
+        {% let action = "{}{}/subscribe"|format(""|locale_prefix, t.path) %}
+        {% let subscribed = t.subscribed %}
+        {% include "forum_subscribe_btn.html" %}
+        <a href="{{ ""|locale_prefix }}/exchange?from_forum={{ t.slug }}" class="secondary-button whitespace-nowrap shrink-0">{{ "Заказать доработку на Бирже →"|tr }}</a>
+      </div>
+    </header>
+
+    {% if !t.oc_build.is_empty() || !t.php_version.is_empty() || !t.theme_name.is_empty() %}
+    <dl class="forum-env-strip">
+      {% if !t.oc_build.is_empty() %}<div><dt>{{ "Сборка"|tr }}</dt><dd>{{ t.oc_build }}</dd></div>{% endif %}
+      {% if !t.php_version.is_empty() %}<div><dt>PHP</dt><dd class="tabular-nums">{{ t.php_version }}</dd></div>{% endif %}
+      {% if !t.theme_name.is_empty() %}<div><dt>{{ "Шаблон"|tr }}</dt><dd>{{ t.theme_name }}</dd></div>{% endif %}
+    </dl>
+    {% endif %}
+
+    {% if !t.module.is_empty() %}
+    <div class="forum-module-card">
+      <div>
+        <span class="forum-meta">{{ "Связанный модуль маркетплейса"|tr }}</span>
+        <p class="forum-module-title">
+          <a href="{{ ""|locale_prefix }}/module/{{ t.module }}">{{ t.module_name }}</a>
+          {% if !t.module_version.is_empty() %}<span class="forum-meta tabular-nums">· v{{ t.module_version }}</span>{% endif %}
+        </p>
+      </div>
+      <div class="forum-module-links">
+        <a href="{{ ""|locale_prefix }}/module/{{ t.module }}" hx-preload="mousedown" class="secondary-button whitespace-nowrap shrink-0">{{ "Карточка модуля"|tr }}</a>
+        {% if !t.docs.is_empty() %}
+        <a href="{{ t.docs }}" hx-preload="mousedown" class="secondary-button whitespace-nowrap shrink-0">{{ "Документация →"|tr }}</a>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="prose forum-body" hx-ignore>{{ t.html|safe }}</div>
+
+    <div id="forum-solution-banner">
+      {% if !t.solution.is_empty() %}
+      <section class="forum-solution-summary" aria-label="{{ "Принятое решение"|tr }}">
+        <div class="forum-solution-head">
+          <strong>{{ "Решение подтверждено автором темы"|tr }}</strong>
+          <span class="forum-meta">{{ "Автор ответа:"|tr }} {{ t.solution_author }}</span>
+        </div>
+        <p class="forum-solution-excerpt">{{ t.solution_excerpt }}</p>
+        <a class="forum-solution-jump" href="{{ ""|locale_prefix }}{{ t.path }}/answers/{{ t.solution }}">{{ "Перейти к полному ответу ↓"|tr }}</a>
+      </section>
+      {% endif %}
+    </div>
+
+    {% if t.signed_in %}
+    <details class="forum-report">
+      <summary>{{ "Пожаловаться на тему"|tr }}</summary>
+      <form method="post" action="{{ ""|locale_prefix }}{{ t.path }}/report" class="forum-form"
+            hx-post="{{ ""|locale_prefix }}{{ t.path }}/report" hx-target="closest .forum-report" hx-swap="outerHTML">
+        <label>{{ "Причина"|tr }} <input name="reason" required maxlength="240" class="field-input"></label>
+        <button type="submit" class="secondary-button">{{ "Отправить"|tr }}</button>
+      </form>
+    </details>
+    {% endif %}
+  </article>
+
+  <section id="forum-discussion" class="forum-discussion-section">
+    {% include "forum_discussion.html" %}
+  </section>
+
+  {% if !t.related.is_empty() %}
+  <section class="forum-related-card" aria-label="{{ "Похожие решённые темы"|tr }}">
+    <h2>{{ "Похожие темы и решения"|tr }}</h2>
+    <ul class="forum-related-list">
+      {% for item in t.related %}
+      <li>
+        <a href="{{ ""|locale_prefix }}{{ item.path }}" hx-preload="mousedown" class="forum-related-link">{{ item.title }}</a>
+        <span class="forum-meta tabular-nums">
+          {% if item.solved %}<span class="forum-state-solved">{{ "Решено"|tr }}</span> · {% endif %}
+          {% if !item.oc_build.is_empty() %}{{ item.oc_build }} · {% endif %}
+          {{ item.replies }} {{ "отв."|tr }} · +{{ item.votes }}
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+</div>
+{% include "forum_scripts.html" %}
+{% endblock %}

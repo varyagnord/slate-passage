@@ -23,6 +23,7 @@ use crate::{
 const MAX_FAQ_PAIRS: usize = 12;
 type Faq = Vec<(String, String)>;
 
+#[allow(dead_code)]
 pub async fn list(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
@@ -70,6 +71,29 @@ pub(super) async fn actor(
     }
 }
 
+pub(super) async fn edit_scope(
+    state: &AppState,
+    headers: &HeaderMap,
+    admin: Option<Extension<AdminSession>>,
+) -> Result<(Uuid, Option<Uuid>, &'static str, bool), AppError> {
+    match admin {
+        Some(Extension(admin)) => {
+            let can_edit_any =
+                super::admin_modules::has_permission(state, &admin, "modules.edit_any").await?;
+            let filter = if can_edit_any {
+                None
+            } else {
+                Some(admin.user_id)
+            };
+            Ok((admin.user_id, filter, "/admin/modules", true))
+        }
+        None => {
+            let seller = super::media::seller_id(state, headers).await?;
+            Ok((seller, Some(seller), "/seller/modules", false))
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct PreviewQuery {
     quantity: Option<i32>,
@@ -98,10 +122,25 @@ pub async fn new(
     )))
 }
 
-async fn categories(state: &AppState) -> sqlx::Result<Vec<(String, String)>> {
-    sqlx::query_as("SELECT id::text,name_ru FROM categories WHERE published ORDER BY sort_order,name_ru")
-        .fetch_all(&state.db)
-        .await
+async fn categories(state: &AppState) -> Result<Vec<(String, String)>, AppError> {
+    let key = format!("seller:categories:{}", state.cache.catalog_epoch());
+    let db = state.db.clone();
+    let cached = state
+        .cache
+        .get_or_load::<Vec<(String, String)>, _, _>(
+            key,
+            |rows| (rows.len() * 64 + 64) as u32,
+            move || async move {
+                let rows: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT id::text,name_ru FROM categories WHERE published ORDER BY sort_order,name_ru",
+                )
+                .fetch_all(&db)
+                .await?;
+                Ok(rows)
+            },
+        )
+        .await?;
+    Ok((*cached).clone())
 }
 
 pub async fn edit(
@@ -112,11 +151,11 @@ pub async fn edit(
     Query(query): Query<PreviewQuery>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, AppError> {
-    let (owner, prefix) = actor(&state, &headers, admin).await?;
+    let (_, owner_filter, prefix, _) = edit_scope(&state, &headers, admin).await?;
     editor(
         &state,
         lang,
-        owner,
+        owner_filter,
         prefix,
         id,
         query.quantity.map(|q| (q, String::new())),
@@ -127,7 +166,7 @@ pub async fn edit(
 async fn editor(
     state: &AppState,
     lang: String,
-    owner: Uuid,
+    owner: Option<Uuid>,
     prefix: &'static str,
     id: Uuid,
     preview_input: Option<(i32, String)>,
@@ -150,7 +189,7 @@ async fn editor(
                 coalesce(m.cover_url,''),m.price_kopecks,m.category_id::text,m.gallery_media,
                 coalesce(e.search_title,''),coalesce(e.search_description,''),coalesce(e.faq,'[]'::jsonb),m.is_featured
             FROM modules m LEFT JOIN module_editorial e ON e.module_id=m.id AND e.lang=m.source_lang
-            WHERE m.id=$1 AND m.seller_id=$2",
+            WHERE m.id=$1 AND ($2::uuid IS NULL OR m.seller_id=$2)",
     )
     .bind(id)
     .bind(owner)
@@ -165,15 +204,27 @@ async fn editor(
     } else {
         None
     };
-    let volume = rules(state, id, "volume").await?;
-    let promotions = rules(state, id, "campaign").await?;
-    let coupons = rules(state, id, "coupon").await?;
+    let (volume, promotions, coupons, cats, extra_categories) = tokio::try_join!(
+        async { rules(state, id, "volume").await.map_err(AppError::from) },
+        async { rules(state, id, "campaign").await.map_err(AppError::from) },
+        async { rules(state, id, "coupon").await.map_err(AppError::from) },
+        categories(state),
+        async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT category_id::text FROM module_extra_categories WHERE module_id=$1",
+            )
+            .bind(id)
+            .fetch_all(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
+    )?;
     Ok(super::visitor::no_store(HtmlTemplate(
         SellerProductTemplate {
             lang,
             prefix,
-            categories: categories(state).await?,
-            extra_categories: sqlx::query_scalar("SELECT category_id::text FROM module_extra_categories WHERE module_id=$1").bind(id).fetch_all(&state.db).await?,
+            categories: cats,
+            extra_categories,
             item: SellerProduct {
                 search_title,
                 search_description,
@@ -240,7 +291,7 @@ pub async fn save_gallery(
     Form(form): Form<GalleryForm>,
 ) -> Result<Redirect, AppError> {
     require_same_origin(&state, &headers)?;
-    let (owner, prefix) = actor(&state, &headers, admin).await?;
+    let (actor_id, owner_filter, prefix, is_admin) = edit_scope(&state, &headers, admin).await?;
     let invalid = || AppError::BadRequest("Проверьте изображения и подписи галереи".into());
     let entries: Vec<GalleryEntry> = serde_json::from_str(&form.gallery).map_err(|_| invalid())?;
     let mut urls = std::collections::HashSet::new();
@@ -249,8 +300,8 @@ pub async fn save_gallery(
     }
     let mut transaction = state.db.begin().await?;
     let current: serde_json::Value = sqlx::query_scalar(
-        "SELECT gallery_media FROM modules WHERE id=$1 AND seller_id=$2 FOR UPDATE",
-    ).bind(id).bind(owner).fetch_optional(&mut *transaction).await?.ok_or(AppError::NotFound)?;
+        "SELECT gallery_media FROM modules WHERE id=$1 AND ($2::uuid IS NULL OR seller_id=$2) FOR UPDATE",
+    ).bind(id).bind(owner_filter).fetch_optional(&mut *transaction).await?.ok_or(AppError::NotFound)?;
     if form.revision.as_ref().is_some_and(|r| r != &gallery_revision(&current)) {
         return Err(AppError::EditConflict);
     }
@@ -283,7 +334,7 @@ pub async fn save_gallery(
             let (image, extension) = crate::services::media::image_location(url).ok_or_else(invalid)?;
             let owned: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1 AND extension=$2 AND uploaded_by=$3)",
-            ).bind(image).bind(extension).bind(owner).fetch_one(&mut *transaction).await?;
+            ).bind(image).bind(extension).bind(actor_id).fetch_one(&mut *transaction).await?;
             if !owned { return Err(invalid()); }
         }
     }
@@ -300,9 +351,25 @@ pub async fn save_gallery(
         }
         gallery.push(image);
     }
+    let images_count = entries.len();
     sqlx::query("UPDATE modules SET gallery_media=$2,updated_at=now() WHERE id=$1")
         .bind(id).bind(serde_json::Value::Array(gallery)).execute(&mut *transaction).await?;
+    if is_admin {
+        super::admin_modules::record_audit(
+            &mut transaction,
+            id,
+            actor_id,
+            "edit_gallery",
+            "",
+            &format!("Обновлена галерея ({images_count} изобр.)"),
+            serde_json::json!({}),
+            serde_json::json!({"images_count": images_count}),
+            false,
+        )
+        .await?;
+    }
     transaction.commit().await?;
+    state.cache.bump_catalog();
     Ok(Redirect::to(&format!("{prefix}/{id}#gallery")))
 }
 
@@ -476,10 +543,12 @@ fn validate(form: &ProductForm) -> Result<ValidProduct<'_>, AppError> {
 }
 
 async fn update_product(
-    conn: impl sqlx::PgExecutor<'_>, id: Uuid, owner: Uuid, product: ValidProduct<'_>,
+    conn: impl sqlx::PgExecutor<'_>, id: Uuid, owner: Option<Uuid>, product: ValidProduct<'_>,
 ) -> Result<(), AppError> {
     let changed = sqlx::query(
             "UPDATE modules SET title=$3,short_summary=$4,description_html=$5,category_id=$6,
+                previous_price_kopecks=CASE WHEN price_kopecks<>$7 THEN price_kopecks ELSE previous_price_kopecks END,
+                price_changed_at=CASE WHEN price_kopecks<>$7 THEN now() ELSE price_changed_at END,
                 price_kopecks=$7,is_free=$7=0,description_videos=$10,
                 gallery_media=CASE WHEN NOT $9 OR $8::text IS NOT DISTINCT FROM
                     (jsonb_path_query_first(gallery_media,'$[*] ? (@.type == \"embed\").source_url') #>> '{}')
@@ -492,7 +561,7 @@ async fn update_product(
                          AND NOT (entry->>'type'='embed' AND entry->>'source_url' IS NOT DISTINCT FROM $8::text)), '[]'::jsonb)
                     END,
                 updated_at=now()
-             WHERE id=$1 AND seller_id=$2",
+             WHERE id=$1 AND ($2::uuid IS NULL OR seller_id=$2)",
     ).bind(id).bind(owner).bind(product.title).bind(product.summary).bind(&product.content)
         .bind(product.category_id).bind(product.price).bind(product.video).bind(product.edit_video).bind(&product.description_videos).execute(conn).await?;
     if changed.rows_affected()!=1 {
@@ -522,7 +591,7 @@ pub(super) async fn update_api(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: Uuid, owner: Uuid, form: &ProductForm,
 ) -> Result<(), AppError> {
     ensure_category(tx,form.category_id).await?;
-    update_product(&mut **tx,id,owner,validate(form)?).await?;
+    update_product(&mut **tx,id,Some(owner),validate(form)?).await?;
     sqlx::query("DELETE FROM module_extra_categories WHERE module_id=$1 AND category_id=$2")
         .bind(id).bind(form.category_id).execute(&mut **tx).await?;
     Ok(())
@@ -530,13 +599,17 @@ pub(super) async fn update_api(
 
 async fn save(
     state: &AppState,
-    owner: Uuid,
+    actor_id: Uuid,
+    owner_filter: Option<Uuid>,
     prefix: &str,
+    is_admin: bool,
     id: Option<Uuid>,
     form: ProductForm,
 ) -> Result<Redirect, AppError> {
     let product = validate(&form)?;
     let primary = product.category_id;
+    let audit_title = product.title.to_owned();
+    let audit_price = product.price;
     let extras = form.extra_categories.as_deref().map(parse_extra_categories).transpose()?;
     let faq = form.faq.as_deref().map(parse_faq).transpose()?;
     let mut tx = state.db.begin().await?;
@@ -551,16 +624,17 @@ async fn save(
     {
         return Err(AppError::BadRequest("Сократите поисковый заголовок или описание.".into()));
     }
+    let was_existing = id.is_some();
     let id = if let Some(id) = id {
-        update_product(&mut *tx, id, owner, product).await?;
+        update_product(&mut *tx, id, owner_filter, product).await?;
         id
     } else {
         sqlx::query_scalar(
             "INSERT INTO modules(seller_id,category_id,slug,title,short_summary,description_html,price_kopecks,is_free,status,description_videos,gallery_media)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$7=0,'draft',$9,
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$7::bigint=0,'draft',$9,
                 CASE WHEN $8::text IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(jsonb_build_object('type','embed','source_url',$8::text,'in_gallery',false)) END)
              ON CONFLICT (slug) DO NOTHING RETURNING id",
-        ).bind(owner).bind(product.category_id).bind(product.slug).bind(product.title).bind(product.summary).bind(&product.content).bind(product.price).bind(product.video).bind(&product.description_videos)
+        ).bind(actor_id).bind(product.category_id).bind(product.slug).bind(product.title).bind(product.summary).bind(&product.content).bind(product.price).bind(product.video).bind(&product.description_videos)
         .fetch_optional(&mut *tx).await?.ok_or_else(|| AppError::BadRequest("Этот адрес модуля уже занят".into()))?
     };
     if search_title.is_some() || search_description.is_some() || faq.is_some() {
@@ -577,8 +651,8 @@ async fn save(
         .bind(id).bind(search_title).bind(search_description).bind(faq).execute(&mut *tx).await?;
     }
     if prefix == "/admin/modules" && let Some(featured) = form.featured {
-        sqlx::query("UPDATE modules SET is_featured=$2 WHERE id=$1 AND seller_id=$3 AND is_featured<>$2")
-            .bind(id).bind(featured).bind(owner).execute(&mut *tx).await?;
+        sqlx::query("UPDATE modules SET is_featured=$2 WHERE id=$1 AND ($3::uuid IS NULL OR seller_id=$3) AND is_featured<>$2")
+            .bind(id).bind(featured).bind(owner_filter).execute(&mut *tx).await?;
     }
     if let Some(mut extras) = extras {
         extras.retain(|category| *category != primary);
@@ -589,9 +663,25 @@ async fn save(
     } else {
         sqlx::query("DELETE FROM module_extra_categories WHERE module_id=$1 AND category_id=$2").bind(id).bind(primary).execute(&mut *tx).await?;
     }
+    if is_admin && was_existing {
+        super::admin_modules::record_audit(
+            &mut tx,
+            id,
+            actor_id,
+            "edit_content",
+            "",
+            "Карточка, описание или SEO обновлены администратором",
+            serde_json::json!({}),
+            serde_json::json!({"title": audit_title, "price_kopecks": audit_price, "category_id": primary.to_string()}),
+            false,
+        )
+        .await?;
+    }
     tx.commit().await?;
     state.presentation.layout.invalidate();
     state.presentation.advisor.invalidate();
+    state.cache.bump_catalog();
+    state.cache.bump_layout();
     Ok(Redirect::to(&format!("{prefix}/{id}")))
 }
 
@@ -602,8 +692,8 @@ pub async fn create(
     Form(form): Form<ProductForm>,
 ) -> Result<Redirect, AppError> {
     require_same_origin(&state, &headers)?;
-    let (owner, prefix) = actor(&state, &headers, admin).await?;
-    save(&state, owner, prefix, None, form).await
+    let (actor_id, owner_filter, prefix, is_admin) = edit_scope(&state, &headers, admin).await?;
+    save(&state, actor_id, owner_filter, prefix, is_admin, None, form).await
 }
 
 pub async fn update(
@@ -614,8 +704,8 @@ pub async fn update(
     Form(form): Form<ProductForm>,
 ) -> Result<Redirect, AppError> {
     require_same_origin(&state, &headers)?;
-    let (owner, prefix) = actor(&state, &headers, admin).await?;
-    save(&state, owner, prefix, Some(id), form).await
+    let (actor_id, owner_filter, prefix, is_admin) = edit_scope(&state, &headers, admin).await?;
+    save(&state, actor_id, owner_filter, prefix, is_admin, Some(id), form).await
 }
 
 #[derive(Deserialize)]
@@ -655,13 +745,15 @@ pub async fn save_rule(
     Form(form): Form<RuleForm>,
 ) -> Result<Redirect, AppError> {
     require_same_origin(&state, &headers)?;
-    let (owner, prefix) = actor(&state, &headers, admin).await?;
+    let (actor_id, owner_filter, prefix, is_admin) = edit_scope(&state, &headers, admin).await?;
+    let rule_kind = form.kind.clone();
+    let rule_action = form.action.clone();
     let mut tx = state.db.begin().await?;
     let base: i64 = sqlx::query_scalar(
-        "SELECT price_kopecks FROM modules WHERE id=$1 AND seller_id=$2 FOR UPDATE",
+        "SELECT price_kopecks FROM modules WHERE id=$1 AND ($2::uuid IS NULL OR seller_id=$2) FOR UPDATE",
     )
     .bind(module)
-    .bind(owner)
+    .bind(owner_filter)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
@@ -703,7 +795,22 @@ pub async fn save_rule(
     } else {
         return Err(invalid_rule());
     }
+    if is_admin {
+        super::admin_modules::record_audit(
+            &mut tx,
+            module,
+            actor_id,
+            "edit_pricing_rules",
+            "",
+            &format!("{rule_kind}: {rule_action}"),
+            serde_json::json!({}),
+            serde_json::json!({"kind": rule_kind, "action": rule_action}),
+            false,
+        )
+        .await?;
+    }
     tx.commit().await?;
+    state.cache.bump_catalog();
     Ok(Redirect::to(&format!("{prefix}/{module}#pricing")))
 }
 
@@ -810,11 +917,11 @@ pub async fn preview(
     Form(form): Form<PreviewForm>,
 ) -> Result<impl IntoResponse, AppError> {
     require_same_origin(&state, &headers)?;
-    let (owner, prefix) = actor(&state, &headers, admin).await?;
+    let (_, owner_filter, prefix, _) = edit_scope(&state, &headers, admin).await?;
     editor(
         &state,
         lang,
-        owner,
+        owner_filter,
         prefix,
         id,
         Some((form.quantity, form.code)),

@@ -1,0 +1,8 @@
+{% if signed_in %}
+<form method="post" action="{{ action }}" class="inline-flex"
+      hx-post="{{ action }}" hx-swap="outerMorph" hx-disable="find button">
+  <button type="submit" class="forum-sub-btn{% if subscribed %} is-subscribed{% endif %}" aria-pressed="{% if subscribed %}true{% else %}false{% endif %}">
+    {% if subscribed %}{{ "Вы подписаны ✓"|tr }}{% else %}{{ "Подписаться на ответы"|tr }}{% endif %}
+  </button>
+</form>
+{% endif %}

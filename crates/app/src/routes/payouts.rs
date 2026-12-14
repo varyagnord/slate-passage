@@ -147,22 +147,146 @@ pub async fn admin(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
 ) -> Result<Response, AppError> {
     owner(a)?;
-    let checks=sqlx::query_as("SELECT u.display_name,q.check_date::text,CASE q.state WHEN 'expired' THEN 'Проверка устарела' WHEN 'active' THEN 'Статус подтверждён' WHEN 'inactive' THEN 'Статус отсутствует' WHEN 'error' THEN 'Ошибка сервиса' ELSE CASE WHEN q.check_date<(now() AT TIME ZONE 'Europe/Moscow')::date THEN 'Запросите проверку на сегодня' ELSE 'Ожидает проверки' END END FROM payout_npd_requests q JOIN users u ON u.id=q.seller_id ORDER BY q.id DESC LIMIT 50").fetch_all(&s.db).await?;
-    let sellers=sqlx::query_as("SELECT sp.user_id::text,u.display_name FROM seller_profiles sp JOIN users u ON u.id=sp.user_id WHERE sp.verified_at IS NOT NULL AND sp.legal_type<>'individual_free_only' ORDER BY u.display_name").fetch_all(&s.db).await?;
-    let banks = crate::services::elba::checkout_settings(&s)
-        .await?
-        .filter(|v| !v.test)
-        .map(|config| {
-            config
-                .banks
-                .into_iter()
-                .filter(|b| b.id != config.bank_id && b.account.len() == 20 && b.account.is_ascii())
-                .map(|b| (b.id, format!("{} · …{}", b.name, &b.account[16..])))
-                .collect()
-        })
-        .unwrap_or_default();
-    let accounts=sqlx::query_as("SELECT id::text,bank,contract_reference FROM payout_nominal_accounts ORDER BY registered_at DESC").fetch_all(&s.db).await?;
-    let trials:Vec<(Uuid,String,String,i16,i64,String)>=sqlx::query_as("SELECT i.id,t.bank,t.rail,i.position,i.amount,i.state FROM payout_trial_items i JOIN payout_trials t ON t.id=i.trial_id WHERE t.operator_id=$1 ORDER BY t.created_at DESC,i.position LIMIT 60").bind(a.user_id).fetch_all(&s.db).await?;
+    let checks_fut = async {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT u.display_name,q.check_date::text,CASE q.state WHEN 'expired' THEN 'Проверка устарела' WHEN 'active' THEN 'Статус подтверждён' WHEN 'inactive' THEN 'Статус отсутствует' WHEN 'error' THEN 'Ошибка сервиса' ELSE CASE WHEN q.check_date<(now() AT TIME ZONE 'Europe/Moscow')::date THEN 'Запросите проверку на сегодня' ELSE 'Ожидает проверки' END END FROM payout_npd_requests q JOIN users u ON u.id=q.seller_id ORDER BY q.id DESC LIMIT 50",
+        )
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let sellers_fut = async {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT sp.user_id::text,u.display_name FROM seller_profiles sp JOIN users u ON u.id=sp.user_id WHERE sp.verified_at IS NOT NULL AND sp.legal_type<>'individual_free_only' ORDER BY u.display_name",
+        )
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let banks_fut = async {
+        Ok::<Vec<(String, String)>, AppError>(
+            crate::services::elba::checkout_settings(&s)
+                .await?
+                .filter(|v| !v.test)
+                .map(|config| {
+                    config
+                        .banks
+                        .into_iter()
+                        .filter(|b| {
+                            b.id != config.bank_id && b.account.len() == 20 && b.account.is_ascii()
+                        })
+                        .map(|b| (b.id, format!("{} · …{}", b.name, &b.account[16..])))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
+    };
+    let accounts_fut = async {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT id::text,bank,contract_reference FROM payout_nominal_accounts ORDER BY registered_at DESC",
+        )
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let trials_fut = async {
+        sqlx::query_as::<_, (Uuid, String, String, i16, i64, String)>(
+            "SELECT i.id,t.bank,t.rail,i.position,i.amount,i.state FROM payout_trial_items i JOIN payout_trials t ON t.id=i.trial_id WHERE t.operator_id=$1 ORDER BY t.created_at DESC,i.position LIMIT 60",
+        )
+        .bind(a.user_id)
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let sync_fut = async {
+        sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT CASE s.bank WHEN 'tochka' THEN 'Точка' ELSE 'Т-Банк' END,s.business_day::text,
+                CASE s.status WHEN 'done' THEN 'Загружена' WHEN 'pending' THEN 'Ожидается' WHEN 'running' THEN 'Загружается' ELSE 'Требует внимания' END,s.detail
+             FROM (SELECT DISTINCT ON (bank,account_digest) bank,account_digest,business_day,status,detail
+             FROM payout_statement_sync ORDER BY bank,account_digest,business_day DESC) s ORDER BY s.bank,s.business_day DESC",
+        )
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let reports_fut = super::payout_reports::list(&s, None);
+    let report_lines_fut = super::payout_reports::lines(&s, None);
+
+    let incidents_fut = async {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT instruction_id::text,operation,reason FROM payout_incidents ORDER BY created_at DESC LIMIT 50",
+        )
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let unmatched_fut = async {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT m.operation,coalesce(m.document::text,'без номера распоряжения'),(m.amount::numeric/100)::numeric(20,2)::text FROM payout_bank_postings m
+             WHERE NOT EXISTS(SELECT FROM payout_statement_matches d WHERE d.posting_id=m.id) AND NOT EXISTS(SELECT FROM payout_nominal_credits c
+               JOIN payout_nominal_accounts n ON n.id=c.account_id WHERE n.bank=m.bank AND c.bank_operation=m.operation AND m.document=c.order_id)
+             ORDER BY m.booked_at DESC LIMIT 100",
+        )
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let diag_fut = async {
+        sqlx::query_as::<_, (String, i64, i64, i64)>(
+            "SELECT
+               coalesce((SELECT to_char(max(as_of) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI') FROM payout_bank_statements),'ещё нет выписок'),
+               (SELECT count(*) FROM payout_incidents),
+               (SELECT coalesce(sum(amount),0)::bigint FROM payout_instruction_status WHERE state='unknown'),
+               (SELECT count(*) FROM payout_nominal_credits c JOIN orders o ON o.id=c.order_id WHERE o.status='pending')",
+        )
+        .fetch_one(&s.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let coverage_fut = async {
+        sqlx::query_as::<_, (String, String, String, String, i64, bool)>(
+            "SELECT n.id::text,u.id::text,n.contract_reference,u.display_name,count(m.id),EXISTS(SELECT FROM payout_selected_beneficiaries z WHERE z.seller_id=u.id AND z.account_id=n.id) FROM payout_nominal_accounts n CROSS JOIN seller_profiles sp
+             JOIN users u ON u.id=sp.user_id LEFT JOIN modules m ON m.seller_id=sp.user_id AND m.status='published' AND NOT m.is_demo AND NOT m.is_free
+             WHERE EXISTS(SELECT FROM payout_beneficiaries b WHERE b.account_id=n.id AND b.seller_id=sp.user_id)
+             GROUP BY n.id,n.contract_reference,u.id,u.display_name ORDER BY n.contract_reference,u.display_name",
+        )
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let policy_fut = policy(&s);
+    let balances_fut = balances(&s, None);
+    let instructions_fut = instructions(&s, None);
+
+    let (
+        (checks, sellers, banks, accounts, trials, statement_sync, reports, report_lines),
+        (incidents, unmatched, diagnostics, coverage, policy, balances, instructions),
+    ) = tokio::try_join!(
+        async {
+            tokio::try_join!(
+                checks_fut,
+                sellers_fut,
+                banks_fut,
+                accounts_fut,
+                trials_fut,
+                sync_fut,
+                reports_fut,
+                report_lines_fut,
+            )
+        },
+        async {
+            tokio::try_join!(
+                incidents_fut,
+                unmatched_fut,
+                diag_fut,
+                coverage_fut,
+                policy_fut,
+                balances_fut,
+                instructions_fut,
+            )
+        },
+    )?;
+
     let rows = trials
         .into_iter()
         .map(|(id, bank, rail, position, n, state)| TrialRow {
@@ -177,36 +301,21 @@ pub async fn admin(
         .collect();
     Ok(no_store(HtmlTemplate(BankPayouts {
         lang,
-        statement_sync: sqlx::query_as("SELECT CASE s.bank WHEN 'tochka' THEN 'Точка' ELSE 'Т-Банк' END,s.business_day::text,
-            CASE s.status WHEN 'done' THEN 'Загружена' WHEN 'pending' THEN 'Ожидается' WHEN 'running' THEN 'Загружается' ELSE 'Требует внимания' END,s.detail
-            FROM (SELECT DISTINCT ON (bank,account_digest) bank,account_digest,business_day,status,detail
-            FROM payout_statement_sync ORDER BY bank,account_digest,business_day DESC) s ORDER BY s.bank,s.business_day DESC")
-            .fetch_all(&s.db).await?,
-
-        reports: super::payout_reports::list(&s,None).await?,
-        report_lines: super::payout_reports::lines(&s,None).await?,
-        incidents:sqlx::query_as("SELECT instruction_id::text,operation,reason FROM payout_incidents ORDER BY created_at DESC LIMIT 50").fetch_all(&s.db).await?,
-        unmatched:sqlx::query_as("SELECT m.operation,coalesce(m.document::text,'без номера распоряжения'),(m.amount::numeric/100)::numeric(20,2)::text FROM payout_bank_postings m
-            WHERE NOT EXISTS(SELECT FROM payout_statement_matches d WHERE d.posting_id=m.id) AND NOT EXISTS(SELECT FROM payout_nominal_credits c
-              JOIN payout_nominal_accounts n ON n.id=c.account_id WHERE n.bank=m.bank AND c.bank_operation=m.operation AND m.document=c.order_id)
-            ORDER BY m.booked_at DESC LIMIT 100").fetch_all(&s.db).await?,
-        diagnostics: sqlx::query_as("SELECT
-           coalesce((SELECT to_char(max(as_of) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI') FROM payout_bank_statements),'ещё нет выписок'),
-           (SELECT count(*) FROM payout_incidents),
-           (SELECT coalesce(sum(amount),0)::bigint FROM payout_instruction_status WHERE state='unknown'),
-           (SELECT count(*) FROM payout_nominal_credits c JOIN orders o ON o.id=c.order_id WHERE o.status='pending')").fetch_one(&s.db).await?,
-        coverage: sqlx::query_as("SELECT n.id::text,u.id::text,n.contract_reference,u.display_name,count(m.id),EXISTS(SELECT FROM payout_selected_beneficiaries z WHERE z.seller_id=u.id AND z.account_id=n.id) FROM payout_nominal_accounts n CROSS JOIN seller_profiles sp
-            JOIN users u ON u.id=sp.user_id LEFT JOIN modules m ON m.seller_id=sp.user_id AND m.status='published' AND NOT m.is_demo AND NOT m.is_free
-            WHERE EXISTS(SELECT FROM payout_beneficiaries b WHERE b.account_id=n.id AND b.seller_id=sp.user_id)
-            GROUP BY n.id,n.contract_reference,u.id,u.display_name ORDER BY n.contract_reference,u.display_name").fetch_all(&s.db).await?,
+        statement_sync,
+        reports,
+        report_lines,
+        incidents,
+        unmatched,
+        diagnostics,
+        coverage,
         checks,
         sellers,
         banks,
         bank_tochka: crate::services::payout_bank::BankClient::configured("tochka"),
         bank_tbank: crate::services::payout_bank::BankClient::configured("tbank"),
-        policy: policy(&s).await?,
-        balances: balances(&s, None).await?,
-        instructions: instructions(&s, None).await?,
+        policy,
+        balances,
+        instructions,
         pilot: super::payout_treasury::pilot(),
         accounts,
         rows,
@@ -219,14 +328,22 @@ pub async fn author(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
 ) -> Result<Response, AppError> {
     let user = seller_id(&s, &h).await?;
+    let (reasons, reports, report_lines, policy, instructions, balances) = tokio::try_join!(
+        sale_reasons(&s, user),
+        super::payout_reports::list(&s, Some(user)),
+        super::payout_reports::lines(&s, Some(user)),
+        policy(&s),
+        instructions(&s, Some(user)),
+        balances(&s, Some(user)),
+    )?;
     Ok(no_store(HtmlTemplate(AuthorPayouts {
         lang,
-        reasons: sale_reasons(&s,user).await?,
-        reports: super::payout_reports::list(&s,Some(user)).await?,
-        report_lines: super::payout_reports::lines(&s,Some(user)).await?,
-        policy: policy(&s).await?,
-        instructions: instructions(&s, Some(user)).await?,
-        balances: balances(&s, Some(user)).await?,
+        reasons,
+        reports,
+        report_lines,
+        policy,
+        instructions,
+        balances,
     })))
 }
 #[derive(Deserialize)]

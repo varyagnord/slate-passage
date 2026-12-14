@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} — Биржа Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/exchange-live.js"|asset }}"></script>{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-5xl space-y-6" data-exchange-task-slug="{{ slug }}">
+  <div class="rounded-xl border border-(--border) bg-white divide-y divide-(--border)">
+    <header class="p-6 space-y-3">
+      <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 sm:flex-nowrap">
+        <div class="min-w-0 flex-1 space-y-1">
+          <p class="text-xs font-mono text-(--muted) tabular-nums">
+            Заказчик: {{ buyer_name }} · {{ oc_version }} · {{ php_version }} · {{ theme_name }} · Срок: {{ deadline_days }} дн. · {{ created_at }}
+          </p>
+          <h1 class="text-2xl font-bold text-(--ink) leading-snug">{{ title }}</h1>
+        </div>
+        <span class="font-mono text-lg font-extrabold text-(--ink) tabular-nums whitespace-nowrap shrink-0 sm:text-right">
+          {{ budget_min }} – {{ budget_max }}
+        </span>
+      </div>
+      <p class="text-sm text-(--ink) whitespace-pre-line leading-relaxed">{{ summary }}</p>
+    </header>
+
+    {% include "exchange_task_bids_block.html" %}
+
+    {% if signed_in && !is_buyer && status == "open" %}
+    <section class="p-6 bg-stone-50/70 space-y-3">
+      <h2 class="text-base font-bold text-(--ink)">Оставить отклик (Анти-обход контактов активен)</h2>
+      <div class="flex flex-wrap gap-1.5 text-xs">
+        <button type="button" data-tpl="Готов взять в эскроу. Подскажите точную версию ocStore/OpenCart, PHP, шаблон и доступ к тестовому стенду." class="bid-tpl-btn px-2.5 py-1 border border-(--border) rounded bg-white">Запросить стек и стейдж</button>
+        <button type="button" data-tpl="Реализую строго через Event/OCMOD без правки ядра и прогоню финальный .ocmod.zip через автосканер биржи." class="bid-tpl-btn px-2.5 py-1 border border-(--border) rounded bg-white">План через Event/OCMOD</button>
+        <button type="button" data-tpl="Предлагаю разбить на 2 этапа (демо на стейдже / перенос на продакшн). Включу 14 дней гарантии." class="bid-tpl-btn px-2.5 py-1 border border-(--border) rounded bg-white">2 этапа + гарантия</button>
+      </div>
+      <div id="bid-feedback" role="status" class="empty:hidden text-xs"></div>
+      <form id="bid-submit-form"
+            method="post"
+            action="{{ ""|locale_prefix }}/exchange/tasks/{{ slug }}/bids"
+            hx-post="{{ ""|locale_prefix }}/exchange/tasks/{{ slug }}/bids"
+            hx-target="#exchange-task-bids-block"
+            hx-swap="outerMorph transition:true"
+            hx-status:4xx="target:#bid-feedback swap:innerHTML"
+            hx-status:5xx="target:#bid-feedback swap:innerHTML"
+            hx-disable="find button"
+            class="space-y-3 text-sm">
+        <div class="grid grid-cols-2 gap-3">
+          <label class="block space-y-1">
+            <span>Стоимость (₽)</span>
+            <input type="number" name="price_rub" min="500" required class="field-input w-full tabular-nums">
+          </label>
+          <label class="block space-y-1">
+            <span>Срок (дней)</span>
+            <input type="number" name="days" min="1" max="180" value="3" required class="field-input w-full tabular-nums">
+          </label>
+        </div>
+        <label class="block space-y-1">
+          <span>План реализации (без ссылок на Telegram, телефоны и карты)</span>
+          <textarea id="bid-pitch-field" name="pitch" rows="3" required minlength="15" class="field-input w-full"></textarea>
+        </label>
+        <label class="flex items-center gap-2 text-xs text-(--muted)">
+          <input type="checkbox" name="boost" value="1"> Выделить отклик в топе списка
+        </label>
+        <button type="submit" class="primary-button">Отправить предложение</button>
+      </form>
+    </section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

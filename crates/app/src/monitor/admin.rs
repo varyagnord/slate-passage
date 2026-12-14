@@ -6,7 +6,8 @@ use crate::{
 use axum::{
     Form,
     extract::{Extension, Query},
-    response::{IntoResponse, Redirect, Response},
+    http::HeaderMap,
+    response::{Html, IntoResponse, Redirect, Response},
 };
 use miropencart_templates::monitor as view;
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,8 @@ pub struct Filter {
     cause: String,
     code: String,
     page: u32,
+    #[serde(skip_serializing)]
+    cache: String,
 }
 fn url(f: &Filter) -> String {
     format!(
@@ -263,6 +266,41 @@ pub async fn journal(
     } else {
         String::new()
     };
+    let snap = s.cache.snapshot();
+    let cache = view::CacheStats {
+        total_hit_rate: format!("{:.1}", snap.hit_rate_percent()),
+        page_hit_rate: format!("{:.1}", snap.page_hit_rate_percent()),
+        data_hit_rate: format!("{:.1}", snap.data_hit_rate_percent()),
+        page_hits: snap.page_hits,
+        page_stale_hits: snap.page_stale_hits,
+        page_misses: snap.page_misses,
+        page_evictions: snap.page_evictions,
+        page_entries: snap.page_entries,
+        page_used_mb: format!("{:.1}", snap.page_used_bytes as f64 / (1024.0 * 1024.0)),
+        page_budget_mb: snap.page_budget_bytes / (1024 * 1024),
+        data_hits: snap.data_hits,
+        data_misses: snap.data_misses,
+        data_evictions: snap.data_evictions,
+        data_entries: snap.data_entries,
+        data_used_mb: format!("{:.1}", snap.data_used_bytes as f64 / (1024.0 * 1024.0)),
+        data_budget_mb: snap.data_budget_bytes / (1024 * 1024),
+        search_hits: snap.search_hits,
+        search_misses: snap.search_misses,
+        search_entries: snap.search_entries,
+        revalidating_inflight: snap.revalidating_inflight,
+        catalog_epoch: snap.catalog_epoch,
+        reviews_epoch: snap.reviews_epoch,
+        layout_epoch: snap.layout_epoch,
+        locale_epoch: snap.locale_epoch,
+        content_epoch: snap.content_epoch,
+        forum_epoch: snap.forum_epoch,
+        exchange_epoch: snap.exchange_epoch,
+        autopublish_epoch: snap.autopublish_epoch,
+        video_gateway_epoch: snap.video_gateway_epoch,
+        soft_ttl_secs: snap.soft_ttl_secs,
+        hard_ttl_secs: snap.hard_ttl_secs,
+    };
+    let cache_purged = f.cache == "purged";
     Ok(HtmlTemplate(view::Journal {
         lang: "ru".into(),
         summary,
@@ -280,6 +318,8 @@ pub async fn journal(
             })
             .collect(),
         settings,
+        cache,
+        cache_purged,
         filters,
         code: f.code,
         groups,
@@ -384,4 +424,32 @@ pub async fn test_mail(
     .await
     .map_err(anyhow::Error::from)?;
     Ok(Redirect::to("/admin/health/settings?notice=test").into_response())
+}
+
+pub async fn purge_cache(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    check(&s, &a, "monitor.configure").await?;
+    s.cache.purge_all();
+    s.presentation.layout.invalidate();
+    s.presentation.advisor.invalidate();
+    tracing::info!(admin_id = %a.user_id, "Администратор очистил L1/L2-кэш витрины");
+    if headers.contains_key("hx-request") {
+        let snap = s.cache.snapshot();
+        let html = format!(
+            "<hx-partial hx-target=\"#health-cache-status\" hx-swap=\"innerHTML\"><div class=\"rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900\" role=\"status\"><strong>L1/L2-кэш очищен.</strong> Записей в page-кэше: {}, data-кэше: {}, hit-rate {:.1}%.</div></hx-partial>",
+            snap.page_entries,
+            snap.data_entries,
+            snap.hit_rate_percent()
+        );
+        let mut resp = Html(html).into_response();
+        resp.headers_mut().insert(
+            axum::http::header::HeaderName::from_static("hx-trigger"),
+            axum::http::HeaderValue::from_static(r#"{"miro:toast":{"message":"Кэш витрины полностью очищен","tone":"success"}}"#),
+        );
+        return Ok(resp);
+    }
+    Ok(Redirect::to("/admin/health?cache=purged").into_response())
 }

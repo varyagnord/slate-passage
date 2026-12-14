@@ -128,15 +128,18 @@ pub async fn translate(state: &AppState, job_id: Uuid, payload: &Value) -> anyho
         .map(|(key, value)| (key.clone(), Value::String(value.trim().to_owned())))
         .collect();
     let updated = sqlx::query(
-        "INSERT INTO public_locale_texts(on_docs,path,lang,revision,title,summary,body_html,fields)
-         SELECT $1,$2,$3,$4,$5,$6,$7,$8 FROM translated_locale_inputs
+        "INSERT INTO public_locale_texts(on_docs,path,lang,revision,title,summary,body_html,fields,updated_at)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,now() FROM translated_locale_inputs
          WHERE on_docs=$1 AND path=$2 AND md5(content::text)=$4
          ON CONFLICT(on_docs,path,lang) DO UPDATE SET revision=EXCLUDED.revision,title=EXCLUDED.title,
-                summary=EXCLUDED.summary,body_html=EXCLUDED.body_html,fields=EXCLUDED.fields",
+                summary=EXCLUDED.summary,body_html=EXCLUDED.body_html,fields=EXCLUDED.fields,updated_at=now()",
     ).bind(job.host).bind(&job.path).bind(job.lang).bind(job.revision)
         .bind(translations[0].trim()).bind(translations[1].trim()).bind(body).bind(Value::Object(fields)).execute(&state.db).await?;
-    if updated.rows_affected() != 0 && !job.host && (job.path.starts_with("/catalog/") || job.path.starts_with("/#menu/")) {
-        state.presentation.layout.invalidate();
+    if updated.rows_affected() != 0 {
+        state.cache.bump_locale();
+        if !job.host && (job.path.starts_with("/catalog/") || job.path.starts_with("/#menu/")) {
+            state.presentation.layout.invalidate();
+        }
     }
     Ok(())
 }

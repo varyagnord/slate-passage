@@ -1,11 +1,17 @@
 use axum::{
     Form, Json,
-    extract::{Extension, Path, Query, State},
+    extract::{
+        Extension, Path, Query, State,
+        ws::{Message as WsMessage, WebSocket, WebSocketUpgrade},
+    },
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
+use bytes::Bytes;
 use miropencart_templates::{AdminChatTemplate, ChatFeedTemplate, CommunityMessage};
 use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::{OwnedSemaphorePermit, broadcast};
 use uuid::Uuid;
 
 use super::{
@@ -16,36 +22,52 @@ use super::{
 use crate::{
     error::{AppError, HtmlTemplate},
     i18n::ActiveLang,
-    services::site_flags::CHAT_ENABLED,
+    services::{
+        chat_hub::{CommunityEvent, WS_PING_INTERVAL, WS_PONG_TIMEOUT},
+        site_flags::CHAT_ENABLED,
+    },
     state::AppState,
 };
 
 const DISPLAY_SETTING: &str = "community_chat_display";
 
+#[derive(Clone, Copy)]
 pub(super) struct ChatSettings {
     pub enabled: bool,
     message_limit: i64,
 }
 
-async fn read_settings(state: &AppState) -> sqlx::Result<ChatSettings> {
-    let (enabled, message_limit): (bool, i64) = sqlx::query_as(
-        "WITH display AS (SELECT (SELECT value FROM site_settings WHERE key = $2) AS value)
-         SELECT coalesce((SELECT value = 'true'::jsonb FROM site_settings WHERE key = $1), false),
-                CASE WHEN display.value->>'limit' = '50' THEN 50::bigint ELSE 30::bigint END
-         FROM display",
-    )
-    .bind(CHAT_ENABLED)
-    .bind(DISPLAY_SETTING)
-    .fetch_one(&state.db)
-    .await?;
-    Ok(ChatSettings {
-        enabled,
-        message_limit,
-    })
+async fn read_settings(state: &AppState) -> Result<ChatSettings, AppError> {
+    let key = format!("chat:settings:{}", state.cache.layout_epoch());
+    let db = state.db.clone();
+    let cached = state
+        .cache
+        .get_or_load::<ChatSettings, _, _>(
+            key,
+            |_| 64,
+            move || async move {
+                let (enabled, message_limit): (bool, i64) = sqlx::query_as(
+                    "WITH display AS (SELECT (SELECT value FROM site_settings WHERE key = $2) AS value)
+                     SELECT coalesce((SELECT value = 'true'::jsonb FROM site_settings WHERE key = $1), false),
+                            CASE WHEN display.value->>'limit' = '50' THEN 50::bigint ELSE 30::bigint END
+                     FROM display",
+                )
+                .bind(CHAT_ENABLED)
+                .bind(DISPLAY_SETTING)
+                .fetch_one(&db)
+                .await?;
+                Ok(ChatSettings {
+                    enabled,
+                    message_limit,
+                })
+            },
+        )
+        .await?;
+    Ok(*cached)
 }
 
 pub(super) async fn home_settings(state: &AppState) -> Result<ChatSettings, AppError> {
-    Ok(read_settings(state).await?)
+    read_settings(state).await
 }
 
 #[derive(serde::Serialize, sqlx::FromRow)]
@@ -188,6 +210,161 @@ pub async fn window(
     Ok(visitor::no_store(Json(response)))
 }
 
+async fn fetch_message_by_id(
+    state: &AppState,
+    id: Uuid,
+    lang: &str,
+) -> sqlx::Result<Option<ChatMessage>> {
+    sqlx::query_as(
+        "SELECT m.id, coalesce(u.display_name, m.external_author) AS author, m.attachment, m.source_lang,
+                coalesce(t.translated_body, m.body) AS body,
+                to_char(m.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI') AS written_at,
+                t.translated_body IS NOT NULL AS translated
+         FROM homepage_chat_messages m
+         LEFT JOIN users u ON u.id = m.user_id
+         LEFT JOIN homepage_chat_translations t
+           ON t.message_id = m.id AND t.lang = $2 AND m.source_lang <> t.lang
+         WHERE m.id = $1 AND NOT m.is_deleted AND m.archive_id IS NULL
+           AND NOT coalesce(u.is_anonymized, false)",
+    )
+    .bind(id)
+    .bind(lang)
+    .fetch_optional(&state.db)
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct ChatWsQuery {
+    after: Option<Uuid>,
+    #[serde(rename = "gen")]
+    generation: Option<i64>,
+}
+
+pub async fn ws_homepage_chat(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Query(query): Query<ChatWsQuery>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let permit = state.chat_hub.acquire_slot().ok_or(AppError::Classified(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Достигнут лимит активных подключений чата.",
+        "chat_ws_capacity",
+    ))?;
+    Ok(ws
+        .max_message_size(4 * 1024)
+        .on_upgrade(move |socket| serve_community_ws(socket, state, lang, query, permit)))
+}
+
+async fn serve_community_ws(
+    mut socket: WebSocket,
+    state: AppState,
+    lang: String,
+    query: ChatWsQuery,
+    _permit: OwnedSemaphorePermit,
+) {
+    // Subscribe before loading DB catch-up so no message is lost in the handshake window.
+    let mut rx = state.chat_hub.subscribe_community();
+
+    let (enabled, limit, current_gen) = match (
+        read_settings(&state).await,
+        super::presentation::load(&state).await,
+        generation(&state).await,
+    ) {
+        (Ok(settings), Ok((_, pres)), Ok(chat_gen)) => (
+            settings.enabled && pres.block("home", "chat"),
+            settings.message_limit,
+            chat_gen,
+        ),
+        _ => return,
+    };
+
+    let hello = json!({
+        "type": "hello",
+        "generation": current_gen,
+        "enabled": enabled,
+        "limit": limit,
+    });
+    if socket.send(WsMessage::Text(hello.to_string().into())).await.is_err() {
+        return;
+    }
+
+    if enabled
+        && let Some(after_id) = query.after
+        && query.generation == Some(current_gen)
+        && let Ok(missed) = messages(&state, &lang, WindowDirection::After(after_id), limit).await
+        && !missed.is_empty()
+    {
+        let payload = json!({ "type": "batch", "messages": missed });
+        if socket.send(WsMessage::Text(payload.to_string().into())).await.is_err() {
+            return;
+        }
+    }
+
+    let mut ping_ticker = tokio::time::interval(WS_PING_INTERVAL);
+    ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping_ticker.tick().await;
+    let mut last_seen = tokio::time::Instant::now();
+
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                let outbound = match event {
+                    Ok(CommunityEvent::NewMessage { id }) => {
+                        match fetch_message_by_id(&state, id, &lang).await {
+                            Ok(Some(msg)) => Some(json!({ "type": "message", "message": msg })),
+                            _ => None,
+                        }
+                    }
+                    Ok(CommunityEvent::HideMessage { id }) => {
+                        Some(json!({ "type": "hide", "id": id }))
+                    }
+                    Ok(CommunityEvent::Reset { generation, enabled }) => {
+                        Some(json!({ "type": "reset", "generation": generation, "enabled": enabled }))
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => Some(json!({ "type": "sync" })),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if let Some(payload) = outbound
+                    && socket.send(WsMessage::Text(payload.to_string().into())).await.is_err()
+                {
+                    break;
+                }
+            }
+            _ = ping_ticker.tick() => {
+                if last_seen.elapsed() > WS_PONG_TIMEOUT {
+                    break;
+                }
+                if socket.send(WsMessage::Ping(Bytes::from_static(b"miro"))).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(WsMessage::Pong(_))) => {
+                        last_seen = tokio::time::Instant::now();
+                    }
+                    Some(Ok(WsMessage::Ping(data))) => {
+                        last_seen = tokio::time::Instant::now();
+                        if socket.send(WsMessage::Pong(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Text(_))) => {
+                        last_seen = tokio::time::Instant::now();
+                    }
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(WsMessage::Binary(_))) => {}
+                }
+            }
+        }
+    }
+    let _ = socket.send(WsMessage::Close(None)).await;
+}
+
 impl From<ChatMessage> for CommunityMessage {
     fn from(row: ChatMessage) -> Self {
         Self {
@@ -327,16 +504,17 @@ pub async fn post_homepage_chat(
             "Попробуйте через несколько секунд.",
         )));
     }
-    sqlx::query(
-        "INSERT INTO homepage_chat_messages (user_id, source_lang, body, attachment) VALUES ($1, $2, $3, $4)",
+    let msg_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO homepage_chat_messages (user_id, source_lang, body, attachment) VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(visitor.id)
     .bind(&lang)
     .bind(body)
     .bind(attachment)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
+    state.chat_hub.publish_community_message(msg_id);
 
     if wants_status {
         return visitor.respond(StatusCode::NO_CONTENT);
@@ -417,6 +595,12 @@ pub async fn save_chat(
     .bind(form.message_limit)
     .execute(&state.db)
     .await?;
+    state.cache.bump_layout();
+    if let Ok(chat_gen) = generation(&state).await {
+        state
+            .chat_hub
+            .publish_community_reset(chat_gen, form.enabled.is_some());
+    }
     Ok(Redirect::to("/admin/chat?saved=true"))
 }
 
@@ -425,12 +609,15 @@ pub async fn hide_message(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
-    sqlx::query(
+    let hidden = sqlx::query(
         "UPDATE homepage_chat_messages SET is_deleted = true WHERE id = $1 AND archive_id IS NULL",
     )
     .bind(id)
     .execute(&state.db)
     .await?;
+    if hidden.rows_affected() > 0 {
+        state.chat_hub.publish_community_hide(id);
+    }
     if headers.contains_key("hx-request") {
         return Ok((StatusCode::OK, "").into_response());
     }
@@ -490,6 +677,13 @@ pub async fn archive(
             .await?;
     }
     tx.commit().await?;
+    if batch.is_some()
+        && let (Ok(chat_gen), Ok(settings)) = (generation(&state).await, read_settings(&state).await)
+    {
+        state
+            .chat_hub
+            .publish_community_reset(chat_gen, settings.enabled);
+    }
     Ok(Redirect::to("/admin/chat#archives"))
 }
 
@@ -522,5 +716,12 @@ pub async fn restore(
             .await?;
     }
     tx.commit().await?;
+    if changed.rows_affected() != 0
+        && let (Ok(chat_gen), Ok(settings)) = (generation(&state).await, read_settings(&state).await)
+    {
+        state
+            .chat_hub
+            .publish_community_reset(chat_gen, settings.enabled);
+    }
     Ok(Redirect::to("/admin/chat#archives"))
 }

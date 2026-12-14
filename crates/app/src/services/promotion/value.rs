@@ -12,6 +12,7 @@ const CRM: &str = "https://api-metrika.yandex.net/cdp/api/v1/counter";
 struct Order {
     order_id: Uuid,
     created: String,
+    paid_epoch: i64,
     refunded: i64,
     gross: i64,
     platform_net: i64,
@@ -27,6 +28,9 @@ struct Amounts {
     revenue: Option<i64>,
     cost: Option<i64>,
 }
+
+const CLIENT_ID_GRACE_SECS: i64 = 2 * 3600;
+const CRM_BATCH_LIMIT: i64 = 50;
 
 fn amounts(order: &Order) -> Amounts {
     if order.refunded == order.gross {
@@ -50,13 +54,32 @@ fn decimal(amount: Option<i64>) -> String {
         .unwrap_or_default()
 }
 
+fn build_crm_csv(rows: &[(Uuid, String, String, Amounts)]) -> String {
+    let mut csv = String::from("id,create_date_time,client_ids,order_status,revenue,cost,currency\n");
+    for (order_id, created, client, amounts) in rows {
+        let public_id = super::challenge(&format!("promotion/crm/{order_id}"));
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},RUB\n",
+            public_id,
+            created,
+            client,
+            amounts.status,
+            decimal(amounts.revenue),
+            decimal(amounts.cost)
+        ));
+    }
+    csv
+}
+
 pub async fn deliver(state: &AppState) -> anyhow::Result<()> {
     let Some(counter) = measurement::counter(state).await? else {
         return Ok(());
     };
     let enabled: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM site_settings WHERE key='promotion_crm_enabled' AND value='true'::jsonb)",
-    ).fetch_one(&state.db).await?;
+    )
+    .fetch_one(&state.db)
+    .await?;
     if !enabled {
         return Ok(());
     }
@@ -67,67 +90,106 @@ pub async fn deliver(state: &AppState) -> anyhow::Result<()> {
     anyhow::ensure!(conn.resource == counter.to_string(), "Счётчик изменился");
     let token = access_token(state, &conn).await?;
     anyhow::ensure!(token.write, "Нет доступа на запись в Метрику");
+
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let mut tx = state.db.begin().await?;
-    let Some(order) = sqlx::query_as::<_, Order>(
-        "SELECT e.order_id,to_char(p.created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS') AS created,
-            p.refunded,p.gross,p.platform_net,p.acquiring,p.contribution,a.client_id,e.last_sent
+    let orders = sqlx::query_as::<_, Order>(
+        "SELECT e.order_id,
+                to_char(p.created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS') AS created,
+                extract(epoch from p.paid_at)::bigint AS paid_epoch,
+                p.refunded,p.gross,p.platform_net,p.acquiring,p.contribution,a.client_id,e.last_sent
          FROM promotion_crm_orders e JOIN promotion_order_value p ON p.id=e.order_id
          LEFT JOIN promotion_order_attribution a ON a.order_id=e.order_id
          WHERE e.counter=$1 AND e.status IN ('pending','uploaded') AND e.due_at<=now()
-         ORDER BY e.due_at,e.order_id LIMIT 1 FOR UPDATE OF e SKIP LOCKED",
-    ).bind(counter).fetch_optional(&mut *tx).await? else {
+         ORDER BY e.due_at,e.order_id LIMIT $2 FOR UPDATE OF e SKIP LOCKED",
+    )
+    .bind(counter)
+    .bind(CRM_BATCH_LIMIT)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    if orders.is_empty() {
         return Ok(());
-    };
-    let amounts = amounts(&order);
-    let payload = json!(&amounts);
-    let Some(client) = &order.client_id else {
+    }
+
+    let mut staged = Vec::new();
+    for order in orders {
+        let amounts = amounts(&order);
+        let payload = json!(&amounts);
+        let Some(client) = order.client_id.clone() else {
+            if now - order.paid_epoch < CLIENT_ID_GRACE_SECS {
+                sqlx::query(
+                    "UPDATE promotion_crm_orders SET due_at=now()+interval '5 minutes',checked_at=now() WHERE order_id=$1",
+                )
+                .bind(order.order_id)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query(
+                    "UPDATE promotion_crm_orders SET status='skipped',checked_at=now() WHERE order_id=$1",
+                )
+                .bind(order.order_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            continue;
+        };
+        // A refund invalidates an older bank reconciliation. Wait for the new amount
+        // before replacing a value we already sent, except when the order was cancelled.
+        let waiting_cost = order.refunded > 0
+            && amounts.status == "PAID"
+            && amounts.revenue.is_none()
+            && order.last_sent.is_some();
+        if waiting_cost || order.last_sent.as_ref() == Some(&payload) {
+            sqlx::query("UPDATE promotion_crm_orders SET due_at='infinity' WHERE order_id=$1")
+                .bind(order.order_id)
+                .execute(&mut *tx)
+                .await?;
+            continue;
+        }
         sqlx::query(
-            "UPDATE promotion_crm_orders SET status='skipped',checked_at=now() WHERE order_id=$1",
+            "UPDATE promotion_crm_orders SET status='unknown',attempt_payload=$2,uploading_id=NULL,checked_at=now() WHERE order_id=$1",
         )
         .bind(order.order_id)
+        .bind(&payload)
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
-        return Ok(());
-    };
-    // A refund invalidates an older bank reconciliation. Wait for the new amount
-    // before replacing a value we already sent, except when the order was cancelled.
-    let waiting_cost = order.refunded > 0
-        && amounts.status == "PAID"
-        && amounts.revenue.is_none()
-        && order.last_sent.is_some();
-    if waiting_cost || order.last_sent.as_ref() == Some(&payload) {
-        sqlx::query("UPDATE promotion_crm_orders SET due_at='infinity' WHERE order_id=$1")
-            .bind(order.order_id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        return Ok(());
+        staged.push((order.order_id, order.created, client, amounts));
     }
-    sqlx::query("UPDATE promotion_crm_orders SET status='unknown',attempt_payload=$2,uploading_id=NULL,checked_at=now() WHERE order_id=$1")
-        .bind(order.order_id).bind(&payload).execute(&mut *tx).await?;
     tx.commit().await?;
 
-    let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM promotion_order_attribution a
-         WHERE a.order_id=$1 AND a.client_id=$2)
-         AND EXISTS (SELECT FROM site_settings WHERE key='promotion_crm_enabled' AND value='true'::jsonb)",
-    ).bind(order.order_id).bind(client).fetch_one(&state.db).await?;
-    if !active {
-        sqlx::query("UPDATE promotion_crm_orders SET status='pending',due_at=now()+interval '10 minutes' WHERE order_id=$1")
-            .bind(order.order_id).execute(&state.db).await?;
+    if staged.is_empty() {
         return Ok(());
     }
-    let public_id = super::challenge(&format!("promotion/crm/{}", order.order_id));
-    let csv = format!(
-        "id,create_date_time,client_ids,order_status,revenue,cost,currency\n{},{},{},{},{},{},RUB\n",
-        public_id,
-        order.created,
-        client,
-        amounts.status,
-        decimal(amounts.revenue),
-        decimal(amounts.cost)
-    );
+
+    let mut ready = Vec::new();
+    for row in staged {
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM promotion_order_attribution a
+             WHERE a.order_id=$1 AND a.client_id=$2)
+             AND EXISTS (SELECT FROM site_settings WHERE key='promotion_crm_enabled' AND value='true'::jsonb)",
+        )
+        .bind(row.0)
+        .bind(&row.2)
+        .fetch_one(&state.db)
+        .await?;
+        if !active {
+            sqlx::query(
+                "UPDATE promotion_crm_orders SET status='pending',due_at=now()+interval '10 minutes' WHERE order_id=$1",
+            )
+            .bind(row.0)
+            .execute(&state.db)
+            .await?;
+        } else {
+            ready.push(row);
+        }
+    }
+
+    if ready.is_empty() {
+        return Ok(());
+    }
+
+    let csv = build_crm_csv(&ready);
     let response = request(
         state,
         Method::POST,
@@ -164,10 +226,18 @@ pub async fn deliver(state: &AppState) -> anyhow::Result<()> {
         }
         _ => ("unknown", None),
     };
-    sqlx::query("UPDATE promotion_crm_orders SET status=$2,uploading_id=$3,
-         last_sent=CASE WHEN $2='uploaded' THEN attempt_payload ELSE last_sent END,
-         checked_at=now(),due_at=now()+interval '10 minutes' WHERE order_id=$1 AND status='unknown'")
-        .bind(order.order_id).bind(status).bind(receipt).execute(&state.db).await?;
+    for (order_id, _, _, _) in &ready {
+        sqlx::query(
+            "UPDATE promotion_crm_orders SET status=$2,uploading_id=$3,
+             last_sent=CASE WHEN $2='uploaded' THEN attempt_payload ELSE last_sent END,
+             checked_at=now(),due_at=now()+interval '10 minutes' WHERE order_id=$1 AND status='unknown'",
+        )
+        .bind(order_id)
+        .bind(status)
+        .bind(&receipt)
+        .execute(&state.db)
+        .await?;
+    }
     Ok(())
 }
 
@@ -215,6 +285,7 @@ mod tests {
         let mut order = Order {
             order_id: Uuid::nil(),
             created: String::new(),
+            paid_epoch: 0,
             refunded: 0,
             gross: 49_000,
             platform_net: 7_350,
@@ -232,5 +303,37 @@ mod tests {
         assert_eq!(amounts(&order).revenue, Some(0));
         order.refunded = order.gross;
         assert_eq!(amounts(&order).status, "CANCELLED");
+    }
+
+    #[test]
+    fn builds_batched_crm_orders_csv() {
+        let rows = vec![
+            (
+                Uuid::nil(),
+                "13.12.2026 12:00:00".into(),
+                "1700000001".into(),
+                Amounts {
+                    status: "PAID",
+                    revenue: Some(7_350),
+                    cost: Some(900),
+                },
+            ),
+            (
+                Uuid::max(),
+                "13.12.2026 12:05:00".into(),
+                "1700000002".into(),
+                Amounts {
+                    status: "CANCELLED",
+                    revenue: Some(0),
+                    cost: Some(0),
+                },
+            ),
+        ];
+        let csv = build_crm_csv(&rows);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "id,create_date_time,client_ids,order_status,revenue,cost,currency");
+        assert!(lines[1].ends_with(",13.12.2026 12:00:00,1700000001,PAID,73.50,9.00,RUB"));
+        assert!(lines[2].ends_with(",13.12.2026 12:05:00,1700000002,CANCELLED,0.00,0.00,RUB"));
     }
 }

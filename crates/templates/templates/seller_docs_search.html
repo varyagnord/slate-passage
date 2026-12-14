@@ -1,0 +1,23 @@
+{% if matches.is_empty() %}
+  {% if !query.is_empty() %}
+  <p class="text-xs text-slate-500">{{ "По запросу в документации модуля ничего не найдено."|tr }}</p>
+  {% endif %}
+{% else %}
+<ul class="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white text-xs">
+  {% for m in matches %}
+  <li class="flex flex-wrap items-start justify-between gap-2 p-2.5">
+    <div class="min-w-0 flex-1 space-y-0.5">
+      <div class="font-semibold text-slate-900">{{ m.title }}</div>
+      {% if !m.snippet.is_empty() %}<p class="text-slate-600 line-clamp-2">{{ m.snippet }}</p>{% endif %}
+    </div>
+    <div class="flex shrink-0 items-center gap-1.5">
+      <button type="button"
+              class="rounded border border-blue-200 bg-blue-50 px-2 py-1 font-medium text-blue-800 hover:bg-blue-100"
+              data-docs-search-insert="{{ m.title }}"
+              data-docs-url="{{ m.url }}">{{ "Вставить в ответ"|tr }}</button>
+      <a href="{{ m.url }}" target="_blank" rel="noopener noreferrer" class="rounded border border-slate-200 px-2 py-1 text-slate-600 hover:text-slate-900">↗</a>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}

@@ -1,22 +1,250 @@
 {% extends "base.html" %}
-{% macro control(id,action,label) %}<form method="post" action="/admin/forum" class="inline"><input name="target" type="hidden" value="{{ id }}"><button class="admin-link" name="action" value="{{ action }}">{{ label }}</button></form>{% endmacro %}
-{% block title %}Форум · Администрирование{% endblock %}
+{% block title %}Управление форумом и ИИ — Мир OpenCart{% endblock %}
 {% block content %}
-{% if platform_admin %}<a class="admin-link" href="/admin">← Управление площадкой</a>{% endif %}
-<div class="forum-wrap"><h1>Форум</h1><section><h2>Жалобы</h2>{% if reports.is_empty() %}<p>Новых жалоб нет.</p>{% endif %}
-{% for (id,topic,post,reason) in reports %}<div class="surface"><p>{{ reason }}</p><a class="admin-link" href="?topic={{ topic }}">Обсуждение</a>{% if !post.is_empty() %}{{ control(post,"hide-post","Скрыть ответ") }}{% else %}{{ control(topic,"hide-topic","Скрыть тему") }}{% endif %}{{ control(id,"resolve","Закрыть жалобу") }}</div>{% endfor %}</section>
-{% if selected.is_empty() %}
-<section><h2>Темы</h2><ul class="forum-rows">{% for (id,cat,title,pin,lock,hidden) in topics %}<li><strong>{{ title }}</strong> · {{ cat }}<details><summary>Исправить заголовок</summary><form method="post"><input type="hidden" name="target" value="{{ id }}"><label>Заголовок<input class="field-input" name="title" value="{{ title }}" required minlength="3" maxlength="160"></label><button name="action" value="rename" class="admin-link">Сохранить</button></form></details><div><a class="admin-link" href="?topic={{ id }}">Ответы</a>
-{% if pin %}{{ control(id,"unpin","Открепить") }}{% else %}{{ control(id,"pin","Закрепить") }}{% endif %}
-{% if lock %}{{ control(id,"unlock","Открыть обсуждение") }}{% else %}{{ control(id,"lock","Закрыть обсуждение") }}{% endif %}
-{% if hidden %}{{ control(id,"show-topic","Восстановить тему") }}{% else %}{{ control(id,"hide-topic","Скрыть тему") }}{% endif %}</div></li>{% endfor %}</ul></section>
-{% else %}<section><a class="admin-link" href="/admin/forum">← Все темы</a><h2>Ответы участников</h2>{% if posts.is_empty() %}<p>Ответов пока нет.</p>{% endif %}
-{% for (id,name,body,hidden,solution) in posts %}<div class="surface"><b>{{ name }}</b><p>{{ body }}</p>{% if hidden %}{{ control(id,"show-post","Восстановить ответ") }}{% else %}{{ control(id,"hide-post","Скрыть ответ") }}{% if !solution %}{{ control(id,"solution","Отметить решением") }}{% endif %}{% endif %}</div>{% endfor %}</section>{% endif %}
-<div class="forum-pages">{% if self.page>1 %}<a href="?{% if !selected.is_empty() %}topic={{ selected }}&amp;{% endif %}page={{ self.page-1 }}">← Назад</a>{% endif %}{% if more %}<a href="?{% if !selected.is_empty() %}topic={{ selected }}&amp;{% endif %}page={{ self.page+1 }}">Далее →</a>{% endif %}</div>
-<section><h2>Разделы</h2>
-{% for (slug,title,description,position) in categories %}<details><summary>{{ title }}</summary><form method="post" class="forum-form">
-<input name="slug" type="hidden" value="{{ slug }}"><label>Название<input class="field-input" name="title" value="{{ title }}" required maxlength="120"></label>
-<label>Описание<input class="field-input" name="description" value="{{ description }}" maxlength="500"></label><label>Порядок<input class="field-input" type="number" name="position" value="{{ position }}"></label><button name="action" value="category" class="admin-link">Сохранить</button></form></details>{% endfor %}
-<details><summary>Добавить раздел</summary><form method="post" class="forum-form"><label>Адрес<input name="slug" class="field-input" pattern="[a-z0-9-]+" maxlength="96" required></label><label>Название<input name="title" class="field-input" required></label><label>Описание<input class="field-input" name="description"></label><label>Порядок<input class="field-input" type="number" value="10" name="position"></label><button name="action" value="category" class="primary-button">Сохранить</button></form></details></section>
-<section><h2>Журнал модерации</h2>{% for (name,action,date) in log %}<p>{{ date }} · {{ name }} · {{ action }}</p>{% endfor %}</section></div>
+<div class="mx-auto max-w-6xl space-y-6">
+  <header class="flex flex-wrap items-start justify-between gap-4 border-b border-(--border) pb-4">
+    <div>
+      <h1 class="text-2xl font-bold tracking-tight text-(--ink)">Управление форумом и ИИ-активацией</h1>
+      <p class="mt-1 text-sm text-(--muted) tabular-nums">
+        Эпоха Moka-кэша: #{{ forum_epoch }} · ИИ сегодня: {{ ai_replies_today }} / {{ ai_cfg.max_ai_replies_per_day }} ответов · {{ ai_tokens_today }} / {{ ai_cfg.daily_token_budget }} токенов
+      </p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <form method="post" action="/admin/forum/ai/run"
+            hx-post="/admin/forum/ai/run" hx-target="#admin-forum-feedback" hx-swap="innerHTML" hx-disable="find button">
+        <button type="submit" class="primary-button whitespace-nowrap shrink-0">Запустить цикл ИИ сейчас</button>
+      </form>
+      <form method="post" action="/admin/forum/cache/rebuild"
+            hx-post="/admin/forum/cache/rebuild" hx-target="#admin-forum-feedback" hx-swap="innerHTML" hx-disable="find button">
+        <button type="submit" class="secondary-button whitespace-nowrap shrink-0">Перестроить граф и кэш Moka</button>
+      </form>
+      {% if platform_admin %}<a class="secondary-button whitespace-nowrap shrink-0" href="/admin">← В админку</a>{% endif %}
+    </div>
+  </header>
+
+  <div id="admin-forum-feedback" role="status" class="empty:hidden"></div>
+
+  {% if !notice.is_empty() %}
+  <div class="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-sm font-medium text-emerald-900">
+    {% if notice == "saved" %}Настройки ИИ-движков форума сохранены, кэш Moka обновлён.
+    {% else if notice == "cycle_done" %}Цикл ИИ-форума выполнен: проверьте очередь черновиков и журнал запусков ниже.
+    {% else if notice == "draft_updated" %}Решение по ИИ-черновику применено.
+    {% else if notice == "graph_rebuilt" %}Граф похожих решённых тем перестроен, кэш Moka сброшен.
+    {% else %}{{ notice }}{% endif %}
+  </div>
+  {% endif %}
+
+  <section class="rounded-xl border border-(--border) bg-white p-5 sm:p-6">
+    <h2 class="text-lg font-bold text-(--ink)">ИИ-движки холодного старта и рычаги управления</h2>
+    <p class="mt-1 text-sm text-(--muted)">Все ответы ИИ-дежурного прозрачно маркируются в интерфейсе и опираются на docs.miropencart.ru.</p>
+
+    <form method="post" action="/admin/forum/ai/config"
+          hx-post="/admin/forum/ai/config" hx-target="#admin-forum-feedback" hx-swap="innerHTML" hx-disable="find button" class="mt-5 space-y-5">
+      <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <label class="flex items-start gap-3 rounded-lg border border-(--border) p-3.5 text-sm">
+          <input type="checkbox" name="first_line_enabled" class="mt-1"{% if ai_cfg.first_line_enabled %} checked{% endif %}>
+          <span><strong>1. ИИ-дежурный первой линии</strong><span class="mt-0.5 block text-(--muted)">Даёт диагностику по docs, если тема ждёт ответа дольше лимита.</span></span>
+        </label>
+        <label class="flex items-start gap-3 rounded-lg border border-(--border) p-3.5 text-sm">
+          <input type="checkbox" name="first_line_auto_publish" class="mt-1"{% if ai_cfg.first_line_auto_publish %} checked{% endif %}>
+          <span><strong>Авто-публикация первой линии</strong><span class="mt-0.5 block text-(--muted)">Выкл = сначала в очередь черновиков на проверку модератором.</span></span>
+        </label>
+        <label class="flex items-start gap-3 rounded-lg border border-(--border) p-3.5 text-sm">
+          <input type="checkbox" name="seed_guides_enabled" class="mt-1"{% if ai_cfg.seed_guides_enabled %} checked{% endif %}>
+          <span><strong>2. Справочники-магниты (SEO)</strong><span class="mt-0.5 block text-(--muted)">Готовит стартовые темы по PHP 8.2/8.3, CWV и 54-ФЗ в очередь.</span></span>
+        </label>
+        <label class="flex items-start gap-3 rounded-lg border border-(--border) p-3.5 text-sm">
+          <input type="checkbox" name="duplicate_linker_enabled" class="mt-1"{% if ai_cfg.duplicate_linker_enabled %} checked{% endif %}>
+          <span><strong>3. Граф похожих решений</strong><span class="mt-0.5 block text-(--muted)">Связывает темы по модулю, сборке и FTS для перелинковки.</span></span>
+        </label>
+        <label class="flex items-start gap-3 rounded-lg border border-(--border) p-3.5 text-sm">
+          <input type="checkbox" name="telegram_digest_enabled" class="mt-1"{% if ai_cfg.telegram_digest_enabled %} checked{% endif %}>
+          <span><strong>4. Telegram-дайджест недели</strong><span class="mt-0.5 block text-(--muted)">Собирает решённые задачи и открытые вопросы в готовый пост.</span></span>
+        </label>
+        <label class="flex items-start gap-3 rounded-lg border border-(--border) p-3.5 text-sm">
+          <input type="checkbox" name="spam_triage_enabled" class="mt-1"{% if ai_cfg.spam_triage_enabled %} checked{% endif %}>
+          <span><strong>5. Триаж коротких вопросов</strong><span class="mt-0.5 block text-(--muted)">Мягко подсказывает указать сборку OpenCart, PHP и лог ошибки.</span></span>
+        </label>
+      </div>
+
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <label class="text-sm font-medium text-(--ink)">Задержка до ответа ИИ (мин)
+          <input type="number" name="first_line_delay_minutes" min="5" max="1440" value="{{ ai_cfg.first_line_delay_minutes }}" class="field-input mt-1 tabular-nums">
+        </label>
+        <label class="text-sm font-medium text-(--ink)">Лимит ИИ-ответов / сутки
+          <input type="number" name="max_ai_replies_per_day" min="1" max="500" value="{{ ai_cfg.max_ai_replies_per_day }}" class="field-input mt-1 tabular-nums">
+        </label>
+        <label class="text-sm font-medium text-(--ink)">Бюджет токенов / сутки
+          <input type="number" name="daily_token_budget" min="5000" max="5000000" step="5000" value="{{ ai_cfg.daily_token_budget }}" class="field-input mt-1 tabular-nums">
+        </label>
+        <label class="text-sm font-medium text-(--ink)">Мин. уверенность ИИ (%)
+          <input type="number" name="min_confidence" min="30" max="99" value="{{ ai_cfg.min_confidence }}" class="field-input mt-1 tabular-nums">
+        </label>
+      </div>
+
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <label class="text-sm font-medium text-(--ink)">Имя ИИ-дежурного
+          <input type="text" name="ai_helper_name" maxlength="64" value="{{ ai_cfg.ai_helper_name }}" class="field-input mt-1">
+        </label>
+        <label class="text-sm font-medium text-(--ink)">Telegram-канал дайджеста
+          <input type="text" name="telegram_digest_channel" maxlength="64" value="{{ ai_cfg.telegram_digest_channel }}" class="field-input mt-1">
+        </label>
+        <label class="flex items-center gap-2 pt-5 text-sm">
+          <input type="checkbox" name="store_audit_enabled"{% if ai_cfg.store_audit_enabled %} checked{% endif %}> Раздел «Разбор магазина»
+        </label>
+        <label class="flex items-center gap-2 pt-5 text-sm">
+          <input type="checkbox" name="task_exchange_enabled"{% if ai_cfg.task_exchange_enabled %} checked{% endif %}> Раздел «Биржа задач»
+        </label>
+      </div>
+
+      <button type="submit" class="primary-button">Сохранить настройки ИИ</button>
+    </form>
+  </section>
+
+  <section class="rounded-xl border border-(--border) bg-white p-5 sm:p-6">
+    <h2 class="text-lg font-bold text-(--ink)">Очередь ИИ-черновиков на проверку <span class="tabular-nums text-sm font-normal text-(--muted)">({{ ai_drafts.len() }})</span></h2>
+    {% if ai_drafts.is_empty() %}
+    <p class="mt-2 text-sm text-(--muted)">Ожидающих черновиков нет. Нажмите «Запустить цикл ИИ сейчас», чтобы проверить неотвеченные темы и сгенерировать свежие материалы.</p>
+    {% else %}
+    <div class="mt-4 space-y-4">
+      {% for d in ai_drafts %}
+      <article class="rounded-lg border border-(--border) bg-(--surface-subtle) p-4">
+        <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+          <p class="font-semibold text-(--ink)">{{ d.title }}</p>
+          <p class="text-(--muted) tabular-nums">{{ d.kind }} · уверенность {{ d.confidence }}% · {{ d.created_at }} · <a class="text-(--accent) hover:underline" href="{{ d.topic_path }}">Открыть →</a></p>
+        </div>
+        <form method="post" action="/admin/forum/ai/drafts/{{ d.id }}/decide"
+              hx-post="/admin/forum/ai/drafts/{{ d.id }}/decide" hx-target="this" hx-swap="outerHTML" hx-disable="find button" class="mt-3 space-y-3">
+          <textarea name="body_markdown" rows="4" class="field-input bg-white font-mono text-xs">{{ d.body_markdown }}</textarea>
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="text" name="note" placeholder="Заметка модератора (необязательно)" class="field-input max-w-xs bg-white text-sm">
+            <button type="submit" name="decision" value="approve" class="primary-button whitespace-nowrap shrink-0">Опубликовать</button>
+            <button type="submit" name="decision" value="reject" class="secondary-button whitespace-nowrap shrink-0">Отклонить</button>
+          </div>
+        </form>
+      </article>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <div class="grid gap-6 lg:grid-cols-2">
+    <section class="rounded-xl border border-(--border) bg-white p-5 sm:p-6">
+      <h2 class="text-lg font-bold text-(--ink)">Жалобы ({{ reports.len() }})</h2>
+      {% if reports.is_empty() %}
+      <p class="mt-2 text-sm text-(--muted)">Открытых жалоб нет.</p>
+      {% else %}
+      <ul class="mt-3 divide-y divide-(--border) text-sm">
+        {% for (id, title, reason, user) in reports %}
+        <li class="flex items-start justify-between gap-3 py-3">
+          <div>
+            <p class="font-medium text-(--ink)">{{ title }}</p>
+            <p class="text-(--muted)">{{ reason }} · {{ user }}</p>
+          </div>
+          <form method="post" action="/admin/forum"
+                hx-post="/admin/forum" hx-target="this" hx-swap="outerHTML" hx-disable="find button">
+            <input type="hidden" name="kind" value="resolve_report">
+            <input type="hidden" name="target" value="{{ id }}">
+            <button type="submit" class="secondary-button whitespace-nowrap shrink-0">Закрыть</button>
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+
+    <section class="rounded-xl border border-(--border) bg-white p-5 sm:p-6">
+      <h2 class="text-lg font-bold text-(--ink)">Последние циклы ИИ</h2>
+      {% if ai_runs.is_empty() %}
+      <p class="mt-2 text-sm text-(--muted)">Запусков ещё не было.</p>
+      {% else %}
+      <ul class="mt-3 divide-y divide-(--border) text-sm">
+        {% for r in ai_runs %}
+        <li class="py-2.5">
+          <p class="flex items-baseline justify-between gap-2">
+            <strong class="text-(--ink)">{{ r.engine }} ({{ r.trigger_source }})</strong>
+            <span class="tabular-nums text-xs text-(--muted)">{{ r.started_at }} · {{ r.tokens_used }} ток.</span>
+          </p>
+          <p class="text-(--muted)">{{ r.summary }}</p>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+  </div>
+
+  <section class="rounded-xl border border-(--border) bg-white p-5 sm:p-6">
+    <h2 class="text-lg font-bold text-(--ink)">Модерация тем</h2>
+    <ul class="mt-3 divide-y divide-(--border) text-sm">
+      {% for (id, title, cat, pin, lock, hide) in topics %}
+      <li class="space-y-2 py-3">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <a class="font-semibold text-(--accent) hover:underline" href="/admin/forum?topic={{ id }}&amp;page={{ self.page }}">{{ title }}</a>
+          <span class="text-(--muted)">{{ cat }}{% if pin %} · закреплена{% endif %}{% if lock %} · закрыта{% endif %}{% if hide %} · скрыта{% endif %}</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <form method="post" action="/admin/forum" hx-post="/admin/forum" hx-target="#admin-forum-feedback" hx-swap="innerHTML" hx-disable="find button"><input type="hidden" name="kind" value="pin"><input type="hidden" name="target" value="{{ id }}"><button class="secondary-button" type="submit">{% if pin %}Открепить{% else %}Закрепить{% endif %}</button></form>
+          <form method="post" action="/admin/forum" hx-post="/admin/forum" hx-target="#admin-forum-feedback" hx-swap="innerHTML" hx-disable="find button"><input type="hidden" name="kind" value="lock"><input type="hidden" name="target" value="{{ id }}"><button class="secondary-button" type="submit">{% if lock %}Открыть{% else %}Закрыть{% endif %}</button></form>
+          <form method="post" action="/admin/forum" hx-post="/admin/forum" hx-target="#admin-forum-feedback" hx-swap="innerHTML" hx-disable="find button"><input type="hidden" name="kind" value="hide_topic"><input type="hidden" name="target" value="{{ id }}"><button class="secondary-button" type="submit">{% if hide %}Показать{% else %}Скрыть{% endif %}</button></form>
+          <form method="post" action="/admin/forum" hx-post="/admin/forum" hx-target="#admin-forum-feedback" hx-swap="innerHTML" hx-disable="find button" class="inline-flex gap-1"><input type="hidden" name="kind" value="move_topic"><input type="hidden" name="target" value="{{ id }}"><select name="value" class="field-input">{% for (s, t, _, _) in categories %}<option value="{{ s }}"{% if s == cat %} selected{% endif %}>{{ t }}</option>{% endfor %}</select><button class="secondary-button" type="submit">Перенести</button></form>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    <nav class="mt-4 flex items-center gap-3 text-sm">
+      {% if self.page > 1 %}<a class="secondary-button" href="/admin/forum?page={{ self.page - 1 }}">← Назад</a>{% endif %}
+      {% if more %}<a class="secondary-button" href="/admin/forum?page={{ self.page + 1 }}">Дальше →</a>{% endif %}
+    </nav>
+  </section>
+
+  {% if !selected.is_empty() %}
+  <section class="rounded-xl border border-(--border) bg-white p-5 sm:p-6">
+    <h2 class="text-lg font-bold text-(--ink)">Сообщения выбранной темы</h2>
+    <ul class="mt-3 divide-y divide-(--border) text-sm">
+      {% for (id, author, body, hide, sol) in posts %}
+      <li class="flex items-start justify-between gap-3 py-3">
+        <div>
+          <p><strong>{{ author }}</strong>{% if sol %} · решение{% endif %}{% if hide %} · скрыто{% endif %}</p>
+          <p class="mt-1 text-(--muted)">{{ body }}</p>
+        </div>
+        <form method="post" action="/admin/forum"
+              hx-post="/admin/forum" hx-target="#admin-forum-feedback" hx-swap="innerHTML" hx-disable="find button">
+          <input type="hidden" name="kind" value="hide_post">
+          <input type="hidden" name="target" value="{{ id }}">
+          <input type="hidden" name="topic" value="{{ selected }}">
+          <button class="secondary-button whitespace-nowrap shrink-0" type="submit">{% if hide %}Показать{% else %}Скрыть{% endif %}</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <div class="grid gap-6 lg:grid-cols-2">
+    <section class="rounded-xl border border-(--border) bg-white p-5 sm:p-6">
+      <h2 class="text-lg font-bold text-(--ink)">Добавить или обновить раздел</h2>
+      <form method="post" action="/admin/forum"
+            hx-post="/admin/forum" hx-target="#admin-forum-feedback" hx-swap="innerHTML" hx-disable="find button" class="mt-3 space-y-3 text-sm">
+        <input type="hidden" name="kind" value="save_category">
+        <label class="block">Код раздела (латиница) <input name="slug" required pattern="[a-z0-9-]+" maxlength="48" class="field-input mt-1"></label>
+        <label class="block">Название <input name="value" required maxlength="100" class="field-input mt-1"></label>
+        <label class="block">Описание <input name="description" maxlength="200" class="field-input mt-1"></label>
+        <label class="block">Порядок <input name="order" type="number" value="10" class="field-input mt-1 max-w-32"></label>
+        <button class="primary-button" type="submit">Сохранить раздел</button>
+      </form>
+    </section>
+
+    <section class="rounded-xl border border-(--border) bg-white p-5 sm:p-6">
+      <h2 class="text-lg font-bold text-(--ink)">Журнал модерации</h2>
+      <ul class="mt-3 divide-y divide-(--border) text-sm">
+        {% for (when, who, act) in log %}
+        <li class="flex justify-between gap-2 py-2">
+          <span><strong>{{ who }}</strong> · {{ act }}</span>
+          <span class="tabular-nums text-(--muted)">{{ when }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+  </div>
+</div>
 {% endblock %}

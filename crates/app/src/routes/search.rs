@@ -1,5 +1,4 @@
 use axum::{
-    Json,
     extract::{Extension, Query, State},
     http::{HeaderValue, header},
     response::IntoResponse,
@@ -32,8 +31,42 @@ pub(super) async fn suggest(
     Query(query): Query<CatalogQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let terms = search_terms(&query);
-    let results = module_results(&state, &locale, &query, &terms, 8).await?;
-    Ok(([(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Json(results)))
+    if terms.is_empty() {
+        return Ok((
+            [
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                (header::CONTENT_TYPE, HeaderValue::from_static("application/json")),
+            ],
+            bytes::Bytes::from_static(b"[]"),
+        ));
+    }
+    let cache_key = format!(
+        "search:mod:{locale}:{}:{}:{}:{}:{}:{}:{}",
+        terms.join("|"),
+        query.build.as_deref().unwrap_or_default(),
+        query.php.as_deref().unwrap_or_default(),
+        query.free_only.unwrap_or(false),
+        preset(&query.preset).unwrap_or_default(),
+        state.cache.catalog_epoch(),
+        state.cache.locale_epoch()
+    );
+    let st = state.clone();
+    let loc = locale.clone();
+    let payload = state
+        .cache
+        .get_or_load_search(cache_key, move || async move {
+            let results = module_results(&st, &loc, &query, &terms, 8).await?;
+            let json = serde_json::to_vec(&results).map_err(anyhow::Error::from)?;
+            Ok(bytes::Bytes::from(json))
+        })
+        .await?;
+    Ok((
+        [
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (header::CONTENT_TYPE, HeaderValue::from_static("application/json")),
+        ],
+        payload,
+    ))
 }
 
 pub(super) fn search_terms(query: &CatalogQuery) -> Vec<String> {
@@ -60,8 +93,8 @@ pub(super) async fn module_results(
                     m.compatible_builds
              FROM modules m LEFT JOIN catalog_search_matches($1,$2,$3,$4,$5,
                     CASE WHEN $6::text IS NULL THEN $7 ELSE 96 END) hit ON m.id=hit.module_id
-             LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path='/module/'||m.slug AND l.lang=$2
-             LEFT JOIN module_translations t ON t.module_id=m.id AND t.lang=$2
+             LEFT JOIN public_locale_ready l ON $2<>'ru' AND NOT l.on_docs AND l.path='/module/'||m.slug AND l.lang=$2
+             LEFT JOIN module_translations t ON $2<>'ru' AND t.module_id=m.id AND t.lang=$2
              LEFT JOIN media_images image ON image.id=substring(m.cover_url from '^/media/images/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[.][a-z]+$')::uuid
              WHERE m.status='published' AND catalog_search_preset(m.compatible_builds,m.is_free,$6)
                AND ($2='ru' OR l.lang IS NOT NULL)
@@ -101,8 +134,8 @@ async fn document_results(
            SELECT m.slug AS module_slug,p.slug,p.id,coalesce(mt.title,m.title) AS module,
                   coalesce(d.title,p.title) AS title,coalesce(d.body_html,p.content_html) AS body
            FROM module_docs_pages p JOIN modules m ON m.id=p.module_id CROSS JOIN config c
-           LEFT JOIN public_locale_ready d ON d.on_docs AND d.path='/'||m.slug||'/'||p.slug AND d.lang=$4
-           LEFT JOIN public_locale_ready mt ON NOT mt.on_docs AND mt.path='/module/'||m.slug AND mt.lang=$4
+           LEFT JOIN public_locale_ready d ON $4<>'ru' AND d.on_docs AND d.path='/'||m.slug||'/'||p.slug AND d.lang=$4
+           LEFT JOIN public_locale_ready mt ON $4<>'ru' AND NOT mt.on_docs AND mt.path='/module/'||m.slug AND mt.lang=$4
            WHERE p.is_published AND m.status='published' AND ($4='ru' OR d.lang IS NOT NULL)
              AND catalog_search_preset(m.compatible_builds,m.is_free,$3)
          )
@@ -125,30 +158,96 @@ pub(super) async fn suggest_all(
     Query(query): Query<CatalogQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let terms = search_terms(&query);
+    let docs_enabled = super::presentation::CURRENT
+        .try_with(|layout| layout.page("docs"))
+        .unwrap_or(true);
+    let forum_enabled = super::presentation::CURRENT
+        .try_with(|layout| layout.page("forum"))
+        .unwrap_or(true);
+    if terms.is_empty() {
+        let empty = if query.context.as_deref() == Some("forum") {
+            bytes::Bytes::from_static(br#"{"topics":[],"modules":[],"docs":[]}"#)
+        } else {
+            bytes::Bytes::from_static(br#"{"modules":[],"docs":[]}"#)
+        };
+        return Ok((
+            [
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                (header::CONTENT_TYPE, HeaderValue::from_static("application/json")),
+            ],
+            empty,
+        ));
+    }
+    let cache_key = format!(
+        "search:all:{locale}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        query.context.as_deref().unwrap_or_default(),
+        terms.join("|"),
+        query.build.as_deref().unwrap_or_default(),
+        query.php.as_deref().unwrap_or_default(),
+        query.free_only.unwrap_or(false),
+        preset(&query.preset).unwrap_or_default(),
+        docs_enabled,
+        forum_enabled,
+        state.cache.catalog_epoch(),
+        state.cache.locale_epoch(),
+        state.cache.content_epoch(),
+        state.cache.forum_epoch()
+    );
+    let st = state.clone();
+    let payload = state
+        .cache
+        .get_or_load_search(cache_key, move || async move {
+            let value = suggest_all_uncached(&st, &locale, &query, &terms, docs_enabled, forum_enabled).await?;
+            let json = serde_json::to_vec(&value).map_err(anyhow::Error::from)?;
+            Ok(bytes::Bytes::from(json))
+        })
+        .await?;
+    Ok((
+        [
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (header::CONTENT_TYPE, HeaderValue::from_static("application/json")),
+        ],
+        payload,
+    ))
+}
+
+async fn suggest_all_uncached(
+    state: &AppState,
+    locale: &str,
+    query: &CatalogQuery,
+    terms: &[String],
+    docs_enabled: bool,
+    forum_enabled: bool,
+) -> Result<serde_json::Value, AppError> {
     if query.context.as_deref()==Some("forum") {
-        let enabled=super::presentation::CURRENT.try_with(|l|l.page("forum")).unwrap_or(true);
+        let enabled=forum_enabled;
         let mut topics=Vec::new();
         if enabled && !terms.is_empty() {
             let hits:Vec<(String,String,String)>=sqlx::query_as("SELECT '/forum/'||c.slug||'/'||t.slug,coalesce(l.title,t.title),c.title
             FROM forum_topics t JOIN forum_categories c ON c.id=t.category_id
-            LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path='/forum/'||c.slug||'/'||t.slug AND l.lang=$2
+            LEFT JOIN public_locale_ready l ON $2<>'ru' AND NOT l.on_docs AND l.path='/forum/'||c.slug||'/'||t.slug AND l.lang=$2
             WHERE NOT t.hidden AND EXISTS(SELECT 1 FROM unnest($1::text[]) q WHERE t.search_doc @@ websearch_to_tsquery('simple',q)
             OR word_similarity(q,coalesce(l.title,t.title))>=0.45
             OR EXISTS(SELECT 1 FROM forum_posts p WHERE p.topic_id=t.id AND NOT p.hidden AND p.search_doc @@ websearch_to_tsquery('simple',q)))
             ORDER BY t.is_pinned DESC,t.last_post_at DESC,t.id LIMIT 5")
-            .bind(&terms).bind(&locale).fetch_all(&state.db).await?;
-            topics=hits.into_iter().map(|(url,title,module)|serde_json::json!({"url":miropencart_templates::locale::path(&locale,&url),"title":title,"module":module})).collect();
+            .bind(terms).bind(locale).fetch_all(&state.db).await?;
+            topics=hits.into_iter().map(|(url,title,module)|serde_json::json!({"url":miropencart_templates::locale::path(locale,&url),"title":title,"module":module})).collect();
         }
-        return Ok(([(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Json(serde_json::json!({"topics":topics,"modules":[],"docs":[]}))));
+        return Ok(serde_json::json!({"topics":topics,"modules":[],"docs":[]}));
     }
     let (modules, mut docs) = tokio::try_join!(
-        module_results(&state, &locale, &query, &terms, 4),
-        document_results(&state, &query, &terms, &locale),
+        module_results(state, locale, query, terms, 4),
+        async {
+            if docs_enabled {
+                document_results(state, query, terms, locale).await
+            } else {
+                Ok(Vec::new())
+            }
+        },
     )?;
-    if locale == "ru" && docs.is_empty() && !modules.is_empty()
-        && super::presentation::CURRENT.try_with(|layout| layout.page("docs")).unwrap_or(true)
-    {
+    if locale == "ru" && docs.is_empty() && !modules.is_empty() && docs_enabled {
         let slugs: Vec<_> = modules.iter().map(|module| module.slug.as_str()).collect();
+        let docs_base = format!("{}/", state.config.docs_origin.as_str().trim_end_matches('/'));
         docs = sqlx::query_as(
             "SELECT m.title AS module,p.title,$2 || m.slug || '/' || p.slug AS url
              FROM modules m JOIN LATERAL (
@@ -157,7 +256,7 @@ pub(super) async fn suggest_all(
              ) p ON true
              WHERE m.status='published' AND m.slug=ANY($1)
              ORDER BY array_position($1,m.slug) LIMIT 3"
-        ).bind(slugs).bind(state.config.docs_origin.as_str()).fetch_all(&state.db).await?;
+        ).bind(slugs).bind(docs_base).fetch_all(&state.db).await?;
     }
     let modules: Vec<_> = modules.into_iter().map(|module| {
         let compatibility = super::catalog::card_builds(&module.compatibility);
@@ -166,11 +265,8 @@ pub(super) async fn suggest_all(
             "cover_url":module.cover_url, "price":module.price, "compatibility":compatibility,
         })
     }).collect();
-    Ok(([(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-        Json(serde_json::json!({"modules":modules, "docs":docs}))))
+    Ok(serde_json::json!({"modules":modules, "docs":docs}))
 }
-
-type VectorCache = std::collections::VecDeque<([u8; 32], std::time::Instant, String)>;
 
 async fn query_embedding(
     state: &AppState,
@@ -179,20 +275,27 @@ async fn query_embedding(
     headers: &axum::http::HeaderMap,
 ) -> Option<String> {
     use crate::services::{ai_provider, auth};
+    use moka::future::Cache;
     use sha2::{Digest, Sha256};
-    use std::{sync::{LazyLock, Mutex}, time::{Duration, Instant}};
+    use std::{sync::LazyLock, time::Duration};
 
-    static CACHE: LazyLock<Mutex<VectorCache>> = LazyLock::new(Mutex::default);
+    static EMBED_CACHE: LazyLock<Cache<[u8; 32], String>> = LazyLock::new(|| {
+        Cache::builder()
+            .max_capacity(512)
+            .time_to_live(Duration::from_secs(600))
+            .build()
+    });
     static IN_FLIGHT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     let query = query.trim().to_lowercase();
     let key: [u8; 32] = Sha256::digest(format!("{}\0{query}", provider.settings.embedding_model)).into();
-    {
-        let cache = CACHE.lock().ok()?;
-        if let Some((_, _, vector)) = cache.iter().find(|(k, t, _)| k == &key && t.elapsed() < Duration::from_secs(600)) {
-            return Some(vector.clone());
-        }
+    if let Some(vector) = EMBED_CACHE.get(&key).await {
+        return Some(vector);
     }
     let _slot = IN_FLIGHT.try_acquire().ok()?;
+    // Double-check after acquiring slot in case another request just populated it.
+    if let Some(vector) = EMBED_CACHE.get(&key).await {
+        return Some(vector);
+    }
     let buyer = super::customer::current(state, headers).await.ok()?.map(|u| u.id);
     if buyer.is_none() {
         let address = (std::env::var("TRUST_PROXY_REAL_IP").as_deref() == Ok("1"))
@@ -210,9 +313,7 @@ async fn query_embedding(
         provider.embeddings(&format!("catalog-search:{}", uuid::Uuid::now_v7()), &[query])
     ).await.ok()?.ok()?;
     let vector = serde_json::to_string(embeddings.first()?).ok()?;
-    let mut cache = CACHE.lock().ok()?;
-    if cache.len() >= 256 { cache.pop_front(); }
-    cache.push_back((key, Instant::now(), vector.clone()));
+    EMBED_CACHE.insert(key, vector.clone()).await;
     Some(vector)
 }
 

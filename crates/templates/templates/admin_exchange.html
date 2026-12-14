@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Биржа и эскроу — Админка Мир OpenCart{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-6xl space-y-6">
+  <header class="flex flex-wrap items-center justify-between gap-4 border-b border-(--border) pb-4">
+    <div>
+      <h1 class="text-2xl font-bold text-(--ink)">Биржа Мир OpenCart: тарифы, шлюзы и арбитраж</h1>
+      <p class="text-sm text-(--muted)">Управление всеми 6 каналами монетизации биржи, проверками OCMOD/ФНС НПД и разбором споров.</p>
+    </div>
+    <a href="/admin" class="secondary-button">← В админку</a>
+  </header>
+
+  <form method="post" action="/admin/exchange/settings"
+        hx-post="/admin/exchange/settings" hx-target="#admin-exchange-settings-status" hx-swap="innerHTML" hx-disable="find button"
+        class="rounded-xl border border-(--border) bg-white p-6 space-y-5 text-sm">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="text-lg font-bold text-(--ink)">Тарифная сетка и интеграции эскроу</h2>
+      <span id="admin-exchange-settings-status" role="status" class="text-xs"></span>
+    </div>
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <label class="block space-y-1">
+        <span>Стандартная комиссия (bps)</span>
+        <input type="number" name="fee_standard_bps" value="{{ settings.fee_standard_bps }}" class="field-input w-full tabular-nums">
+      </label>
+      <label class="block space-y-1">
+        <span>Комиссия PRO (bps)</span>
+        <input type="number" name="fee_pro_bps" value="{{ settings.fee_pro_bps }}" class="field-input w-full tabular-nums">
+      </label>
+      <label class="block space-y-1">
+        <span>По знакомству (bps)</span>
+        <input type="number" name="fee_friendly_bps" value="{{ settings.fee_friendly_bps }}" class="field-input w-full tabular-nums">
+      </label>
+      <label class="block space-y-1">
+        <span>B2B Эльба/Номинальный (bps)</span>
+        <input type="number" name="b2b_surcharge_bps" value="{{ settings.b2b_surcharge_bps }}" class="field-input w-full tabular-nums">
+      </label>
+      <label class="block space-y-1">
+        <span>Подписка PRO (₽/мес)</span>
+        <input type="number" name="pro_monthly_rub" value="{{ settings.pro_monthly_kopecks / 100 }}" class="field-input w-full tabular-nums">
+      </label>
+      <label class="block space-y-1">
+        <span>Срочный буст + TG/MAX (₽)</span>
+        <input type="number" name="urgent_boost_rub" value="{{ settings.urgent_boost_kopecks / 100 }}" class="field-input w-full tabular-nums">
+      </label>
+      <label class="block space-y-1">
+        <span>Буст отклика (₽)</span>
+        <input type="number" name="bid_boost_rub" value="{{ settings.bid_boost_kopecks / 100 }}" class="field-input w-full tabular-nums">
+      </label>
+      <label class="block space-y-1">
+        <span>Приватный NDA-тендер (₽)</span>
+        <input type="number" name="nda_private_rub" value="{{ settings.nda_private_kopecks / 100 }}" class="field-input w-full tabular-nums">
+      </label>
+    </div>
+
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+      <label class="flex items-center gap-2"><input type="checkbox" name="enabled" value="1"{% if settings.enabled %} checked{% endif %}> Биржа активна</label>
+      <label class="flex items-center gap-2"><input type="checkbox" name="require_ocmod_scan" value="1"{% if settings.require_ocmod_scan %} checked{% endif %}> Блокировать critical в OCMOD</label>
+      <label class="flex items-center gap-2"><input type="checkbox" name="require_npd_check_before_payout" value="1"{% if settings.require_npd_check_before_payout %} checked{% endif %}> Проверка ФНС НПД перед выплатой</label>
+      <label class="flex items-center gap-2"><input type="checkbox" name="allow_b2b_nominal_escrow" value="1"{% if settings.allow_b2b_nominal_escrow %} checked{% endif %}> B2B Эльба + Номинальный счёт</label>
+      <label class="flex items-center gap-2"><input type="checkbox" name="notify_tg_max_on_new_task" value="1"{% if settings.notify_tg_max_on_new_task %} checked{% endif %}> Уведомления TG / MAX</label>
+      <label class="flex items-center gap-2"><input type="checkbox" name="anti_bypass_guard_enabled" value="1"{% if settings.anti_bypass_guard_enabled %} checked{% endif %}> Анти-обход контактов в откликах</label>
+      <label class="flex items-center gap-2"><input type="checkbox" name="ai_brief_enabled" value="1"{% if settings.ai_brief_enabled %} checked{% endif %}> ИИ-архитектор ТЗ + подбор модулей</label>
+      <label class="block space-y-1">
+        <span>Фора PRO (мин.) / Автоприёмка (дн.)</span>
+        <div class="flex gap-2">
+          <input type="number" name="pro_head_start_minutes" value="{{ settings.pro_head_start_minutes }}" class="field-input w-20 tabular-nums">
+          <input type="number" name="auto_accept_days" value="{{ settings.auto_accept_days }}" class="field-input w-20 tabular-nums">
+        </div>
+      </label>
+    </div>
+
+    <button type="submit" class="primary-button">Сохранить настройки биржи</button>
+  </form>
+
+  <section class="space-y-4">
+    <h2 class="text-lg font-bold text-(--ink)">Арбитраж споров ({{ disputes.len() }})</h2>
+    {% for d in disputes %}
+    <article class="rounded-xl border border-(--border) bg-white p-5 space-y-3 text-sm">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <strong>{{ d.deal_number }} · {{ d.deal_title }}</strong>
+        <span class="font-mono tabular-nums">{{ d.gross }} ({{ d.total_fee_pct }}% комиссия) · {{ d.status }}</span>
+      </div>
+      <p class="text-(--muted)">Причина: {{ d.reason }}</p>
+      {% if !d.ai_summary.is_empty() %}
+      <p class="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700">{{ d.ai_summary }}</p>
+      {% endif %}
+      {% if d.status == "open" %}
+      <form method="post" action="/admin/exchange/disputes/{{ d.id }}/resolve"
+            hx-post="/admin/exchange/disputes/{{ d.id }}/resolve" hx-target="#dispute-status-{{ d.id }}" hx-swap="innerHTML" hx-disable="find button"
+            class="flex flex-wrap items-center gap-2">
+        <label class="text-xs">Возврат заказчику (%):
+          <input type="number" name="buyer_refund_percent" min="0" max="100" value="30" class="field-input w-20 tabular-nums">
+        </label>
+        <button type="submit" class="primary-button text-xs">Утвердить сплит эскроу</button>
+        <span id="dispute-status-{{ d.id }}" role="status" class="text-xs"></span>
+      </form>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

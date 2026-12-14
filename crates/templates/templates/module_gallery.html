@@ -12,7 +12,7 @@
   {% if !gallery_videos.is_empty() %}
   {% if images.is_empty() %}{% if let Some(video) = gallery_videos.first() %}
   <a class="gallery-stage relative" data-gallery-intro data-gallery-video="{{ video.anchor }}" href="{{ video.original_url }}" aria-label="{{ "Смотреть видео"|tr }} · {{ video.provider }}">
-    {% if !video.thumbnail.is_empty() %}<img class="absolute inset-0" alt="" src="{{ video.thumbnail }}" referrerpolicy="no-referrer">{% endif %}<span class="review-play">▶</span>
+    {% if !video.thumbnail.is_empty() %}<img class="absolute inset-0 h-full w-full object-contain" width="960" height="600" fetchpriority="high" decoding="async" alt="" src="{{ video.thumbnail }}" referrerpolicy="no-referrer">{% endif %}<span class="review-play">▶</span>
   </a>
   {% endif %}{% endif %}
   <figure data-gallery-movie hidden>

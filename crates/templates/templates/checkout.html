@@ -36,14 +36,32 @@
       <label class="block text-sm">{{ "Промокод"|tr }}<input name="promo" maxlength="40" class="field-input mt-1" autocomplete="off"></label>
       {% endif %}
       {% if needs_domain %}
-      <label class="block text-sm">{{ "Домены магазинов"|tr }}<textarea name="domains" rows="3" maxlength="25500" class="field-input mt-1" placeholder="shop.example.ru" required></textarea></label>
-      {% if needs_test_domain %}
-      <label class="block text-sm">{{ "Тестовые домены (необязательно)"|tr }}
-        <textarea name="test_domains" rows="3" maxlength="25500" class="field-input mt-1" placeholder="stage.example.ru" aria-describedby="test-domains-help"></textarea>
-        <span id="test-domains-help" class="mt-1 block text-xs text-(--muted)">{{ "Порядок строк совпадает с рабочими доменами. Оставьте строку пустой, если для лицензии нет тестового домена."|tr }}</span>
-      </label>
-      {% endif %}
-      <p class="text-sm text-slate-600">{{ "По одному домену на лицензию. Каждый домен — на новой строке."|tr }}</p>
+      <fieldset class="space-y-3 rounded-lg border border-(--border) p-3.5" data-domain-fieldset>
+        <legend class="px-1 text-sm font-semibold">{{ "Домены для активации лицензии"|tr }}</legend>
+        {% if allow_deferred_domains %}
+        <label class="flex cursor-pointer items-start gap-2.5 rounded-md bg-slate-50 p-2.5 text-sm">
+          <input type="checkbox" name="deferred_activation" value="1" class="mt-0.5 h-4 w-4" data-deferred-toggle>
+          <span>
+            <strong class="block font-medium text-slate-900">{{ "Укажу домены позже (отложенная активация)"|tr }}</strong>
+            <span class="mt-0.5 block text-xs text-slate-600">{{ "Удобно для студий и покупок впрок. В вебхук автору уйдёт activation_mode=deferred, а ключ сгенерируется автоматически сразу после привязки домена в /account."|tr }}</span>
+          </span>
+        </label>
+        {% endif %}
+        <div class="space-y-3" data-domain-inputs>
+          <label class="block text-sm font-medium">{{ "Основные домены магазинов"|tr }}
+            <textarea name="domains" rows="3" maxlength="25500" class="field-input mt-1 font-mono text-sm" placeholder="shop.example.ru" data-main-domains required></textarea>
+            <span class="mt-1 block text-xs text-(--muted)">{{ "Протокол https:// и префикс www. удаляются автоматически. По одному уникальному домену на лицензию (каждый с новой строки)."|tr }}</span>
+            <span class="mt-1 block font-mono text-xs text-emerald-700" data-domain-preview hidden></span>
+          </label>
+          {% if needs_test_domain %}
+          <label class="block text-sm font-medium">{{ "Тестовые домены (dev / stage, необязательно)"|tr }}
+            <textarea name="test_domains" rows="3" maxlength="25500" class="field-input mt-1 font-mono text-sm" placeholder="stage.example.ru" aria-describedby="test-domains-help"></textarea>
+            <span id="test-domains-help" class="mt-1 block text-xs text-(--muted)">{{ "Порядок строк совпадает с рабочими доменами. Оставьте строку пустой, если для лицензии не нужен тестовый домен."|tr }}</span>
+          </label>
+          {% endif %}
+        </div>
+      </fieldset>
+      <script src="{{ "/static/js/checkout-domains.js"|asset }}" defer></script>
       {% endif %}
       {% if !demo && (company_card || bank) %}
       <fieldset class="space-y-2 border-t border-(--border) pt-3">

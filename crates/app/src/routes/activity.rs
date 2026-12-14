@@ -165,7 +165,7 @@ async fn report(
         versions=sqlx::query_as("SELECT version,label,sum(total)::bigint FROM module_issue_days WHERE seller_id=$1 AND module_id=$2 AND day BETWEEN $3::text::date AND $4::text::date GROUP BY version,label ORDER BY sum(total) DESC,version,label").bind(owner).bind(id).bind(&start).bind(&end).fetch_all(&mut *tx).await?;
         let timeline:Vec<(String,i64,i64)>=sqlx::query_as("WITH span AS (SELECT ($3::text::date+i) AS day FROM generate_series(0,$4::text::date-$3::text::date) i),
         d AS (SELECT day,sum(total)::bigint n FROM module_issue_days WHERE seller_id=$1 AND module_id=$2 AND day BETWEEN $3::text::date AND $4::text::date GROUP BY day),
-        t AS (SELECT (at AT TIME ZONE 'Europe/Moscow')::date AS day,count(DISTINCT order_id) n FROM seller_trade_operations WHERE seller_id=$1 AND module_id=$2 AND kind='sale' AND (at AT TIME ZONE 'Europe/Moscow')::date BETWEEN $3::text::date AND $4::text::date GROUP BY 1)
+        t AS (SELECT (at AT TIME ZONE 'Europe/Moscow')::date AS day,count(DISTINCT order_id) n FROM seller_trade_operations WHERE seller_id=$1 AND module_id=$2 AND kind='sale' AND at>=($3::text::date::timestamp AT TIME ZONE 'Europe/Moscow') AND at<(($4::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow') GROUP BY 1)
         SELECT span.day::text,coalesce(d.n,0),coalesce(t.n,0) FROM span LEFT JOIN d USING(day) LEFT JOIN t USING(day) ORDER BY span.day DESC").bind(owner).bind(id).bind(&start).bind(&end).fetch_all(&mut *tx).await?;
         let peak = timeline
             .iter()
@@ -182,7 +182,7 @@ async fn report(
                 width: (downloads + sales) * 100 / peak,
             })
             .collect();
-        let data:Vec<(String,String,Uuid,i64,i64,i64,String,i32)>=sqlx::query_as("SELECT to_char(at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),kind,order_id,gross,refund,credit,reference,qty FROM seller_trade_operations WHERE seller_id=$1 AND module_id=$2 AND (at AT TIME ZONE 'Europe/Moscow')::date BETWEEN $3::text::date AND $4::text::date ORDER BY at DESC,reference,kind LIMIT 26 OFFSET $5").bind(owner).bind(id).bind(&start).bind(&end).bind(i64::from(page-1)*25).fetch_all(&mut *tx).await?;
+        let data:Vec<(String,String,Uuid,i64,i64,i64,String,i32)>=sqlx::query_as("SELECT to_char(at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),kind,order_id,gross,refund,credit,reference,qty FROM seller_trade_operations WHERE seller_id=$1 AND module_id=$2 AND at>=($3::text::date::timestamp AT TIME ZONE 'Europe/Moscow') AND at<(($4::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow') ORDER BY at DESC,reference,kind LIMIT 26 OFFSET $5").bind(owner).bind(id).bind(&start).bind(&end).bind(i64::from(page-1)*25).fetch_all(&mut *tx).await?;
         if data.len() > 25 {
             next = link(page + 1);
         }

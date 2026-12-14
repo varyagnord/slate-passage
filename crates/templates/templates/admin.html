@@ -17,8 +17,12 @@
 </div>
 <div class="staff-dashboard-grid mt-6">
   <section class="surface"><h2 class="text-lg font-bold">Требует внимания</h2>
-    {% if applications==0 && receipts==0 && (pending_payouts==0 || !staff_owner) && unread==0 %}<p class="mt-3 text-sm text-(--muted)">Новых задач нет.</p>{% endif %}
+    {% if pending_modules==0 && sla_breached_modules==0 && quarantined_releases==0 && scan_blocked_releases==0 && applications==0 && receipts==0 && (pending_payouts==0 || !staff_owner) && unread==0 %}<p class="mt-3 text-sm text-(--muted)">Новых задач нет.</p>{% endif %}
     <ul class="mt-2 divide-y divide-(--border)">
+      {% if pending_modules>0 %}<li><a class="staff-nav-link justify-between" href="/admin/modules?view=pending">Модули на модерации <strong>{{ pending_modules }}</strong></a></li>{% endif %}
+      {% if sla_breached_modules>0 %}<li><a class="staff-nav-link justify-between" href="/admin/modules?view=security">Просрочен SLA модерации <strong>{{ sla_breached_modules }}</strong></a></li>{% endif %}
+      {% if scan_blocked_releases>0 %}<li><a class="staff-nav-link justify-between" href="/admin/modules?view=security">Блокировки сканера ZIP/OCMOD <strong>{{ scan_blocked_releases }}</strong></a></li>{% endif %}
+      {% if quarantined_releases>0 %}<li><a class="staff-nav-link justify-between" href="/admin/modules?view=anomalies">Релизы на карантине <strong>{{ quarantined_releases }}</strong></a></li>{% endif %}
       {% if applications>0 %}<li><a class="staff-nav-link justify-between" href="/admin/authors/applications">Заявки авторов <strong>{{ applications }}</strong></a></li>{% endif %}
       {% if receipts>0 %}<li><a class="staff-nav-link justify-between" href="/admin/payments#pending-receipts">Задержанные чеки <strong>{{ receipts }}</strong></a></li>{% endif %}
       {% if staff_owner && pending_payouts>0 %}<li><a class="staff-nav-link justify-between" href="/admin/payouts#settlements">Незакрытые выплаты <strong>{{ pending_payouts }}</strong></a></li>{% endif %}

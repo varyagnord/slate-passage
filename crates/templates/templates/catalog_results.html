@@ -5,6 +5,8 @@
         hx-target="#catalog-results"
         hx-swap="outerMorph transition:true"
         hx-push-url="true"
+        hx-sync="this:abort"
+        hx-trigger="change from:select, submit"
         hx-disable="find button"
         hx-status:4xx="target:#catalog-feedback swap:innerHTML push:false"
         hx-status:5xx="target:#catalog-feedback swap:innerHTML push:false"
@@ -26,7 +28,7 @@
   {% endif %}
   {% if previous.is_some() || next.is_some() %}
   <nav class="mt-6 flex gap-4" aria-label="{{ "Страницы каталога"|tr }}">
-    {% if let Some(url) = previous %}<a class="admin-link" href="{{ url }}">← {{ "Назад"|tr }}</a>{% endif %}
-    {% if let Some(url) = next %}<a class="admin-link" href="{{ url }}">{{ "Далее"|tr }} →</a>{% endif %}
+    {% if let Some(url) = previous %}<a class="admin-link" href="{{ url }}" hx-get="{{ url }}" hx-target="#catalog-results" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">← {{ "Назад"|tr }}</a>{% endif %}
+    {% if let Some(url) = next %}<a class="admin-link" href="{{ url }}" hx-get="{{ url }}" hx-target="#catalog-results" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">{{ "Далее"|tr }} →</a>{% endif %}
   </nav>{% endif %}
 </div>

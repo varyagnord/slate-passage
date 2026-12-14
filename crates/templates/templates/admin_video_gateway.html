@@ -1,0 +1,371 @@
+{% extends "admin_shell.html" %}
+{% block title %}Видеошлюз (VK Видео / RUTUBE) — Администрирование{% endblock %}
+{% block head_scripts %}
+<script defer src="{{ "/static/js/media-gateway-live.js"|asset }}"></script>
+{% endblock %}
+{% block admin_content %}
+<div class="space-y-6" data-video-gateway-admin data-ws-url="/admin/video-gateway/ws" data-queue-url="/admin/video-gateway/queue">
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-bold">Гибридный видеошлюз (VK Видео / RUTUBE)</h1>
+      <p class="mt-1 text-sm text-slate-600">
+        Приоритет OAuth-каналов авторов + защищённые пулы сообществ площадки с жёстким карантином (<code>privacy_view=nobody</code>) и премодерацией в 1 клик.
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700" data-vg-admin-ws-state>Live WebSocket…</span>
+      <span class="rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900">
+        В карантине: <strong data-vg-pending-count>{{ moderation_queue.len() }}</strong>
+      </span>
+    </div>
+  </header>
+
+  {% if !notice.is_empty() %}
+  <p role="status" class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
+    {% if notice == "settings_saved" %}Политики и квоты видеошлюза сохранены.
+    {% else if notice == "pool_saved" %}Пул видеохостинга сохранён. Токен зашифрован AES-GCM.
+    {% else if notice == "pool_toggled" %}Состояние пула обновлено.
+    {% else if notice == "playlist_saved" %}Правило графа плейлистов сохранено.
+    {% else if notice == "playlist_deleted" %}Правило удалено из графа плейлистов.
+    {% else if notice == "approved" %}Видео одобрено, открыто и перенесено в целевой плейлист.
+    {% else if notice == "rejected" %}Видео отклонено и удалено с хостинга, слот пула освобождён.
+    {% else %}Изменения сохранены.{% endif %}
+  </p>
+  {% endif %}
+
+  <!-- Секция 1: Очередь премодерации карантина -->
+  <section class="surface space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 class="text-lg font-bold">Очередь премодерации (карантин пулов площадки)</h2>
+        <span class="text-xs text-slate-500">Ролики загружены скрытыми (<code>nobody</code> / <code>is_hidden</code>) до вашего одобрения</span>
+      </div>
+      <button type="button" class="admin-link text-xs"
+              hx-get="/admin/video-gateway/queue"
+              hx-target="#vg-moderation-queue"
+              hx-swap="outerMorph">Обновить очередь</button>
+    </div>
+
+    {% block moderation_queue_block %}
+    <div id="vg-moderation-queue">
+    {% if moderation_queue.is_empty() %}
+    <p class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
+      Очередь карантина пуста. Новые загрузки авторов в пулы площадки появятся здесь автоматически.
+    </p>
+    {% else %}
+    <div class="grid gap-4 lg:grid-cols-2">
+      {% for job in moderation_queue %}
+      <article id="mod-job-{{ job.id }}" class="rounded-lg border border-amber-200 bg-amber-50/30 p-4 space-y-3">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <span class="text-xs font-semibold text-blue-700">{{ job.provider_label }} · {{ job.purpose_label }}</span>
+            <h3 class="text-base font-bold text-slate-900">{{ job.title }}</h3>
+            <p class="text-xs text-slate-600">Автор: {{ job.uploader_name }} · {{ job.file_size_mb }} МиБ · {{ job.created_at }} МСК</p>
+            {% if !job.module_title.is_empty() %}
+            <p class="text-xs text-slate-600">Модуль: <strong>{{ job.module_title }}</strong></p>
+            {% endif %}
+          </div>
+          {% if !job.public_url.is_empty() %}
+          <a href="{{ job.public_url }}" target="_blank" rel="noopener" class="admin-link text-xs">Открыть на хостинге ↗</a>
+          {% endif %}
+        </div>
+
+        {% if !job.embed_url.is_empty() %}
+        <div class="aspect-video w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-900">
+          <iframe src="{{ job.embed_url }}" title="{{ job.title }}" class="h-full w-full" loading="lazy" allow="fullscreen; picture-in-picture"></iframe>
+        </div>
+        {% endif %}
+
+        <div class="grid gap-2 sm:grid-cols-2">
+          <form method="post" action="/admin/video-gateway/jobs/{{ job.id }}/approve"
+                hx-post="/admin/video-gateway/jobs/{{ job.id }}/approve"
+                hx-target="#mod-job-{{ job.id }}"
+                hx-swap="outerMorph"
+                class="space-y-2">
+            <input type="text" name="note" maxlength="200" placeholder="Комментарий (необязательно)" class="field-input text-xs">
+            <button type="submit" class="primary-button w-full justify-center text-xs">Одобрить и открыть доступ</button>
+          </form>
+          <form method="post" action="/admin/video-gateway/jobs/{{ job.id }}/reject"
+                hx-post="/admin/video-gateway/jobs/{{ job.id }}/reject"
+                hx-target="#mod-job-{{ job.id }}"
+                hx-swap="outerMorph"
+                class="space-y-2">
+            <input type="text" name="note" maxlength="200" placeholder="Причина отклонения" class="field-input text-xs">
+            <button type="submit" class="secondary-button w-full justify-center text-xs text-rose-700">Отклонить и удалить с хостинга</button>
+          </form>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+    {% endif %}
+    </div>
+    {% endblock %}
+  </section>
+
+  <!-- Секция 2: Глобальные политики безопасности и квоты -->
+  <section class="surface space-y-4">
+    <h2 class="text-lg font-bold">Политики безопасности и лимиты видеошлюза</h2>
+    <form method="post" action="/admin/video-gateway/settings" class="space-y-4">
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <label class="flex items-center gap-2 rounded-lg border border-slate-200 p-3 text-xs font-medium">
+          <input type="checkbox" name="enabled" value="1"{% if settings.enabled %} checked{% endif %}>
+          <span>Включить видеошлюз</span>
+        </label>
+        <label class="flex items-center gap-2 rounded-lg border border-slate-200 p-3 text-xs font-medium">
+          <input type="checkbox" name="require_verified_author" value="1"{% if settings.require_verified_author %} checked{% endif %}>
+          <span>Только верифицированные авторы</span>
+        </label>
+        <label class="flex items-center gap-2 rounded-lg border border-slate-200 p-3 text-xs font-medium">
+          <input type="checkbox" name="require_premoderation" value="1"{% if settings.require_premoderation %} checked{% endif %}>
+          <span>Карантин и премодерация пулов</span>
+        </label>
+        <label class="flex items-center gap-2 rounded-lg border border-slate-200 p-3 text-xs font-medium">
+          <input type="checkbox" name="prefer_author_oauth" value="1"{% if settings.prefer_author_oauth %} checked{% endif %}>
+          <span>Приоритет OAuth-канала автора</span>
+        </label>
+      </div>
+
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <label class="block text-xs">Провайдер по умолчанию
+          <select name="default_provider" class="field-input mt-1">
+            <option value="vk_video"{% if settings.default_provider == "vk_video" %} selected{% endif %}>VK Видео</option>
+            <option value="rutube"{% if settings.default_provider == "rutube" %} selected{% endif %}>RUTUBE</option>
+          </select>
+        </label>
+        <label class="block text-xs">Макс. файл (МиБ, 10–1024)
+          <input type="number" name="max_file_mb" min="10" max="1024" value="{{ settings.max_file_mb }}" class="field-input mt-1" required>
+        </label>
+        <label class="block text-xs">Макс. длительность (сек.)
+          <input type="number" name="max_duration_secs" min="15" max="3600" value="{{ settings.max_duration_secs }}" class="field-input mt-1" required>
+        </label>
+        <label class="block text-xs">Лимит в сутки на автора
+          <input type="number" name="daily_quota_per_user" min="1" max="50" value="{{ settings.daily_quota_per_user }}" class="field-input mt-1" required>
+        </label>
+        <label class="block text-xs">Название альбома карантина
+          <input type="text" name="quarantine_default_title" maxlength="100" value="{{ settings.quarantine_default_title }}" class="field-input mt-1">
+        </label>
+      </div>
+      <button type="submit" class="primary-button text-xs">Сохранить политики</button>
+    </form>
+  </section>
+
+  <!-- Секция 3: Пулы видеохостингов -->
+  <section class="surface space-y-4">
+    <h2 class="text-lg font-bold">Пулы аккаунтов / сообществ площадки (балансировка 10 000 роликов)</h2>
+    {% if !pools.is_empty() %}
+    <div class="grid gap-4 lg:grid-cols-2">
+      {% for pool in pools %}
+      <article class="rounded-lg border border-slate-200 p-4 space-y-3">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <span class="text-xs font-semibold text-blue-700">{{ pool.provider_label }} · Приоритет {{ pool.priority }}</span>
+            <h3 class="text-base font-bold">{{ pool.label }}</h3>
+            <p class="text-xs text-slate-500 font-mono">owner_id: {{ pool.owner_id }} · quarantine_album: {% if pool.quarantine_album_id.is_empty() %}—{% else %}{{ pool.quarantine_album_id }}{% endif %}</p>
+          </div>
+          <form id="pool-toggle-{{ pool.id }}" method="post" action="/admin/video-gateway/pools/{{ pool.id }}/toggle"
+                hx-post="/admin/video-gateway/pools/{{ pool.id }}/toggle"
+                hx-target="#pool-toggle-{{ pool.id }}"
+                hx-swap="outerMorph">
+            <input type="hidden" name="enabled" value="{% if pool.enabled %}0{% else %}1{% endif %}">
+            <button type="submit" class="{% if pool.enabled %}secondary-button{% else %}primary-button{% endif %} text-xs">{% if pool.enabled %}Отключить{% else %}Включить{% endif %}</button>
+          </form>
+        </div>
+        <div class="space-y-1">
+          <div class="flex justify-between text-xs text-slate-600 tabular-nums">
+            <span>Заполненность: {{ pool.current_videos }} / {{ pool.max_videos }}</span>
+            <span>{{ pool.utilization_pct }}%</span>
+          </div>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+            <div class="h-full {% if pool.utilization_pct >= 85 %}bg-rose-600{% else %}bg-blue-600{% endif %}" style="width: {{ pool.utilization_pct }}%"></div>
+          </div>
+        </div>
+        <p class="text-xs text-slate-600">Токен: <strong>{% if pool.has_token %}зашифрован{% else %}отсутствует{% endif %}</strong></p>
+        {% if !pool.last_error.is_empty() %}
+        <p class="rounded bg-rose-50 px-3 py-1.5 text-xs text-rose-800">{{ pool.last_error }}</p>
+        {% endif %}
+        <details class="pt-1">
+          <summary class="cursor-pointer text-xs font-medium text-blue-700">Редактировать пул / ротировать токен</summary>
+          <form method="post" action="/admin/video-gateway/pools" class="mt-3 grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2">
+            <input type="hidden" name="id" value="{{ pool.id }}">
+            <input type="hidden" name="provider" value="{{ pool.provider }}">
+            <label class="block text-xs">Название пула
+              <input name="label" value="{{ pool.label }}" maxlength="80" class="field-input mt-1" required>
+            </label>
+            <label class="block text-xs">owner_id
+              <input type="number" name="owner_id" value="{{ pool.owner_id }}" class="field-input mt-1" required>
+            </label>
+            <label class="block text-xs sm:col-span-2">Новый токен (оставьте пустым чтобы не менять)
+              <input type="password" name="token" autocomplete="new-password" class="field-input mt-1">
+            </label>
+            <label class="block text-xs">ID альбома карантина
+              <input name="quarantine_album_id" value="{{ pool.quarantine_album_id }}" maxlength="64" class="field-input mt-1">
+            </label>
+            <label class="block text-xs">Лимит роликов (≥ {{ pool.current_videos }})
+              <input type="number" name="max_videos" min="{{ pool.current_videos }}" max="10000" value="{{ pool.max_videos }}" class="field-input mt-1" required>
+            </label>
+            <label class="block text-xs">Приоритет
+              <input type="number" name="priority" min="1" max="1000" value="{{ pool.priority }}" class="field-input mt-1" required>
+            </label>
+            <div class="flex items-end justify-between gap-2">
+              <label class="flex items-center gap-2 text-xs pb-2"><input type="checkbox" name="enabled" value="1"{% if pool.enabled %} checked{% endif %}>Активен</label>
+              <button type="submit" class="primary-button text-xs">Сохранить пул</button>
+            </div>
+          </form>
+        </details>
+      </article>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <details class="rounded-lg border border-slate-200 bg-slate-50/70 p-4"{% if pools.is_empty() %} open{% endif %}>
+      <summary class="cursor-pointer font-semibold text-sm">+ Добавить пул VK Видео или RUTUBE</summary>
+      <form method="post" action="/admin/video-gateway/pools" class="mt-4 grid gap-3 sm:grid-cols-3">
+        <label class="block text-xs">Провайдер
+          <select name="provider" class="field-input mt-1">
+            <option value="vk_video">VK Видео (сообщество)</option>
+            <option value="rutube">RUTUBE (Partner API)</option>
+          </select>
+        </label>
+        <label class="block text-xs">Название пула
+          <input name="label" maxlength="80" placeholder="VK Пул #1 — Обзоры модулей" class="field-input mt-1" required>
+        </label>
+        <label class="block text-xs">owner_id (отрицательный для группы VK)
+          <input type="number" name="owner_id" value="0" class="field-input mt-1" required>
+        </label>
+        <label class="block text-xs sm:col-span-2">Токен доступа (VK user/community video или Rutube Bearer)
+          <input type="password" name="token" autocomplete="new-password" class="field-input mt-1" required>
+        </label>
+        <label class="block text-xs">ID альбома карантина
+          <input name="quarantine_album_id" maxlength="64" placeholder="12" class="field-input mt-1">
+        </label>
+        <label class="block text-xs">Лимит роликов в пуле
+          <input type="number" name="max_videos" min="1" max="10000" value="9500" class="field-input mt-1" required>
+        </label>
+        <label class="block text-xs">Приоритет (меньше = выше)
+          <input type="number" name="priority" min="1" max="1000" value="10" class="field-input mt-1" required>
+        </label>
+        <div class="flex items-end justify-between gap-2">
+          <label class="flex items-center gap-2 text-xs pb-2"><input type="checkbox" name="enabled" value="1" checked>Активен</label>
+          <button type="submit" class="primary-button text-xs">Создать пул</button>
+        </div>
+      </form>
+    </details>
+  </section>
+
+  <!-- Секция 4: Граф маршрутизации в плейлисты -->
+  <section class="surface space-y-4">
+    <h2 class="text-lg font-bold">Взвешенный граф маршрутизации плейлистов (PG19 <code>resolve_video_route</code>)</h2>
+    {% if !playlists.is_empty() %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs border-collapse">
+        <thead>
+          <tr class="border-b border-slate-200 text-slate-500">
+            <th class="py-2 pr-3">Назначение</th>
+            <th class="py-2 pr-3">Категория</th>
+            <th class="py-2 pr-3">Пул</th>
+            <th class="py-2 pr-3">Плейлист (ID)</th>
+            <th class="py-2 pr-3">Вес</th>
+            <th class="py-2"></th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for pl in playlists %}
+          <tr>
+            <td class="py-2 pr-3 font-medium">{{ pl.purpose_label }}</td>
+            <td class="py-2 pr-3 font-mono">{% if pl.category_slug.is_empty() %}* (все){% else %}{{ pl.category_slug }}{% endif %}</td>
+            <td class="py-2 pr-3">{{ pl.pool_label }}</td>
+            <td class="py-2 pr-3">{{ pl.playlist_title }} <span class="font-mono text-slate-500">({{ pl.playlist_external_id }})</span></td>
+            <td class="py-2 pr-3 tabular-nums">{{ pl.weight }}</td>
+            <td class="py-2 text-right">
+              <form method="post" action="/admin/video-gateway/playlists/{{ pl.id }}/delete">
+                <button type="submit" class="text-rose-700 hover:underline">Удалить</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if !pools.is_empty() %}
+    <form method="post" action="/admin/video-gateway/playlists" class="grid gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-6 items-end">
+      <label class="block text-xs">Назначение
+        <select name="purpose" class="field-input mt-1">
+          <option value="module_review">Видеообзор модуля</option>
+          <option value="module_guide">Инструкция / настройка</option>
+          <option value="exchange_demo">Демо по Бирже</option>
+          <option value="news">Видео к новости</option>
+        </select>
+      </label>
+      <label class="block text-xs">Категория
+        <select name="category_slug" class="field-input mt-1">
+          <option value="">Любая категория (*)</option>
+          {% for (slug, name) in categories %}
+          <option value="{{ slug }}">{{ name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="block text-xs">Пул
+        <select name="pool_id" class="field-input mt-1">
+          {% for pool in pools %}
+          <option value="{{ pool.id }}">{{ pool.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="block text-xs">ID плейлиста
+        <input name="playlist_external_id" maxlength="64" placeholder="5" class="field-input mt-1">
+      </label>
+      <label class="block text-xs">Название плейлиста
+        <input name="playlist_title" maxlength="120" placeholder="Оплата и доставка OpenCart" class="field-input mt-1" required>
+      </label>
+      <div class="flex flex-col gap-2">
+        <input type="hidden" name="weight" value="100">
+        <button type="submit" class="primary-button text-xs justify-center">Добавить ребро</button>
+      </div>
+    </form>
+    {% endif %}
+  </section>
+
+  <!-- Секция 5: Журнал последних загрузок -->
+  <section class="surface space-y-3">
+    <h2 class="text-lg font-bold">Последние задачи видеошлюза</h2>
+    {% if recent_jobs.is_empty() %}
+    <p class="text-sm text-slate-500">Загрузок через видеошлюз ещё не было.</p>
+    {% else %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs border-collapse">
+        <thead>
+          <tr class="border-b border-slate-200 text-slate-500">
+            <th class="py-2 pr-3">Ролик</th>
+            <th class="py-2 pr-3">Автор</th>
+            <th class="py-2 pr-3">Режим / Провайдер</th>
+            <th class="py-2 pr-3">Статус</th>
+            <th class="py-2 pr-3">Размер</th>
+            <th class="py-2 pr-3">Ссылка / Примечание</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for job in recent_jobs %}
+          <tr>
+            <td class="py-2 pr-3 font-medium">{{ job.title }}</td>
+            <td class="py-2 pr-3">{{ job.uploader_name }}</td>
+            <td class="py-2 pr-3">{{ job.provider_label }} · {{ job.ownership_label }}</td>
+            <td class="py-2 pr-3 font-semibold">{{ job.status_label }} ({{ job.progress_pct }}%)</td>
+            <td class="py-2 pr-3 tabular-nums">{{ job.file_size_mb }} МиБ</td>
+            <td class="py-2 pr-3 max-w-xs truncate">
+              {% if !job.public_url.is_empty() %}
+              <a href="{{ job.public_url }}" target="_blank" rel="noopener" class="text-blue-700 underline">{{ job.public_url }}</a>
+              {% else if !job.last_error.is_empty() %}
+              <span class="text-rose-700">{{ job.last_error }}</span>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

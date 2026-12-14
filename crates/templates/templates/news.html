@@ -1,8 +1,10 @@
 {% extends "base.html" %}
 {% import "social_metadata.html" as preview %}
-{% block seo %}<meta name="description" content="{% if article %}{% for item in items %}{{ item.excerpt }}{% endfor %}{% else %}{{ "Новости сайта"|tr }}. {% for item in items.iter().take(2) %}{{ item.title }}. {% endfor %}{% endif %}">{% endblock %}
+{% import "breadcrumbs.html" as crumbs %}
+{% block seo %}<meta name="description" content="{% if article %}{% for item in items %}{{ item.excerpt }}{% endfor %}{% else %}{{ "Новости сайта"|tr }}. {% for item in items.iter().take(2) %}{{ item.title }}. {% endfor %}{% endif %}">{% if article && !news_article_json.is_empty() && !page.noindex %}<script type="application/ld+json">{{ news_article_json|safe }}</script>{% endif %}{% endblock %}
 {% block social %}{% if article %}{% for item in items %}{{ preview::card(page, item.title, item.excerpt, "", "article") }}{% endfor %}{% else %}{{ preview::card(page, "Новости сайта"|tr, "Изменения маркетплейса"|tr, "", "website") }}{% endif %}{% endblock %}
 {% block title %}{% if article %}{% for item in items %}{{ item.title }}{% endfor %}{% else %}{{ "Новости сайта"|tr }}{% endif %} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block breadcrumbs %}{% if article %}{% for item in items %}{{ crumbs::trail(marketplace, item.title, "Новости сайта"|tr, "/news") }}{% endfor %}{% else %}{{ crumbs::trail(marketplace, "Новости сайта"|tr) }}{% endif %}{% endblock %}
 {% block content %}
 <section class="mx-auto max-w-4xl space-y-5">
   {% if article %}
@@ -19,9 +21,9 @@
     {% if article %}
     <h1 class="text-3xl font-bold">{{ item.title }}</h1>
     <p class="mt-4 text-lg">{{ item.excerpt }}</p>
-    <div class="prose-content mt-6">{{ item.content_html|safe }}</div>
+    <div class="prose-content mt-6" hx-ignore>{{ item.content_html|safe }}</div>
     {% else %}
-    <h2 class="text-xl font-bold"><a class="text-blue-800 hover:underline" href="{{ ""|locale_prefix }}/news/{{ item.slug }}">{{ item.title }}</a></h2>
+    <h2 class="text-xl font-bold"><a class="text-blue-800 hover:underline" href="{{ ""|locale_prefix }}/news/{{ item.slug }}" hx-preload="mousedown">{{ item.title }}</a></h2>
     <p class="mt-2">{{ item.excerpt }}</p>
     {% endif %}
   </article>

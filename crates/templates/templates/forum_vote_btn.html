@@ -1,0 +1,15 @@
+{% if signed_in %}
+<form method="post" action="{{ action }}" class="inline-flex"
+      hx-post="{{ action }}" hx-swap="outerMorph" hx-disable="find button">
+  {% if !post_id.is_empty() %}<input type="hidden" name="post_id" value="{{ post_id }}">{% endif %}
+  <button type="submit" class="forum-vote-btn{% if voted %} is-voted{% endif %}" aria-pressed="{% if voted %}true{% else %}false{% endif %}">
+    <span>{{ label|tr }}</span>
+    <span class="tabular-nums">{{ votes }}</span>
+  </button>
+</form>
+{% else %}
+<span class="forum-vote-btn is-readonly tabular-nums" title="{{ "Войдите, чтобы отметить полезный ответ"|tr }}">
+  <span>{{ "Полезно"|tr }}</span>
+  <span>{{ votes }}</span>
+</span>
+{% endif %}

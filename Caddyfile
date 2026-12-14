@@ -23,6 +23,26 @@ xn--80ajijhifihgw.xn--p1ai, www.xn--80ajijhifihgw.xn--p1ai, www.miropencart.ru {
     }
     error @early_write 425
     import miropencart-recovery.caddy
+    @realtime {
+        path /chat/ws /messages/ws/* /ws/live /ws/video-jobs /admin/autopublish/ws /admin/video-gateway/ws /exchange/ws/* /forum/ws/* /account/orders/ws/* /*/_assistant/voice-stream /*/_assistant/ask
+    }
+    # Axum serves precompressed .br/.zst/.gz static sidecars and dynamic br/zstd/gzip HTML;
+    # Caddy skips already-encoded responses and compresses any remaining uncompressed assets/HTML at the edge.
+    # Upstream Link preload headers and HTTP 103 Early Hints are forwarded transparently over HTTP/2 and HTTP/3.
+    @compressible {
+        not path /chat/ws /messages/ws/* /ws/live /ws/video-jobs /admin/autopublish/ws /admin/video-gateway/ws /exchange/ws/* /forum/ws/* /account/orders/ws/* /seller/videos/upload /*/_assistant/voice-stream /*/_assistant/ask /module/*/download/* /admin/modules/*/releases/*/download /account/orders/*/documents/* /seller/agreements/*/document
+    }
+    encode @compressible zstd gzip
+    reverse_proxy @realtime app:8080 {
+        flush_interval -1
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Miro-Request-Id {http.request.uuid}
+        transport http {
+            dial_timeout 3s
+            compression off
+        }
+    }
     reverse_proxy app:8080 {
         header_up Host {host}
         header_up X-Real-IP {remote_host}

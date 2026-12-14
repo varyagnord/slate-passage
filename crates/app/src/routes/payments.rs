@@ -31,6 +31,8 @@ pub struct CheckoutForm {
     #[serde(default)]
     pub(super) test_domains: String,
     #[serde(default)]
+    pub(super) deferred_activation: Option<String>,
+    #[serde(default)]
     pub(super) payment_method: String,
     #[serde(default)]
     pub(super) company_name: String,
@@ -71,23 +73,22 @@ pub async fn checkout(
         Err(AppError::NotFound) => return super::cloud_checkout::checkout(state,lang,slug,headers).await,
         Err(err) => return Err(err),
     };
-    if !site_flags::enabled(&state.db, DEMO_CHECKOUT).await? {
+    let (demo_enabled, discounts) = tokio::try_join!(
+        site_flags::enabled(&state.db, DEMO_CHECKOUT),
+        sqlx::query_as::<_, (i32, i16)>(
+            "SELECT min_qty, discount_percent FROM module_volume_discounts
+             WHERE module_id=$1 ORDER BY min_qty",
+        )
+        .bind(module.id)
+        .fetch_all(&state.db),
+    )?;
+    if !demo_enabled {
         return Ok(visitor::no_store((
             StatusCode::SERVICE_UNAVAILABLE,
             "Тестовое оформление отключено.",
         )));
     }
-
-    let discounts: Vec<(i32, i16)> = sqlx::query_as(
-        "SELECT min_qty, discount_percent FROM module_volume_discounts
-         WHERE module_id=$1 ORDER BY min_qty",
-    )
-    .bind(module.id)
-    .fetch_all(&state.db)
-    .await?;
-    let request_id: Uuid = sqlx::query_scalar("SELECT gen_random_uuid()")
-        .fetch_one(&state.db)
-        .await?;
+    let request_id = Uuid::new_v4();
 
     Ok(visitor::no_store(HtmlTemplate(CheckoutTemplate {
         lang,
@@ -102,7 +103,7 @@ pub async fn checkout(
             })
             .collect(),
         request_id: request_id.to_string(),
-        demo: true, test: true, needs_domain: false, needs_test_domain: false, verified_email: true, receipt_email: String::new(), smoke: false, card:false, company_card:false, bank:false,
+        demo: true, test: true, needs_domain: false, needs_test_domain: false, allow_deferred_domains: false, verified_email: true, receipt_email: String::new(), smoke: false, card:false, company_card:false, bank:false,
     })))
 }
 
@@ -253,65 +254,165 @@ pub async fn settings(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Query(query): Query<DashboardQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    let orders: Vec<DemoOrder> = sqlx::query_as(
-        "SELECT id, module_title, quantity, unit_price_kopecks,
-         discount_percent, total_kopecks, show_receipt,
-         to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created
-         FROM demo_orders ORDER BY created_at DESC LIMIT 30",
-    )
-    .fetch_all(&state.db)
-    .await?;
-    let (cloud_orders,pending_receipts): (i64,i64) = sqlx::query_as(
-        "SELECT count(*), count(*) FILTER(WHERE NOT p.is_test AND
-                o.fiscal_receipt_status IN ('submitted','refund_submitted'))
-         FROM cloudpayments_orders p JOIN orders o ON o.id=p.order_id"
-    ).fetch_one(&state.db).await?;
-    let cloud_mode = if super::cloud_checkout::available(&state) {
-        if state.config.cloudpayments_mode=="test" { "Тестовый терминал настроен" } else { "Боевой терминал настроен" }
-    } else { "Выключен" };
+    let available = super::cloud_checkout::available(&state);
     let cloud_checks = super::cloud_checkout::cloud_checks(&state);
-    let fiscal_mode = if cloud_checks { "Cloud-чеки · УСН «Доходы» · без НДС" } else { "Собственная касса CloudKassir" };
-    let cloud_issue = if !super::cloud_checkout::available(&state) {
+    let need_live_receipt = available
+        && state.config.cloudpayments_mode != "test"
+        && cloud_checks
+        && state.config.cloudpayments_live_scope != "smoke";
+
+    let orders_fut = async {
+        sqlx::query_as::<_, DemoOrder>(
+            "SELECT id, module_title, quantity, unit_price_kopecks,
+             discount_percent, total_kopecks, show_receipt,
+             to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created
+             FROM demo_orders ORDER BY created_at DESC LIMIT 30",
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let cloud_stats_fut = async {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT count(*), count(*) FILTER(WHERE NOT p.is_test AND
+                    o.fiscal_receipt_status IN ('submitted','refund_submitted'))
+             FROM cloudpayments_orders p JOIN orders o ON o.id=p.order_id",
+        )
+        .fetch_one(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let live_receipt_fut = async {
+        if need_live_receipt {
+            super::cloud_checkout::live_receipt_seen(&state).await.map_err(AppError::from)
+        } else {
+            Ok(true)
+        }
+    };
+    let last_receipts_fut = async {
+        sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT to_char(max(r.received_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),
+                    to_char(max(r.confirmed_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')
+             FROM cloudkassir_receipts r JOIN cloudpayments_orders p ON p.order_id=r.order_id
+             WHERE p.is_test=$1 AND p.fiscal_source=$2
+               AND (p.terminal_public_id IS NULL OR p.terminal_public_id=$3)",
+        )
+        .bind(state.config.cloudpayments_mode == "test")
+        .bind(&state.config.cloudpayments_fiscal_mode)
+        .bind(&state.config.cloudpayments_public_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let pending_orders_fut = async {
+        sqlx::query_as::<_, (Uuid, String, i64)>(
+            "SELECT o.id,m.title,o.total_kopecks FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
+             JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
+             WHERE NOT p.is_test AND o.paid_at < now()-interval '10 minutes'
+               AND o.fiscal_receipt_status IN ('submitted','refund_submitted')
+             ORDER BY o.paid_at ASC LIMIT 20",
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let routes_fut = async {
+        sqlx::query_as::<_, (String, bool, bool, i16, i64)>(
+            "SELECT provider,cards,sbp,priority,revision FROM acquiring_routes ORDER BY priority,provider",
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let trials_fut = async {
+        sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT provider,method,result,to_char(checked_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') FROM acquiring_trials ORDER BY id DESC LIMIT 10",
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let bank_events_fut = async {
+        sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT stream,kind,operation,to_char(received_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') FROM bank_webhook_receipts ORDER BY id DESC LIMIT 20",
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let checkout_enabled_fut = async {
+        site_flags::enabled(&state.db, DEMO_CHECKOUT)
+            .await
+            .map_err(AppError::from)
+    };
+    let receipt_enabled_fut = async {
+        site_flags::enabled(&state.db, DEMO_RECEIPT)
+            .await
+            .map_err(AppError::from)
+    };
+
+    let (
+        orders,
+        (cloud_orders, pending_receipts),
+        live_receipt_seen,
+        (last_notice, last_receipt),
+        pending_orders,
+        routes,
+        trials,
+        bank_events,
+        checkout_enabled,
+        receipt_enabled,
+    ) = tokio::try_join!(
+        orders_fut,
+        cloud_stats_fut,
+        live_receipt_fut,
+        last_receipts_fut,
+        pending_orders_fut,
+        routes_fut,
+        trials_fut,
+        bank_events_fut,
+        checkout_enabled_fut,
+        receipt_enabled_fut,
+    )?;
+
+    let cloud_mode = if available {
+        if state.config.cloudpayments_mode == "test" {
+            "Тестовый терминал настроен"
+        } else {
+            "Боевой терминал настроен"
+        }
+    } else {
+        "Выключен"
+    };
+    let fiscal_mode = if cloud_checks {
+        "Cloud-чеки · УСН «Доходы» · без НДС"
+    } else {
+        "Собственная касса CloudKassir"
+    };
+    let cloud_issue = if !available {
         "Терминал для сайта ещё не подключён."
-    } else if state.config.cloudpayments_mode=="test" {
+    } else if state.config.cloudpayments_mode == "test" {
         "Терминал в тестовом режиме. Публичный приём карт выключен."
-    } else if cloud_checks && state.config.cloudpayments_live_scope=="smoke" {
+    } else if cloud_checks && state.config.cloudpayments_live_scope == "smoke" {
         "Боевой терминал открыт для одного закрытого заказа."
-    } else if cloud_checks && !super::cloud_checkout::live_receipt_seen(&state).await? {
+    } else if cloud_checks && !live_receipt_seen {
         "Ожидаем подтверждённый чек закрытого заказа. Публичный приём карт выключен."
-    } else if cloud_checks && state.config.cloudpayments_live_scope!="public" {
+    } else if cloud_checks && state.config.cloudpayments_live_scope != "public" {
         "Публичный приём карт выключен настройкой терминала."
     } else if !cloud_checks && state.config.cloudkassir_api_secret.is_empty() {
         "У собственной кассы отсутствует ключ для проверки чеков."
     } else {
         "Продажи доступны для модулей с проверенной выдачей лицензий."
     };
-    let (last_notice,last_receipt):(Option<String>,Option<String>) = sqlx::query_as(
-        "SELECT to_char(max(r.received_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),
-                to_char(max(r.confirmed_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')
-         FROM cloudkassir_receipts r JOIN cloudpayments_orders p ON p.order_id=r.order_id
-         WHERE p.is_test=$1 AND p.fiscal_source=$2
-           AND (p.terminal_public_id IS NULL OR p.terminal_public_id=$3)",
-    ).bind(state.config.cloudpayments_mode=="test").bind(&state.config.cloudpayments_fiscal_mode)
-        .bind(&state.config.cloudpayments_public_id).fetch_one(&state.db).await?;
-    let pending_orders:Vec<(Uuid,String,i64)> = sqlx::query_as(
-        "SELECT o.id,m.title,o.total_kopecks FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
-         JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
-         WHERE NOT p.is_test AND o.paid_at < now()-interval '10 minutes'
-           AND o.fiscal_receipt_status IN ('submitted','refund_submitted')
-         ORDER BY o.paid_at ASC LIMIT 20",
-    ).fetch_all(&state.db).await?;
-    let routes:Vec<(String,bool,bool,i16,i64)>=sqlx::query_as("SELECT provider,cards,sbp,priority,revision FROM acquiring_routes ORDER BY priority,provider")
-        .fetch_all(&state.db).await?;
-    let route_revision=routes.first().map_or(0, |row|row.4);
+    let route_revision = routes.first().map_or(0, |row| row.4);
     Ok(HtmlTemplate(AdminPaymentsTemplate {
-        trials:sqlx::query_as("SELECT provider,method,result,to_char(checked_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') FROM acquiring_trials ORDER BY id DESC LIMIT 10").fetch_all(&state.db).await?,
+        trials,
         route_revision,
-        acquiring:routes.into_iter().map(|(p,c,s,n,_)|(p,c,s,n)).collect(),
-        bank_events:sqlx::query_as("SELECT stream,kind,operation,to_char(received_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') FROM bank_webhook_receipts ORDER BY id DESC LIMIT 20").fetch_all(&state.db).await?,
+        acquiring: routes.into_iter().map(|(p, c, s, n, _)| (p, c, s, n)).collect(),
+        bank_events,
         lang,
-        checkout_enabled: site_flags::enabled(&state.db, DEMO_CHECKOUT).await?,
-        receipt_enabled: site_flags::enabled(&state.db, DEMO_RECEIPT).await?,
+        checkout_enabled,
+        receipt_enabled,
         orders: orders.into_iter().map(Into::into).collect(),
         cloud_mode,
         cloud_terminal: state.config.cloudpayments_public_id.clone(),
@@ -319,7 +420,10 @@ pub async fn settings(
         fiscal_mode,
         cloud_issue,
         last_receipt,
-        pending_orders: pending_orders.into_iter().map(|(id,title,total)|(id.to_string(),title,Kopecks(total))).collect(),
+        pending_orders: pending_orders
+            .into_iter()
+            .map(|(id, title, total)| (id.to_string(), title, Kopecks(total)))
+            .collect(),
         cloud_orders,
         pending_receipts,
         saved: query.saved,

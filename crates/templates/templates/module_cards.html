@@ -2,11 +2,11 @@
 {% let previews = ""|card_previews %}
 <ul class="grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-3">
   {% for m in modules %}
-  <li {% if previews %}data-card-preview{% endif %} class="group relative flex min-w-0 flex-col overflow-hidden rounded-(--brand-radius) border border-(--border) {% if warm %}bg-(--surface-warm){% else %}bg-white{% endif %} focus-within:border-(--accent)">
+  <li {% if previews %}data-card-preview{% endif %} class="{% if loop.index > 3 %}cv-auto-card {% endif %}group relative flex min-w-0 flex-col overflow-hidden rounded-(--brand-radius) border border-(--border) {% if warm %}bg-(--surface-warm){% else %}bg-white{% endif %} focus-within:border-(--accent)">
     <div data-card-picture class="relative z-[4] aspect-[4/3] overflow-hidden border-b border-(--border) bg-(--surface-subtle)">
-    <a data-cover-link href="{{ ""|locale_prefix }}/module/{{ m.slug }}" aria-label="{{ m.title }}" class="block h-full w-full">
+    <a data-cover-link href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" aria-label="{{ m.title }}" class="block h-full w-full">
       {% if let Some(cover) = m.cover_url %}
-      <img data-card-cover src="{{ cover.source }}" {% if !cover.srcset.is_empty() %}srcset="{{ cover.srcset }}"{% endif %} alt="" width="1024" height="768" {% if (priority || is_catalog) && loop.first %}loading="eager" fetchpriority="high"{% else %}loading="lazy"{% endif %} decoding="async" class="h-full w-full object-contain" />
+      <img data-card-cover src="{{ cover.source }}" {% if !cover.srcset.is_empty() %}srcset="{{ cover.srcset }}" sizes="(min-width: 1024px) 384px, (min-width: 768px) 46vw, calc(100vw - 2rem)"{% endif %} alt="{{ m.title }} — {{ m.category }}" width="1024" height="768" {% if (priority || is_catalog) && loop.first %}loading="eager" fetchpriority="high"{% else %}loading="lazy"{% endif %} decoding="async" class="h-full w-full object-contain" />
       {% if previews %}
       {% for image in m.preview_images %}<span data-card-frame="{{ image.source }}" data-crop="{{ image.crop }}"{% if !image.srcset.is_empty() %} data-card-srcset="{{ image.srcset }}"{% endif %} hidden></span>{% endfor %}
       {% if let Some((animation, duration)) = m.preview_animation %}<span data-card-animation="{{ animation }}" data-duration="{{ duration }}" hidden></span>{% endif %}
@@ -34,9 +34,9 @@
         </div>
         <div class="mt-2 flex items-center justify-between gap-x-2 text-sm font-semibold">
           {% if m.has_docs && "docs"|page_enabled %}
-          <a href="{{ m.docs_url }}" aria-label="{{ "Документация"|tr }} · {{ m.title }}" class="relative z-10 inline-flex min-h-11 items-center rounded-sm text-(--ink-secondary) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Документация"|tr }}</a>
+          <a href="{{ m.docs_url }}" hx-preload="mousedown" aria-label="{{ "Документация"|tr }} · {{ m.title }}" class="relative z-10 inline-flex min-h-11 items-center rounded-sm text-(--ink-secondary) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Документация"|tr }}</a>
           {% endif %}
-          <a href="{{ ""|locale_prefix }}/module/{{ m.slug }}" aria-label="{{ "Подробнее"|tr }} · {{ m.title }}" class="ms-auto inline-flex min-h-11 items-center rounded-sm text-(--accent) after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Подробнее →"|tr }}</a>
+          <a href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" aria-label="{{ "Подробнее"|tr }} · {{ m.title }}" class="ms-auto inline-flex min-h-11 items-center rounded-sm text-(--accent) after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Подробнее →"|tr }}</a>
         </div>
       </div>
     </div>

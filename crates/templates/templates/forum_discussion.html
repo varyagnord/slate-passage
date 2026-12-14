@@ -1,24 +1,130 @@
-<div id="discussion" class="forum-wrap forum-thread">
-<header><h1>{{ t.title }}</h1><p class="forum-meta mt-3">{{ t.author }} · {{ t.date }} МСК</p></header>
-<div class="forum-body prose">{{ t.html|safe }}</div>
-{% if !t.module.is_empty() %}<div class="forum-pages"><a class="admin-link" href="{{ ""|locale_prefix }}/module/{{ t.module }}">{{ t.module_name }}</a>{% if !t.docs.is_empty() %}<a class="admin-link" href="{{ t.docs }}">{{ "Документация"|tr }} →</a>{% endif %}</div>{% endif %}
-{% if t.signed_in %}{% let post="" %}{% include "forum_report.html" %}{% endif %}
-{% if !t.solution.is_empty() %}<a class="forum-solved" href="{{ t.path|local_path }}/answers/{{ t.solution }}">✓ {{ "Перейти к лучшему ответу"|tr }} ↓</a>{% endif %}
-<p id="reported" class="forum-report-sent">{{ "Жалоба отправлена модератору"|tr }}</p>
-<h2 class="mt-8">{{ "Ответы"|tr }} · {{ t.count }}</h2>
-<ol class="forum-rows">{% for p in t.replies %}<li id="post-{{ p.id }}" class="forum-post">
-<p class="forum-meta"><strong>{{ p.author }}</strong> · <a href="{{ t.path|local_path }}/answers/{{ p.id }}">{{ p.date }} МСК</a>{% if p.solution %} · ✓ {{ "Лучший ответ"|tr }}{% endif %}</p>
-<div class="forum-body prose">{{ p.html|safe }}</div>
-{% if t.owner && !p.solution %}<form action="{{ t.path|local_path }}/solution" method="post" hx-post="{{ t.path|local_path }}/solution" hx-target="#discussion" hx-swap="outerHTML" hx-status:4xx="target:#forum-feedback swap:innerHTML">
-<input type="hidden" name="post" value="{{ p.id }}"><button class="admin-link">{{ "Отметить лучшим ответом"|tr }}</button></form>{% endif %}
-{% if t.signed_in %}{% let post=p.id.as_str() %}{% include "forum_report.html" %}{% endif %}
-</li>{% endfor %}</ol>
-<div class="forum-pages">{% if t.page>1 %}<a class="admin-link" href="?page={{ t.page-1 }}">← {{ "Назад"|tr }}</a>{% endif %}
-{% if t.page<t.pages %}<a class="admin-link" href="?page={{ t.page+1 }}">{{ "Далее"|tr }} →</a>{% endif %}</div>
-<div id="forum-feedback" role="status"></div>
-<section id="answer">{% if t.locked %}<p>{{ "Обсуждение закрыто"|tr }}</p>{% else if t.signed_in %}
-<h2>{{ "Ответить"|tr }}</h2>
-<form class="forum-form mt-4" method="post" action="{{ t.path|local_path }}" hx-post="{{ t.path|local_path }}" hx-target="#discussion" hx-swap="outerHTML" hx-status:4xx="target:#forum-feedback swap:innerHTML" hx-status:5xx="target:#forum-feedback swap:innerHTML">
-<input name="nonce" type="hidden" value="{{ t.nonce }}">{% include "forum_message_field.html" %}<button class="primary-button">{{ "Отправить ответ"|tr }}</button></form>
-{% else %}<a class="primary-button" href="{{ t.path|local_path }}/join">{{ "Войти и ответить"|tr }}</a>{% endif %}</section>
+<div class="forum-replies-head">
+  <h2>{{ "Ответы"|tr }} <span id="forum-discussion-count" class="tabular-nums forum-meta">({{ t.count }})</span></h2>
+  {% if t.signed_in && !t.locked %}
+  <a href="#answer" class="secondary-button whitespace-nowrap shrink-0">{{ "Написать ответ"|tr }}</a>
+  {% endif %}
 </div>
+<p id="forum-typing" class="forum-meta text-xs italic" hidden aria-live="polite"></p>
+
+{% if t.replies.is_empty() %}
+<p class="forum-empty-replies">{{ "Ответов пока нет. Если вы знаете решение — поделитесь с сообществом."|tr }}</p>
+{% else %}
+<ol class="forum-reply-list">
+  {% for r in t.replies %}
+  <li id="post-{{ r.id }}" class="forum-post-card{% if r.solution %} is-solution{% endif %}{% if r.is_ai_helper %} is-ai-helper{% endif %}" data-post-id="{{ r.id }}" data-post-author="{{ r.author }}">
+    <header class="forum-post-head">
+      <div class="forum-post-author">
+        <span class="forum-avatar forum-avatar-sm{% if r.is_ai_helper %} is-ai{% endif %}" aria-hidden="true">{{ r.author_initial }}</span>
+        <div>
+          <p class="forum-author-name">
+            <strong>{{ r.author }}</strong>
+            <span class="forum-meta">· {{ r.author_role }}</span>
+            {% if r.solution %}<span class="forum-state-solved">· {{ "Решение"|tr }}</span>{% endif %}
+          </p>
+          <p class="forum-meta">
+            {{ r.date }}
+            {% if !r.edited_date.is_empty() %} · {{ "изменено"|tr }} {{ r.edited_date }}{% endif %}
+          </p>
+        </div>
+      </div>
+
+      <div class="forum-post-tools">
+        {% let action = "{}{}/vote"|format(""|locale_prefix, t.path) %}
+        {% let post_id = r.id.as_str() %}
+        {% let votes = r.votes %}
+        {% let voted = r.voted %}
+        {% let signed_in = t.signed_in %}
+        {% let label = "Полезно" %}
+        {% include "forum_vote_btn.html" %}
+
+        {% if t.signed_in && !t.locked %}
+        <button type="button" class="forum-ghost-btn" data-quote-post="{{ r.id }}" data-quote-author="{{ r.author }}">{{ "Цитировать"|tr }}</button>
+        {% endif %}
+
+        {% if t.owner && !r.solution %}
+        <form method="post" action="{{ ""|locale_prefix }}{{ t.path }}/solution"
+              hx-post="{{ ""|locale_prefix }}{{ t.path }}/solution" hx-swap="none" hx-disable="find button">
+          <input type="hidden" name="post" value="{{ r.id }}">
+          <button type="submit" class="forum-ghost-btn is-solve">{{ "Отметить решением"|tr }}</button>
+        </form>
+        {% endif %}
+      </div>
+    </header>
+
+    {% if !r.quoted_excerpt.is_empty() %}
+    <div class="forum-quote-ref">
+      <a href="#post-{{ r.reply_to_post_id }}" class="forum-quote-jump" data-jump-post="{{ r.reply_to_post_id }}">
+        <span class="forum-meta">{{ "В ответ на сообщение"|tr }}{% if !r.quoted_author.is_empty() %} <strong>{{ r.quoted_author }}</strong>{% endif %}:</span>
+        <span class="forum-quote-text">«{{ r.quoted_excerpt }}»</span>
+      </a>
+    </div>
+    {% endif %}
+
+    <div class="prose forum-body" data-post-body hx-ignore>{{ r.html|safe }}</div>
+
+    <footer class="forum-post-foot">
+      {% if r.can_edit %}
+      <details class="forum-edit-box">
+        <summary>{{ "Редактировать (30 мин)"|tr }}</summary>
+        <form method="post" action="{{ ""|locale_prefix }}{{ t.path }}/posts/{{ r.id }}/edit" class="forum-form mt-2"
+              hx-post="{{ ""|locale_prefix }}{{ t.path }}/posts/{{ r.id }}/edit" hx-swap="none" hx-disable="find button">
+          <textarea name="body" rows="4" required minlength="2" maxlength="20000" class="field-input" placeholder="{{ "Введите обновлённый текст ответа в Markdown..."|tr }}"></textarea>
+          <button type="submit" class="secondary-button">{{ "Сохранить правку"|tr }}</button>
+        </form>
+      </details>
+      {% endif %}
+
+      {% if t.signed_in %}
+      <details class="forum-report">
+        <summary>{{ "Пожаловаться"|tr }}</summary>
+        <form method="post" action="{{ ""|locale_prefix }}{{ t.path }}/report" class="forum-form"
+              hx-post="{{ ""|locale_prefix }}{{ t.path }}/report" hx-target="closest .forum-report" hx-swap="outerHTML">
+          <input type="hidden" name="post" value="{{ r.id }}">
+          <label>{{ "Причина"|tr }} <input name="reason" required maxlength="240" class="field-input"></label>
+          <button type="submit" class="secondary-button">{{ "Отправить"|tr }}</button>
+        </form>
+      </details>
+      {% endif %}
+    </footer>
+  </li>
+  {% endfor %}
+</ol>
+{% endif %}
+
+{% if t.pages > 1 %}
+<nav class="forum-pages" aria-label="{{ "Страницы ответов"|tr }}">
+  {% if t.page > 1 %}<a class="secondary-button" href="{{ ""|locale_prefix }}{{ t.path }}{% if t.page > 2 %}?page={{ t.page - 1 }}{% endif %}" hx-preload="mousedown">{{ "← Назад"|tr }}</a>{% endif %}
+  <span class="forum-meta tabular-nums">{{ t.page }} / {{ t.pages }}</span>
+  {% if t.page < t.pages %}<a class="secondary-button" href="{{ ""|locale_prefix }}{{ t.path }}?page={{ t.page + 1 }}" hx-preload="mousedown">{{ "Дальше →"|tr }}</a>{% endif %}
+</nav>
+{% endif %}
+
+{% if !t.locked %}
+<section id="answer" class="forum-composer-card">
+  {% if t.signed_in %}
+  <h3>{{ "Ваш ответ"|tr }}</h3>
+  <form method="post" action="{{ ""|locale_prefix }}{{ t.path }}" class="forum-form" data-forum-reply-form
+        hx-post="{{ ""|locale_prefix }}{{ t.path }}" hx-swap="none" hx-disable="find button">
+    <input type="hidden" name="nonce" value="{{ t.nonce }}">
+    <input type="hidden" name="reply_to_post_id" value="" data-reply-parent-input>
+    <input type="hidden" name="quoted_excerpt" value="" data-reply-quote-input>
+
+    <div class="forum-quote-draft" data-quote-draft hidden>
+      <div class="min-w-0 flex-1">
+        <p class="forum-meta">{{ "Цитируете"|tr }} <strong data-quote-draft-author></strong>:</p>
+        <p class="forum-quote-text" data-quote-draft-text></p>
+      </div>
+      <button type="button" class="forum-ghost-btn" data-quote-clear>{{ "Убрать"|tr }}</button>
+    </div>
+
+    {% include "forum_message_field.html" %}
+    <div class="forum-composer-actions">
+      <button type="submit" class="primary-button">{{ "Опубликовать ответ"|tr }}</button>
+      <span class="forum-meta">{{ "Поддерживаются @упоминания, блоки кода и спойлеры для логов."|tr }}</span>
+    </div>
+  </form>
+  {% else %}
+  <p><a class="primary-button" href="{{ ""|locale_prefix }}{{ t.path }}/join">{{ "Войти, чтобы ответить"|tr }}</a></p>
+  {% endif %}
+</section>
+{% endif %}

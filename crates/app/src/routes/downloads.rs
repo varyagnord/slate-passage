@@ -43,6 +43,19 @@ const RELEASE_FILES: &str = "
     FROM module_releases r WHERE NOT EXISTS (SELECT 1 FROM module_release_files f WHERE f.release_id=r.id)
 ";
 
+const APPROVED_RELEASE_FILES: &str = "
+    SELECT f.id,r.module_id,r.version,f.label,f.storage_key,f.filename,
+           f.file_size_bytes AS size,f.sha256_hex AS checksum,r.created_at
+    FROM module_release_files f JOIN module_releases r ON r.id=f.release_id
+    WHERE r.release_status = 'approved'
+    UNION ALL
+    SELECT r.id,r.module_id,r.version,'Установщик',r.storage_key,
+           regexp_replace(r.storage_key,'^.*/',''),r.file_size_bytes,r.sha256_hex,r.created_at
+    FROM module_releases r
+    WHERE r.release_status = 'approved'
+      AND NOT EXISTS (SELECT 1 FROM module_release_files f WHERE f.release_id=r.id)
+";
+
 pub async fn available(
     state: &AppState,
     module: Uuid,
@@ -70,7 +83,7 @@ pub(super) async fn available_for_modules(
     let mut links=std::collections::HashMap::new();
     if modules.is_empty(){return Ok(links)}
     let sql = format!("SELECT m.id AS module_id,m.slug,f.* FROM modules m CROSS JOIN LATERAL
-        (SELECT id,version,label,storage_key,filename,size,checksum,created_at FROM ({RELEASE_FILES}) files
+        (SELECT id,version,label,storage_key,filename,size,checksum,created_at FROM ({APPROVED_RELEASE_FILES}) files
         WHERE module_id=m.id ORDER BY created_at DESC,version DESC,label,id LIMIT 100) f
         WHERE m.id=ANY($1) ORDER BY m.id,f.created_at DESC,f.version DESC,f.label,f.id");
     let files: Vec<LibraryFile> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(modules).fetch_all(&state.db).await?;
@@ -133,7 +146,7 @@ async fn storage_metadata(state: &AppState, file: &ReleaseFile) -> Option<std::p
 
 pub(super) async fn verify_current_release(state:&AppState,id:Uuid)->Result<bool,AppError>{
     let sql=format!("SELECT f.id,f.version,f.label,f.storage_key,f.filename,f.size,f.checksum
-        FROM ({RELEASE_FILES}) f JOIN modules m ON m.id=f.module_id AND m.current_version=f.version
+        FROM ({APPROVED_RELEASE_FILES}) f JOIN modules m ON m.id=f.module_id AND m.current_version=f.version
         WHERE f.module_id=$1");
     let files:Vec<ReleaseFile>=sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(id).fetch_all(&state.db).await?;
     if files.is_empty(){return Ok(false);}
@@ -160,39 +173,101 @@ pub async fn download(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let buyer = customer::current(&state, &headers).await?.map(|user| user.id);
-    let (module, free, seller, commercial): (Uuid, bool, Uuid, bool) = sqlx::query_as(
-        "SELECT id,is_free,seller_id,NOT is_demo AND status<>'draft' FROM modules m WHERE slug=$1 AND (status='published' OR (status='archived' AND public_archive AND NOT is_free) OR
+    let (module, free, seller, commercial, watermark_enabled): (Uuid, bool, Uuid, bool, bool) = sqlx::query_as(
+        "SELECT id,is_free,seller_id,NOT is_demo AND status<>'draft',watermark_enabled FROM modules m WHERE slug=$1 AND (status='published' OR (status='archived' AND public_archive AND NOT is_free) OR
          (status='draft' AND NOT is_free AND EXISTS (
             SELECT 1 FROM order_items i JOIN orders o ON o.id=i.order_id
             JOIN cloudpayments_orders p ON p.order_id=o.id
             WHERE i.module_id=m.id AND o.buyer_id=$2 AND o.status='paid' AND p.smoke AND NOT p.is_test
          )))",
     ).bind(slug).bind(buyer).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
-    let entitlement = if free {
-        None
-    } else {
-        Some(
-            entitled(&state, module, buyer)
-                .await?
-                .ok_or(AppError::NotFound)?,
-        )
+    let entitlement_fut = async {
+        if free {
+            Ok(None)
+        } else if let Some(item) = entitled(&state, module, buyer).await? {
+            Ok(Some(item))
+        } else if let Some(b_id) = buyer
+            && crate::services::subscriptions::has_active_update_entitlement(&state, module, b_id).await?
+        {
+            Ok(None)
+        } else {
+            Err(AppError::NotFound)
+        }
     };
-    let sql = format!(
-        "SELECT id,version,label,storage_key,filename,size,checksum FROM ({RELEASE_FILES}) files
-        WHERE module_id=$1 AND id=$2"
-    );
-    let file: ReleaseFile = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(module)
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let file_fut = async {
+        let sql = format!(
+            "SELECT id,version,label,storage_key,filename,size,checksum FROM ({APPROVED_RELEASE_FILES}) files
+            WHERE module_id=$1 AND id=$2"
+        );
+        sqlx::query_as::<_, ReleaseFile>(sqlx::AssertSqlSafe(sql))
+            .bind(module)
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or(AppError::NotFound)
+    };
+    let (entitlement, file) = tokio::try_join!(entitlement_fut, file_fut)?;
     let missing=||AppError::Classified(StatusCode::NOT_FOUND,"Ресурс не найден","release_missing");
     let path=storage_metadata(&state,&file).await.ok_or_else(missing)?;
-    let mut opened = fs::File::open(path).await.map_err(|_|missing())?;
+    let mut content_len = file.size;
     let body = if method == axum::http::Method::HEAD {
         Body::empty()
+    } else if !free && watermark_enabled && let Some(buyer_id) = buyer && file.size <= MAX_UPLOAD as i64 {
+        let raw_bytes = fs::read(&path).await.map_err(|_| missing())?;
+        let (final_bytes, wm_meta_opt) =
+            match crate::services::archive_watermark::watermark_zip_bytes(&raw_bytes, module) {
+                Ok((wm_bytes, meta)) => (wm_bytes, Some(meta)),
+                Err(_) => (raw_bytes, None),
+            };
+        content_len = final_bytes.len() as i64;
+        let mut tx = state.db.begin().await?;
+        let mut include = commercial;
+        if let Some(item) = entitlement {
+            let smoke: Option<bool> = sqlx::query_scalar("UPDATE order_items i SET downloads_count=downloads_count+1,first_downloaded_at=coalesce(first_downloaded_at,now()),last_downloaded_version=$2
+                FROM orders o WHERE i.id=$1 AND o.id=i.order_id AND o.status='paid'
+                RETURNING coalesce((SELECT smoke FROM cloudpayments_orders WHERE order_id=o.id),false)")
+                .bind(item).bind(&file.version).fetch_optional(&mut *tx).await?;
+            include &= !smoke.ok_or(AppError::NotFound)?;
+        }
+        let issue_id = Uuid::now_v7();
+        if include {
+            sqlx::query("INSERT INTO module_file_issues(id,module_id,seller_id,file_id,version,label,free) VALUES($1,$2,$3,$4,$5,$6,$7)")
+                .bind(issue_id).bind(module).bind(seller).bind(file.id).bind(&file.version).bind(&file.label).bind(free).execute(&mut *tx).await?;
+        }
+        if let Some(meta) = wm_meta_opt {
+            let order_id: Option<Uuid> = if let Some(item) = entitlement {
+                sqlx::query_scalar("SELECT order_id FROM order_items WHERE id = $1")
+                    .bind(item)
+                    .fetch_optional(&mut *tx)
+                    .await?
+            } else {
+                None
+            };
+            let _ = sqlx::query(
+                "INSERT INTO archive_watermark_issues
+                    (issue_token_hex, tardos_codeword_hex, order_item_id, order_id, buyer_id, module_id,
+                     seller_id, release_file_id, version, channels_mask, chaff_seed_hex, watermarked_sha256)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            )
+            .bind(&meta.issue_token_hex)
+            .bind(&meta.tardos_codeword_hex)
+            .bind(entitlement)
+            .bind(order_id)
+            .bind(buyer_id)
+            .bind(module)
+            .bind(seller)
+            .bind(file.id)
+            .bind(&file.version)
+            .bind(meta.channels_mask)
+            .bind(&meta.chaff_seed_hex)
+            .bind(&meta.watermarked_sha256)
+            .execute(&mut *tx)
+            .await;
+        }
+        tx.commit().await?;
+        Body::from(final_bytes)
     } else {
+        let mut opened = fs::File::open(path).await.map_err(|_|missing())?;
         let mut first = vec![0;65536];
         let count = opened.read(&mut first).await.map_err(|_|missing())?;
         if count == 0 {return Err(missing());}
@@ -221,7 +296,7 @@ pub async fn download(
             let _ = crate::services::promotion::measurement::free_issue(&state,visitor,module,issue_id).await;
         }
         use futures_util::StreamExt;
-        let head = futures_util::stream::once(async {Ok::<_,io::Error>(Bytes::from(first))});
+        let head = futures_util::stream::once(async move {Ok::<_,io::Error>(Bytes::from(first))});
         let tail = futures_util::stream::try_unfold(opened, |mut file| async move {
             let mut bytes=vec![0;65536];
             let n=file.read(&mut bytes).await?;
@@ -230,6 +305,68 @@ pub async fn download(
         });
         Body::from_stream(head.chain(tail))
     };
+    let safe_filename: String = file
+        .filename
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/' | ';'))
+        .take(180)
+        .collect();
+    let safe_filename = if safe_filename.is_empty() {
+        "module-release.zip"
+    } else {
+        safe_filename.as_str()
+    };
+    Ok(visitor::no_store((
+        [
+            (header::CONTENT_TYPE, "application/zip".into()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{safe_filename}\""),
+            ),
+            (header::CONTENT_LENGTH, content_len.to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+        ],
+        body,
+    )))
+}
+
+pub async fn admin_download(
+    state: &AppState,
+    module: Uuid,
+    file_id: Uuid,
+) -> Result<Response, AppError> {
+    let sql = format!(
+        "SELECT id,version,label,storage_key,filename,size,checksum FROM ({RELEASE_FILES}) f WHERE module_id=$1 AND id=$2"
+    );
+    let file: ReleaseFile = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(module)
+        .bind(file_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let path = storage_metadata(state, &file)
+        .await
+        .ok_or(AppError::NotFound)?;
+    let mut opened = fs::File::open(&path)
+        .await
+        .map_err(|_| AppError::NotFound)?;
+    let mut first = [0u8; 4];
+    opened
+        .read_exact(&mut first)
+        .await
+        .map_err(|_| AppError::NotFound)?;
+    if &first != b"PK\x03\x04" {
+        return Err(AppError::NotFound);
+    }
+    use futures_util::StreamExt;
+    let head = futures_util::stream::once(async move { Ok::<_, io::Error>(Bytes::from(first.to_vec())) });
+    let tail = futures_util::stream::try_unfold(opened, |mut file| async move {
+        let mut bytes = vec![0; 65536];
+        let n = file.read(&mut bytes).await?;
+        bytes.truncate(n);
+        Ok::<_, io::Error>((n != 0).then_some((Bytes::from(bytes), file)))
+    });
+    let body = Body::from_stream(head.chain(tail));
     Ok(visitor::no_store((
         [
             (header::CONTENT_TYPE, "application/zip".into()),
@@ -261,22 +398,41 @@ pub async fn upload(
     multipart: Multipart,
 ) -> Result<impl IntoResponse, AppError> {
     require_same_origin(&state, &headers)?;
-    let (owner, prefix) = seller_products::actor(&state, &headers, admin).await?;
-    let owned: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM modules WHERE id=$1 AND seller_id=$2)")
-            .bind(module)
-            .bind(owner)
-            .fetch_one(&state.db)
-            .await?;
+    let (actor_id, owner_filter, prefix, is_admin) =
+        seller_products::edit_scope(&state, &headers, admin).await?;
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM modules WHERE id=$1 AND ($2::uuid IS NULL OR seller_id=$2))",
+    )
+    .bind(module)
+    .bind(owner_filter)
+    .fetch_one(&state.db)
+    .await?;
     if !owned {
         return Err(AppError::NotFound);
     }
 
     let (archive, _) = read_archive(multipart, false).await?;
+    let audit_version = archive.version.clone();
+    let audit_filename = archive.filename.clone();
     let mut tx = state.db.begin().await?;
-    store_archive(&state, &mut tx, module, owner, archive).await?;
+    store_archive_scoped(&state, &mut tx, module, owner_filter, archive).await?;
+    if is_admin {
+        super::admin_modules::record_audit(
+            &mut tx,
+            module,
+            actor_id,
+            "upload_release",
+            "",
+            &format!("{audit_version} · {audit_filename}"),
+            serde_json::json!({}),
+            serde_json::json!({"version": audit_version, "filename": audit_filename}),
+            false,
+        )
+        .await?;
+    }
     // A commit error may still have committed. Keep the private object for recovery.
     tx.commit().await?;
+    state.cache.bump_catalog();
     Ok((
         StatusCode::SEE_OTHER,
         [(header::LOCATION, format!("{prefix}/{module}#releases"))],
@@ -351,6 +507,13 @@ pub(super) async fn store_archive(
     state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, module: Uuid,
     owner: Uuid, archive: Archive,
 ) -> Result<(Uuid, Uuid), AppError> {
+    store_archive_scoped(state, tx, module, Some(owner), archive).await
+}
+
+async fn store_archive_scoped(
+    state: &AppState, tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, module: Uuid,
+    owner: Option<Uuid>, archive: Archive,
+) -> Result<(Uuid, Uuid), AppError> {
     let Archive {version,label,filename,bytes} = archive;
     let id = Uuid::now_v7();
     let key = format!("{id}.zip");
@@ -359,19 +522,38 @@ pub(super) async fn store_archive(
         .map(|b| format!("{b:02x}"))
         .collect();
     let size = bytes.len() as i64;
-    let owned: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM modules WHERE id=$1 AND seller_id=$2 FOR UPDATE")
-            .bind(module)
-            .bind(owner)
-            .fetch_optional(&mut **tx)
-            .await?;
-    if owned.is_none() {
+    let owned: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT m.id, u.seller_trust_tier
+         FROM modules m
+         JOIN users u ON u.id = m.seller_id
+         WHERE m.id=$1 AND ($2::uuid IS NULL OR m.seller_id=$2)
+         FOR UPDATE OF m",
+    )
+    .bind(module)
+    .bind(owner)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((_, trust_tier)) = owned else {
         return Err(AppError::NotFound);
-    }
+    };
+    // Admin uploads (owner = None) bypass auto-quarantine; probation/suspended sellers' uploads go into quarantine.
+    let (release_status, quarantine_reason) = if owner.is_some()
+        && matches!(trust_tier.as_str(), "probation" | "suspended")
+    {
+        ("quarantined", "Автокарантин: автор на усиленной проверке")
+    } else {
+        ("approved", "")
+    };
     let release: Uuid = sqlx::query_scalar(
-        "INSERT INTO module_releases(module_id,version,storage_key,file_size_bytes,sha256_hex)
-         VALUES ($1,$2,$3,$4,$5) ON CONFLICT(module_id,version) DO UPDATE SET version=excluded.version RETURNING id"
-    ).bind(module).bind(version).bind(&key).bind(size).bind(&hash).fetch_one(&mut **tx).await?;
+        "INSERT INTO module_releases(module_id,version,storage_key,file_size_bytes,sha256_hex,release_status,quarantine_reason,security_scan_status,security_scanned_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',NULL)
+         ON CONFLICT(module_id,version) DO UPDATE
+           SET release_status = CASE WHEN excluded.release_status = 'quarantined' THEN 'quarantined' ELSE module_releases.release_status END,
+               quarantine_reason = CASE WHEN excluded.release_status = 'quarantined' THEN excluded.quarantine_reason ELSE module_releases.quarantine_reason END,
+               security_scan_status = 'pending',
+               security_scanned_at = NULL
+         RETURNING id"
+    ).bind(module).bind(version).bind(&key).bind(size).bind(&hash).bind(release_status).bind(quarantine_reason).fetch_one(&mut **tx).await?;
     let inserted = sqlx::query(
         "INSERT INTO module_release_files(id,release_id,label,storage_key,filename,file_size_bytes,sha256_hex)
          VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(release_id,filename) DO NOTHING"

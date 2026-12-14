@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
@@ -27,8 +27,10 @@ pub struct Settings {
     pub advisor: bool,
     pub docs: bool,
     pub docs_voice: bool,
+    pub docs_voice_streaming: bool,
     pub docs_voice_mode: DocsVoiceMode,
     pub audio_model: String,
+    pub audio_realtime_model: String,
     pub drafts: bool,
     pub writing: bool,
     pub translation: bool,
@@ -52,8 +54,10 @@ impl Default for Settings {
             advisor: false,
             docs: false,
             docs_voice: false,
+            docs_voice_streaming: false,
             docs_voice_mode: DocsVoiceMode::default(),
             audio_model: "gigaam_v3_transcribe".into(),
+            audio_realtime_model: "gpt-live-transcribe".into(),
             drafts: false,
             writing: false,
             translation: false,
@@ -82,7 +86,32 @@ pub async fn stored(
         .await
 }
 
+/// Moka L1 cached AI feature flags and key presence (`secret_ciphertext` is never cached).
+pub async fn public_settings(state: &AppState) -> Result<Option<(Settings, bool)>, AppError> {
+    let key = format!("ai:public_settings:{}", state.cache.ai_growth_epoch());
+    let db = state.db.clone();
+    let cached = state
+        .cache
+        .get_or_load::<Option<(Settings, bool)>, _, _>(
+            key,
+            |_| 512,
+            move || async move {
+                let row: Option<(sqlx::types::Json<Settings>, bool)> = sqlx::query_as(
+                    "SELECT settings, secret_ciphertext IS NOT NULL FROM ai_settings",
+                )
+                .fetch_optional(&db)
+                .await?;
+                Ok(row.map(|(s, has_key)| (s.0, has_key)))
+            },
+        )
+        .await?;
+    Ok((*cached).clone())
+}
+
 pub async fn settings(state: &AppState) -> sqlx::Result<Settings> {
+    if let Ok(opt) = public_settings(state).await {
+        return Ok(opt.map(|(cfg, _)| cfg).unwrap_or_default());
+    }
     Ok(stored(state)
         .await?
         .map(|(settings, _)| settings.0)
@@ -90,6 +119,11 @@ pub async fn settings(state: &AppState) -> sqlx::Result<Settings> {
 }
 
 pub async fn configured_translation(state: &AppState) -> sqlx::Result<bool> {
+    if let Ok(opt) = public_settings(state).await {
+        return Ok(opt.map_or(!state.config.ai_api_key.is_empty(), |(cfg, has_key)| {
+            cfg.translation && has_key
+        }));
+    }
     Ok(stored(state)
         .await?
         .map_or(!state.config.ai_api_key.is_empty(), |(s, key)| {
@@ -158,6 +192,21 @@ impl Provider {
             client: state.ai_http.clone(),
             origin: ORIGIN.into(),
         }
+    }
+
+    pub(crate) fn api_key(&self) -> &str {
+        &self.key
+    }
+
+    pub(crate) fn realtime_ws_url(&self) -> String {
+        let base = if let Some(rest) = self.origin.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else if let Some(rest) = self.origin.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            self.origin.clone()
+        };
+        format!("{}/realtime?intent=transcription", base.trim_end_matches('/'))
     }
 
     pub async fn models(&self) -> anyhow::Result<Vec<String>> {
@@ -253,12 +302,20 @@ impl Provider {
     }
 }
 
+static SHARED_AI_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+
 pub fn client() -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder()
+    if let Some(existing) = SHARED_AI_HTTP.get() {
+        return Ok(existing.clone());
+    }
+    let built = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(45))
+        .pool_idle_timeout(Duration::from_secs(90))
         .redirect(reqwest::redirect::Policy::none())
-        .build()
+        .build()?;
+    let _ = SHARED_AI_HTTP.set(built.clone());
+    Ok(built)
 }
 
 pub async fn reserve(
@@ -275,7 +332,7 @@ pub async fn reserve(
     for (scope, request_limit) in scopes.into_iter().flatten() {
         let count = sqlx::query(
             "INSERT INTO ai_daily_usage (day,scope,requests,token_budget)
-             SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$3 WHERE $3<=$4
+             SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$3 WHERE $3::bigint<=$4::bigint
              ON CONFLICT (day,scope) DO UPDATE SET requests=ai_daily_usage.requests+1,
                  token_budget=ai_daily_usage.token_budget+excluded.token_budget
              WHERE ($2::int IS NULL OR ai_daily_usage.requests < $2)
@@ -470,6 +527,93 @@ impl Provider {
             .chars()
             .take(600)
             .collect())
+    }
+
+    pub async fn transcribe_stream<F, R>(
+        &self,
+        key: &str,
+        data: Vec<u8>,
+        kind: &str,
+        extension: &str,
+        mut emit: F,
+    ) -> anyhow::Result<String>
+    where
+        F: FnMut(String) -> R,
+        R: std::future::Future<Output = anyhow::Result<()>>,
+    {
+        let file = reqwest::multipart::Part::bytes(data)
+            .mime_str(kind)?
+            .file_name(format!("question.{extension}"));
+        let form = reqwest::multipart::Form::new()
+            .text("model", self.settings.audio_model.clone())
+            .text("response_format", "json")
+            .text("stream", "true")
+            .part("file", file);
+        let mut response = self
+            .client
+            .post(format!("{}/audio/transcriptions", self.origin))
+            .bearer_auth(&self.key)
+            .header("Idempotency-Key", key)
+            .multipart(form)
+            .send()
+            .await?
+            .error_for_status()?;
+        let is_sse = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("text/event-stream"));
+        if !is_sse {
+            let payload = Self::response(response).await?;
+            return Ok(payload["text"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(600)
+                .collect());
+        }
+        let mut pending = Vec::new();
+        let mut limit = 0usize;
+        let mut transcript = String::new();
+        let mut final_text: Option<String> = None;
+        while let Some(bytes) = response.chunk().await? {
+            limit += bytes.len();
+            anyhow::ensure!(limit <= 256 * 1024, "EasyTokens transcription stream exceeds limit");
+            pending.extend_from_slice(&bytes);
+            while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                let text = std::str::from_utf8(&line)?.trim();
+                let Some(data) = text.strip_prefix("data:").map(str::trim) else {
+                    continue;
+                };
+                if data == "[DONE]" {
+                    let result = final_text.unwrap_or(transcript);
+                    return Ok(result.trim().chars().take(600).collect());
+                }
+                let row: Value = serde_json::from_str(data)?;
+                anyhow::ensure!(
+                    row.get("error").is_none() && row["type"] != "error",
+                    "EasyTokens transcription stream failed"
+                );
+                match row["type"].as_str().unwrap_or_default() {
+                    "transcript.text.delta" => {
+                        if let Some(delta) = row["delta"].as_str().filter(|v| !v.is_empty()) {
+                            transcript.push_str(delta);
+                            emit(delta.into()).await?;
+                        }
+                    }
+                    "transcript.text.done" => {
+                        if let Some(done) = row["text"].as_str() {
+                            final_text = Some(done.to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let result = final_text.unwrap_or(transcript);
+        Ok(result.trim().chars().take(600).collect())
     }
 
     pub async fn stream_answer<F, R>(

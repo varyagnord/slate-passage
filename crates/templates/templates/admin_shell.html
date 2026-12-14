@@ -11,11 +11,15 @@
   <title>{% block title %}Управление площадкой — Мир OpenCart{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="{{ "/static/brand.svg"|asset }}">
   <link rel="stylesheet" href="{{ "/static/css/app.generated.css"|asset }}">
+  <script defer src="{{ "/static/js/htmx.min.js"|asset }}"></script>
+  <script defer src="{{ "/static/js/hx-preload.min.js"|asset }}"></script>
+  <script defer src="{{ "/static/js/live-hub.js"|asset }}"></script>
   <script defer src="{{ "/static/js/admin-workspace.js"|asset }}"></script>
   <script defer src="{{ "/static/js/admin-help.js"|asset }}"></script>
   {% block head_scripts %}{% endblock %}
 </head>
-<body class="staff-workspace">
+<body class="staff-workspace" data-user-signed-in="1">
+  <div id="hx-top-progress" class="hx-top-progress" aria-hidden="true"></div>
   <a class="staff-skip" href="#admin-main">К содержанию</a>
   <header class="staff-topbar">
     <button class="staff-menu-button" type="button" commandfor="staff-menu" command="show-modal">Разделы</button>
@@ -35,8 +39,12 @@
       <a class="admin-link staff-site-link" href="/">Открыть сайт ↗</a>
       <details class="relative staff-account">
         <summary class="admin-link cursor-pointer">Аккаунт</summary>
-        <div class="staff-top-popover surface"><a class="admin-link" href="/seller/modules">Кабинет автора</a><a class="admin-link" href="/admin/security">Безопасность</a>
-          <form method="post" action="/admin/logout"><button class="admin-link">Выйти</button></form>
+        <div class="staff-top-popover surface staff-account-popover">
+          <a class="admin-link" href="/seller/modules">Кабинет автора</a>
+          <a class="admin-link" href="/admin/security">Безопасность</a>
+          <a class="admin-link" href="/">Витрина сайта ↗</a>
+          <div class="staff-popover-divider"></div>
+          <form method="post" action="/admin/logout"><button class="admin-link staff-popover-logout" type="submit">Выйти</button></form>
         </div>
       </details>
     </div>
@@ -71,5 +79,6 @@
     <div class="staff-content">{% block admin_content %}{% endblock %}</div>
   </main>
   {% if staff_owner %}<script defer src="{{ "/static/js/owner-notices.js"|asset }}"></script>{% endif %}
+  <div id="live-toast-stack" class="live-toast-stack" aria-live="polite" aria-atomic="true"></div>
 </body>
 </html>

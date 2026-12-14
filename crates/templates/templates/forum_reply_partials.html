@@ -1,0 +1,16 @@
+<hx-partial hx-target="#forum-discussion" hx-swap="innerMorph transition:true">
+{% include "forum_discussion.html" %}
+</hx-partial>
+<hx-partial hx-target="#forum-replies-count" hx-swap="textContent">{{ t.count }}</hx-partial>
+<hx-partial hx-target="#forum-solution-banner" hx-swap="innerHTML">
+{% if !t.solution.is_empty() %}
+<section class="forum-solution-summary" aria-label="{{ "Принятое решение"|tr }}">
+  <div class="forum-solution-head">
+    <strong>{{ "Решение подтверждено автором темы"|tr }}</strong>
+    <span class="forum-meta">{{ "Автор ответа:"|tr }} {{ t.solution_author }}</span>
+  </div>
+  <p class="forum-solution-excerpt">{{ t.solution_excerpt }}</p>
+  <a class="forum-solution-jump" href="{{ ""|locale_prefix }}{{ t.path }}/answers/{{ t.solution }}">{{ "Перейти к полному ответу ↓"|tr }}</a>
+</section>
+{% endif %}
+</hx-partial>

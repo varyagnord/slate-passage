@@ -1,6 +1,5 @@
 {% extends "admin_shell.html" %}
 {% block title %}Общие настройки — Мир OpenCart{% endblock %}
-{% block head_scripts %}<script defer src="{{ "/static/js/htmx.min.js"|asset }}"></script>{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight">Общие настройки</h1>
 <form action="/admin/settings/seller-mode" method="post" hx-post="/admin/settings/seller-mode" hx-target="#seller-mode-note" hx-swap="none" class="surface staff-settings-row mt-6">

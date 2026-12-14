@@ -1,6 +1,5 @@
 {% extends "admin_shell.html" %}
 {% block title %}Продвижение — Мир OpenCart{% endblock %}
-{% block head_scripts %}<script defer src="{{ "/static/js/htmx.min.js"|asset }}"></script>{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight">Продвижение</h1>
 <nav aria-label="Продвижение" class="my-5 flex flex-wrap gap-2">
@@ -244,7 +243,7 @@
 {% endif %}
 
 {% if tab=="search" || tab=="direct" %}
-<form class="mb-4 mt-5 flex flex-wrap items-end gap-3" method="get" action="/admin/promotion/{{ tab }}" hx-boost="true" hx-target="#admin-main" hx-select="#admin-main" hx-swap="outerHTML">
+<form class="mb-4 mt-5 flex flex-wrap items-end gap-3" method="get" action="/admin/promotion/{{ tab }}" hx-get="/admin/promotion/{{ tab }}" hx-target="#admin-main" hx-select="#admin-main" hx-swap="outerMorph transition:true" hx-push-url="true" hx-sync="this:abort">
   {% if tab=="search" %}{% let page = ""|page %}
   <label>Сайт<select name="host" class="field-input block">
     <option value="">Оба сайта</option>
@@ -252,7 +251,7 @@
     <option value="{{ page.docs_origin }}"{% if host_filter==page.docs_origin %} selected{% endif %}>Документация</option>
   </select></label>
   {% else %}<label>Номер кампании<input type="number" min="1" name="campaign" class="field-input block" value="{{ campaign_filter }}"></label>{% endif %}
-  <button class="admin-link">Применить фильтр</button>
+  <button type="submit" class="admin-link">Применить фильтр</button>
 </form>
 {% endif %}
 {% if !reports.is_empty() %}

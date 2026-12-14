@@ -46,6 +46,17 @@ pub fn no_store(reply: impl IntoResponse) -> Response {
     response
 }
 
+pub fn has_cookie(state: &AppState, headers: &HeaderMap) -> bool {
+    let target = cookie_name(state);
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(Cookie::split_parse)
+        .filter_map(Result::ok)
+        .any(|cookie| cookie.name() == target)
+}
+
 pub async fn current(state: &AppState, headers: &HeaderMap) -> Result<Option<Uuid>, AppError> {
     let Some(digest) = headers
         .get_all(header::COOKIE)

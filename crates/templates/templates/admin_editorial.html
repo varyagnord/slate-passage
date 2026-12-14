@@ -1,0 +1,149 @@
+{% extends "admin_shell.html" %}
+{% block title %}ИИ-редакция и MAX-согласование — Администрирование{% endblock %}
+{% block head_scripts %}
+<script defer src="{{ "/static/js/editorial-live.js"|asset }}"></script>
+{% endblock %}
+{% block admin_content %}
+<div class="space-y-6" data-editorial-console data-ws-url="/admin/editorial/ws" data-list-url="/admin/editorial">
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-bold">ИИ-редакция новостей и номинаций</h1>
+      <p class="mt-1 text-sm text-slate-600">
+        Автоподготовка черновиков по фактам из PostgreSQL 19 (топ продаж, прорыв недели, автор месяца, горячие темы форума) с отправкой карточки на согласование в MAX и живой синхронизацией по WebSocket.
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700" data-editorial-ws-state>MAX Live WebSocket…</span>
+      <a href="/admin/autopublish" class="admin-link">Автопубликатор (TG / MAX / Дзен)</a>
+      <a href="/admin/news" class="admin-link">Новости сайта</a>
+    </div>
+  </header>
+
+  {% if !notice.is_empty() %}
+  <p role="status" class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
+    {{ notice }}
+  </p>
+  {% endif %}
+
+  <section class="surface space-y-4">
+    <h2 class="text-lg font-bold">Сформировать новый ИИ-черновик по данным БД</h2>
+    <form method="post"
+          action="/admin/editorial/generate"
+          hx-post="/admin/editorial/generate"
+          hx-target="#editorial-drafts"
+          hx-swap="outerMorph transition:true"
+          hx-disable="find button"
+          class="grid gap-3 sm:grid-cols-3 items-end">
+      <label class="block text-xs font-medium text-slate-700">
+        Номинация / повод
+        <select name="nomination_kind" class="field-input mt-1" required>
+          <option value="top_sales_weekly">Топ продаж недели</option>
+          <option value="top_sales_monthly">Топ продаж месяца</option>
+          <option value="breakthrough_nomination">Прорыв недели (рост установок)</option>
+          <option value="fresh_releases">Свежие релизы недели</option>
+          <option value="best_author_month">Автор месяца</option>
+          <option value="forum_hot_topic">Горячая тема форума</option>
+        </select>
+      </label>
+      <label class="block text-xs font-medium text-slate-700">
+        Период (опционально, например 2026-W50)
+        <input type="text" name="period_key" maxlength="32" placeholder="Авто по текущей неделе" class="field-input mt-1">
+      </label>
+      <button type="submit" class="primary-button">Сгенерировать и отправить в MAX</button>
+    </form>
+    <p class="text-xs text-slate-500">
+      Генератор собирает подтверждённые цифры из PostgreSQL 19, проверяет все ссылки <code>/module/&lt;slug&gt;</code>, сохраняет черновик со статусом <code>draft</code> и отправляет админу в MAX карточку с inline-кнопками.
+    </p>
+  </section>
+
+  {% block draft_list %}
+  <section id="editorial-drafts" class="space-y-4">
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-lg font-bold">Черновики на согласовании и история ({{ drafts.len() }})</h2>
+      <a href="/admin/editorial"
+         hx-get="/admin/editorial"
+         hx-target="#editorial-drafts"
+         hx-select="#editorial-drafts"
+         hx-swap="outerMorph transition:true"
+         class="admin-link text-xs">Обновить список</a>
+    </div>
+
+    {% if drafts.is_empty() %}
+    <div class="surface text-sm text-slate-600">
+      Активных ИИ-черновиков пока нет. Нажмите «Сгенерировать и отправить в MAX» выше или дождитесь планового расписания.
+    </div>
+    {% else %}
+    <div class="space-y-4">
+      {% for d in drafts %}
+      <article class="surface space-y-3" data-draft-id="{{ d.id }}">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="space-y-1 min-w-0">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <span class="font-semibold text-slate-900">{{ d.nomination_label }}</span>
+              <span>· {{ d.period_key }}</span>
+              <span class="font-mono">v{{ d.draft_version }}</span>
+              <span class="rounded border px-2 py-0.5 font-medium {% if d.status == "published" %}border-emerald-200 bg-emerald-50 text-emerald-800{% else if d.status == "scheduled" %}border-blue-200 bg-blue-50 text-blue-800{% else %}border-amber-200 bg-amber-50 text-amber-900{% endif %}">
+                {{ d.status_label }}
+              </span>
+              <span class="rounded border px-2 py-0.5 {% if d.fact_check_passed %}border-emerald-200 bg-emerald-50 text-emerald-700{% else %}border-rose-200 bg-rose-50 text-rose-700{% endif %}">
+                {% if d.fact_check_passed %}Факт-чек БД ОК{% else %}Проверить ссылки{% endif %}
+              </span>
+              {% if !d.decided_via.is_empty() %}
+              <span>· {{ d.decided_via }}</span>
+              {% endif %}
+            </div>
+            <h3 class="text-base font-bold text-slate-900 break-words">{{ d.title }}</h3>
+          </div>
+          <span class="text-xs text-slate-500 whitespace-nowrap">{{ d.created_at }}</span>
+        </div>
+
+        {% if !d.lead.is_empty() %}
+        <p class="text-sm text-slate-700 leading-relaxed">{{ d.lead }}</p>
+        {% endif %}
+
+        {% if !d.scheduled_for.is_empty() %}
+        <p class="text-xs font-medium text-blue-800">Запланировано на: {{ d.scheduled_for }}</p>
+        {% endif %}
+
+        {% if d.status != "published" %}
+        <div class="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3">
+          <form method="post"
+                action="/admin/editorial/{{ d.id }}/decide"
+                hx-post="/admin/editorial/{{ d.id }}/decide"
+                hx-target="#editorial-drafts"
+                hx-swap="outerMorph transition:true"
+                hx-disable="find button"
+                class="inline-flex flex-wrap gap-2">
+            <input type="hidden" name="expected_version" value="{{ d.draft_version }}">
+            <button type="submit" name="action" value="publish" class="primary-button text-xs">Опубликовать на сайт</button>
+            <button type="submit" name="action" value="publish_autopost" class="secondary-button text-xs">Опубликовать + в каналы</button>
+            <button type="submit" name="action" value="schedule" class="admin-link text-xs">Запланировать на 18:00</button>
+            <button type="submit" name="action" value="delete" hx-confirm="Удалить черновик «{{ d.title }}»?" class="admin-link text-xs text-rose-700">Удалить</button>
+          </form>
+        </div>
+
+        <form method="post"
+              action="/admin/editorial/{{ d.id }}/decide"
+              hx-post="/admin/editorial/{{ d.id }}/decide"
+              hx-target="#editorial-drafts"
+              hx-swap="outerMorph transition:true"
+              hx-disable="find button"
+              class="flex flex-wrap items-center gap-2 pt-1">
+          <input type="hidden" name="expected_version" value="{{ d.draft_version }}">
+          <input type="hidden" name="action" value="regenerate">
+          <input type="text"
+                 name="instruction"
+                 maxlength="400"
+                 placeholder="Инструкция ИИ для правки (или ответьте Reply прямо в MAX)…"
+                 class="field-input flex-1 min-w-[220px] text-xs">
+          <button type="submit" class="admin-link text-xs">Перегенерировать с правкой</button>
+        </form>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+  {% endblock %}
+</div>
+{% endblock %}

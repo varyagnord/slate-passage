@@ -20,6 +20,21 @@ https://localhost:8443, https://docs.localhost:8443 {
     }
     error @early_write 425
     import ops/spb/miropencart-recovery.caddy
+    @realtime {
+        path /chat/ws /messages/ws/* /*/_assistant/voice-stream /*/_assistant/ask
+    }
+    @compressible {
+        not path /chat/ws /messages/ws/* /*/_assistant/voice-stream /*/_assistant/ask /module/*/download/* /admin/modules/*/releases/*/download /account/orders/*/documents/* /seller/agreements/*/document
+    }
+    encode @compressible zstd gzip
+    reverse_proxy @realtime 127.0.0.1:8085 {
+        flush_interval -1
+        header_up X-Miro-Request-Id {http.request.uuid}
+        transport http {
+            dial_timeout 3s
+            compression off
+        }
+    }
     reverse_proxy 127.0.0.1:8085 {
         header_up X-Miro-Request-Id {http.request.uuid}
         transport http {

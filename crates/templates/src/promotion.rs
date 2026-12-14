@@ -52,7 +52,7 @@ pub struct OrderValue {
     pub refunded: String,
     pub acquiring: String,
     pub contribution: String,
-    pub attribution: &'static str,
+    pub attribution: String,
     pub delivery: &'static str,
 }
 

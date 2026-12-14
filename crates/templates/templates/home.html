@@ -3,9 +3,9 @@
 
 {% import "module_cards.html" as cards %}
 
-{% block seo %}<meta name="description" content="{% if is_catalog %}{{ "Выберите модули для OpenCart и ocStore по задаче и совместимости. В каталоге есть бесплатные установщики, цены и инструкции."|tr }}{% else %}{{ "Модули для OpenCart и ocStore. Проверьте совместимость, посмотрите скриншоты и откройте инструкцию перед установкой."|tr }}{% endif %}">{% endblock %}
-{% block title %}{% if is_catalog %}{{ "Каталог модулей OpenCart и ocStore — Мир OpenCart"|tr }}{% else %}{{ "Модули OpenCart и ocStore с инструкциями — Мир OpenCart"|tr }}{% endif %}{% endblock %}
-{% block head_scripts %}{% if is_catalog %}<script src="{{ "/static/js/htmx.min.js"|asset }}" defer fetchpriority="low"></script>{% endif %}{% endblock %}
+{% block pagination_next %}{% if is_catalog && !page.noindex %}{% if let Some(url) = next %}<link rel="next" href="{{ page.market_origin }}{{ url }}">{% endif %}{% endif %}{% endblock %}
+{% block seo %}<meta name="description" content="{% if is_catalog %}{{ "Выберите модули для OpenCart и ocStore по задаче и совместимости. В каталоге есть бесплатные установщики, цены и инструкции."|tr }}{% if page.page_number > 1 %} — {{ "Страница"|tr }} {{ page.page_number }}{% endif %}{% else %}{{ "Модули для OpenCart и ocStore. Проверьте совместимость, посмотрите скриншоты и откройте инструкцию перед установкой."|tr }}{% endif %}">{% if is_catalog && !collection_json.is_empty() && !page.noindex %}<script type="application/ld+json">{{ collection_json|safe }}</script>{% endif %}{% endblock %}
+{% block title %}{% if is_catalog %}{{ "Каталог модулей OpenCart и ocStore"|tr }}{% if page.page_number > 1 %} — {{ "Страница"|tr }} {{ page.page_number }}{% endif %} {{ "— Мир OpenCart"|tr }}{% else %}{{ "Модули OpenCart и ocStore с инструкциями — Мир OpenCart"|tr }}{% endif %}{% endblock %}
 {% block breadcrumbs %}{% if is_catalog %}{% if search_query.is_empty() %}{{ crumbs::trail(marketplace, "Каталог"|tr) }}{% else %}{{ crumbs::trail(marketplace, "Поиск"|tr, "Каталог"|tr, "/catalog") }}{% endif %}{% endif %}{% endblock %}
 
 {% block before_footer %}{% include "author_invite.html" %}{% endblock %}
@@ -13,11 +13,18 @@
 {% if ""|card_previews %}<span hidden data-card-preview-src="{{ "/static/js/card-preview.js"|asset }}"></span>{% endif %}
 {% if is_catalog %}
 <div class="mb-7 flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1">
-  <h1 class="min-w-0 text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight text-(--ink) wrap-anywhere">{% if search_query.is_empty() %}{{ "Каталог модулей"|tr }}{% else %}{{ "Результаты поиска: «"|tr }}{{ search_query }}»{% endif %}</h1>
+  <h1 class="min-w-0 text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight text-(--ink) wrap-anywhere">{% if search_query.is_empty() %}{{ "Каталог модулей"|tr }}{% if page.page_number > 1 %} <span class="font-normal text-(--muted)">— {{ "Страница"|tr }} {{ page.page_number }}</span>{% endif %}{% else %}{{ "Результаты поиска: «"|tr }}{{ search_query }}»{% endif %}</h1>
   {% if !search_query.is_empty() %}
   <a href="{{ ""|locale_prefix }}/catalog" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Сбросить поиск"|tr }}</a>
   {% endif %}
 </div>
+{% if !hub_links.is_empty() %}
+<nav aria-label="{{ "Популярные подборки"|tr }}" class="mb-6 flex flex-wrap gap-2">
+  {% for hub in hub_links %}
+  <a href="{{ hub.href }}" hx-preload="mousedown" class="inline-flex min-h-10 items-center rounded-lg border border-(--border) bg-white px-3 py-1.5 text-sm font-medium text-(--ink-secondary) hover:border-(--accent) hover:text-(--accent)">{{ hub.label }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
 {% for block in "catalog"|site_blocks %}
 {% if block.id == "advisor" && advisor %}
   {% include "catalog_advisor.html" %}
@@ -42,7 +49,7 @@
 <section aria-labelledby="featured-heading">
   <div class="mb-5 flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
     <h2 id="featured-heading" class="text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Рекомендуемые модули"|tr }}</h2>
-    <a href="{{ ""|locale_prefix }}/catalog" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Все модули →"|tr }}</a>
+    <a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Все модули →"|tr }}</a>
   </div>
   {{ cards::module_cards(featured_modules, false, false, first_images == "featured") }}
 </section>
@@ -55,6 +62,16 @@
 {% endif %}
 {% endif %}
 {% endfor %}
+{% if !hub_links.is_empty() %}
+<section aria-labelledby="hubs-heading" class="border-t border-(--border) pt-8">
+  <h2 id="hubs-heading" class="mb-4 text-lg font-bold text-(--ink)">{{ "Популярные подборки"|tr }}</h2>
+  <nav aria-label="{{ "Популярные подборки"|tr }}" class="flex flex-wrap gap-2.5">
+    {% for hub in hub_links %}
+    <a href="{{ hub.href }}" hx-preload="mousedown" class="inline-flex min-h-10 items-center rounded-lg border border-(--border) bg-(--surface-warm) px-3.5 py-2 text-sm font-medium text-(--ink-secondary) hover:border-(--accent) hover:text-(--accent)">{{ hub.label }}</a>
+    {% endfor %}
+  </nav>
+</section>
+{% endif %}
 </div>
 {% endif %}
 {% endblock %}

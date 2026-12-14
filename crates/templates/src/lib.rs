@@ -1,5 +1,12 @@
+pub mod admin_modules;
 pub mod admin_nav;
+pub mod ai_growth;
+pub mod author_notifications;
+pub mod autopublish;
+pub mod editorial_ai;
+pub mod exchange;
 pub mod promotion;
+pub mod video_gateway;
 use askama::{FastWritable, Template, Values};
 use std::fmt;
 
@@ -348,6 +355,8 @@ pub struct HomeTemplate {
     pub next: Option<String>,
     pub featured_modules: Vec<ModuleCardView>,
     pub newest_modules: Vec<ModuleCardView>,
+    pub hub_links: Vec<HubLink>,
+    pub collection_json: String,
 }
 
 #[derive(Template)]
@@ -366,6 +375,7 @@ pub struct AuthorModuleView {
 }
 
 pub struct AuthorView {
+    pub slug: String,
     pub name: String,
     pub bio: String,
     pub modules: Vec<AuthorModuleView>,
@@ -376,6 +386,52 @@ pub struct AuthorView {
 pub struct AuthorsTemplate {
     pub lang: String,
     pub authors: Vec<AuthorView>,
+}
+
+pub struct AuthorProfileModule {
+    pub slug: String,
+    pub title: String,
+    pub summary: String,
+    pub category: String,
+    pub builds_label: String,
+    pub price: Kopecks,
+    pub rating: f64,
+    pub reviews_count: i32,
+    pub sales_count: i32,
+}
+
+#[derive(Template)]
+#[template(path = "author_detail.html")]
+pub struct AuthorDetailTemplate {
+    pub lang: String,
+    pub slug: String,
+    pub name: String,
+    pub bio: String,
+    pub is_company: bool,
+    pub modules_count: usize,
+    pub total_sales: i32,
+    pub modules: Vec<AuthorProfileModule>,
+    pub profile_json: String,
+}
+
+pub struct HubLink {
+    pub href: String,
+    pub label: String,
+    pub active: bool,
+}
+
+#[derive(Template)]
+#[template(path = "integration_hub.html")]
+pub struct IntegrationHubTemplate {
+    pub lang: String,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub hub_links: Vec<HubLink>,
+    pub items: Vec<ModuleCardView>,
+    pub previous: Option<String>,
+    pub next: Option<String>,
+    pub collection_json: String,
 }
 
 #[derive(Debug, Clone)]
@@ -411,6 +467,7 @@ pub struct ModuleDetailTemplate {
     pub default_pane: String,
     pub relations:Vec<(String,String,String,String)>,
     pub product_json: String,
+    pub faq_json: String,
     pub software_identity: String,
     pub offer_price: Option<String>,
     pub social_image: String,
@@ -423,6 +480,7 @@ pub struct ModuleDetailTemplate {
     pub changelog_html: String,
     pub category: String,
     pub author_name: String,
+    pub author_slug: String,
     pub is_free: bool,
     pub is_demo: bool,
     pub checkout_available: bool,
@@ -446,6 +504,35 @@ pub struct ModuleDetailTemplate {
     pub has_docs: bool,
     pub volume_discounts: Vec<VolumeDiscountView>,
     pub reviews: Vec<ReviewView>,
+    pub related_posts: Vec<(String, String)>,
+    pub related_topics: Vec<(String, String, i32)>,
+}
+
+#[derive(Template)]
+#[template(path = "module_reviews_partial.html")]
+pub struct ModuleReviewsPartialTemplate {
+    pub slug: String,
+    pub can_review: bool,
+    pub can_reply: bool,
+    pub is_demo: bool,
+    pub reviews_count: i32,
+    pub rating: f64,
+    pub reviews: Vec<ReviewView>,
+    pub notice: String,
+}
+
+#[derive(Template)]
+#[template(path = "seller_docs_search.html")]
+pub struct SellerDocsSearchTemplate {
+    pub query: String,
+    pub matches: Vec<SellerDocMatchView>,
+}
+
+pub struct SellerDocMatchView {
+    pub slug: String,
+    pub title: String,
+    pub snippet: String,
+    pub url: String,
 }
 
 #[derive(Template)]
@@ -521,9 +608,11 @@ pub struct DocsPortalTemplate {
     pub active_html: String,
     pub snippet: String,
     pub toc_items: Vec<DocTocItem>,
+    pub tech_article_json: String,
     pub nav_items: Vec<DocNavItem>,
     pub docs_ai: bool,
     pub docs_voice: bool,
+    pub docs_voice_streaming: bool,
     pub docs_voice_dictation: bool,
 }
 
@@ -571,6 +660,7 @@ pub mod forum;
 pub struct LegalPageTemplate {
     pub lang: String,
     pub title: String,
+    pub description: String,
     pub body_html: String,
     pub document_heading: bool,
 }
@@ -593,6 +683,10 @@ pub struct AdminTemplate {
     pub sales: Kopecks,
     pub orders: i64,
     pub payable: Kopecks,
+    pub pending_modules: i64,
+    pub sla_breached_modules: i64,
+    pub quarantined_releases: i64,
+    pub scan_blocked_releases: i64,
     pub applications: i64,
     pub receipts: i64,
     pub pending_payouts: i64,
@@ -691,10 +785,19 @@ pub struct AdminInboxTemplate {
     pub threads: Vec<ThreadSummary>,
 }
 
+pub struct SellerReplyTemplateView {
+    pub slot: i16,
+    pub label: String,
+    pub body: String,
+    pub resolved_body: String,
+}
+
 #[derive(Template)]
 #[template(path = "module_thread.html")]
 pub struct ModuleThreadTemplate {
     pub lang: String,
+    pub thread_id: Option<String>,
+    pub module_id: String,
     pub title: String,
     pub module_slug: String,
     pub seller: String,
@@ -702,12 +805,20 @@ pub struct ModuleThreadTemplate {
     pub staff: bool,
     pub seller_view: bool,
     pub assistant: bool,
+    pub copilot_enabled: bool,
+    pub buyer_purchased: bool,
+    pub module_version: String,
+    pub module_builds: String,
+    pub module_php: String,
+    pub docs_url: String,
+    pub quick_templates: Vec<SellerReplyTemplateView>,
     pub messages: Vec<ThreadMessage>,
 }
 
 #[derive(Template)]
 #[template(path = "module_thread.html", block = "thread_messages")]
 pub struct ModuleThreadMessagesBlockTemplate {
+    pub thread_id: Option<String>,
     pub messages: Vec<ThreadMessage>,
 }
 
@@ -719,10 +830,16 @@ pub struct SellerInboxTemplate {
 }
 
 pub struct ThreadMessage {
+    pub id: String,
     pub author: String,
     pub body: String,
     pub written_at: String,
     pub own: bool,
+    pub is_read: bool,
+    pub reply_to_id: Option<String>,
+    pub reply_to_author: Option<String>,
+    pub quoted_excerpt: Option<String>,
+    pub origin_channel: String,
 }
 
 pub struct BlogListItem {
@@ -749,6 +866,9 @@ pub struct BlogArticleTemplate {
     pub content: String,
     pub published: String,
     pub author: String,
+    pub author_slug: String,
+    pub blog_posting_json: String,
+    pub related_modules: Vec<AuthorProfileModule>,
 }
 
 #[derive(Template)]
@@ -757,6 +877,7 @@ pub struct AdminBlogTemplate {
     pub lang: String,
     pub ai_enabled: bool,
     pub module_options: Vec<(String, String)>,
+    pub selected_modules: Vec<String>,
     pub drafts: Vec<(String, String, String)>,
     pub draft_id: String,
     pub draft_lang: String,
@@ -786,6 +907,7 @@ pub struct CheckoutTemplate {
     pub test: bool,
     pub needs_domain: bool,
     pub needs_test_domain: bool,
+    pub allow_deferred_domains: bool,
     pub verified_email: bool,
     pub receipt_email: String,
     pub smoke: bool,
@@ -861,6 +983,31 @@ pub struct CustomerEntryTemplate {
     pub email_links: bool,
 }
 
+pub struct AccountLicenseView {
+    pub id: String,
+    pub module_title: String,
+    pub module_slug: String,
+    pub license_key: String,
+    pub status: String,
+    pub status_label: &'static str,
+    pub main_domain: String,
+    pub test_domain: String,
+    pub domain_changes_used: i16,
+    pub max_domain_changes: i16,
+}
+
+pub struct AccountSubscriptionView {
+    pub id: String,
+    pub module_title: String,
+    pub plan_title: String,
+    pub billing_model: String,
+    pub status: String,
+    pub status_label: &'static str,
+    pub price_kopecks: Kopecks,
+    pub period_end: String,
+    pub cancel_at_period_end: bool,
+}
+
 #[derive(Template)]
 #[template(path = "customer_account.html")]
 pub struct CustomerAccountTemplate {
@@ -881,8 +1028,11 @@ pub struct CustomerAccountTemplate {
     pub library: Vec<activity::LibraryItem>,
     pub orders_page:u32,pub library_page:u32,pub orders_more:bool,pub library_more:bool,
     pub purchases: Vec<(String, String, &'static str, bool)>,
+    pub licenses: Vec<AccountLicenseView>,
+    pub subscriptions: Vec<AccountSubscriptionView>,
     pub seller: bool,
     pub checkout: Option<String>,
+    pub dm_email_notifications: bool,
 }
 
 #[derive(Template)]
@@ -990,8 +1140,10 @@ pub struct AiSettingsView {
     pub output_tokens: i32,
     pub docs: bool,
     pub docs_voice: bool,
+    pub docs_voice_streaming: bool,
     pub docs_voice_dictation: bool,
     pub audio_model: String,
+    pub audio_realtime_model: String,
 }
 
 #[derive(Template)]
@@ -1031,6 +1183,14 @@ pub struct NewsItem {
     pub content_html: String,
     pub date: String,
     pub rss_date: String,
+    pub published_iso: String,
+    pub modified_iso: String,
+    pub publish_tg: bool,
+    pub publish_max: bool,
+    pub publish_dzen_rss: bool,
+    pub cover_url: String,
+    pub dzen_category: String,
+    pub tags_csv: String,
 }
 
 #[derive(Template)]
@@ -1039,6 +1199,7 @@ pub struct NewsTemplate {
     pub lang: String,
     pub items: Vec<NewsItem>,
     pub article: bool,
+    pub news_article_json: String,
 }
 
 #[derive(Template)]
@@ -1273,6 +1434,7 @@ pub struct CatalogSectionTemplate {
     pub items: Vec<ModuleCardView>,
     pub previous: Option<String>,
     pub next: Option<String>,
+    pub collection_json: String,
 }
 
 #[derive(Template)]

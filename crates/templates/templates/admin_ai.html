@@ -26,6 +26,7 @@
     <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="vector" {% if settings.vector %}checked{% endif %}>Векторный подбор</label>
     <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="docs" {% if settings.docs %}checked{% endif %}>Помощник в документации</label>
     <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="docs_voice" {% if settings.docs_voice %}checked{% endif %}>Голосовые вопросы в документации</label>
+    <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="docs_voice_streaming" {% if settings.docs_voice_streaming %}checked{% endif %}>Потоковое распознавание речи (Realtime WebSocket)</label>
   </div>
   <label class="block text-sm">После голосовой записи
     <select name="docs_voice_mode" class="field-input mt-2">
@@ -33,7 +34,10 @@
       <option value="dictate" {% if settings.docs_voice_dictation %}selected{% endif %}>Вставить текст в поле</option>
     </select>
   </label>
-  <label class="block text-sm">Модель распознавания EasyTokens<input class="field-input mt-2" name="audio_model" value="{{ settings.audio_model }}" maxlength="120"></label>
+  <div class="grid gap-4 sm:grid-cols-2">
+    <label class="block text-sm">Модель распознавания файла (HTTP)<input class="field-input mt-2" name="audio_model" value="{{ settings.audio_model }}" maxlength="120"></label>
+    <label class="block text-sm">Модель потокового распознавания (Realtime)<input class="field-input mt-2" name="audio_realtime_model" value="{{ settings.audio_realtime_model }}" maxlength="120"></label>
+  </div>
   <div class="grid gap-4 sm:grid-cols-3">
     <label class="block text-sm">Запросов в сутки<input class="field-input mt-2" type="number" name="daily_requests" aria-describedby="ai-request-limit-help" min="0" max="1000" required value="{{ settings.daily_requests }}"><small id="ai-request-limit-help">0 — без ограничения количества запросов.</small></label>
     <label class="block text-sm">Дневной бюджет токенов<input class="field-input mt-2" type="number" name="daily_tokens" min="512" max="{{ settings.max_daily_tokens }}" required value="{{ settings.daily_tokens }}"></label>

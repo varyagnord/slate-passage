@@ -54,7 +54,7 @@ if (panel) {
   }
 
   async function ask(body, type, signal, composer) {
-    let transcript;
+    let transcript = '';
     let rendered;
     progress.textContent = '';
     recognized.textContent = '';
@@ -75,45 +75,49 @@ if (panel) {
         for (;;) {
           const {value, done} = await reader.read();
           if (done) break;
-        pending += value;
-        const events = pending.split(/\r?\n\r?\n/);
-        pending = events.pop();
-        for (const event of events) {
-          const label = event.match(/^event:\s*(.+)$/m)?.[1]?.trim();
-          const data = event.match(/^data:\s*(.+)$/m)?.[1];
-          if (!label || !data) continue;
-          const result = JSON.parse(data);
-          if (label === 'progress') composer.setMessage(result);
-          if (label === 'transcript') {
-            transcript = result;
-            recognized.textContent = result;
-          }
-          if (label === 'dictated') {
-            composer.setDraft(transcript, true);
-            recognized.textContent = '';
-            progress.textContent = labels.dictated;
-            return;
-          }
-          if (label === 'delta') {
-            if (!started) {
-              started = true;
-              answer.textContent = '';
-              answer.classList.add('whitespace-pre-wrap');
-              sources.hidden = true;
-              sourceList.replaceChildren();
-              composer.setMessage(labels.answering);
+          pending += value;
+          const events = pending.split(/\r?\n\r?\n/);
+          pending = events.pop();
+          for (const event of events) {
+            const label = event.match(/^event:\s*(.+)$/m)?.[1]?.trim();
+            const data = event.match(/^data:\s*(.+)$/m)?.[1];
+            if (!label || !data) continue;
+            const result = JSON.parse(data);
+            if (label === 'progress') composer.setMessage(result);
+            if (label === 'transcript_delta') {
+              transcript += result;
+              recognized.textContent = transcript;
             }
-            answer.append(document.createTextNode(result));
-          }
-          if (label === 'problem') throw new Error(result);
-          if (label === 'rendered') rendered = result;
-          if (label === 'done') {
-            progress.textContent = labels.ready;
-            showAnswer(rendered, result);
-            return;
+            if (label === 'transcript') {
+              transcript = result;
+              recognized.textContent = result;
+            }
+            if (label === 'dictated') {
+              composer.setDraft(transcript, true);
+              recognized.textContent = '';
+              progress.textContent = labels.dictated;
+              return;
+            }
+            if (label === 'delta') {
+              if (!started) {
+                started = true;
+                answer.textContent = '';
+                answer.classList.add('whitespace-pre-wrap');
+                sources.hidden = true;
+                sourceList.replaceChildren();
+                composer.setMessage(labels.answering);
+              }
+              answer.append(document.createTextNode(result));
+            }
+            if (label === 'problem') throw new Error(result);
+            if (label === 'rendered') rendered = result;
+            if (label === 'done') {
+              progress.textContent = labels.ready;
+              showAnswer(rendered, result);
+              return;
+            }
           }
         }
-      }
       } finally {
         await reader.cancel().catch(() => {});
       }
@@ -123,5 +127,15 @@ if (panel) {
     }
   }
 
-  mountVoiceComposer(panel.querySelector('form'), ask);
+  mountVoiceComposer(panel.querySelector('form'), ask, {
+    streamEndpoint: labels.voiceStream || '',
+    dictate: labels.dictate === 'true',
+    onDictated() {
+      recognized.textContent = '';
+      progress.textContent = labels.dictated;
+    },
+    onInstantTranscript(text) {
+      recognized.textContent = text;
+    },
+  });
 }

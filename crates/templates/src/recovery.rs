@@ -26,6 +26,7 @@ pub struct Recovery<'a> {
     pub art: &'a str,
 }
 
+#[derive(Clone)]
 pub struct Alternative {pub url:String,pub name:String,pub reason:String,pub common:String,pub difference:String,pub old:String,pub new:String,pub source_url:String,pub target_url:String}
 #[derive(Template)]
 #[template(path = "archive.html")]

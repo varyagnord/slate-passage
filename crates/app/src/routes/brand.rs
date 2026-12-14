@@ -71,5 +71,6 @@ pub(super) async fn save(
             .into_response());
     }
     state.presentation.layout.invalidate();
+    state.cache.bump_layout();
     Ok(Json(serde_json::json!({"revision":next})).into_response())
 }

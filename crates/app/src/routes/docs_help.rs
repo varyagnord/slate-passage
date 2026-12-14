@@ -2,8 +2,8 @@ use std::{collections::HashSet, convert::Infallible, process::Stdio, time::Durat
 
 use axum::{
     body::Bytes,
-    extract::{Path, State},
-    http::{HeaderMap, header},
+    extract::{Path, State, WebSocketUpgrade},
+    http::{HeaderMap, StatusCode, header},
     response::{
         Response, Sse,
         sse::{Event, KeepAlive},
@@ -20,7 +20,7 @@ use crate::{
     services::{
         ai_provider::{self, DocsVoiceMode, Provider},
         docs_ai::{self, Product},
-        docs_markup,
+        docs_markup, voice_realtime,
     },
     state::AppState,
 };
@@ -118,6 +118,64 @@ pub async fn ask(
     Ok(response)
 }
 
+pub async fn voice_stream(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let origin = state.config.docs_origin.origin().ascii_serialization();
+    if !headers
+        .get(header::ORIGIN)
+        .is_some_and(|v| v == origin.as_str())
+    {
+        return Err(AppError::Forbidden);
+    }
+    let (settings, key) = ai_provider::stored(&state)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !settings.0.docs
+        || !settings.0.docs_voice
+        || !settings.0.docs_voice_streaming
+        || key.is_none()
+    {
+        return Err(AppError::NotFound);
+    }
+    let _product = docs_ai::product(&state, &slug).await?;
+    let visitor = super::visitor::get_or_create(&state, &headers).await?;
+    let provider = Provider::load(&state)
+        .await
+        .map_err(|_| AppError::BadRequest("Распознавание временно недоступно.".into()))?;
+    let allowed = ai_provider::reserve(&state, &provider.settings, Some(visitor.id), 700).await?;
+    if !allowed {
+        return Err(AppError::Classified(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Достигнут лимит голосовых вопросов. Попробуйте завтра.",
+            "voice_budget",
+        ));
+    }
+    let permit = state.speech_jobs.clone().try_acquire_owned().map_err(|_| {
+        AppError::Classified(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Сейчас много голосовых вопросов. Попробуйте через несколько секунд.",
+            "voice_concurrency",
+        )
+    })?;
+    let lang = headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .and_then(|v| v.split(';').next())
+        .map(str::trim)
+        .filter(|value| crate::i18n::is_supported(value))
+        .unwrap_or("ru")
+        .to_owned();
+    let response = ws
+        .max_message_size(voice_realtime::MAX_CHUNK_BYTES + 4096)
+        .on_upgrade(move |socket| voice_realtime::bridge(socket, provider, lang, permit));
+    visitor.respond(response)
+}
+
 async fn send(
     sender: &mpsc::Sender<Event>,
     event: &str,
@@ -171,7 +229,14 @@ async fn answer(
                 );
             }
             let question = provider
-                .transcribe(&format!("{request}:audio"), data.to_vec(), kind, extension)
+                .transcribe_stream(&format!("{request}:audio"), data.to_vec(), kind, extension, |delta| {
+                    let sender = sender.clone();
+                    async move {
+                        send(&sender, "transcript_delta", json!(delta))
+                            .await
+                            .map_err(|message| anyhow::anyhow!(message))
+                    }
+                })
                 .await
                 .map_err(|_| "Распознавание временно недоступно. Введите вопрос текстом.")?;
             drop(permit);
@@ -186,6 +251,15 @@ async fn answer(
             question
         }
     };
+    {
+        let db_sig = state.db.clone();
+        let mod_id = product.id;
+        let lang_sig = lang.to_owned();
+        let q_sig = question.clone();
+        tokio::spawn(async move {
+            crate::services::ai_growth::record_docs_question_signal(&db_sig, mod_id, &lang_sig, &q_sig).await;
+        });
+    }
     let localized = |path: &str| miropencart_templates::locale::path(lang, path);
     let card = json!({"title":tr("Карточка модуля и текущая цена"),"url":format!("{}{}",state.config.primary_origin.as_str().trim_end_matches('/'),localized(&format!("/module/{}",product.slug)))});
     if lang == "ru" && let Some(price) = product.short_price_answer(&question) {

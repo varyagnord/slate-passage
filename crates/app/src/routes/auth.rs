@@ -615,6 +615,24 @@ pub(super) async fn admin_session(
     }))
 }
 
+pub(crate) async fn admin_viewer(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<(Uuid, String, bool)>, AppError> {
+    let Some(digest) = Kind::Admin.digest(state, headers) else {
+        return Ok(None);
+    };
+    sqlx::query_as(
+        "SELECT s.user_id, u.display_name, (u.is_seller AND u.seller_status='approved') AS is_seller
+         FROM admin_live_sessions s JOIN users u ON u.id=s.user_id
+         WHERE s.token_hash=$1",
+    )
+    .bind(digest.as_slice())
+    .fetch_optional(&state.db)
+    .await
+    .map_err(Into::into)
+}
+
 async fn login_form(
     state: &AppState,
     lang: String,

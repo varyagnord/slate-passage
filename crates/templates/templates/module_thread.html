@@ -1,34 +1,89 @@
 {% extends "base.html" %}
 {% block title %}{{ "Сообщения по товару — Мир OpenCart"|tr }}{% endblock %}
-{% block head_scripts %}<script src="{{ "/static/js/htmx.min.js"|asset }}" defer></script><script src="{{ "/static/js/thread-compose.js"|asset }}" defer></script>{% endblock %}
+{% block head_scripts %}<script src="{{ "/static/js/thread-compose.js"|asset }}" defer></script>{% endblock %}
 {% block content %}
 {% if assistant %}<script defer src="{{ "/static/js/writing-editor.js"|asset }}"></script>{% endif %}
 <div class="mx-auto max-w-3xl">
   <div class="mb-4 flex flex-wrap gap-x-4 gap-y-2 text-sm font-medium text-blue-700">
-    {% if staff %}<a href="/admin/messages" class="hover:underline">{{ "← К сообщениям"|tr }}</a>{% endif %}
-    {% if seller_view %}<a href="/seller/messages" class="hover:underline">{{ "← Диалоги покупателей"|tr }}</a>{% endif %}
-    <a href="{{ ""|locale_prefix }}/module/{{ module_slug }}" class="hover:underline">{{ "Карточка модуля"|tr }}</a>
+    {% if staff %}<a href="/admin/messages" hx-preload="mousedown" class="hover:underline">{{ "← К сообщениям"|tr }}</a>{% endif %}
+    {% if seller_view %}<a href="/seller/messages" hx-preload="mousedown" class="hover:underline">{{ "← Диалоги покупателей"|tr }}</a>{% endif %}
+    <a href="{{ ""|locale_prefix }}/module/{{ module_slug }}" hx-preload="mousedown" class="hover:underline">{{ "Карточка модуля"|tr }}</a>
+    <a href="{{ docs_url }}" target="_blank" rel="noopener noreferrer" class="hover:underline">{{ "Документация модуля"|tr }}</a>
   </div>
   <h1 class="text-3xl font-bold tracking-tight text-slate-900">{% if staff || seller_view %}{{ "Диалог по товару"|tr }}{% else %}{{ "Написать продавцу"|tr }}{% endif %}</h1>
-  <p class="mt-2 text-lg font-semibold">{{ title }}</p>
-  <p class="mt-1 text-sm text-slate-600">{% if seller_view %}{{ "Покупатель"|tr }}{% else %}{{ "Продавец"|tr }}{% endif %} · {{ seller }}</p>
+  <p class="mt-2 text-lg font-semibold">{{ title }} <span class="text-sm font-normal text-slate-500">v{{ module_version }}</span></p>
+  <p class="mt-1 text-sm text-slate-600">
+    {% if seller_view %}{{ "Покупатель"|tr }}{% else %}{{ "Продавец"|tr }}{% endif %} · {{ seller }}
+    {% if seller_view %}
+      · {% if buyer_purchased %}<strong class="font-semibold text-emerald-700">{{ "Лицензия оплачена"|tr }}</strong>{% else %}<span class="text-slate-700">{{ "Предпродажный вопрос"|tr }}</span>{% endif %}
+    {% endif %}
+  </p>
 
-  <section id="messages" class="surface mt-5 space-y-4">
-    <h2 class="text-lg font-bold">{{ "Переписка"|tr }}</h2>
+  <section id="messages"
+           class="surface mt-5 space-y-4"
+           data-typing-label="{{ "печатает…"|tr }}"
+           data-quote-label="{{ "Цитировать"|tr }}"
+           data-module-title="{{ title }}"
+           data-module-version="{{ module_version }}"
+           data-module-builds="{{ module_builds }}"
+           data-module-php="{{ module_php }}"
+           data-module-docs-url="{{ docs_url }}">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 class="text-lg font-bold">{{ "Переписка"|tr }}</h2>
+        <span id="thread-presence" class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800" hidden></span>
+      </div>
+      <p class="text-xs text-slate-500">{{ "Выделите фрагмент текста в сообщении или нажмите «Цитировать» для точного ответа."|tr }}</p>
+    </div>
+
     {% block thread_messages %}
-    <div id="thread-messages" class="space-y-4">
-      {% if messages.is_empty() %}<p class="text-sm text-slate-600">{{ "Задайте вопрос о совместимости, установке или лицензии."|tr }}</p>{% endif %}
-      <ol class="space-y-3">
+    <div id="thread-messages" class="space-y-4" data-thread-id="{% if let Some(tid) = thread_id %}{{ tid }}{% endif %}">
+      {% if messages.is_empty() %}<p class="text-sm text-slate-600" data-thread-empty>{{ "Задайте вопрос о совместимости, установке или лицензии."|tr }}</p>{% endif %}
+      <ol class="space-y-3" data-thread-list>
       {% for m in messages %}
-        <li class="max-w-[90%] rounded-lg p-3 {% if m.own %}ml-auto border border-blue-100 bg-blue-50{% else %}bg-slate-100{% endif %}">
-          <p class="flex flex-wrap justify-between gap-x-4 text-xs text-slate-600"><strong>{{ m.author }}</strong><span>{{ m.written_at }}</span></p>
-          <p class="mt-2 wrap-anywhere whitespace-pre-wrap text-sm">{{ m.body }}</p>
+        <li id="msg-{{ m.id }}"
+            data-message-id="{{ m.id }}"
+            data-message-author="{{ m.author }}"
+            class="thread-msg max-w-[92%] rounded-xl p-3.5 {% if m.own %}ml-auto border border-blue-200 bg-blue-50/90{% else %}border border-slate-200 bg-slate-50{% endif %}">
+          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-slate-600">
+            <div class="flex flex-wrap items-center gap-2">
+              <strong class="font-semibold text-slate-900">{{ m.author }}</strong>
+              {% if m.origin_channel == "telegram" %}
+              <span class="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-800">{{ "через Telegram"|tr }}</span>
+              {% else if m.origin_channel == "max" %}
+              <span class="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-800">{{ "через MAX"|tr }}</span>
+              {% else if m.origin_channel == "email" %}
+              <span class="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800">{{ "через Email"|tr }}</span>
+              {% endif %}
+            </div>
+            <div class="flex items-center gap-3">
+              <span>{{ m.written_at }}</span>
+              {% if m.own %}
+              <span class="thread-read-tick{% if m.is_read %} is-read{% endif %}" data-read-tick title="{% if m.is_read %}{{ "Прочитано"|tr }}{% else %}{{ "Отправлено"|tr }}{% endif %}">{% if m.is_read %}✓✓{% else %}✓{% endif %}</span>
+              {% endif %}
+              <button type="button"
+                      class="thread-quote-action text-xs font-medium text-blue-700 hover:underline"
+                      data-quote-btn="{{ m.id }}">{{ "Цитировать"|tr }}</button>
+            </div>
+          </div>
+          {% if let Some(excerpt) = m.quoted_excerpt %}
+          <a href="#msg-{% if let Some(rid) = m.reply_to_id %}{{ rid }}{% endif %}"
+             data-jump-message="{% if let Some(rid) = m.reply_to_id %}{{ rid }}{% endif %}"
+             class="thread-quote-card mt-2 block">
+            <span class="thread-quote-author">{% if let Some(ra) = m.reply_to_author %}{{ ra }}{% else %}{{ "Цитата из диалога"|tr }}{% endif %}</span>
+            <span class="thread-quote-text">{{ excerpt }}</span>
+          </a>
+          {% endif %}
+          <p class="mt-2 wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-900" data-message-body>{{ m.body }}</p>
         </li>
       {% endfor %}
       </ol>
     </div>
     {% endblock %}
+
+    <p id="thread-typing" class="min-h-4 text-xs text-slate-500" aria-live="polite" hidden></p>
     <div id="thread-feedback" role="status"></div>
+
     <form method="post" action="{{ form_action }}"
           hx-post="{{ form_action }}"
           hx-target="#thread-messages"
@@ -37,18 +92,143 @@
           hx-status:5xx="target:#thread-feedback swap:innerHTML"
           hx-disable="find button"
           data-thread-compose
+          data-assist-url="{{ form_action }}/assist"
           class="space-y-3" {% if assistant %}data-writing-editor data-assistant="{{ form_action }}/assist"{% endif %}>
+
+      <input type="hidden" name="reply_to_message_id" value="" data-quote-id-input>
+      <input type="hidden" name="quoted_excerpt" value="" data-quote-excerpt-input>
+
+      <div class="thread-quote-composer" data-quote-bar hidden>
+        <div class="min-w-0 flex-1">
+          <p class="text-xs font-semibold text-blue-900">
+            {{ "Ответ с цитатой · "|tr }}<span data-quote-bar-author></span>
+          </p>
+          <p class="mt-0.5 truncate text-xs text-slate-700" data-quote-bar-excerpt></p>
+        </div>
+        <button type="button"
+                class="thread-quote-clear"
+                data-quote-clear
+                aria-label="{{ "Убрать цитату"|tr }}">×</button>
+      </div>
+
+      {% if seller_view %}
+      <div class="thread-seller-toolbar space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3" data-seller-toolbar>
+        {% if copilot_enabled %}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button"
+                    class="thread-copilot-btn"
+                    data-copilot-draft="draft_support">
+              {{ "ИИ-черновик · Поддержка (по docs)"|tr }}
+            </button>
+            <button type="button"
+                    class="thread-copilot-btn thread-copilot-btn--sales"
+                    data-copilot-draft="draft_sales">
+              {{ "ИИ-черновик · Продажа"|tr }}
+            </button>
+          </div>
+          <span class="text-xs text-slate-500">{{ "Подставит ответ в редактор — перед отправкой можно поправить"|tr }}</span>
+        </div>
+        <div class="text-xs text-slate-600" role="status" data-copilot-status hidden></div>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-blue-700" data-copilot-sources hidden></div>
+        {% endif %}
+
+        {% if !quick_templates.is_empty() %}
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5" data-quick-templates>
+          <div class="flex flex-wrap items-center gap-2" data-quick-template-buttons>
+            {% for t in quick_templates %}
+            <button type="button"
+                    class="thread-tpl-btn"
+                    data-quick-template-slot="{{ t.slot }}"
+                    data-template-label="{{ t.label }}"
+                    data-template-raw="{{ t.body }}"
+                    data-template-resolved="{{ t.resolved_body }}">{{ t.label }}</button>
+            {% endfor %}
+          </div>
+          <button type="button"
+                  class="text-xs font-medium text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-slate-900"
+                  data-edit-templates-open>{{ "Настроить 3 шаблона"|tr }}</button>
+        </div>
+        {% endif %}
+
+        <div class="space-y-1.5 border-t border-slate-200/80 pt-2.5">
+          <label class="block text-xs font-medium text-slate-700">
+            {{ "Быстрая вставка ссылки из документации модуля"|tr }}
+            <input type="search"
+                   name="q"
+                   placeholder="{{ "Найти раздел docs (установка, cron, 54-ФЗ)..."|tr }}"
+                   class="field-input mt-1 text-xs"
+                   hx-get="{% if let Some(tid) = thread_id %}/seller/messages/{{ tid }}/docs-search{% else %}/messages/module/{{ module_id }}/docs-search{% endif %}"
+                   hx-trigger="input changed delay:250ms, search"
+                   hx-target="#thread-docs-results"
+                   hx-swap="innerHTML">
+          </label>
+          <div id="thread-docs-results"></div>
+        </div>
+      </div>
+      {% endif %}
+
       <label for="message-body" class="block text-sm font-medium">{{ "Сообщение"|tr }}</label>
-      <textarea id="message-body" name="body" data-writing-input spellcheck="true" maxlength="2000" rows="4" required class="field-input"></textarea>
+      <textarea id="message-body" name="body" data-writing-input spellcheck="true" maxlength="2000" rows="5" required class="field-input"></textarea>
       {% if assistant %}
       <p class="text-sm text-(--muted)">{{ "По вашему запросу помощник обработает черновик и сообщения из этого диалога за последние 30 дней."|tr }} <a class="underline" href="{{ ""|locale_prefix }}/legal/privacy">{{ "Как обрабатываются данные"|tr }}</a></p>
       {% include "writing_tools.html" %}
       {% endif %}
       <div class="flex flex-wrap items-center gap-3">
-        <button class="primary-button">{{ "Отправить"|tr }}</button>
+        <button type="submit" class="primary-button">{{ "Отправить"|tr }}</button>
         {% if !staff && !seller_view && !assistant %}<p class="text-xs text-slate-600">{{ "Переписка доступна в этом браузере."|tr }}</p>{% endif %}
       </div>
     </form>
+
+    {% if seller_view && !quick_templates.is_empty() %}
+    <dialog class="m-auto max-h-[88dvh] w-[min(46rem,calc(100%-2rem))] overflow-auto rounded-xl border border-slate-200 bg-white p-5 backdrop:bg-slate-950/45"
+            data-templates-dialog
+            aria-labelledby="seller-templates-title">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <h2 id="seller-templates-title" class="text-xl font-bold text-slate-900">{{ "Быстрые шаблоны ответов и запросов"|tr }}</h2>
+          <p class="mt-1 text-xs text-slate-600">
+            {{ "Переменные подставляются автоматически по модулю диалога:"|tr }}
+            <code>{% raw %}{{module}}{% endraw %}</code>,
+            <code>{% raw %}{{version}}{% endraw %}</code>,
+            <code>{% raw %}{{builds}}{% endraw %}</code>,
+            <code>{% raw %}{{php}}{% endraw %}</code>,
+            <code>{% raw %}{{docs_url}}{% endraw %}</code>
+          </p>
+        </div>
+        <button type="button" class="thread-quote-clear" data-edit-templates-close aria-label="{{ "Закрыть"|tr }}">×</button>
+      </div>
+      <div class="mt-4 space-y-4" data-templates-editor-fields>
+        {% for t in quick_templates %}
+        <fieldset class="space-y-2 rounded-lg border border-slate-200 p-3" data-template-fieldset="{{ t.slot }}">
+          <legend class="px-1 text-xs font-semibold text-slate-700">{{ "Кнопка"|tr }} {{ t.slot }}</legend>
+          <label class="block text-xs font-medium text-slate-700">
+            {{ "Название кнопки (2–48 символов)"|tr }}
+            <input type="text"
+                   class="field-input mt-1"
+                   minlength="2"
+                   maxlength="48"
+                   value="{{ t.label }}"
+                   data-template-input-label="{{ t.slot }}">
+          </label>
+          <label class="block text-xs font-medium text-slate-700">
+            {{ "Текст шаблона (5–1500 символов)"|tr }}
+            <textarea rows="4"
+                      class="field-input mt-1 font-normal"
+                      minlength="5"
+                      maxlength="1500"
+                      data-template-input-body="{{ t.slot }}">{{ t.body }}</textarea>
+          </label>
+        </fieldset>
+        {% endfor %}
+      </div>
+      <p class="mt-3 text-xs text-slate-600" role="status" data-templates-save-status></p>
+      <div class="mt-4 flex flex-wrap items-center gap-3">
+        <button type="button" class="primary-button" data-save-templates>{{ "Сохранить шаблоны"|tr }}</button>
+        <button type="button" class="admin-link" data-edit-templates-close>{{ "Отмена"|tr }}</button>
+      </div>
+    </dialog>
+    {% endif %}
   </section>
 </div>
 {% endblock %}

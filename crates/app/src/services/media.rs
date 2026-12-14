@@ -681,6 +681,82 @@ pub async fn backfill_catalog_variants(state: AppState) {
     }
 }
 
+pub fn social_preview_url(id: Uuid) -> String {
+    format!("/media/images/{id}-social.jpg")
+}
+
+pub fn social_preview_location(path: &str) -> Option<Uuid> {
+    let id = Uuid::parse_str(path.strip_prefix("/media/images/")?.strip_suffix("-social.jpg")?).ok()?;
+    (path == social_preview_url(id)).then_some(id)
+}
+
+async fn make_social_preview(root: &Path, directory: &Path, id: Uuid) -> anyhow::Result<()> {
+    let result = root.join("social.jpg");
+    let mut command = magick();
+    command
+        .arg(frame(root, 0))
+        .args([
+            "-background",
+            "#ffffff",
+            "-alpha",
+            "remove",
+            "-alpha",
+            "off",
+            "-resize",
+            "1200x630^",
+            "-gravity",
+            "center",
+            "-extent",
+            "1200x630",
+            "-quality",
+            "86",
+            "-strip",
+        ])
+        .arg(format!("JPEG:{}", result.display()));
+    process(command).await?;
+    let pending = directory.join(format!(".{id}-social-{}.pending", Uuid::new_v4()));
+    let publish = async {
+        fs::copy(result, &pending).await?;
+        fs::rename(&pending, directory.join(format!("{id}-social.jpg"))).await
+    }
+    .await;
+    if publish.is_err() {
+        let _ = fs::remove_file(pending).await;
+    }
+    publish?;
+    Ok(())
+}
+
+pub async fn backfill_social_previews(state: AppState) {
+    let rows = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id,extension FROM media_images
+         WHERE NOT social_preview_ready
+         ORDER BY created_at DESC LIMIT 120",
+    )
+    .fetch_all(&state.db)
+    .await;
+    let directory = state.config.media_dir.join("images");
+    for (id, extension) in rows.unwrap_or_default() {
+        let result = async {
+            let _slot = state.media_jobs.acquire().await?;
+            let root = Workspace::new()?;
+            let bytes = fs::read(directory.join(format!("{id}.{extension}"))).await?;
+            ensure!(bytes.len() <= MAX_INPUT, "Изображение слишком велико");
+            let _ = normalize(&root.0, &bytes, Format::from_bytes(&bytes)?).await?;
+            make_social_preview(&root.0, &directory, id).await?;
+            sqlx::query("UPDATE media_images SET social_preview_ready=true WHERE id=$1")
+                .bind(id)
+                .execute(&state.db)
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(%id, %error, "Не удалось подготовить 1200x630 соцпревью");
+        }
+    }
+}
+
 pub fn image_location(path: &str) -> Option<(Uuid, &'static str)> {
     let (id, extension) = path.strip_prefix("/media/images/")?.rsplit_once('.')?;
     let id = Uuid::parse_str(id).ok()?;
@@ -857,13 +933,20 @@ async fn convert(
             Ok(widths) => Some(widths),
             Err(error) => {tracing::warn!(%id,%error,"Filmstrip generation deferred");None}
         };
+        let social_preview_ready = match make_social_preview(&root.0, &dir, id).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%id, %error, "Social preview generation deferred");
+                false
+            }
+        };
         sqlx::query("INSERT INTO media_images(id,uploaded_by,width,height,frame_count,size_bytes,min_quality,
                      extension,source_sha256,source_photo,original_kept,poster_ready,duration_ms,
-                     catalog_preview_480,catalog_preview_832,catalog_preview_checked,filmstrip_widths)
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)")
+                     catalog_preview_480,catalog_preview_832,catalog_preview_checked,filmstrip_widths,social_preview_ready)
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)")
             .bind(id).bind(user).bind(dimensions.0).bind(dimensions.1).bind(dimensions.2)
             .bind(size).bind(score).bind(extension).bind(digest.as_slice()).bind(photo).bind(original_kept)
-            .bind(poster_ready).bind(duration).bind(small).bind(large).bind(preview_checked).bind(filmstrip)
+            .bind(poster_ready).bind(duration).bind(small).bind(large).bind(preview_checked).bind(filmstrip).bind(social_preview_ready)
             .execute(&mut *transaction).await?;
         Ok::<_, anyhow::Error>(())
     }.await;
@@ -871,6 +954,7 @@ async fn convert(
         let _ = fs::remove_file(&pending).await;
         let _ = fs::remove_file(&path).await;
         let _ = fs::remove_file(dir.join(format!("{id}-poster.avif"))).await;
+        let _ = fs::remove_file(dir.join(format!("{id}-social.jpg"))).await;
         for width in [216,324,480,832] { let _ = fs::remove_file(dir.join(format!("{id}-card-{width}.avif"))).await; }
         return Err(error);
     }

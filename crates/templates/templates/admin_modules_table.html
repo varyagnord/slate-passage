@@ -1,0 +1,219 @@
+<section id="admin-modules-results" class="mt-4 space-y-4">
+  <nav class="staff-tabs" aria-label="Представления очереди модулей">
+    {% for tab in data.tabs %}
+    <a class="staff-tab{% if tab.active %} is-active{% endif %}"
+       href="{{ tab.href }}"
+       hx-get="{{ tab.href }}"
+       hx-target="#admin-modules-results"
+       hx-swap="outerMorph"
+       hx-push-url="true"
+       {% if tab.active %}aria-current="page"{% endif %}>
+      <span>{{ tab.label }}</span>
+      <span class="staff-tab-count{% if tab.urgent %} is-urgent{% endif %} tabular-nums">{{ tab.count }}</span>
+    </a>
+    {% endfor %}
+  </nav>
+
+  <div class="surface">
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-(--border)">
+      <p class="text-sm text-(--muted)">
+        Найдено модулей: <strong class="text-(--ink) tabular-nums">{{ data.total_filtered }}</strong>
+      </p>
+      {% if !data.q.is_empty() || !data.category.is_empty() || data.pricing != "all" %}
+      <a class="admin-link text-sm"
+         href="/admin/modules?view={{ data.view }}"
+         hx-get="/admin/modules?view={{ data.view }}"
+         hx-target="#admin-modules-results"
+         hx-swap="outerMorph"
+         hx-push-url="true">Сбросить фильтры</a>
+      {% endif %}
+    </div>
+
+    {% if data.rows.is_empty() %}
+    <div class="py-8 text-center space-y-2">
+      {% if data.view == "pending" && data.q.is_empty() && data.category.is_empty() && data.pricing == "all" %}
+      <p class="font-semibold">Очередь модерации пуста</p>
+      <p class="text-sm text-(--muted)">Все отправленные авторами модули уже проверены.</p>
+      <p class="pt-2"><a class="admin-link" href="/admin/modules?view=all">Показать весь каталог модулей</a></p>
+      {% else if data.view == "security" && data.q.is_empty() && data.category.is_empty() && data.pricing == "all" %}
+      <p class="font-semibold">Угроз сканера и просрочек SLA нет</p>
+      <p class="text-sm text-(--muted)">Все загруженные ZIP/OCMOD-архивы чисты, а очередь модерации укладывается в целевой SLA.</p>
+      <p class="pt-2"><a class="admin-link" href="/admin/modules?view=all">Показать весь каталог модулей</a></p>
+      {% else if data.view == "anomalies" && data.q.is_empty() && data.category.is_empty() && data.pricing == "all" %}
+      <p class="font-semibold">Аномалий и рисков не обнаружено</p>
+      <p class="text-sm text-(--muted)">Нет релизов на карантине, резких скачков цен или всплесков возвратов.</p>
+      <p class="pt-2"><a class="admin-link" href="/admin/modules?view=all">Показать весь каталог модулей</a></p>
+      {% else %}
+      <p class="font-semibold">Подходящих модулей не найдено</p>
+      <p class="text-sm text-(--muted)">Попробуйте изменить поисковый запрос, раздел или вкладку статуса.</p>
+      <p class="pt-2"><a class="admin-link" href="/admin/modules">Вернуться ко всем модулям</a></p>
+      {% endif %}
+    </div>
+    {% else %}
+    <form method="post" action="/admin/modules/bulk" data-bulk-form>
+      <input type="hidden" name="return_to" value="/admin/modules?view={{ data.view }}">
+
+      {% if data.can_moderate || data.can_edit_any %}
+      <div class="staff-bulk-bar mt-3">
+        <span class="text-xs font-semibold text-(--muted)">
+          Выбрано: <strong class="text-(--ink) tabular-nums" data-bulk-count>0</strong>
+        </span>
+        <select class="field-input text-xs" name="action" aria-label="Массовое действие" data-bulk-action>
+          <option value="">— Выберите действие —</option>
+          {% if data.can_moderate %}
+          <option value="approve">Опубликовать выбранные</option>
+          <option value="suspend_soft">Мягко снять с продаж</option>
+          {% endif %}
+          {% if data.can_edit_any %}
+          <option value="feature">Закрепить на витрине</option>
+          <option value="unfeature">Убрать с витрины</option>
+          <option value="set_category">Перенести в раздел</option>
+          {% endif %}
+        </select>
+        {% if data.can_edit_any %}
+        <select class="field-input text-xs" name="category_id" aria-label="Целевой раздел" data-bulk-category hidden>
+          <option value="">— Целевой раздел —</option>
+          {% for (cat_id, cat_name) in data.categories %}
+          <option value="{{ cat_id }}">{{ cat_name }}</option>
+          {% endfor %}
+        </select>
+        {% endif %}
+        <input class="field-input text-xs min-w-44" type="text" name="reason_text" maxlength="500" placeholder="Причина (обязательна для снятия)">
+        <button class="staff-btn-secondary text-xs" type="submit">Применить</button>
+      </div>
+      {% endif %}
+
+      <div class="staff-table-scroll mt-3" tabindex="0" role="region" aria-label="Каталог модулей и очередь модерации">
+        <table class="w-full text-sm staff-modules-table">
+          <caption class="sr-only">Модули площадки и авторов с фильтрами, аномалиями и массовыми действиями</caption>
+          <thead>
+            <tr>
+              {% if data.can_moderate || data.can_edit_any %}
+              <th scope="col" class="w-8">
+                <input type="checkbox" aria-label="Выбрать все модули на странице" data-bulk-select-all>
+              </th>
+              {% endif %}
+              <th scope="col">Модуль</th>
+              <th scope="col">Автор</th>
+              <th scope="col">Статус и риски</th>
+              <th scope="col">Цена и комиссия</th>
+              <th scope="col">30 дн. · Рейтинг</th>
+              <th scope="col">Релиз · Обновлён</th>
+              <th scope="col" class="text-right">Действия</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-(--border)">
+            {% for row in data.rows %}
+            <tr>
+              {% if data.can_moderate || data.can_edit_any %}
+              <td>
+                <input type="checkbox" name="ids" value="{{ row.id }}" aria-label="Выбрать {{ row.title }}" data-bulk-item>
+              </td>
+              {% endif %}
+              <td>
+                <div class="flex items-start gap-3 min-w-56">
+                  {% if !row.cover_url.is_empty() %}
+                  <img class="staff-thumb shrink-0" src="{{ row.cover_url }}" alt="" width="44" height="32" loading="lazy">
+                  {% else %}
+                  <div class="staff-thumb staff-thumb-empty shrink-0" aria-hidden="true">OC</div>
+                  {% endif %}
+                  <div class="min-w-0">
+                    <a class="font-semibold text-(--ink) hover:underline block truncate max-w-xs" href="/admin/modules/{{ row.id }}/manage">{{ row.title }}</a>
+                    <p class="text-xs text-(--muted) truncate max-w-xs">
+                      {{ row.category_name }} · <code>{{ row.slug }}</code>
+                      {% if row.is_own %} · <span class="font-medium text-(--ink)">Площадка</span>{% endif %}
+                    </p>
+                    {% if row.is_featured || !row.admin_badge_label.is_empty() %}
+                    <p class="mt-1 flex flex-wrap gap-1.5 text-xs">
+                      {% if row.is_featured %}<span class="staff-badge is-ok">На витрине{% if row.featured_rank != 0 %} #{{ row.featured_rank }}{% endif %}</span>{% endif %}
+                      {% if !row.admin_badge_label.is_empty() %}<span class="staff-badge is-muted">{{ row.admin_badge_label }}</span>{% endif %}
+                    </p>
+                    {% endif %}
+                  </div>
+                </div>
+              </td>
+              <td class="whitespace-nowrap">
+                <div class="font-medium">{{ row.author_name }}</div>
+                <div class="text-xs text-(--muted)">@{{ row.author_username }} · {{ row.author_legal }}</div>
+                {% if row.author_trust != "Стандарт" %}
+                <div class="mt-0.5"><span class="staff-badge {% if row.author_trust == "Доверенный" %}is-ok{% else %}is-warn{% endif %}">{{ row.author_trust }}</span></div>
+                {% endif %}
+              </td>
+              <td class="whitespace-nowrap">
+                <div class="flex flex-wrap items-center gap-1">
+                  <span class="staff-badge is-{{ row.status_tone }}">{{ row.status_label }}</span>
+                  {% if !row.sla_badge_label.is_empty() %}
+                  <span class="staff-badge is-{{ row.sla_badge_tone }}">{{ row.sla_badge_label }}</span>
+                  {% endif %}
+                </div>
+                {% if !row.anomaly_flags.is_empty() %}
+                <div class="mt-1 flex flex-wrap gap-1 max-w-52">
+                  {% for flag in row.anomaly_flags %}
+                  <span class="staff-badge is-danger">{{ flag }}</span>
+                  {% endfor %}
+                </div>
+                {% endif %}
+                {% if !row.moderation_note.is_empty() %}
+                <p class="mt-1 text-xs text-(--muted) max-w-48 truncate" title="{{ row.moderation_note }}">{{ row.moderation_note }}</p>
+                {% endif %}
+              </td>
+              <td class="whitespace-nowrap tabular-nums">
+                <div class="font-medium">{% if row.is_free %}Бесплатно{% else %}{{ row.price }}{% endif %}</div>
+                <div class="text-xs text-(--muted)">
+                  Комиссия {{ row.commission_pct }}
+                  {% if row.has_custom_commission %}<span class="staff-badge is-warn ml-1">Инд.</span>{% endif %}
+                </div>
+              </td>
+              <td class="whitespace-nowrap tabular-nums">
+                <div>Продаж: <strong>{{ row.sales_30d }}</strong>{% if row.refunds_30d > 0 %} · <span class="text-red-700">Возвр.: {{ row.refunds_30d }}</span>{% endif %}</div>
+                <div class="text-xs text-(--muted)">★ {{ row.rating }} ({{ row.reviews_count }})</div>
+              </td>
+              <td class="whitespace-nowrap tabular-nums">
+                <div>
+                  {% if !row.current_version.is_empty() %}v{{ row.current_version }}{% else %}—{% endif %}
+                  <span class="text-xs text-(--muted)">({{ row.releases_count }} арх.)</span>
+                </div>
+                <div class="mt-0.5 flex flex-wrap gap-1">
+                  {% if row.quarantined_releases > 0 %}
+                  <span class="staff-badge is-warn">Карантин: {{ row.quarantined_releases }}</span>
+                  {% endif %}
+                  {% if !row.scan_status_label.is_empty() %}
+                  <span class="staff-badge is-{{ row.scan_status_tone }}">{{ row.scan_status_label }}</span>
+                  {% endif %}
+                </div>
+                <div class="text-xs text-(--muted)">{{ row.updated_at }} МСК</div>
+              </td>
+              <td class="whitespace-nowrap text-right">
+                <div class="inline-flex items-center justify-end gap-1.5">
+                  <a class="admin-link text-xs"
+                     href="/admin/modules/{{ row.id }}/manage"
+                     hx-get="/admin/modules/{{ row.id }}/drawer?return_to=%2Fadmin%2Fmodules%3Fview%3D{{ data.view }}"
+                     hx-target="#module-review-drawer-body"
+                     hx-swap="innerHTML"
+                     data-open-review-drawer>Быстрый просмотр</a>
+                  <a class="admin-link text-xs" href="/admin/modules/{{ row.id }}/manage">Управление</a>
+                </div>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </form>
+    {% endif %}
+
+    {% if data.previous.is_some() || data.next.is_some() %}
+    <nav class="mt-4 flex items-center justify-between gap-3 pt-3 border-t border-(--border)" aria-label="Страницы списка модулей">
+      <div class="text-xs text-(--muted) tabular-nums">Страница {{ data.page }}</div>
+      <div class="flex gap-3">
+        {% if let Some(href) = data.previous %}
+        <a class="admin-link" href="{{ href }}" hx-get="{{ href }}" hx-target="#admin-modules-results" hx-swap="outerMorph" hx-push-url="true">← Назад</a>
+        {% endif %}
+        {% if let Some(href) = data.next %}
+        <a class="admin-link" href="{{ href }}" hx-get="{{ href }}" hx-target="#admin-modules-results" hx-swap="outerMorph" hx-push-url="true">Далее →</a>
+        {% endif %}
+      </div>
+    </nav>
+    {% endif %}
+  </div>
+</section>

@@ -1,0 +1,18 @@
+{% if !items.is_empty() %}
+<aside class="forum-suggest-panel" aria-label="{{ "Похожие решения и документация"|tr }}">
+  <p class="forum-suggest-head">{{ "Возможно, решение уже есть — проверьте перед публикацией:"|tr }}</p>
+  <ul class="forum-suggest-list">
+    {% for item in items %}
+    <li>
+      <a href="{{ item.url }}" target="_blank" rel="noopener" class="forum-suggest-link">
+        <span class="forum-suggest-title">{{ item.title }}</span>
+        <span class="forum-meta">
+          {% if item.solved %}<span class="forum-state-solved">{{ "Решено"|tr }}</span> · {% endif %}
+          {{ item.meta }}
+        </span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+</aside>
+{% endif %}

@@ -18,6 +18,7 @@ pub const GROUPS: &[Group] = &[
             link("Обзор", "/admin"),
             link("Состояние сайта", "/admin/health"),
             link("Продвижение", "/admin/promotion"),
+            link("ИИ-рост и SEO", "/admin/ai-growth"),
         ],
     },
     Group {
@@ -26,11 +27,13 @@ pub const GROUPS: &[Group] = &[
             link("Эквайринг и чеки", "/admin/payments"),
             link("Банки и выплаты", "/admin/payouts"),
             link("Финансы · Эльба", "/admin/elba"),
+            link("Биржа и эскроу", "/admin/exchange"),
         ],
     },
     Group {
         label: "Авторы и каталог",
         links: &[
+            link("Модули и модерация", "/admin/modules"),
             link("Заявки авторов", "/admin/authors/applications"),
             link("Договоры авторов", "/admin/esignature/settings"),
             link("Разделы каталога", "/admin/categories"),
@@ -42,6 +45,10 @@ pub const GROUPS: &[Group] = &[
         label: "Контент и общение",
         links: &[
             link("Сообщения", "/admin/messages"),
+            link("Уведомления (TG / MAX)", "/admin/notifications"),
+            link("ИИ-редакция и MAX-кнопки", "/admin/editorial"),
+            link("Автопубликатор (TG / MAX / Дзен)", "/admin/autopublish"),
+            link("Видеошлюз (VK / Rutube)", "/admin/video-gateway"),
             link("Чат сообщества", "/admin/chat"),
             link("Форум", "/admin/forum"),
             link("Блог", "/admin/blog"),

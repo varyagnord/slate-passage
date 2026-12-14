@@ -123,6 +123,108 @@ pub async fn send_author_decision(origin: &Url, email: &str, lang: &str, approve
     Ok(())
 }
 
+pub async fn send_module_moderation(
+    origin: &Url,
+    email: &str,
+    lang: &str,
+    title: &str,
+    slug: &str,
+    action: &str,
+    reason: &str,
+) -> anyhow::Result<()> {
+    let (subject, intro, path) = match action {
+        "approve" => (
+            format!("Модуль «{title}» опубликован"),
+            format!("Ваш модуль «{title}» прошёл модерацию и опубликован на витрине «Мир OpenCart»."),
+            format!("/module/{slug}"),
+        ),
+        "restore" => (
+            format!("Модуль «{title}» восстановлен на витрине"),
+            format!("Публикация модуля «{title}» восстановлена. Карточка снова доступна покупателям."),
+            format!("/module/{slug}"),
+        ),
+        "request_changes" => (
+            format!("Требуются доработки по модулю «{title}»"),
+            format!("Модуль «{title}» возвращён на доработку. Исправьте замечания и отправьте его повторно."),
+            "/seller/modules".to_owned(),
+        ),
+        "reject" => (
+            format!("Модуль «{title}» отклонён на модерации"),
+            format!("Модуль «{title}» отклонён по итогам проверки модератором."),
+            "/seller/modules".to_owned(),
+        ),
+        "suspend_soft" => (
+            format!("Продажи модуля «{title}» приостановлены"),
+            format!("Новые продажи модуля «{title}» временно остановлены. Доступ к архивам для ранее купивших пользователей сохранён."),
+            "/seller/modules".to_owned(),
+        ),
+        "suspend_hard" => (
+            format!("Модуль «{title}» снят с витрины и заблокирован"),
+            format!("Модуль «{title}» снят с витрины, а выдача архивов приостановлена до устранения нарушений."),
+            "/seller/modules".to_owned(),
+        ),
+        "commission_change" => (
+            format!("Изменена комиссия по модулю «{title}»"),
+            format!("Администрация площадки обновила индивидуальную ставку комиссии для модуля «{title}»."),
+            "/seller/modules".to_owned(),
+        ),
+        "transfer_owner" => (
+            format!("Передача прав на модуль «{title}»"),
+            format!("Права управления модулем «{title}» перенесены новому владельцу в соответствии с решением администрации."),
+            "/seller/modules".to_owned(),
+        ),
+        "quarantine_release" | "revoke_release" => (
+            format!("Релиз модуля «{title}» ограничен на проверке"),
+            format!("Один из релизов модуля «{title}» помещён в карантин или отозван модератором."),
+            "/seller/modules".to_owned(),
+        ),
+        "approve_release" | "rollback_release" => (
+            format!("Обновлён активный релиз модуля «{title}»"),
+            format!("Статус релиза или активная версия модуля «{title}» обновлены модератором."),
+            format!("/module/{slug}"),
+        ),
+        "trust_tier_change" => (
+            format!("Обновлён уровень доверия автора"),
+            format!("Администрация площадки обновила уровень доверия для вашего аккаунта автора."),
+            "/seller/modules".to_owned(),
+        ),
+        "scan_result" => (
+            format!("Архив модуля «{title}» помещён в карантин сканером безопасности"),
+            format!("Автоматический сканер ZIP/OCMOD обнаружил критические замечания в загруженном релизе модуля «{title}» и временно ограничил его выдачу до проверки модератором. Проверьте архив и загрузите исправленную сборку."),
+            "/seller/modules".to_owned(),
+        ),
+        _ => (
+            format!("Обновление статуса модуля «{title}»"),
+            format!("Статус модуля «{title}» был обновлён администрацией площадки."),
+            "/seller/modules".to_owned(),
+        ),
+    };
+    let link = origin.join(&miropencart_templates::locale::path(lang, &path))?;
+    let (transport, mut sender, reply_to) = transport(origin)?;
+    sender.name.get_or_insert_with(|| "Мир OpenCart".into());
+    let mut message = Message::builder()
+        .from(sender)
+        .to(email.parse()?)
+        .subject(format!("{subject} · Мир OpenCart"))
+        .message_id(Some(format!(
+            "<{}@{}>",
+            uuid::Uuid::new_v4(),
+            origin.host_str().context("Нет домена отправителя")?
+        )));
+    if let Some(reply) = reply_to {
+        message = message.reply_to(reply);
+    }
+    let trimmed_reason = reason.trim();
+    let comment_block = if trimmed_reason.is_empty() {
+        String::new()
+    } else {
+        format!("\r\n\r\nКомментарий модератора:\r\n{trimmed_reason}")
+    };
+    let body = format!("{intro}{comment_block}\r\n\r\nПерейти: {link}");
+    transport.send(message.body(body)?).await?;
+    Ok(())
+}
+
 fn transport(origin: &Url) -> anyhow::Result<(AsyncSmtpTransport<Tokio1Executor>, Mailbox, Option<Mailbox>)> {
     let local = origin.scheme() == "http";
     let host = std::env::var("SMTP_HOST")
@@ -219,5 +321,85 @@ pub async fn send_staff_notice(origin: &Url, address: &str, title: &str, target:
         message = message.reply_to(reply);
     }
     transport.send(message.body(format!("{title}\r\n\r\n{link}"))?).await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn send_dm_notification(
+    origin: &Url,
+    email: &str,
+    lang: &str,
+    module_title: &str,
+    sender_name: &str,
+    excerpt: &str,
+    target_path: &str,
+    conversation_id: uuid::Uuid,
+    direct_message_id: uuid::Uuid,
+    reply_to_address: Option<&str>,
+) -> anyhow::Result<()> {
+    ensure!(target_path.starts_with('/') && !target_path.starts_with("//"), "Invalid DM target path");
+    let (transport, mut sender, default_reply) = transport(origin)?;
+    sender.name = Some(format!("{sender_name} (Мир OpenCart)"));
+    let host = origin.host_str().context("Нет домена отправителя")?;
+    let link = origin.join(&miropencart_templates::locale::path(lang, target_path))?;
+
+    let reply_box = match reply_to_address {
+        Some(addr) => Some(Mailbox::new(Some("Ответить в диалог Мир OpenCart".into()), addr.parse()?)),
+        None => default_reply,
+    };
+    let can_reply_by_email = reply_to_address.is_some();
+
+    let tr = |text| miropencart_templates::locale::translate(lang, text);
+    let subject = format!(
+        "{}: «{}» — {} · Мир OpenCart",
+        tr("Новое сообщение в ЛС"),
+        module_title,
+        sender_name
+    );
+    let reply_hint_plain = if can_reply_by_email {
+        tr("Вы можете ответить прямо на это письмо — ваш ответ сразу появится в личной переписке на сайте.")
+    } else {
+        tr("Ответить можно в переписке на сайте по ссылке ниже.")
+    };
+    let open_label = tr("Открыть переписку на сайте");
+    let plain = format!(
+        "{sender_name} написал(а) в переписке по модулю «{module_title}»:\r\n\r\n{excerpt}\r\n\r\n{reply_hint_plain}\r\n\r\n{open_label}: {link}"
+    );
+
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let href = esc(link.as_str());
+    let html_excerpt = esc(excerpt).replace('\n', "<br>");
+    let html = format!(
+        "<!doctype html><html lang=\"{lang}\"><body style=\"font-family:system-ui,-apple-system,sans-serif;color:#121212;line-height:1.5\">\
+         <p style=\"margin:0 0 12px\"><strong>{}</strong> написал(а) по модулю <strong>«{}»</strong>:</p>\
+         <blockquote style=\"margin:0 0 16px;padding:12px 14px;border-left:3px solid #1D4ED8;background:#F6F8FC;border-radius:6px\">{}</blockquote>\
+         <p style=\"margin:0 0 12px;font-size:13px;color:#374151\">{}</p>\
+         <p style=\"margin:0\"><a href=\"{href}\" style=\"display:inline-block;padding:10px 16px;background:#1D4ED8;color:#fff;text-decoration:none;border-radius:8px;font-weight:600\">{}</a></p>\
+         </body></html>",
+        esc(sender_name),
+        esc(module_title),
+        html_excerpt,
+        esc(reply_hint_plain),
+        esc(open_label),
+    );
+
+    let mut message = Message::builder()
+        .from(sender)
+        .to(email.parse()?)
+        .subject(subject)
+        .message_id(Some(format!("<dm-{direct_message_id}@{host}>")))
+        .references(format!("<dm-thread-{conversation_id}@{host}>"))
+        .in_reply_to(format!("<dm-thread-{conversation_id}@{host}>"));
+    if let Some(reply) = reply_box {
+        message = message.reply_to(reply);
+    }
+    transport
+        .send(message.multipart(MultiPart::alternative_plain_html(plain, html))?)
+        .await?;
     Ok(())
 }

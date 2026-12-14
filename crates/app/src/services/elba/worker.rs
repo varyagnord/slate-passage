@@ -150,7 +150,7 @@ async fn queue_closings(state: &AppState, settings: &Settings) -> sqlx::Result<(
         "SELECT o.id,o.provider,b.billing_snapshot->>'close_kind'
          FROM business_orders b JOIN orders o ON o.id=b.order_id WHERE o.status='paid' AND b.is_test=$1
            AND b.organization_id=$2 AND b.reconciliation<>'review'
-           AND CASE WHEN o.provider='bank_invoice' THEN $3 ELSE $4 END
+           AND CASE WHEN o.provider='bank_invoice' THEN $3::boolean ELSE $4::boolean END
            AND NOT EXISTS (SELECT 1 FROM elba_documents d WHERE d.order_id=o.id AND d.kind<>'bill')
            AND NOT EXISTS(SELECT 1 FROM cloudpayments_orders p WHERE p.order_id=o.id AND p.refunded_kopecks>0)
            AND NOT EXISTS (SELECT 1 FROM order_items i JOIN marketplace_activation_events a ON a.item_id=i.id
@@ -502,6 +502,18 @@ async fn reconcile(
         .await?;
     }
     tx.commit().await?;
+    if marker == "verified" && row.1 == "pending" {
+        state.chat_hub.publish_order(
+            id,
+            crate::services::chat_hub::OrderEvent::StatusChanged {
+                order_id: id.to_string(),
+                status: "paid".into(),
+                paid: true,
+                receipt_pending: false,
+                activation: String::new(),
+            },
+        );
+    }
     Ok(())
 }
 

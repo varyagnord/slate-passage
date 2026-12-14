@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 {% block title %}Диалоги покупателей — Мир OpenCart{% endblock %}
 {% block content %}
-<section class="mx-auto max-w-3xl space-y-4">
-  <a class="admin-link" href="/seller/modules">← Мои модули</a>
-  <h1 class="text-3xl font-bold tracking-tight">Диалоги покупателей</h1>
-  <ul class="surface divide-y divide-(--border)">
+<section class="mx-auto max-w-5xl space-y-5">
+  {% include "workspace_nav.html" %}
+  <h1 class="text-3xl font-bold tracking-tight">{{ "Диалоги покупателей"|tr }}</h1>
+  <ul id="seller-inbox-list" class="surface divide-y divide-(--border)">
     {% for thread in threads %}
-    <li><a class="block rounded py-3 hover:text-(--accent) focus-visible:outline-(--accent)" href="/seller/messages/{{ thread.id }}">
-      <div class="flex flex-wrap items-baseline justify-between gap-x-3"><strong>{{ thread.buyer }} · {{ thread.title }}</strong><time class="text-sm text-(--muted)">{{ thread.updated_at }}</time></div>
+    <li data-thread-id="{{ thread.id }}"{% if thread.unread %} class="font-semibold"{% endif %}><a class="block rounded py-3 hover:text-(--accent) focus-visible:outline-(--accent)" href="/seller/messages/{{ thread.id }}" hx-preload="mousedown">
+      <div class="flex flex-wrap items-baseline justify-between gap-x-3"><strong>{{ thread.buyer }} · {{ thread.title }}{% if thread.unread %} <span class="text-xs font-semibold text-(--accent)">· {{ "Новое"|tr }}</span>{% endif %}</strong><time class="text-sm text-(--muted)">{{ thread.updated_at }}</time></div>
       <p class="mt-1 truncate text-sm text-(--muted)">{{ thread.excerpt }}</p>
     </a></li>
     {% else %}
-    <li>Здесь появятся вопросы покупателей о ваших модулях.</li>
+    <li data-inbox-empty>Здесь появятся вопросы покупателей о ваших модулях.</li>
     {% endfor %}
   </ul>
 </section>

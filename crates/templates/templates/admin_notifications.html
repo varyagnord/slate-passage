@@ -1,0 +1,260 @@
+{% extends "base.html" %}
+{% block title %}Уведомления авторов (Telegram и MAX) — Мир OpenCart{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-6xl space-y-6">
+  <header class="flex flex-wrap items-start justify-between gap-4 border-b border-(--border) pb-4">
+    <div>
+      <h1 class="text-2xl font-bold tracking-tight text-(--ink)">Уведомления авторов: Telegram и MAX</h1>
+      <p class="mt-1 text-sm text-(--muted)">
+        Независимое включение и отключение каналов доставки для авторов модулей, настройка ботов и журнал отправки.
+      </p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <a class="secondary-button whitespace-nowrap shrink-0" href="/admin/chat#messengers">Чат сообщества</a>
+      <a class="secondary-button whitespace-nowrap shrink-0" href="/admin">← В админку</a>
+    </div>
+  </header>
+
+  <div id="notify-status-banner" role="status" class="empty:hidden"></div>
+
+  {% if !notice.is_empty() %}
+  <div class="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-sm font-medium text-emerald-900" role="status">
+    {% if notice == "toggled_on" %}Канал уведомлений включён для всех авторов площадки.
+    {% else if notice == "toggled_off" %}Канал отключён администратором: новые уведомления не отправляются, очередь помечена как пропущенная.
+    {% else if notice == "saved" %}Настройки бота и вебхук сохранены. Токен зашифрован в базе данных.
+    {% else if notice == "email_bridge_saved" %}Настройки двустороннего Email-моста для личных сообщений сохранены.
+    {% else if notice == "retried" %}Сообщение возвращено в очередь повторной отправки.
+    {% else %}{{ notice }}
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <section class="grid gap-5 lg:grid-cols-2" aria-label="Каналы доставки уведомлений">
+    {% for ch in channels %}
+    <article class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-3 border-b border-(--border) pb-3">
+        <div>
+          <h2 class="text-lg font-bold text-(--ink)">{{ ch.label }}</h2>
+          <p class="mt-0.5 text-xs text-(--muted)">
+            <span id="channel-state-{{ ch.provider }}">
+              {% if ch.enabled && ch.has_token %}
+                <strong class="text-emerald-700">Канал активен</strong>
+              {% else if ch.enabled %}
+                <strong class="text-amber-700">Включён · ожидает токен бота</strong>
+              {% else %}
+                <strong class="text-amber-700">Отключён администратором</strong>
+              {% endif %}
+            </span>
+            ·
+            {% if ch.has_token %}Токен бота зашифрован{% else %}Токен бота не задан{% endif %}
+          </p>
+        </div>
+
+        <form method="post" action="/admin/notifications/channels/{{ ch.provider }}/toggle"
+              hx-post="/admin/notifications/channels/{{ ch.provider }}/toggle" hx-swap="outerHTML" hx-disable="find button">
+          <input type="hidden" name="generation" value="{{ ch.generation }}">
+          <input type="hidden" name="enabled" value="{% if ch.enabled %}0{% else %}1{% endif %}">
+          {% if ch.enabled %}
+          <button type="submit" class="secondary-button whitespace-nowrap shrink-0">
+            Отключить {{ ch.label }}
+          </button>
+          {% else %}
+          <button type="submit" class="primary-button whitespace-nowrap shrink-0">
+            Включить {{ ch.label }}
+          </button>
+          {% endif %}
+        </form>
+      </div>
+
+      <dl class="grid grid-cols-4 gap-3 text-center tabular-nums rounded-lg border border-(--border) bg-slate-50/70 p-3">
+        <div>
+          <dd class="text-base font-bold text-(--ink)">{{ ch.linked_authors }}</dd>
+          <dt class="text-[11px] text-(--muted)">Авторов</dt>
+        </div>
+        <div>
+          <dd class="text-base font-bold text-emerald-700">{{ ch.sent_24h }}</dd>
+          <dt class="text-[11px] text-(--muted)">За 24 ч</dt>
+        </div>
+        <div>
+          <dd class="text-base font-bold text-(--ink)">{{ ch.queued_count }}</dd>
+          <dt class="text-[11px] text-(--muted)">В очереди</dt>
+        </div>
+        <div>
+          <dd class="text-base font-bold {% if ch.failed_count > 0 %}text-red-700{% else %}text-(--ink){% endif %}">{{ ch.failed_count }}</dd>
+          <dt class="text-[11px] text-(--muted)">Ошибок</dt>
+        </div>
+      </dl>
+
+      {% if !ch.last_error.is_empty() %}
+      <p class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+        Последняя ошибка: {{ ch.last_error }}
+      </p>
+      {% endif %}
+
+      <form method="post" action="/admin/notifications/channels/{{ ch.provider }}" class="space-y-3">
+        <input type="hidden" name="generation" value="{{ ch.generation }}">
+        <label class="block text-sm font-medium text-(--ink)">
+          Имя бота ({{ ch.label }})
+          <input type="text" name="bot_username" value="{{ ch.bot_username }}" maxlength="80"
+                 placeholder="{% if ch.provider == "telegram" %}miropencart_notify_bot{% else %}miropencart_max_bot{% endif %}"
+                 class="field-input mt-1">
+        </label>
+        <label class="block text-sm font-medium text-(--ink)">
+          Токен бота {% if ch.has_token %}<span class="text-xs font-normal text-(--muted)">(оставьте пустым, чтобы сохранить текущий)</span>{% endif %}
+          <input type="password" name="token" value="" autocomplete="new-password" maxlength="512"
+                 placeholder="{% if ch.has_token %}•••••••••••••••••••• (сохранён){% else %}Вставьте токен бота{% endif %}"
+                 class="field-input mt-1">
+        </label>
+        <p class="text-xs text-(--muted)">
+          {% if ch.provider == "telegram" %}
+          API: <code class="font-mono">api.telegram.org</code> · Вебхук: <code class="font-mono">/webhooks/author-notify/telegram</code> (проверка <code class="font-mono">x-telegram-bot-api-secret-token</code>).
+          {% else %}
+          API: <code class="font-mono">platform-api2.max.ru</code> (заголовок <code class="font-mono">Authorization</code> + корневой сертификат Минцифры РФ) · Вебхук: <code class="font-mono">/webhooks/author-notify/max</code>.
+          {% endif %}
+        </p>
+        <div class="flex flex-wrap gap-2 pt-1">
+          <button type="submit" name="action" value="connect" class="primary-button whitespace-nowrap shrink-0"{% if !is_owner %} disabled{% endif %}>
+            Сохранить и подключить вебхук
+          </button>
+          <button type="submit" name="action" value="draft" class="secondary-button whitespace-nowrap shrink-0"{% if !is_owner %} disabled{% endif %}>
+            Сохранить без вебхука
+          </button>
+        </div>
+        {% if !is_owner %}
+        <p class="text-xs text-(--muted)">Изменение токена бота доступно владельцу площадки со свежей сессией.</p>
+        {% endif %}
+      </form>
+    </article>
+    {% endfor %}
+  </section>
+
+  <section class="rounded-xl border border-(--border) bg-white p-5 space-y-4" aria-label="Двусторонний Email-мост для личных сообщений">
+    <div class="flex flex-wrap items-start justify-between gap-3 border-b border-(--border) pb-3">
+      <div>
+        <h2 class="text-lg font-bold text-(--ink)">Почта (Email): двусторонние ответы в ЛС</h2>
+        <p class="mt-0.5 text-xs text-(--muted)">
+          Авторы и покупатели получают уведомления о новых сообщениях на подтверждённый Email и могут отвечать прямо на письмо с <code class="font-mono">Reply-To: reply+&lt;token&gt;@…</code>.
+        </p>
+      </div>
+      <div class="text-right text-xs">
+        {% if email_bridge.notify_enabled && email_bridge.reply_enabled %}
+          <strong class="text-emerald-700">Двусторонний Email-мост активен</strong>
+        {% else if email_bridge.notify_enabled %}
+          <strong class="text-amber-700">Только отправка уведомлений (ответы отключены)</strong>
+        {% else %}
+          <strong class="text-amber-700">Отключён администратором</strong>
+        {% endif %}
+        <div class="mt-0.5 text-(--muted)">
+          Вебхук-секрет <code class="font-mono">DM_INBOUND_WEBHOOK_SECRET</code>:
+          {% if email_bridge.webhook_secret_configured %}задан{% else %}не настроен в окружении{% endif %}
+        </div>
+      </div>
+    </div>
+
+    <dl class="grid grid-cols-3 gap-3 text-center tabular-nums rounded-lg border border-(--border) bg-slate-50/70 p-3">
+      <div>
+        <dd class="text-base font-bold text-emerald-700">{{ email_bridge.sent_24h }}</dd>
+        <dt class="text-[11px] text-(--muted)">Писем за 24 ч</dt>
+      </div>
+      <div>
+        <dd class="text-base font-bold text-(--ink)">{{ email_bridge.replies_24h }}</dd>
+        <dt class="text-[11px] text-(--muted)">Ответов в ЛС за 24 ч</dt>
+      </div>
+      <div>
+        <dd class="text-base font-bold {% if email_bridge.failed_count > 0 %}text-red-700{% else %}text-(--ink){% endif %}">{{ email_bridge.failed_count }}</dd>
+        <dt class="text-[11px] text-(--muted)">Ошибок за 7 дн.</dt>
+      </div>
+    </dl>
+
+    <form method="post" action="/admin/notifications/email-bridge"
+          hx-post="/admin/notifications/email-bridge" hx-swap="none" hx-disable="find button" class="space-y-3">
+      <div class="grid gap-3 sm:grid-cols-3">
+        <label class="flex items-start gap-2.5 text-sm">
+          <input type="checkbox" name="notify_enabled" value="1" class="mt-1"{% if email_bridge.notify_enabled %} checked{% endif %}>
+          <span><strong>Отправлять письма о ЛС</strong><span class="block text-xs text-(--muted)">Дублировать сообщения покупателям и авторам</span></span>
+        </label>
+        <label class="flex items-start gap-2.5 text-sm">
+          <input type="checkbox" name="reply_enabled" value="1" class="mt-1"{% if email_bridge.reply_enabled %} checked{% endif %}>
+          <span><strong>Принимать ответы на письма</strong><span class="block text-xs text-(--muted)">Подставлять персональный <code class="font-mono">Reply-To</code></span></span>
+        </label>
+        <label class="flex items-start gap-2.5 text-sm">
+          <input type="checkbox" name="require_from_match" value="1" class="mt-1"{% if email_bridge.require_from_match %} checked{% endif %}>
+          <span><strong>Сверять адрес From</strong><span class="block text-xs text-(--muted)">Отклонять письма с чужого адреса</span></span>
+        </label>
+      </div>
+
+      <label class="block text-sm font-medium text-(--ink)">
+        Базовый адрес для входящих ответов (<code class="font-mono">Reply-To</code>)
+        <input type="email" name="reply_address" value="{{ email_bridge.reply_address }}" maxlength="160"
+               placeholder="reply@miropencart.ru"
+               class="field-input mt-1">
+      </label>
+
+      <p class="text-xs text-(--muted)">
+        Входящий вебхук для почтового шлюза: <code class="font-mono">POST /webhooks/inbound-email</code> (заголовок <code class="font-mono">Authorization: Bearer &lt;DM_INBOUND_WEBHOOK_SECRET&gt;</code>).
+      </p>
+
+      <div>
+        <button type="submit" class="primary-button whitespace-nowrap shrink-0"{% if !is_owner %} disabled{% endif %}>
+          Сохранить настройки Email-моста
+        </button>
+      </div>
+      {% if !is_owner %}
+      <p class="text-xs text-(--muted)">Управление почтовым шлюзом доступно владельцу площадки со свежей сессией.</p>
+      {% endif %}
+    </form>
+  </section>
+
+  <section class="rounded-xl border border-(--border) bg-white p-5 space-y-3" aria-label="Журнал отправки уведомлений">
+    <h2 class="text-base font-bold text-(--ink)">Последние отправки авторам</h2>
+    {% if outbox.is_empty() %}
+    <p class="text-sm text-(--muted)">Очередь отправок пуста. События появятся после продаж, новых диалогов, отзывов или тестовых пингов.</p>
+    {% else %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-sm">
+        <thead class="border-b border-(--border) text-xs text-(--muted)">
+          <tr>
+            <th class="py-2 pr-3">Время</th>
+            <th class="py-2 pr-3">Канал</th>
+            <th class="py-2 pr-3">Автор</th>
+            <th class="py-2 pr-3">Событие</th>
+            <th class="py-2 pr-3">Статус</th>
+            <th class="py-2">Действие</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-(--border)">
+          {% for row in outbox %}
+          <tr>
+            <td class="py-2.5 pr-3 tabular-nums text-xs text-(--muted) whitespace-nowrap">{{ row.created_at }}</td>
+            <td class="py-2.5 pr-3 font-medium">{% if row.provider == "telegram" %}Telegram{% else %}MAX{% endif %}</td>
+            <td class="py-2.5 pr-3">{{ row.seller_name }}</td>
+            <td class="py-2.5 pr-3">
+              <span class="font-medium text-(--ink)">{{ row.title }}</span>
+              {% if !row.last_error.is_empty() %}
+              <span class="block text-xs text-amber-800">{{ row.last_error }}</span>
+              {% endif %}
+            </td>
+            <td class="py-2.5 pr-3 text-xs font-semibold">
+              {% if row.state == "sent" %}<span class="text-emerald-700">Доставлено</span>
+              {% else if row.state == "queued" %}<span class="text-(--accent)">В очереди</span>
+              {% else if row.state == "skipped" %}<span class="text-(--muted)">Пропущено</span>
+              {% else if row.state == "failed" %}<span class="text-red-700">Ошибка ({{ row.attempts }})</span>
+              {% else %}<span>{{ row.state }}</span>{% endif %}
+            </td>
+            <td class="py-2.5">
+              {% if row.state == "failed" || row.state == "skipped" %}
+              <form method="post" action="/admin/notifications/outbox/{{ row.id }}/retry"
+                    hx-post="/admin/notifications/outbox/{{ row.id }}/retry" hx-target="closest td" hx-swap="innerHTML" hx-disable="find button">
+                <button type="submit" class="secondary-button text-xs whitespace-nowrap">Повторить</button>
+              </form>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

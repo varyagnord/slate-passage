@@ -1,5 +1,6 @@
 {% import "voice_composer.html" as voice %}
 <section class="mt-8 border-t border-(--border) pt-6" aria-labelledby="docs-help-title" data-docs-help data-endpoint="/{{ module_slug }}/_assistant/ask"
+  data-voice-stream="{% if docs_voice_streaming %}/{{ module_slug }}/_assistant/voice-stream{% endif %}" data-dictate="{% if docs_voice_dictation %}true{% else %}false{% endif %}"
   data-voice-module="{{ "/static/js/voice-composer.js"|asset }}" data-language="{{ lang }}" data-ready="{{ "Ответ готов"|tr }}" data-dictated="{{ "Вопрос готов. Проверьте текст и отправьте."|tr }}"
   data-too-large="{{ "Запись слишком большая. Запишите более короткий вопрос."|tr }}" data-failed="{{ "Не удалось отправить вопрос."|tr }}"
   data-interrupted="{{ "Ответ прервался. Повторите вопрос."|tr }}" data-answering="{{ "Готовим ответ…"|tr }}">

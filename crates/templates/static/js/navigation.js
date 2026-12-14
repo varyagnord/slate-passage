@@ -94,7 +94,11 @@ const navigationScript = document.currentScript;
 }
 
 const menu = document.querySelector('[data-site-menu]');
+const accountMenu = document.querySelector('details[data-account-menu]');
 if (menu) {
+  menu.addEventListener('toggle', () => {
+    if (menu.open && accountMenu?.open) accountMenu.open = false;
+  });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && menu.open) {
       menu.open = false;
@@ -106,8 +110,13 @@ if (menu) {
   });
 }
 
-for (const disclosure of document.querySelectorAll('details[data-catalog-menu]')) {
+for (const disclosure of document.querySelectorAll('details[data-catalog-menu], details[data-account-menu]')) {
   const close = () => { disclosure.open = false; };
+  if (disclosure === accountMenu && menu) {
+    disclosure.addEventListener('toggle', () => {
+      if (disclosure.open && menu.open) menu.open = false;
+    });
+  }
   disclosure.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !disclosure.open) return;
     event.preventDefault();
@@ -133,8 +142,17 @@ document.addEventListener('change', event => {
     selected.every(option => option.dataset.supported === 'true') ? output.dataset.supported : output.dataset.unlisted;
 });
 
+// Never run telemetry, analytics, or consent banners during Speculation Rules prerendering.
+const whenActivated = fn => {
+  if (document.prerendering) {
+    document.addEventListener('prerenderingchange', fn, {once: true});
+  } else {
+    fn();
+  }
+};
+
 // Only sample public pages. No cookies, referer, URLs, session IDs or search terms.
-{
+whenActivated(() => {
   const script = navigationScript;
   const page = script?.dataset.vitalsPage;
   if (page && navigator.doNotTrack !== '1' && !navigator.globalPrivacyControl && Math.random() < 0.05) {
@@ -149,41 +167,160 @@ document.addEventListener('change', event => {
       onLCP(report); onINP(report); onCLS(report);
     }).catch(() => {});
   }
-}
+});
 
-// Let the first render settle before any optional analytics request.
-{
+// Let the first render settle before any optional analytics request or consent prompt.
+whenActivated(() => {
   const path = navigationScript?.dataset.analyticsSrc;
-  const permitted = document.cookie.split(/;\s*/).includes('miro_metrics_choice=yes-1');
   const privacyAllowed = navigator.doNotTrack !== '1' && !navigator.globalPrivacyControl;
-  const clickId = new URLSearchParams(location.search).get('yclid');
-  if (path && privacyAllowed && /^\d{1,32}$/.test(clickId ?? '')) {
-    if (permitted) {
-      // Preserve a fast click-through independently of the optional vendor script.
-      const body = new Blob([JSON.stringify({yclid: clickId})], {type: 'application/json'});
-      if (!navigator.sendBeacon?.('/api/v1/promotion/attribution', body)) {
-        fetch('/api/v1/promotion/attribution', {method: 'POST', body, keepalive: true,
-          referrerPolicy: 'no-referrer'}).catch(() => {});
+  const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
+
+  const readCookieChoice = () => {
+    const cookies = document.cookie.split(/;\s*/);
+    if (cookies.includes('miro_metrics_choice=yes-1')) return 'yes';
+    if (cookies.includes('miro_metrics_choice=no-1')) return 'no';
+    return '';
+  };
+
+  const collectAttribution = () => {
+    let saved = {};
+    try {
+      const raw = sessionStorage.getItem('miro-attrib');
+      if (raw) saved = JSON.parse(raw) || {};
+    } catch { /* Storage disabled. */ }
+
+    const query = new URLSearchParams(location.search);
+    let updated = false;
+    const clickId = query.get('yclid');
+    if (/^\d{1,32}$/.test(clickId ?? '')) {
+      saved.yclid = clickId;
+      updated = true;
+    }
+    for (const key of UTM_KEYS) {
+      const val = query.get(key);
+      if (/^[A-Za-z0-9._-]{1,80}$/.test(val ?? '')) {
+        saved[key] = val;
+        updated = true;
       }
+    }
+    if (!saved.landing_path && location.pathname.startsWith('/') && location.pathname.length <= 160) {
+      saved.landing_path = location.pathname;
+      updated = true;
+    }
+    if (updated) {
+      try { sessionStorage.setItem('miro-attrib', JSON.stringify(saved)); } catch {}
+    }
+    return {saved, hasNewParams: updated && (Boolean(clickId) || UTM_KEYS.some(k => query.has(k)))};
+  };
+
+  const appendAttribInputs = (form, saved) => {
+    for (const key of ['yclid', ...UTM_KEYS, 'landing_path']) {
+      const value = saved[key];
+      if (!value || form.elements.namedItem(key)) continue;
+      const input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = key;
+      input.value = value;
+      form.append(input);
+    }
+  };
+
+  if (path && privacyAllowed) {
+    const {saved, hasNewParams} = collectAttribution();
+    let analyticsBooted = false;
+    const bootAnalytics = () => {
+      if (analyticsBooted) return;
+      analyticsBooted = true;
+      import(path).then(({startAnalytics}) => startAnalytics()).catch(() => { analyticsBooted = false; });
+    };
+
+    const scheduleAnalytics = (immediate = false) => {
+      const idle = window.requestIdleCallback || (cb => setTimeout(cb, 0));
+      const highIntent = immediate || Boolean(saved.yclid) || Boolean(document.querySelector('[data-module-detail]'));
+      const run = () => {
+        if (highIntent) {
+          // Wait until first paint/load settles, then boot promptly so ClientId is captured before checkout.
+          idle(bootAnalytics, {timeout: 250});
+          return;
+        }
+        // Organic visits: never compete with initial render; boot on first interaction or idle fallback.
+        const onInteract = () => {
+          cleanup();
+          idle(bootAnalytics, {timeout: 200});
+        };
+        const cleanup = () => {
+          window.removeEventListener('pointerdown', onInteract);
+          window.removeEventListener('keydown', onInteract);
+          window.removeEventListener('scroll', onInteract);
+          clearTimeout(fallbackTimer);
+        };
+        window.addEventListener('pointerdown', onInteract, {once: true, passive: true});
+        window.addEventListener('keydown', onInteract, {once: true, passive: true});
+        window.addEventListener('scroll', onInteract, {once: true, passive: true});
+        const fallbackTimer = setTimeout(() => {
+          cleanup();
+          idle(bootAnalytics, {timeout: 300});
+        }, 1200);
+      };
+      if (document.readyState === 'complete') run();
+      else window.addEventListener('load', run, {once: true});
+    };
+
+    const choice = readCookieChoice();
+    if (choice === 'yes') {
+      if (hasNewParams) {
+        const body = new Blob([JSON.stringify(saved)], {type: 'application/json'});
+        if (!navigator.sendBeacon?.('/api/v1/promotion/attribution', body)) {
+          fetch('/api/v1/promotion/attribution', {
+            method: 'POST', body, keepalive: true, referrerPolicy: 'no-referrer',
+          }).catch(() => {});
+        }
+      }
+      scheduleAnalytics(false);
     } else {
+      // Attach stashed attribution params to footer & banner consent forms.
       document.querySelectorAll('form[action="/api/v1/promotion/choice"]').forEach(form => {
         form.addEventListener('submit', event => {
-          if (!['yes', 'replay'].includes(event.submitter?.value)) return;
-          const input = document.createElement('input');
-          input.type = 'hidden';
-          input.name = 'yclid';
-          input.value = clickId;
-          form.append(input);
+          if (['yes', 'replay'].includes(event.submitter?.value)) appendAttribInputs(form, saved);
         });
       });
+
+      const bar = document.querySelector('[data-consent-bar]');
+      if (!choice && bar) {
+        const revealBar = () => requestAnimationFrame(() => { bar.hidden = false; });
+        if (document.readyState === 'complete') setTimeout(revealBar, 350);
+        else window.addEventListener('load', () => setTimeout(revealBar, 350), {once: true});
+
+        const barForm = bar.querySelector('[data-consent-form]');
+        barForm?.addEventListener('submit', async event => {
+          event.preventDefault();
+          const value = event.submitter?.value;
+          if (!['yes', 'replay', 'no'].includes(value)) return;
+          const params = new URLSearchParams();
+          params.set('analytics', value);
+          params.set('back', barForm.elements.back?.value || location.pathname);
+          if (value !== 'no') {
+            for (const key of ['yclid', ...UTM_KEYS, 'landing_path']) {
+              if (saved[key]) params.set(key, saved[key]);
+            }
+          }
+          bar.hidden = true;
+          try {
+            const res = await fetch('/api/v1/promotion/choice', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'X-Requested-With': 'fetch',
+              },
+              body: params.toString(),
+            });
+            if (res.ok && value !== 'no') scheduleAnalytics(true);
+          } catch {
+            // Fall back to regular form submission if fetch failed.
+            bar.hidden = false;
+          }
+        });
+      }
     }
   }
-  if (path && permitted && privacyAllowed) {
-    const start = () => setTimeout(() => {
-      const idle = window.requestIdleCallback || (callback => setTimeout(callback, 0));
-      idle(() => import(path).then(({startAnalytics}) => startAnalytics()).catch(() => {}));
-    }, 1500);
-    if (document.readyState === 'complete') start();
-    else window.addEventListener('load', start, {once: true});
-  }
-}
+});

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MENU: &[(&str, &str, &str)] = &[
     ("catalog", "Каталог", "/catalog"),
+    ("exchange", "Биржа", "/exchange"),
     ("docs", "Документация", "/docs-portal"),
     ("forum", "Форум", "/forum"),
     ("authors", "Авторы", "/authors"),
@@ -15,6 +16,7 @@ pub const MENU: &[(&str, &str, &str)] = &[
 ];
 
 pub const PAGES: &[(&str, &str)] = &[
+    ("exchange", "Биржа"),
     ("docs", "Документация"),
     ("forum", "Форум"),
     ("authors", "Авторы"),

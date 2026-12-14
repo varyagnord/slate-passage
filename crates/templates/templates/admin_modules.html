@@ -1,0 +1,123 @@
+{% extends "admin_shell.html" %}
+{% block title %}Модули и модерация — Мир OpenCart{% endblock %}
+{% block head_scripts %}
+<script defer src="{{ "/static/js/admin-modules.js"|asset }}"></script>
+{% endblock %}
+{% block admin_content %}
+<div class="staff-page-head">
+  <div>
+    <h1 class="text-3xl font-bold tracking-tight">Модули и модерация</h1>
+    <p class="mt-1 text-sm text-(--muted)">Единый реестр модулей авторов и площадки: модерация, витрина, версии и аудит действий.</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2">
+    <a class="primary-button" href="/admin/modules/new">+ Создать модуль площадки</a>
+  </div>
+</div>
+
+{% if !notice.is_empty() %}
+<p class="staff-notice mt-4" role="status">{{ notice }}</p>
+{% endif %}
+
+<section class="surface mt-5 space-y-3" aria-label="Контроль SLA модерации и автосканер ZIP/OCMOD">
+  <div class="staff-sla-strip">
+    <div class="staff-sla-metric">
+      <span class="text-xs text-(--muted)">Очередь · SLA (цель {{ sla.target_hours }} ч)</span>
+      <div class="mt-0.5 flex flex-wrap items-center gap-2 tabular-nums">
+        <strong class="text-base">{{ sla.pending_count }} на проверке</strong>
+        {% if sla.breached_count > 0 %}
+        <a class="staff-badge is-danger" href="/admin/modules?view=security">Просрочено: {{ sla.breached_count }}</a>
+        {% else if sla.at_risk_count > 0 %}
+        <a class="staff-badge is-warn" href="/admin/modules?view=pending">Риск SLA: {{ sla.at_risk_count }}</a>
+        {% else %}
+        <span class="staff-badge is-ok">В рамках SLA</span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="staff-sla-metric">
+      <span class="text-xs text-(--muted)">Среднее ожидание</span>
+      <div class="mt-0.5 font-semibold tabular-nums">{{ sla.avg_wait_label }}</div>
+    </div>
+    <div class="staff-sla-metric">
+      <span class="text-xs text-(--muted)">Автосканер ZIP / OCMOD</span>
+      <div class="mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums">
+        {% if sla.scan_alert_count > 0 %}
+        <a class="staff-badge is-danger" href="/admin/modules?view=security">Алертов: {{ sla.scan_alert_count }}</a>
+        {% else %}
+        <span class="staff-badge is-ok">Угроз нет</span>
+        {% endif %}
+        {% if sla.scan_pending_count > 0 %}
+        <span class="staff-badge is-muted">В очереди: {{ sla.scan_pending_count }}</span>
+        {% endif %}
+      </div>
+    </div>
+    {% if can_moderate %}
+    <div class="flex flex-wrap items-center gap-2 ml-auto">
+      {% if sla.scan_pending_count > 0 %}
+      <form method="post" action="/admin/modules/scan-pending" class="inline">
+        <input type="hidden" name="return_to" value="/admin/modules?view={{ results.view }}">
+        <button class="staff-btn-secondary text-xs" type="submit">Просканировать очередь ({{ sla.scan_pending_count }})</button>
+      </form>
+      {% endif %}
+      <details class="relative">
+        <summary class="staff-btn-secondary text-xs cursor-pointer">Настройки SLA</summary>
+        <form method="post" action="/admin/modules/sla-settings" class="mt-2 p-3 rounded-lg border border-(--border) bg-white space-y-2.5 min-w-64">
+          <input type="hidden" name="return_to" value="/admin/modules?view={{ results.view }}">
+          <label class="grid gap-1 text-xs">
+            <span>Целевой SLA проверки, часов (1–168)</span>
+            <input class="field-input text-xs tabular-nums" type="number" name="target_hours" min="1" max="168" value="{{ sla.target_hours }}" required>
+          </label>
+          <label class="grid gap-1 text-xs">
+            <span>Предупреждение о риске SLA, часов</span>
+            <input class="field-input text-xs tabular-nums" type="number" name="warn_hours" min="1" max="168" value="{{ sla.warn_hours }}" required>
+          </label>
+          <label class="flex items-center gap-1.5 text-xs">
+            <input type="checkbox" name="auto_quarantine_critical" value="1" {% if sla.auto_quarantine_critical %}checked{% endif %}>
+            <span>Автокарантин при критических угрозах сканера</span>
+          </label>
+          <button class="primary-button text-xs" type="submit">Сохранить политику</button>
+        </form>
+      </details>
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+<form action="/admin/modules" method="get"
+      hx-get="/admin/modules"
+      hx-target="#admin-modules-results"
+      hx-swap="outerMorph"
+      hx-push-url="true"
+      class="surface mt-5 grid gap-3 md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,0.8fr)_auto] items-end">
+  <input type="hidden" name="view" value="{{ results.view }}">
+  <label class="grid gap-1 text-sm">
+    <span>Поиск по названию, slug или автору</span>
+    <input class="field-input" type="search" name="q" value="{{ results.q }}" maxlength="100" placeholder="Например, кэш, seo или @author">
+  </label>
+  <label class="grid gap-1 text-sm">
+    <span>Раздел каталога</span>
+    <select class="field-input" name="category">
+      <option value="">Все разделы</option>
+      {% for (cat_id, cat_name) in categories %}
+      <option value="{{ cat_id }}" {% if *cat_id == results.category %}selected{% endif %}>{{ cat_name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="grid gap-1 text-sm">
+    <span>Тип цены</span>
+    <select class="field-input" name="pricing">
+      <option value="all" {% if results.pricing == "all" %}selected{% endif %}>Любые</option>
+      <option value="paid" {% if results.pricing == "paid" %}selected{% endif %}>Платные</option>
+      <option value="free" {% if results.pricing == "free" %}selected{% endif %}>Бесплатные</option>
+    </select>
+  </label>
+  <button class="primary-button" type="submit">Применить</button>
+</form>
+
+{% let data = results %}{% include "admin_modules_table.html" %}
+
+<dialog id="module-review-drawer" class="staff-review-drawer" aria-labelledby="review-drawer-title">
+  <div id="module-review-drawer-body" class="staff-review-drawer-body">
+    <p class="text-sm text-(--muted)">Загрузка карточки модуля…</p>
+  </div>
+</dialog>
+{% endblock %}

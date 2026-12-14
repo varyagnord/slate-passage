@@ -23,10 +23,11 @@ pub async fn index(
         items: published(&state, &lang).await?,
         lang,
         article: false,
+        news_article_json: String::new(),
     }))
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct NewsRow {
     id: String,
     slug: String,
@@ -36,6 +37,14 @@ struct NewsRow {
     content_html: String,
     date: String,
     rss_date: String,
+    published_iso: String,
+    modified_iso: String,
+    publish_tg: bool,
+    publish_max: bool,
+    publish_dzen_rss: bool,
+    cover_url: String,
+    dzen_category: String,
+    tags_csv: String,
 }
 impl From<NewsRow> for NewsItem {
     fn from(row: NewsRow) -> Self {
@@ -48,18 +57,51 @@ impl From<NewsRow> for NewsItem {
             content_html: ammonia::clean(&row.content_html),
             date: row.date,
             rss_date: row.rss_date,
+            published_iso: row.published_iso,
+            modified_iso: row.modified_iso,
+            publish_tg: row.publish_tg,
+            publish_max: row.publish_max,
+            publish_dzen_rss: row.publish_dzen_rss,
+            cover_url: row.cover_url,
+            dzen_category: row.dzen_category,
+            tags_csv: row.tags_csv,
         }
     }
 }
 
 async fn published(state: &AppState, lang: &str) -> Result<Vec<NewsItem>, AppError> {
-    Ok(sqlx::query_as::<_, NewsRow>(
-        "SELECT n.id::text AS id,n.slug,coalesce(t.title,n.title) AS title,coalesce(t.summary,n.excerpt) AS excerpt,'' AS content_md,'' AS content_html,
-                to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS date,
-                to_char(published_at AT TIME ZONE 'UTC','Dy, DD Mon YYYY HH24:MI:SS') AS rss_date
-         FROM site_news n LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/news/'||n.slug AND t.lang=$1
-         WHERE published_at<=now() AND ($1='ru' OR t.lang IS NOT NULL) ORDER BY published_at DESC,n.id DESC LIMIT 100",
-    ).bind(lang).fetch_all(&state.db).await?.into_iter().map(NewsItem::from).collect())
+    let key = format!(
+        "news:list:{}:{}:{lang}",
+        state.cache.content_epoch(),
+        state.cache.locale_epoch()
+    );
+    let db = state.db.clone();
+    let lang_q = lang.to_owned();
+    let cached = state
+        .cache
+        .get_or_load::<Vec<NewsRow>, _, _>(
+            key,
+            |rows| (rows.len() * 384 + 128) as u32,
+            move || async move {
+                let rows: Vec<NewsRow> = sqlx::query_as(
+                    "SELECT n.id::text AS id,n.slug,coalesce(t.title,n.title) AS title,coalesce(t.summary,n.excerpt) AS excerpt,'' AS content_md,'' AS content_html,
+                            to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS date,
+                            to_char(published_at AT TIME ZONE 'UTC','Dy, DD Mon YYYY HH24:MI:SS') AS rss_date,
+                            to_char(published_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS published_iso,
+                            to_char(greatest(n.updated_at, n.published_at) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS modified_iso,
+                            n.publish_tg, n.publish_max, n.publish_dzen_rss, n.cover_url, n.dzen_category,
+                            array_to_string(n.tags, ', ') AS tags_csv
+                     FROM site_news n LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/news/'||n.slug AND t.lang=$1
+                     WHERE published_at<=now() AND ($1='ru' OR t.lang IS NOT NULL) ORDER BY published_at DESC,n.id DESC LIMIT 100",
+                )
+                .bind(&lang_q)
+                .fetch_all(&db)
+                .await?;
+                Ok(rows)
+            },
+        )
+        .await?;
+    Ok(cached.iter().cloned().map(NewsItem::from).collect())
 }
 
 pub async fn detail(
@@ -67,17 +109,107 @@ pub async fn detail(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Path(slug): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
-    let item = sqlx::query_as::<_, NewsRow>(
-        "SELECT n.id::text AS id,n.slug,coalesce(t.title,n.title) AS title,coalesce(t.summary,n.excerpt) AS excerpt,'' AS content_md,coalesce(t.body_html,n.content_html) AS content_html,
-                to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS date,'' AS rss_date
-         FROM site_news n LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/news/'||n.slug AND t.lang=$2
-         WHERE n.slug=$1 AND published_at<=now()",
-    ).bind(&slug).bind(&lang).fetch_optional(&state.db).await?;
-    let Some(item)=item else{return crate::recovery::historical(&state,false,&format!("/news/{slug}"),&lang).await;};
+    let key = format!(
+        "news:detail:{}:{}:{lang}:{slug}",
+        state.cache.content_epoch(),
+        state.cache.locale_epoch()
+    );
+    let db = state.db.clone();
+    let origin = state.config.primary_origin.as_str().trim_end_matches('/').to_owned();
+    let slug_q = slug.clone();
+    let lang_q = lang.clone();
+    let cached = state
+        .cache
+        .get_or_load::<Option<(NewsRow, String)>, _, _>(
+            key,
+            |opt| {
+                opt.as_ref().map_or(64, |(r, json)| {
+                    (r.content_html.len() + json.len() + 256).min(u32::MAX as usize) as u32
+                })
+            },
+            move || async move {
+                let item: Option<NewsRow> = sqlx::query_as(
+                    "SELECT n.id::text AS id,n.slug,coalesce(t.title,n.title) AS title,coalesce(t.summary,n.excerpt) AS excerpt,'' AS content_md,coalesce(t.body_html,n.content_html) AS content_html,
+                            to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS date,'' AS rss_date,
+                            to_char(published_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS published_iso,
+                            to_char(greatest(n.updated_at, n.published_at) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS modified_iso,
+                            n.publish_tg, n.publish_max, n.publish_dzen_rss, n.cover_url, n.dzen_category,
+                            array_to_string(n.tags, ', ') AS tags_csv
+                     FROM site_news n LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/news/'||n.slug AND t.lang=$2
+                     WHERE n.slug=$1 AND published_at<=now() AND ($2='ru' OR t.lang IS NOT NULL)",
+                )
+                .bind(&slug_q)
+                .bind(&lang_q)
+                .fetch_optional(&db)
+                .await?;
+                let Some(mut item) = item else {
+                    return Ok(None);
+                };
+                item.content_html = ammonia::clean(&item.content_html);
+                let url = format!("{origin}{}", miropencart_templates::locale::path(&lang_q, &format!("/news/{slug_q}")));
+                let article_image = if item.cover_url.trim().starts_with('/') && !item.cover_url.trim().starts_with("//") {
+                    format!("{origin}{}", item.cover_url.trim())
+                } else if item.cover_url.trim().starts_with("https://") {
+                    item.cover_url.trim().to_owned()
+                } else {
+                    format!("{origin}/static/brand-logo-512.png")
+                };
+                let news_article_json = serde_json::json!({
+                    "@context": "https://schema.org",
+                    "@type": "NewsArticle",
+                    "headline": item.title,
+                    "description": item.excerpt,
+                    "url": url,
+                    "mainEntityOfPage": { "@type": "WebPage", "@id": url },
+                    "inLanguage": lang_q,
+                    "datePublished": item.published_iso,
+                    "dateModified": item.modified_iso,
+                    "publisher": {
+                        "@type": "Organization",
+                        "name": "Мир OpenCart",
+                        "url": origin,
+                        "logo": {
+                            "@type": "ImageObject",
+                            "url": format!("{origin}/static/brand-logo-512.png"),
+                            "width": 512,
+                            "height": 512
+                        }
+                    },
+                    "image": article_image
+                })
+                .to_string()
+                .replace('<', "\\u003c");
+                Ok(Some((item, news_article_json)))
+            },
+        )
+        .await?;
+
+    let Some((row, news_article_json)) = (*cached).clone() else {
+        return crate::recovery::historical(&state, false, &format!("/news/{slug}"), &lang).await;
+    };
+
     Ok(HtmlTemplate(NewsTemplate {
         lang,
-        items: vec![NewsItem::from(item)],
+        items: vec![NewsItem {
+            id: row.id,
+            slug: row.slug,
+            title: row.title,
+            excerpt: row.excerpt,
+            content_md: row.content_md,
+            content_html: row.content_html,
+            date: row.date,
+            rss_date: row.rss_date,
+            published_iso: row.published_iso,
+            modified_iso: row.modified_iso,
+            publish_tg: row.publish_tg,
+            publish_max: row.publish_max,
+            publish_dzen_rss: row.publish_dzen_rss,
+            cover_url: row.cover_url,
+            dzen_category: row.dzen_category,
+            tags_csv: row.tags_csv,
+        }],
         article: true,
+        news_article_json,
     }).into_response())
 }
 
@@ -91,24 +223,40 @@ fn xml(value: &str) -> String {
 }
 
 pub async fn feed(State(state): State<AppState>, headers: HeaderMap) -> Result<impl IntoResponse, AppError> {
-    let base = state.config.primary_origin.as_str();
-    let mut body = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>Новости Мира OpenCart</title><link>{}news</link><description>Изменения маркетплейса</description>",
-        xml(base)
-    );
-    for item in published(&state,"ru").await?.into_iter().take(30) {
-        use std::fmt::Write;
-        let url = xml(&format!("{base}news/{}", item.slug));
-        let _ = write!(
-            body,
-            "<item><title>{}</title><link>{url}</link><guid>{url}</guid><description>{}</description><pubDate>{} GMT</pubDate></item>",
-            xml(&item.title),
-            xml(&item.excerpt),
-            item.rss_date
-        );
-    }
-    body.push_str("</channel></rss>");
-    Ok(crate::delivery::public_document(&headers, "application/rss+xml; charset=utf-8", body))
+    let key = format!("news:rss:v1:{}", state.cache.content_epoch());
+    let st = state.clone();
+    let cached = state
+        .cache
+        .get_or_load(
+            key,
+            |s: &String| (s.len() + 64).min(u32::MAX as usize) as u32,
+            move || async move {
+                let base = st.config.primary_origin.as_str();
+                let mut body = format!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>Новости Мира OpenCart</title><link>{}news</link><description>Изменения маркетплейса</description>",
+                    xml(base)
+                );
+                for item in published(&st, "ru").await?.into_iter().take(30) {
+                    use std::fmt::Write;
+                    let url = xml(&format!("{base}news/{}", item.slug));
+                    let _ = write!(
+                        body,
+                        "<item><title>{}</title><link>{url}</link><guid>{url}</guid><description>{}</description><pubDate>{} GMT</pubDate></item>",
+                        xml(&item.title),
+                        xml(&item.excerpt),
+                        item.rss_date
+                    );
+                }
+                body.push_str("</channel></rss>");
+                Ok(body)
+            },
+        )
+        .await?;
+    Ok(crate::delivery::public_document(
+        &headers,
+        "application/rss+xml; charset=utf-8",
+        (*cached).clone(),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -121,18 +269,49 @@ pub async fn editor(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Query(query): Query<EditQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    let items = sqlx::query_as::<_, NewsRow>(
-        "SELECT id::text AS id,slug,title,excerpt,content_md,content_html,
-                coalesce(to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),'') AS date,'' AS rss_date
-         FROM site_news ORDER BY updated_at DESC LIMIT 100",
-    ).fetch_all(&state.db).await?.into_iter().map(NewsItem::from).collect();
-    let selected = match query.id {
-        Some(id) => NewsItem::from(sqlx::query_as::<_, NewsRow>(
-            "SELECT id::text AS id,slug,title,excerpt,content_md,content_html,
-                    coalesce(to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),'') AS date,'' AS rss_date
-             FROM site_news WHERE id=$1",
-        ).bind(id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?),
-        None => NewsItem::default(),
+    let (list_rows, selected_row) = tokio::try_join!(
+        async {
+            sqlx::query_as::<_, NewsRow>(
+                "SELECT id::text AS id,slug,title,excerpt,content_md,content_html,
+                        coalesce(to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),'') AS date,'' AS rss_date,
+                        '' AS published_iso,'' AS modified_iso,
+                        publish_tg, publish_max, publish_dzen_rss, cover_url, dzen_category,
+                        array_to_string(tags, ', ') AS tags_csv
+                 FROM site_news ORDER BY updated_at DESC LIMIT 100",
+            )
+            .fetch_all(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            match query.id {
+                Some(id) => sqlx::query_as::<_, NewsRow>(
+                    "SELECT id::text AS id,slug,title,excerpt,content_md,content_html,
+                            coalesce(to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),'') AS date,'' AS rss_date,
+                            '' AS published_iso,'' AS modified_iso,
+                            publish_tg, publish_max, publish_dzen_rss, cover_url, dzen_category,
+                            array_to_string(tags, ', ') AS tags_csv
+                     FROM site_news WHERE id=$1",
+                )
+                .bind(id)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(AppError::from),
+                None => Ok(None),
+            }
+        },
+    )?;
+    let items = list_rows.into_iter().map(NewsItem::from).collect();
+    let selected = match (query.id, selected_row) {
+        (Some(_), Some(row)) => NewsItem::from(row),
+        (Some(_), None) => return Err(AppError::NotFound),
+        (None, _) => NewsItem {
+            publish_tg: true,
+            publish_max: true,
+            publish_dzen_rss: true,
+            dzen_category: "Технологии".into(),
+            ..NewsItem::default()
+        },
     };
     Ok(super::visitor::no_store(HtmlTemplate(AdminNewsTemplate {
         lang,
@@ -149,13 +328,27 @@ pub struct NewsForm {
     excerpt: String,
     content: String,
     action: String,
+    #[serde(default)]
+    publish_tg: Option<String>,
+    #[serde(default)]
+    publish_max: Option<String>,
+    #[serde(default)]
+    publish_dzen_rss: Option<String>,
+    #[serde(default)]
+    cover_url: String,
+    #[serde(default)]
+    dzen_category: String,
+    #[serde(default)]
+    tags_csv: String,
 }
 
 pub async fn save(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminSession>,
+    headers: HeaderMap,
     Form(form): Form<NewsForm>,
 ) -> Result<Redirect, AppError> {
+    super::auth::require_same_origin(&state, &headers)?;
     let slug = form.slug.trim();
     let title = form.title.trim();
     let excerpt = form.excerpt.trim();
@@ -172,35 +365,120 @@ pub async fn save(
         || excerpt.chars().count() > 350
         || form.content.trim().is_empty()
         || form.content.len() > 60_000
+        || form.cover_url.trim().len() > 400
+        || form.dzen_category.trim().chars().count() > 64
         || !matches!(form.action.as_str(), "draft" | "publish" | "unpublish")
     {
         return Err(AppError::BadRequest(
             "Проверьте адрес, заголовок, анонс и текст новости".into(),
         ));
     }
+    let publish_tg = form.publish_tg.is_some();
+    let publish_max = form.publish_max.is_some();
+    let publish_dzen_rss = form.publish_dzen_rss.is_some();
+    let cover_url = form.cover_url.trim().to_owned();
+    let dzen_category = if form.dzen_category.trim().is_empty() {
+        "Технологии".to_owned()
+    } else {
+        form.dzen_category.trim().to_owned()
+    };
+    let tags: Vec<String> = form
+        .tags_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(8)
+        .map(str::to_owned)
+        .collect();
+
     let html = super::media::clean_editor_html(&markdown(&form.content));
     let id: Uuid = if form.id.is_empty() {
         sqlx::query_scalar(
-            "INSERT INTO site_news (author_id,slug,title,excerpt,content_md,content_html,published_at)
-             VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $7='publish' THEN now() END)
+            "INSERT INTO site_news (
+                author_id,slug,title,excerpt,content_md,content_html,published_at,
+                publish_tg,publish_max,publish_dzen_rss,cover_url,dzen_category,tags
+             )
+             VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $7='publish' THEN now() END,$8,$9,$10,$11,$12,$13)
              ON CONFLICT (slug) DO NOTHING RETURNING id",
-        ).bind(admin.user_id).bind(slug).bind(title).bind(excerpt).bind(form.content)
-            .bind(html).bind(form.action).fetch_optional(&state.db).await?
-            .ok_or_else(|| AppError::BadRequest("Адрес уже занят другой новостью".into()))?
+        )
+        .bind(admin.user_id)
+        .bind(slug)
+        .bind(title)
+        .bind(excerpt)
+        .bind(&form.content)
+        .bind(&html)
+        .bind(&form.action)
+        .bind(publish_tg)
+        .bind(publish_max)
+        .bind(publish_dzen_rss)
+        .bind(&cover_url)
+        .bind(&dzen_category)
+        .bind(&tags)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::BadRequest("Адрес уже занят другой новостью".into()))?
     } else {
         let id = Uuid::parse_str(&form.id).map_err(|_| AppError::NotFound)?;
         sqlx::query_scalar(
             "UPDATE site_news SET slug=$2,title=$3,excerpt=$4,content_md=$5,content_html=$6,
-                published_at=CASE WHEN $7='publish' THEN coalesce(published_at,now()) END,updated_at=now()
+                published_at=CASE WHEN $7='publish' THEN coalesce(published_at,now()) WHEN $7='unpublish' THEN NULL ELSE published_at END,
+                publish_tg=$8,publish_max=$9,publish_dzen_rss=$10,cover_url=$11,dzen_category=$12,tags=$13,
+                updated_at=now()
              WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM site_news WHERE slug=$2 AND id<>$1) RETURNING id",
-        ).bind(id).bind(slug).bind(title).bind(excerpt).bind(form.content)
-            .bind(html).bind(form.action).fetch_optional(&state.db).await?
-            .ok_or_else(|| AppError::BadRequest("Проверьте адрес новости".into()))?
+        )
+        .bind(id)
+        .bind(slug)
+        .bind(title)
+        .bind(excerpt)
+        .bind(&form.content)
+        .bind(&html)
+        .bind(&form.action)
+        .bind(publish_tg)
+        .bind(publish_max)
+        .bind(publish_dzen_rss)
+        .bind(&cover_url)
+        .bind(&dzen_category)
+        .bind(&tags)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::BadRequest("Проверьте адрес новости".into()))?
     };
+
+    state.cache.bump_content();
+
+    if form.action == "publish" && (publish_tg || publish_max) {
+        let origin = state.config.primary_origin.as_str().trim_end_matches('/');
+        let canonical_url = format!("{origin}/news/{slug}");
+        if let Err(err) = crate::services::autopublish::enqueue_event(
+            &state,
+            crate::services::autopublish::EnqueueInput {
+                source_kind: "news",
+                source_id: id,
+                category_slug: String::new(),
+                title: title.to_owned(),
+                excerpt: excerpt.to_owned(),
+                canonical_url,
+                cover_url,
+                tags,
+                allow_telegram: publish_tg,
+                allow_max: publish_max,
+                dedupe_suffix: String::new(),
+            },
+        )
+        .await
+        {
+            tracing::warn!(%err, "Не удалось поставить новость в очередь автопубликации");
+        }
+    } else if form.action == "unpublish" {
+        if let Err(err) = crate::services::autopublish::cancel_queued_for_source(&state, "news", id).await {
+            tracing::warn!(%err, "Не удалось отменить отложенную автопубликацию снятой новости");
+        }
+    }
+
     Ok(Redirect::to(&format!("/admin/news?id={id}#preview")))
 }
 
-pub(super) fn markdown(content: &str) -> String {
+pub(crate) fn markdown(content: &str) -> String {
     let mut html = String::new();
     let opts =
         pulldown_cmark::Options::ENABLE_TABLES | pulldown_cmark::Options::ENABLE_STRIKETHROUGH;

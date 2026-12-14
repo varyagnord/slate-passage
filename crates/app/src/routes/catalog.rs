@@ -5,9 +5,10 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use miropencart_templates::{
-    AuthorModuleView, AuthorView, AuthorsTemplate, CatalogResultsBlockTemplate,
-    CatalogSectionResultsBlockTemplate, CatalogSectionTemplate, HomeTemplate, Kopecks, ModuleCardView,
-    ModuleDetailTemplate, ModuleGalleryImage, ReviewView, VideoView, VolumeDiscountView, asset_url,
+    AuthorDetailTemplate, AuthorModuleView, AuthorProfileModule, AuthorView, AuthorsTemplate,
+    CatalogResultsBlockTemplate, CatalogSectionResultsBlockTemplate, CatalogSectionTemplate,
+    HomeTemplate, HubLink, IntegrationHubTemplate, Kopecks, ModuleCardView, ModuleDetailTemplate,
+    ModuleGalleryImage, ReviewView, VideoView, VolumeDiscountView, asset_url,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -33,6 +34,142 @@ pub struct CatalogQuery {
     category: Option<Uuid>,
     #[serde(skip)]
     offset: i64,
+    #[serde(skip)]
+    builds_any: Option<Vec<String>>,
+    #[serde(skip)]
+    integration_slug: Option<String>,
+}
+
+const VIRTUAL_HUBS: &[(&str, &str, &str)] = &[
+    (
+        "opencart-4",
+        "Модули для OpenCart 4",
+        "Совместимые модули и расширения для OpenCart 4.0 и 4.1: оплата, доставка, SEO, интеграции и инструкции.",
+    ),
+    (
+        "ocstore-3",
+        "Модули для ocStore 3",
+        "Проверенные модули и дополнения для ocStore 3.0: платёжные шлюзы, СДЭК, SEO и автоматизация магазина.",
+    ),
+    (
+        "opencart-3",
+        "Модули для OpenCart 3",
+        "Модули и расширения для OpenCart 3.0 с документацией и проверкой совместимости PHP.",
+    ),
+    (
+        "opencart-2-3",
+        "Модули для OpenCart 2.3",
+        "Модули для OpenCart 2.3, ocStore 2.3 и OpenCart Pro 2.3 с инструкциями и поддержкой.",
+    ),
+    (
+        "free",
+        "Бесплатные модули OpenCart",
+        "Бесплатные модули OpenCart и ocStore: готовые установщики OCMOD с документацией.",
+    ),
+];
+
+fn virtual_hub_links(lang: &str, active: Option<&str>) -> Vec<HubLink> {
+    VIRTUAL_HUBS
+        .iter()
+        .map(|(slug, label, _)| HubLink {
+            href: miropencart_templates::locale::path(lang, &format!("/catalog/{slug}")),
+            label: miropencart_templates::locale::translate(lang, label).to_owned(),
+            active: active == Some(*slug),
+        })
+        .collect()
+}
+
+fn collection_json_ld(
+    origin: &str,
+    lang: &str,
+    route: &str,
+    name: &str,
+    description: &str,
+    items: &[ModuleCardView],
+) -> String {
+    let base = origin.trim_end_matches('/');
+    let url = format!("{base}{}", miropencart_templates::locale::path(lang, route));
+    let elements: Vec<_> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            serde_json::json!({
+                "@type": "ListItem",
+                "position": idx + 1,
+                "url": format!("{base}{}", miropencart_templates::locale::path(lang, &format!("/module/{}", item.slug))),
+                "name": item.title,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "CollectionPage",
+        "name": name,
+        "description": description,
+        "url": url,
+        "inLanguage": lang,
+        "mainEntity": {
+            "@type": "ItemList",
+            "numberOfItems": items.len(),
+            "itemListElement": elements,
+        }
+    })
+    .to_string()
+    .replace('<', "\\u003c")
+}
+
+pub(super) fn fallback_search_title(
+    title: &str,
+    builds: &[String],
+    category: &str,
+    is_free: bool,
+    lang: &str,
+) -> String {
+    let compat = if builds.is_empty() {
+        "OpenCart".to_owned()
+    } else {
+        card_builds(builds)
+    };
+    let noun = if is_free {
+        miropencart_templates::locale::translate(lang, "бесплатный модуль для")
+    } else {
+        miropencart_templates::locale::translate(lang, "модуль для")
+    };
+    let base = format!("{title} — {noun} {compat}");
+    let with_cat = if category.is_empty() || base.chars().count() + category.chars().count() + 3 > 92 {
+        base
+    } else {
+        format!("{base} ({category})")
+    };
+    with_cat.chars().take(120).collect()
+}
+
+pub(super) fn fallback_search_description(
+    short_summary: &str,
+    builds: &[String],
+    php: &[String],
+    is_free: bool,
+    price_kopecks: i64,
+    lang: &str,
+) -> String {
+    let mut parts = vec![short_summary.trim().trim_end_matches('.').to_owned()];
+    let compat = compact_compatibility(builds, php).join(", ");
+    if !compat.is_empty() {
+        parts.push(format!(
+            "{}: {compat}",
+            miropencart_templates::locale::translate(lang, "Совместимость")
+        ));
+    }
+    if is_free || price_kopecks <= 0 {
+        parts.push(miropencart_templates::locale::translate(lang, "Бесплатный установщик с документацией").to_owned());
+    } else {
+        parts.push(format!(
+            "{} ₽",
+            price_kopecks / 100
+        ));
+    }
+    let joined = parts.join(". ") + ".";
+    joined.chars().take(180).collect()
 }
 
 pub async fn home(
@@ -43,32 +180,51 @@ pub async fn home(
     let show_featured = blocks.iter().any(|block| block.id == "featured");
     let show_newest = blocks.iter().any(|block| block.id == "newest");
     let show_chat = blocks.iter().any(|block| block.id == "chat");
-    let (featured_modules, mut newest_modules, chat_enabled) = tokio::try_join!(
-        async {
-            if show_featured {
-                load_module_cards(&state, Some(true), None, 6, None, &lang, None).await
-            } else {
-                Ok(vec![])
-            }
-        },
-        async {
-            if show_newest {
-                load_module_cards(&state, None, None, 6, None, &lang, None).await
-            } else {
-                Ok(vec![])
-            }
-        },
+    let cards_key = format!(
+        "home:cards:{lang}:{show_featured}:{show_newest}:{}:{}:{}",
+        state.cache.catalog_epoch(),
+        state.cache.locale_epoch(),
+        state.cache.layout_epoch()
+    );
+    let st_cards = state.clone();
+    let lang_cards = lang.clone();
+    let (cards_pair, chat_enabled) = tokio::try_join!(
+        state.cache.get_or_load::<(Vec<ModuleCardView>, Vec<ModuleCardView>), _, _>(
+            cards_key,
+            |(f, n)| ((f.len() + n.len()) * 1024 + 256) as u32,
+            move || async move {
+                let (featured_modules, mut newest_modules) = tokio::try_join!(
+                    async {
+                        if show_featured {
+                            load_module_cards(&st_cards, Some(true), None, 6, None, &lang_cards, None).await
+                        } else {
+                            Ok(vec![])
+                        }
+                    },
+                    async {
+                        if show_newest {
+                            load_module_cards(&st_cards, None, None, 6, None, &lang_cards, None).await
+                        } else {
+                            Ok(vec![])
+                        }
+                    },
+                )?;
+                newest_modules.retain(|item| !featured_modules.iter().any(|featured| featured.slug == item.slug));
+                Ok((featured_modules, newest_modules))
+            },
+        ),
         async {
             Ok(show_chat && chat::home_settings(&state).await?.enabled)
         },
     )?;
-    newest_modules.retain(|item| !featured_modules.iter().any(|featured| featured.slug == item.slug));
+    let (featured_modules, newest_modules) = (cards_pair.0.clone(), cards_pair.1.clone());
     let first_images = blocks.iter().find(|block| match block.id.as_str() {
         "featured" => !featured_modules.is_empty(),
         "newest" => !newest_modules.is_empty(),
         "chat" => chat_enabled,
         _ => false,
     }).map(|block| block.id.clone()).unwrap_or_default();
+    let hub_links = virtual_hub_links(&lang, None);
     Ok(HtmlTemplate(HomeTemplate {
         first_images,
         lang,
@@ -81,6 +237,8 @@ pub async fn home(
         active_preset: String::new(),
         featured_modules,
         previous: None, next: None, newest_modules,
+        hub_links,
+        collection_json: String::new(),
     }))
 }
 
@@ -147,6 +305,33 @@ pub async fn catalog_list(
     } else {
         (vec![], vec![])
     };
+    let hub_links = if search_query.is_empty() && active_preset.is_empty() && page == 1 {
+        virtual_hub_links(&lang, None)
+    } else {
+        vec![]
+    };
+    let collection_json = if search_query.is_empty() {
+        let cat_title = miropencart_templates::locale::translate(&lang, "Каталог модулей");
+        let cat_desc = miropencart_templates::locale::translate(
+            &lang,
+            "Выберите модули для OpenCart и ocStore по задаче и совместимости. В каталоге есть бесплатные установщики, цены и инструкции.",
+        );
+        let page_route = if page > 1 {
+            format!("/catalog?page={page}")
+        } else {
+            "/catalog".to_owned()
+        };
+        collection_json_ld(
+            state.config.primary_origin.as_str(),
+            &lang,
+            &page_route,
+            cat_title,
+            cat_desc,
+            &items,
+        )
+    } else {
+        String::new()
+    };
     let mut response = HtmlTemplate(HomeTemplate {
         lang,
         first_images: String::new(),
@@ -159,6 +344,8 @@ pub async fn catalog_list(
         active_preset,
         featured_modules: items,
         previous, next, newest_modules: Vec::new(),
+        hub_links,
+        collection_json,
     })
     .into_response();
     crate::delivery::vary_hx_request(&mut response);
@@ -172,25 +359,95 @@ pub async fn section(
     State(state): State<AppState>, Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Path(slug): Path<String>, Query(input): Query<SectionPage>, headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let details: Option<(Uuid,String,String)> = sqlx::query_as(
-        "SELECT c.id,coalesce(t.title,c.name_ru),coalesce(t.summary,c.description)
-         FROM categories c LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/catalog/'||c.slug AND t.lang=$2
-         WHERE c.slug=$1 AND c.published"
-    ).bind(&slug).bind(&lang).fetch_optional(&state.db).await?;
-    let Some((id,name,description)) = details else {
-        let target: Option<String> = sqlx::query_scalar(
-            "SELECT c.slug FROM category_slug_redirects r JOIN categories c ON c.id=r.category_id
-             WHERE r.slug=$1 AND c.published"
-        ).bind(slug).fetch_optional(&state.db).await?;
-        return target.map(|slug| Redirect::permanent(&miropencart_templates::locale::path(&lang,&format!("/catalog/{slug}"))).into_response())
-            .ok_or(AppError::NotFound);
+    #[derive(Clone)]
+    enum SectionMeta {
+        Category(Uuid, String, String),
+        Redirect(String),
+        Missing,
+    }
+    let meta_key = format!(
+        "cat:section:{slug}:{lang}:{}:{}",
+        state.cache.catalog_epoch(),
+        state.cache.locale_epoch()
+    );
+    let db_meta = state.db.clone();
+    let slug_meta = slug.clone();
+    let lang_meta = lang.clone();
+    let section_meta = state
+        .cache
+        .get_or_load::<SectionMeta, _, _>(
+            meta_key,
+            |_| 256,
+            move || async move {
+                let details: Option<(Uuid, String, String)> = sqlx::query_as(
+                    "SELECT c.id,coalesce(t.title,c.name_ru),coalesce(t.summary,c.description)
+                     FROM categories c LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/catalog/'||c.slug AND t.lang=$2
+                     WHERE c.slug=$1 AND c.published",
+                )
+                .bind(&slug_meta)
+                .bind(&lang_meta)
+                .fetch_optional(&db_meta)
+                .await?;
+                if let Some((id, name, description)) = details {
+                    return Ok(SectionMeta::Category(id, name, description));
+                }
+                if let Some(target) = sqlx::query_scalar::<_, String>(
+                    "SELECT c.slug FROM category_slug_redirects r JOIN categories c ON c.id=r.category_id
+                     WHERE r.slug=$1 AND c.published",
+                )
+                .bind(&slug_meta)
+                .fetch_optional(&db_meta)
+                .await?
+                {
+                    return Ok(SectionMeta::Redirect(target));
+                }
+                Ok(SectionMeta::Missing)
+            },
+        )
+        .await?;
+    let mut filters = CatalogQuery::default();
+    let (name, description) = match (*section_meta).clone() {
+        SectionMeta::Category(id, name, description) => {
+            filters.category = Some(id);
+            (name, description)
+        }
+        SectionMeta::Redirect(target) => {
+            return Ok(Redirect::permanent(&miropencart_templates::locale::path(
+                &lang,
+                &format!("/catalog/{target}"),
+            ))
+            .into_response());
+        }
+        SectionMeta::Missing => {
+            if let Some((_, raw_name, raw_desc)) =
+                VIRTUAL_HUBS.iter().find(|(hub, _, _)| *hub == slug)
+            {
+                match slug.as_str() {
+                    "opencart-4" => filters.builds_any = Some(vec!["oc40".into(), "oc41".into()]),
+                    "ocstore-3" => filters.builds_any = Some(vec!["ocstore30".into()]),
+                    "opencart-3" => filters.builds_any = Some(vec!["oc30".into()]),
+                    "opencart-2-3" => {
+                        filters.builds_any =
+                            Some(vec!["oc23".into(), "ocstore23".into(), "ocpro23".into()])
+                    }
+                    "free" => filters.free_only = Some(true),
+                    _ => return Err(AppError::NotFound),
+                }
+                (
+                    miropencart_templates::locale::translate(&lang, raw_name).to_owned(),
+                    miropencart_templates::locale::translate(&lang, raw_desc).to_owned(),
+                )
+            } else {
+                return Err(AppError::NotFound);
+            }
+        }
     };
     let page = input.page.unwrap_or(1);
     if !(1..=10_000).contains(&page) {return Err(AppError::NotFound);}
     let path = miropencart_templates::locale::path(&lang,&format!("/catalog/{slug}"));
     if input.page == Some(1) {return Ok(Redirect::permanent(&path).into_response());}
     let page_path = |page| if page==1 {path.clone()} else {format!("{path}?page={page}")};
-    let filters = CatalogQuery {category:Some(id),offset:i64::from(page-1)*24,..Default::default()};
+    filters.offset = i64::from(page - 1) * 24;
     let content_lang = crate::i18n::PAGE.try_with(|page| page.original_language.clone()).unwrap_or_default();
     let content_lang = if content_lang.is_empty() { &lang } else { &content_lang };
     let mut items = load_module_cards(&state,None,None,25,Some(&filters),content_lang,None).await?;
@@ -208,6 +465,19 @@ pub async fn section(
         crate::delivery::vary_hx_request(&mut response);
         return Ok(response);
     }
+    let collection_route = if page > 1 {
+        format!("/catalog/{slug}?page={page}")
+    } else {
+        format!("/catalog/{slug}")
+    };
+    let collection_json = collection_json_ld(
+        state.config.primary_origin.as_str(),
+        &lang,
+        &collection_route,
+        &name,
+        &description,
+        &items,
+    );
     let mut response = HtmlTemplate(CatalogSectionTemplate {
         lang,
         name,
@@ -215,13 +485,149 @@ pub async fn section(
         items,
         previous,
         next,
+        collection_json,
     })
     .into_response();
     crate::delivery::vary_hx_request(&mut response);
     Ok(response)
 }
 
-#[derive(sqlx::FromRow)]
+pub async fn integration_hub(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(slug): Path<String>,
+    Query(input): Query<SectionPage>,
+) -> Result<Response, AppError> {
+    let page = input.page.unwrap_or(1);
+    if !(1..=10_000).contains(&page) {
+        return Err(AppError::NotFound);
+    }
+    let path = miropencart_templates::locale::path(&lang, &format!("/integrations/{slug}"));
+    if input.page == Some(1) {
+        return Ok(Redirect::permanent(&path).into_response());
+    }
+    let profile_key = format!("cat:int:profile:{slug}:{}", state.cache.catalog_epoch());
+    let db_prof = state.db.clone();
+    let slug_prof = slug.clone();
+    let profile_arc = state
+        .cache
+        .get_or_load::<Option<(String, String)>, _, _>(
+            profile_key,
+            |_| 160,
+            move || async move {
+                let row: Option<(String, String)> = sqlx::query_as(
+                    "SELECT p.integration, p.task
+                     FROM module_match_profiles p
+                     JOIN modules m ON m.id=p.module_id
+                     WHERE m.status='published' AND NOT m.is_demo
+                       AND (seo_transliterate_slug(p.integration, p.task)=$1 OR p.task=$1)
+                     ORDER BY m.sales_count DESC
+                     LIMIT 1",
+                )
+                .bind(&slug_prof)
+                .fetch_optional(&db_prof)
+                .await?;
+                Ok(row)
+            },
+        )
+        .await?;
+    let Some((integration_label, task_label)) = (*profile_arc).clone() else {
+        return Err(AppError::NotFound);
+    };
+    let label = if integration_label.trim().is_empty() {
+        task_label.trim().to_owned()
+    } else {
+        integration_label.trim().to_owned()
+    };
+    let filters = CatalogQuery {
+        offset: i64::from(page - 1) * 24,
+        integration_slug: Some(slug.clone()),
+        ..Default::default()
+    };
+    let hubs_key = format!("cat:int:hubs:{}", state.cache.catalog_epoch());
+    let db_hubs = state.db.clone();
+    let (mut items, other_integrations_arc) = tokio::try_join!(
+        load_module_cards(&state, None, None, 25, Some(&filters), &lang, None),
+        state.cache.get_or_load::<Vec<(String, String)>, _, _>(
+            hubs_key,
+            |v| (v.len() * 96 + 64) as u32,
+            move || async move {
+                let rows = sqlx::query_as(
+                    "SELECT seo_transliterate_slug(p.integration, p.task) AS s,
+                            max(coalesce(nullif(p.integration,''), p.task)) AS label
+                     FROM module_match_profiles p
+                     JOIN modules m ON m.id=p.module_id AND m.status='published' AND NOT m.is_demo
+                     GROUP BY 1
+                     ORDER BY count(*) DESC, 1
+                     LIMIT 16",
+                )
+                .fetch_all(&db_hubs)
+                .await?;
+                Ok(rows)
+            },
+        ),
+    )?;
+    if items.is_empty() {
+        return Err(AppError::NotFound);
+    }
+    let page_path = |p| if p == 1 { path.clone() } else { format!("{path}?page={p}") };
+    let next = (items.len() > 24).then(|| page_path(page + 1));
+    items.truncate(24);
+    let previous = (page > 1).then(|| page_path(page - 1));
+    let hub_links = (*other_integrations_arc)
+        .iter()
+        .map(|(s, hub_label)| HubLink {
+            href: miropencart_templates::locale::path(&lang, &format!("/integrations/{s}")),
+            label: hub_label.clone(),
+            active: s == &slug,
+        })
+        .collect();
+
+    let title = format!(
+        "{} {label} OpenCart",
+        miropencart_templates::locale::translate(&lang, "Интеграция")
+    );
+    let description = if task_label.trim().is_empty() {
+        format!(
+            "{}: {label} — {}.",
+            miropencart_templates::locale::translate(&lang, "Модули для интеграции с"),
+            miropencart_templates::locale::translate(&lang, "совместимость, цены и документация")
+        )
+    } else {
+        format!(
+            "{}: {label} ({task_label}) — {}.",
+            miropencart_templates::locale::translate(&lang, "Модули для интеграции с"),
+            miropencart_templates::locale::translate(&lang, "совместимость, цены и документация")
+        )
+    };
+    let collection_route = if page > 1 {
+        format!("/integrations/{slug}?page={page}")
+    } else {
+        format!("/integrations/{slug}")
+    };
+    let collection_json = collection_json_ld(
+        state.config.primary_origin.as_str(),
+        &lang,
+        &collection_route,
+        &title,
+        &description,
+        &items,
+    );
+    Ok(HtmlTemplate(IntegrationHubTemplate {
+        lang,
+        slug,
+        title,
+        description,
+        hub_links,
+        items,
+        previous,
+        next,
+        collection_json,
+    })
+    .into_response())
+}
+
+#[derive(Clone, sqlx::FromRow)]
 struct ModuleDetailRow {
     archived: bool,
     id: Uuid,
@@ -250,6 +656,8 @@ struct ModuleDetailRow {
     current_version: String,
     license_type: String,
     author: String,
+    author_slug: String,
+    cover_social_ready: bool,
     category_slug: String,
     seller_id: Uuid,
     search_title: String,
@@ -277,55 +685,119 @@ pub async fn module_detail(
     Query(filter): Query<ArchiveFilter>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, AppError> {
-    let module: Option<ModuleDetailRow> = sqlx::query_as(
-        "SELECT m.status='archived' AS archived,m.id, coalesce(t.title,m.title) AS title, coalesce(t.summary,m.short_summary) AS short_summary,
-                coalesce(t.body_html,m.description_html) AS description_html, m.changelog_md,
-                coalesce(copy.body_html,'') AS translated_history, coalesce(copy.fields,'{}') AS translated_copy,m.source_lang,
-                coalesce(ct.title,c.name_ru) AS category, m.cover_url, m.is_free, m.is_demo, m.price_kopecks,
-                module_public_unit_price(m.id,m.price_kopecks) AS public_price,m.gallery_media,coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos,
-                ARRAY(
-                    SELECT coalesce(cms.label, build.code)
-                    FROM unnest(m.compatible_builds) WITH ORDINALITY AS build(code, position)
-                    LEFT JOIN cms_builds cms ON cms.code = build.code
-                    ORDER BY build.position
-                ) AS builds,m.compatible_builds AS build_codes,
-                m.compatible_php, m.protection_type, m.download_source, m.current_version,
-                m.license_type,m.seller_id,
-                coalesce(nullif(e.search_title,''),copy.fields->>'search-title','') AS search_title,
-                coalesce(nullif(e.search_description,''),copy.fields->>'search-description','') AS search_description,
-                coalesce(source_copy.faq,'[]'::jsonb) AS faq,
-                to_char(greatest(m.updated_at,source_copy.updated_at,e.updated_at) AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS updated_iso,
-                to_char(greatest(m.updated_at,source_copy.updated_at,e.updated_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS updated_label,
-                u.display_name AS author, c.slug AS category_slug,
-                first_docs_chapter(m.id,m.slug,$2) AS chapter,
-                coalesce((
-                    SELECT jsonb_agg(jsonb_build_array(d.min_qty, d.discount_percent) ORDER BY d.min_qty)
-                    FROM module_volume_discounts d WHERE d.module_id = m.id
-                ), '[]'::jsonb) AS volume_discounts
-         FROM modules m JOIN users u ON u.id = m.seller_id
-         JOIN categories c ON c.id = m.category_id
-         LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/module/'||m.slug AND t.lang=$2
-         LEFT JOIN public_locale_ready ct ON NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$2
-         LEFT JOIN public_locale_supplement_ready copy ON NOT copy.on_docs AND copy.path='/module/'||m.slug||'#copy' AND copy.lang=$2
-         LEFT JOIN module_editorial e ON e.module_id=m.id AND e.lang=$2
-         LEFT JOIN module_editorial source_copy ON source_copy.module_id=m.id AND source_copy.lang=m.source_lang
-         WHERE m.slug = $1 AND (m.status='published' OR (m.status='archived' AND m.public_archive AND NOT m.is_demo)) ",
-    )
-    .bind(&slug)
-    .bind(&lang)
-    .fetch_optional(&state.db)
-    .await?;
+    let mod_cache_key = format!(
+        "mod:row:{slug}:{lang}:{}:{}",
+        state.cache.catalog_epoch(),
+        state.cache.locale_epoch()
+    );
+    let db_mod = state.db.clone();
+    let slug_q = slug.clone();
+    let lang_q = lang.clone();
+    let module_arc = state.cache.get_or_load::<Option<ModuleDetailRow>, _, _>(
+        mod_cache_key,
+        |row| row.as_ref().map_or(128, |m| (m.description_html.len() + m.changelog_md.len() + 2048).min(u32::MAX as usize) as u32),
+        move || async move {
+            let row: Option<ModuleDetailRow> = sqlx::query_as(
+                "SELECT m.status='archived' AS archived,m.id, coalesce(t.title,m.title) AS title, coalesce(t.summary,m.short_summary) AS short_summary,
+                        coalesce(t.body_html,m.description_html) AS description_html, m.changelog_md,
+                        coalesce(copy.body_html,'') AS translated_history, coalesce(copy.fields,'{}') AS translated_copy,m.source_lang,
+                        coalesce(ct.title,c.name_ru) AS category, m.cover_url, m.is_free, m.is_demo, m.price_kopecks,
+                        module_public_unit_price(m.id,m.price_kopecks) AS public_price,m.gallery_media,coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos,
+                        ARRAY(
+                            SELECT coalesce(cms.label, build.code)
+                            FROM unnest(m.compatible_builds) WITH ORDINALITY AS build(code, position)
+                            LEFT JOIN cms_builds cms ON cms.code = build.code
+                            ORDER BY build.position
+                        ) AS builds,m.compatible_builds AS build_codes,
+                        m.compatible_php, m.protection_type, m.download_source, m.current_version,
+                        m.license_type,m.seller_id,
+                        coalesce(nullif(e.search_title,''),copy.fields->>'search-title','') AS search_title,
+                        coalesce(nullif(e.search_description,''),copy.fields->>'search-description','') AS search_description,
+                        coalesce(source_copy.faq,'[]'::jsonb) AS faq,
+                        to_char(greatest(m.updated_at,source_copy.updated_at,e.updated_at) AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS updated_iso,
+                        to_char(greatest(m.updated_at,source_copy.updated_at,e.updated_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS updated_label,
+                        CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author,
+                        CASE WHEN u.is_seller AND u.seller_status='approved' AND NOT u.is_anonymized THEN coalesce(u.author_slug,'') ELSE '' END AS author_slug,
+                        coalesce(mi.social_preview_ready,false) AS cover_social_ready,
+                        c.slug AS category_slug,
+                        first_docs_chapter(m.id,m.slug,$2) AS chapter,
+                        coalesce((
+                            SELECT jsonb_agg(jsonb_build_array(d.min_qty, d.discount_percent) ORDER BY d.min_qty)
+                            FROM module_volume_discounts d WHERE d.module_id = m.id
+                        ), '[]'::jsonb) AS volume_discounts
+                 FROM modules m JOIN users u ON u.id = m.seller_id
+                 JOIN categories c ON c.id = m.category_id
+                 LEFT JOIN media_images mi ON m.cover_url='/media/images/'||mi.id::text||'.'||mi.extension
+                 LEFT JOIN public_locale_ready t ON m.source_lang<>$2 AND NOT t.on_docs AND t.path='/module/'||m.slug AND t.lang=$2
+                 LEFT JOIN public_locale_ready ct ON $2<>'ru' AND NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$2
+                 LEFT JOIN public_locale_supplement_ready copy ON m.source_lang<>$2 AND NOT copy.on_docs AND copy.path='/module/'||m.slug||'#copy' AND copy.lang=$2
+                 LEFT JOIN module_editorial e ON e.module_id=m.id AND e.lang=$2
+                 LEFT JOIN module_editorial source_copy ON source_copy.module_id=m.id AND source_copy.lang=m.source_lang
+                 WHERE m.slug = $1 AND (m.status='published' OR (m.status='archived' AND m.public_archive AND NOT m.is_demo)) ",
+            )
+            .bind(&slug_q)
+            .bind(&lang_q)
+            .fetch_optional(&db_mod)
+            .await?;
+            Ok(row)
+        },
+    ).await?;
+    let module = (*module_arc).clone();
     let Some(module) = module else {return crate::recovery::historical(&state,false,&format!("/module/{slug}"),&lang).await;};
     if module.archived {
-        let buyer=super::customer::current(&state,&headers).await?.map(|a|a.id);
-        let item=super::downloads::entitled(&state,module.id,buyer).await?;
-        let order:Option<Uuid>=if let Some(item)=item {sqlx::query_scalar("SELECT order_id FROM order_items WHERE id=$1").bind(item).fetch_optional(&state.db).await?}else{None};
-        let downloads=if order.is_some(){super::downloads::available(&state,module.id,false,buyer).await?}else{vec![]};
+        let successor: Option<String> = sqlx::query_scalar(
+            "SELECT t.slug FROM module_alternatives a JOIN modules t ON t.id=a.target_id
+             WHERE a.source_id=$1 AND a.decision='successor' AND t.status='published' AND NOT t.is_demo
+             LIMIT 1",
+        )
+        .bind(module.id)
+        .fetch_optional(&state.db)
+        .await?;
+        if let Some(target_slug) = successor {
+            return Ok(Redirect::permanent(&miropencart_templates::locale::path(
+                &lang,
+                &format!("/module/{target_slug}"),
+            ))
+            .into_response());
+        }
+        let entitlement_fut = async {
+            let buyer = super::customer::current(&state, &headers)
+                .await?
+                .map(|a| a.id);
+            let item = super::downloads::entitled(&state, module.id, buyer).await?;
+            let order: Option<Uuid> = if let Some(item) = item {
+                sqlx::query_scalar("SELECT order_id FROM order_items WHERE id=$1")
+                    .bind(item)
+                    .fetch_optional(&state.db)
+                    .await?
+            } else {
+                None
+            };
+            let downloads = if order.is_some() {
+                super::downloads::available(&state, module.id, false, buyer).await?
+            } else {
+                vec![]
+            };
+            Ok::<_, AppError>((buyer, order, downloads))
+        };
+        let ((buyer, order, downloads), alternatives) = tokio::try_join!(
+            entitlement_fut,
+            super::alternatives::matches(
+                &state,
+                module.id,
+                &lang,
+                filter.build.as_deref().filter(|v| !v.is_empty()),
+            ),
+        )?;
         let docs=module.chapter.map(|c| format!("{}{}",state.config.docs_origin.as_str().trim_end_matches('/'),miropencart_templates::locale::path(&lang,&format!("/{slug}/{c}"))));
-        let alternatives=super::alternatives::matches(&state,module.id,&lang,filter.build.as_deref().filter(|v|!v.is_empty())).await?;
-        return Ok(super::visitor::no_store(HtmlTemplate(miropencart_templates::recovery::Archive {
+        let archive_tpl = HtmlTemplate(miropencart_templates::recovery::Archive {
             lang,title:module.title,summary:module.short_summary,version:module.current_version,builds:module.builds,docs,order:order.map(|id|format!("/account/orders/{id}")),guest:buyer.is_none(),alternatives,downloads
-        })));
+        });
+        return if buyer.is_some() {
+            Ok(super::visitor::no_store(archive_tpl))
+        } else {
+            Ok(archive_tpl.into_response())
+        };
     }
     let id = module.id;
 
@@ -339,34 +811,104 @@ pub async fn module_detail(
             super::cloud_checkout::accepts_purchase(&state, &slug).await
         }
     };
-    let (reviews_rows, mut downloads, checkout_available, relations, can_review, compatibility_filters) = tokio::try_join!(
-        async {
-            let rows: Vec<(Uuid, String, i16, String, bool, Option<String>, bool, Option<String>)> = sqlx::query_as(
-                "SELECT r.id, u.display_name, r.rating, r.body, r.is_verified_buyer, r.seller_reply,
-                        r.reviewed_free, r.reviewed_version
-                 FROM module_reviews r JOIN users u ON u.id = r.author_id
-                 WHERE r.module_id = $1 ORDER BY r.created_at DESC, r.id DESC",
-            )
-            .bind(id)
-            .fetch_all(&state.db)
-            .await?;
-            Ok(rows)
-        },
+    let (reviews_rows, mut downloads, checkout_available, relations, can_review, compatibility_filters, related_posts, related_topics) = tokio::try_join!(
+        super::reviews::load_module_reviews_cached(&state, id),
         super::downloads::available(&state, id, module.is_free, buyer),
         checkout,
         async {
-            Ok(sqlx::query_as("SELECT slug,title,kind,note FROM catalog_relations($1,$2)")
-                .bind(id)
-                .bind(&lang)
-                .fetch_all(&state.db)
-                .await?)
+            let rel_key = format!(
+                "mod:rel:{id}:{lang}:{}:{}",
+                state.cache.catalog_epoch(),
+                state.cache.locale_epoch()
+            );
+            let db_rel = state.db.clone();
+            let lang_rel = lang.clone();
+            let cached = state.cache.get_or_load::<Vec<(String, String, String, String)>, _, _>(
+                rel_key,
+                |rows| (rows.len() * 256 + 128) as u32,
+                move || async move {
+                    let rows = sqlx::query_as("SELECT slug,title,kind,note FROM catalog_relations($1,$2)")
+                        .bind(id)
+                        .bind(&lang_rel)
+                        .fetch_all(&db_rel)
+                        .await?;
+                    Ok(rows)
+                },
+            ).await?;
+            Ok((*cached).clone())
         },
         super::reviews::can_review(&state, &slug, buyer),
         super::presentation::advisor_filters(&state),
+        async {
+            let posts_key = format!(
+                "cat:mod:posts:{id}:{lang}:{}:{}",
+                state.cache.content_epoch(),
+                state.cache.locale_epoch()
+            );
+            let db_posts = state.db.clone();
+            let lang_posts = lang.clone();
+            let cached = state
+                .cache
+                .get_or_load::<Vec<(String, String)>, _, _>(
+                    posts_key,
+                    |v| (v.len() * 128 + 64) as u32,
+                    move || async move {
+                        let rows = sqlx::query_as(
+                            "SELECT p.slug, coalesce(pt.title, pts.title)
+                             FROM blog_post_modules bpm
+                             JOIN blog_posts p ON p.id=bpm.post_id
+                             JOIN blog_post_translations pts ON pts.post_id=p.id AND pts.lang=p.source_lang
+                             LEFT JOIN public_locale_ready pt ON $2<>'ru' AND NOT pt.on_docs AND pt.path='/blog/'||p.slug AND pt.lang=$2
+                             WHERE bpm.module_id=$1 AND p.is_published AND p.published_at<=now()
+                               AND ($2='ru' OR p.source_lang=$2 OR pt.lang IS NOT NULL)
+                             ORDER BY bpm.sort_order, p.published_at DESC
+                             LIMIT 6",
+                        )
+                        .bind(id)
+                        .bind(&lang_posts)
+                        .fetch_all(&db_posts)
+                        .await?;
+                        Ok(rows)
+                    },
+                )
+                .await?;
+            Ok::<_, AppError>((*cached).clone())
+        },
+        async {
+            let topics_key = format!(
+                "cat:mod:topics:{id}:{lang}:{}:{}",
+                state.cache.forum_epoch(),
+                state.cache.locale_epoch()
+            );
+            let db_topics = state.db.clone();
+            let lang_topics = lang.clone();
+            let cached = state
+                .cache
+                .get_or_load::<Vec<(String, String, i32)>, _, _>(
+                    topics_key,
+                    |v| (v.len() * 160 + 64) as u32,
+                    move || async move {
+                        let rows = sqlx::query_as(
+                            "SELECT '/forum/'||c.slug||'/'||t.slug, coalesce(l.title, t.title), t.replies_count
+                             FROM forum_topics t
+                             JOIN forum_categories c ON c.id=t.category_id
+                             LEFT JOIN public_locale_texts l ON $2<>'ru' AND NOT l.on_docs AND l.path='/forum/'||c.slug||'/'||t.slug AND l.lang=$2
+                               AND l.revision=md5(jsonb_build_object('title',t.title,'html',t.body_html)::text)
+                             WHERE t.module_id=$1 AND NOT t.hidden
+                             ORDER BY t.has_solution DESC, t.replies_count DESC, t.last_post_at DESC
+                             LIMIT 5",
+                        )
+                        .bind(id)
+                        .bind(&lang_topics)
+                        .fetch_all(&db_topics)
+                        .await?;
+                        Ok(rows)
+                    },
+                )
+                .await?;
+            Ok::<_, AppError>((*cached).clone())
+        },
     )?;
-    let can_reply = !module.is_demo && !reviews_rows.is_empty() && (buyer == Some(module.seller_id)
-        || super::auth::admin_session(&state, &headers).await?.is_some_and(|admin| admin.user_id == module.seller_id));
-
     let original_language = lang == module.source_lang;
     let mut changelog = module.translated_history;
     if original_language {
@@ -407,12 +949,71 @@ pub async fn module_detail(
         (url.starts_with("/static/products/") || media::image_location(url).is_some()) && seen.insert(*url)
     }).collect();
     let media_ids: Vec<_> = frames.iter().filter_map(|(url, _)| media::image_location(url).map(|(id, _)| id)).collect();
-    let mut uploaded = std::collections::HashMap::new();
-    if !media_ids.is_empty() {
-        let rows: Vec<(Uuid,bool,Vec<i32>)> = sqlx::query_as(
-            "SELECT id,poster_ready,coalesce(filmstrip_widths,'{}') FROM media_images WHERE id=ANY($1)"
-        ).bind(media_ids).fetch_all(&state.db).await?;
-        for (id,poster,widths) in rows {uploaded.insert(id,(poster,widths));}
+    let (description, localized) = crate::services::video_embed::description(&module.description_html);
+    let mut inline = module.description_videos;
+    inline.extend(localized);
+    let mut videos = gallery_videos(&module.gallery_media, &inline);
+
+    let need_admin_check = !module.is_demo && !reviews_rows.is_empty() && buyer != Some(module.seller_id);
+    let admin_reply_fut = async {
+        if need_admin_check {
+            Ok::<bool, AppError>(
+                super::auth::admin_session(&state, &headers)
+                    .await?
+                    .is_some_and(|admin| admin.user_id == module.seller_id),
+            )
+        } else {
+            Ok(false)
+        }
+    };
+    let media_fut = async {
+        if media_ids.is_empty() {
+            return Ok::<Vec<(Uuid, bool, Vec<i32>)>, AppError>(Vec::new());
+        }
+        let media_key = format!("mod:media:{id}:{}", state.cache.catalog_epoch());
+        let db_media = state.db.clone();
+        let ids_owned = media_ids.clone();
+        let cached = state
+            .cache
+            .get_or_load::<Vec<(Uuid, bool, Vec<i32>)>, _, _>(
+                media_key,
+                |rows| (rows.len() * 64 + 64) as u32,
+                move || async move {
+                    let rows: Vec<(Uuid, bool, Vec<i32>)> = sqlx::query_as(
+                        "SELECT id,poster_ready,coalesce(filmstrip_widths,'{}') FROM media_images WHERE id=ANY($1)",
+                    )
+                    .bind(ids_owned)
+                    .fetch_all(&db_media)
+                    .await?;
+                    Ok(rows)
+                },
+            )
+            .await?;
+        Ok((*cached).clone())
+    };
+    let videos_fut = async {
+        if !videos.is_empty() {
+            enrich_videos(&state, videos.iter_mut()).await?;
+        }
+        Ok::<(), AppError>(())
+    };
+    let ctr_fut = async {
+        Ok::<_, AppError>(
+            crate::services::ai_growth::active_ctr_override(&state, id, &lang)
+                .await
+                .ok()
+                .flatten(),
+        )
+    };
+    let (admin_can_reply, media_rows, (), ctr_override) =
+        tokio::try_join!(admin_reply_fut, media_fut, videos_fut, ctr_fut)?;
+
+    let can_reply = !module.is_demo
+        && !reviews_rows.is_empty()
+        && (buyer == Some(module.seller_id) || admin_can_reply);
+    let mut uploaded = std::collections::HashMap::with_capacity(media_rows.len());
+    for (mid, poster, widths) in media_rows {
+        uploaded.insert(mid, (poster, widths));
     }
     let images: Vec<_> = frames.into_iter().map(|(url, caption)| {
         let original = asset_url(url).to_owned();
@@ -449,29 +1050,29 @@ pub async fn module_detail(
         let srcset = variants.iter().map(|(w,url)|format!("{url} {w}w")).collect::<Vec<_>>().join(", ");
         ModuleGalleryImage {url:original,stage,stage_srcset,thumbnail,srcset,caption:caption.to_owned()}
     }).collect();
-    let (description, localized) = crate::services::video_embed::description(&module.description_html);
-    let mut inline = module.description_videos;
-    inline.extend(localized);
-    let mut videos = gallery_videos(&module.gallery_media,&inline);
-    if !videos.is_empty() {
-        enrich_videos(&state, videos.iter_mut()).await?;
-        if !original_language {
-            for video in &mut videos {
-                video.title = copy[format!("video:{}", video.original_url)].as_str().unwrap_or_default().into();
-            }
+    if !videos.is_empty() && !original_language {
+        for video in &mut videos {
+            video.title = copy[format!("video:{}", video.original_url)].as_str().unwrap_or_default().into();
         }
     }
     let gallery_videos = videos.iter().filter(|v|v.in_gallery).cloned().collect();
     let canonical = crate::i18n::PAGE.try_with(|page| page.canonical.clone()).unwrap_or_default();
     let canonical = state.config.primary_origin.join(&if canonical.is_empty() { format!("/module/{slug}") } else { canonical }).map_err(anyhow::Error::from)?;
     let image_urls: Vec<_> = images.iter().take(6).filter_map(|image| canonical.join(&image.stage).ok()).collect();
-    let social_image = module.cover_url.as_deref().and_then(|path| path.strip_prefix("/static/products/"))
-        .and_then(|name| name.strip_suffix(".avif")).and_then(|name| {
-            let path = format!("/static/social/{name}.jpg");
-            let asset = asset_url(&path);
-            (asset != path).then(|| asset.to_owned())
-        }).and_then(|path| canonical.join(&path).ok())
-        .or_else(|| image_urls.first().cloned()).map(|url| url.to_string()).unwrap_or_default();
+    let social_image = module.cover_url.as_deref().and_then(|path| {
+        if module.cover_social_ready && let Some((media_id, _)) = media::image_location(path) {
+            return Some(media::social_preview_url(media_id));
+        }
+        path.strip_prefix("/static/products/")
+            .and_then(|name| name.strip_suffix(".avif"))
+            .and_then(|name| {
+                let social_path = format!("/static/social/{name}.jpg");
+                let asset = asset_url(&social_path);
+                (asset != social_path).then(|| asset.to_owned())
+            })
+    }).and_then(|path| canonical.join(&path).ok())
+    .or_else(|| image_urls.first().cloned()).map(|url| url.to_string()).unwrap_or_default();
+    let origin_base = state.config.primary_origin.as_str().trim_end_matches('/');
     let identity = format!("{}#software-{id}", state.config.primary_origin.as_str());
     let amount = if module.is_free {0} else {module.public_price};
     let money = |value| format!("{}.{:02}",value/100,value%100);
@@ -479,26 +1080,54 @@ pub async fn module_detail(
     let availability = if checkout_available || module.is_free && !downloads.is_empty() {
         "https://schema.org/InStock"
     } else { "https://schema.org/OutOfStock" };
-    let summary = if module.search_description.is_empty() { module.short_summary } else { module.search_description };
+    let meta_summary = if let Some(ov) = ctr_override.as_ref().filter(|ov| !ov.description.is_empty()) {
+        ov.description.clone()
+    } else if module.search_description.is_empty() {
+        fallback_search_description(
+            &module.short_summary,
+            &module.build_codes,
+            &module.compatible_php,
+            module.is_free,
+            amount,
+            &lang,
+        )
+    } else {
+        module.search_description.clone()
+    };
+    let mut author_schema = serde_json::json!({"@type":"Organization","name":module.author});
+    if !module.author_slug.is_empty() {
+        author_schema["url"] = serde_json::Value::String(format!(
+            "{origin_base}{}",
+            miropencart_templates::locale::path(&lang, &format!("/authors/{}", module.author_slug))
+        ));
+    }
     let mut product = serde_json::json!({"@context":"https://schema.org",
         "@type":["Product","SoftwareApplication"], "@id":identity.as_str(),
-        "name":module.title,"description":summary,"url":canonical.as_str(),"sku":id.to_string(),
-        "author":{"@type":"Organization","name":module.author},
+        "name":module.title,"description":meta_summary,"url":canonical.as_str(),"sku":id.to_string(),
+        "author":author_schema,
         "softwareVersion":module.current_version,"applicationCategory":"BusinessApplication",
         "applicationSubCategory":module.category,
+        "operatingSystem":"OpenCart, ocStore, PHP",
         "softwareRequirements":module.builds.iter().cloned().chain(module.compatible_php.iter().map(|version| format!("PHP {version}"))).collect::<Vec<_>>(),
         "inLanguage":lang,"dateModified":module.updated_iso,
         "additionalProperty":[{"@type":"PropertyValue","name":"OpenCart / ocStore","value":module.builds.join(", ")},
           {"@type":"PropertyValue","name":"PHP","value":module.compatible_php.join(", ")}]});
     if !image_urls.is_empty() {
         product["image"]=serde_json::json!(image_urls);
+        product["screenshot"]=serde_json::json!(image_urls);
     }
     if module.is_free && let [file] = downloads.as_slice() {
         product["fileSize"]=format!("{} B",file.size_bytes).into();
     }
     if let Some(price) = &offer_price {
         let mut offer = serde_json::json!({"@type":"Offer","@id":format!("{identity}-offer"),
-            "url":canonical.as_str(),"priceCurrency":"RUB","price":price,"availability":availability});
+            "url":canonical.as_str(),"priceCurrency":"RUB","price":price,"availability":availability,
+            "priceValidUntil":"2027-12-31",
+            "hasMerchantReturnPolicy":{
+                "@type":"MerchantReturnPolicy",
+                "applicableCountry":"RU",
+                "returnPolicyCategory":"https://schema.org/MerchantReturnNotPermitted"
+            }});
         if !module.is_free && amount < module.price_kopecks {
             offer["priceSpecification"]=serde_json::json!({
                 "@type":"UnitPriceSpecification","price":money(module.price_kopecks),"priceCurrency":"RUB",
@@ -515,8 +1144,48 @@ pub async fn module_detail(
     if !module.is_demo && review_count>0 && super::presentation::CURRENT.try_with(|l|l.block("module","reviews")).unwrap_or_default() {
         product["aggregateRating"]=serde_json::json!({"@type":"AggregateRating","ratingValue":rating,
             "reviewCount":review_count,"bestRating":5,"worstRating":1});
+        let review_items: Vec<_> = reviews_rows
+            .iter()
+            .filter(|row| row.4 || row.6)
+            .take(10)
+            .map(|row| serde_json::json!({
+                "@type": "Review",
+                "author": { "@type": "Person", "name": row.1 },
+                "reviewRating": { "@type": "Rating", "ratingValue": row.2, "bestRating": 5, "worstRating": 1 },
+                "reviewBody": row.3,
+            }))
+            .collect();
+        if !review_items.is_empty() {
+            product["review"] = serde_json::Value::Array(review_items);
+        }
     }
     let product_json = if module.is_demo { String::new() } else { product.to_string().replace('<',"\\u003c") };
+    let faq_json = if module.is_demo || faq.is_empty() {
+        String::new()
+    } else {
+        let entities: Vec<_> = faq
+            .iter()
+            .map(|(q, a)| serde_json::json!({
+                "@type": "Question",
+                "name": q,
+                "acceptedAnswer": { "@type": "Answer", "text": a }
+            }))
+            .collect();
+        serde_json::json!({
+            "@context": "https://schema.org",
+            "@type": "FAQPage",
+            "mainEntity": entities
+        })
+        .to_string()
+        .replace('<', "\\u003c")
+    };
+    let search_title = if let Some(ov) = ctr_override.as_ref().filter(|ov| !ov.title.is_empty()) {
+        ov.title.clone()
+    } else if module.search_title.is_empty() {
+        fallback_search_title(&module.title, &module.build_codes, &module.category, module.is_free, &lang)
+    } else {
+        module.search_title.clone()
+    };
     let compatibility = compact_compatibility(&module.build_codes,&module.compatible_php).join(" · ");
     let default_pane = super::presentation::CURRENT.with(|layout| {
         layout.blocks("module").into_iter()
@@ -528,7 +1197,7 @@ pub async fn module_detail(
     let template = HtmlTemplate(ModuleDetailTemplate {
         default_pane,
         relations,
-        search_title: if module.search_title.is_empty() { module.title.clone() } else { module.search_title },
+        search_title,
         updated_iso: module.updated_iso,
         updated_label: module.updated_label,
         faq,
@@ -542,6 +1211,7 @@ pub async fn module_detail(
             .map(|version| (version.clone(), module.compatible_php.contains(version)))
             .collect(),
         product_json,
+        faq_json,
         social_image,
         software_identity: identity,
         offer_price,
@@ -551,11 +1221,12 @@ pub async fn module_detail(
         id: id.to_string(),
         slug,
         title: module.title,
-        summary,
+        summary: meta_summary,
         description_html,
         changelog_html: ammonia::clean(&changelog),
         category: module.category,
         author_name: module.author,
+        author_slug: module.author_slug,
         is_free: module.is_free,
         is_demo: module.is_demo,
         checkout_available,
@@ -594,24 +1265,31 @@ pub async fn module_detail(
                 seller_reply: reply,
             })
             .collect(),
+        related_posts,
+        related_topics,
     });
-    if module.is_free {
-        Ok(template.into_response())
-    } else {
-        Ok(super::visitor::no_store(template))
-    }
+    Ok(template.into_response())
 }
 
 pub async fn watch_review(
     State(state): State<AppState>,
     Path((slug,anchor)): Path<(String,String)>,
 ) -> Result<impl IntoResponse, AppError> {
-    let (module_title, source, gallery, inline): (String,String,serde_json::Value,Vec<String>) =
-        sqlx::query_as("SELECT title,description_html,gallery_media,coalesce(description_videos,ARRAY[]::text[])
-                        FROM modules WHERE slug=$1 AND status='published' AND NOT is_demo")
-            .bind(&slug).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
-    let listed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM public_video_reviews WHERE slug=$1 AND anchor=$2)")
-        .bind(&slug).bind(&anchor).fetch_one(&state.db).await?;
+    let (module_opt, listed) = tokio::try_join!(
+        sqlx::query_as::<_, (String, String, serde_json::Value, Vec<String>)>(
+            "SELECT title,description_html,gallery_media,coalesce(description_videos,ARRAY[]::text[])
+             FROM modules WHERE slug=$1 AND status='published' AND NOT is_demo",
+        )
+        .bind(&slug)
+        .fetch_optional(&state.db),
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public_video_reviews WHERE slug=$1 AND anchor=$2)",
+        )
+        .bind(&slug)
+        .bind(&anchor)
+        .fetch_one(&state.db),
+    )?;
+    let (module_title, source, gallery, inline) = module_opt.ok_or(AppError::NotFound)?;
     if !listed { return Err(AppError::NotFound); }
     let (_, extracted) = crate::services::video_embed::description(&source);
     let mut all = inline;
@@ -628,8 +1306,9 @@ pub async fn watch_review(
     Ok(HtmlTemplate(miropencart_templates::WatchReview {lang:"ru",slug,title,module_title,description,video,structured_data}))
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct AuthorRow {
+    author_slug: String,
     display_name: String,
     bio: String,
     slugs: Vec<String>,
@@ -640,29 +1319,47 @@ pub async fn authors_wall(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
 ) -> Result<impl IntoResponse, AppError> {
-    let rows: Vec<AuthorRow> = sqlx::query_as(
-        "SELECT u.display_name, CASE WHEN $1='ru' THEN u.bio ELSE coalesce(bio.summary,'') END AS bio,
-                COALESCE(array_agg(m.slug ORDER BY coalesce(t.title,m.title),m.slug)
-                    FILTER (WHERE m.id IS NOT NULL), '{}') AS slugs,
-                COALESCE(array_agg(coalesce(t.title,m.title) ORDER BY coalesce(t.title,m.title),m.slug)
-                    FILTER (WHERE m.id IS NOT NULL), '{}') AS titles
-         FROM users u
-         LEFT JOIN modules m ON m.seller_id = u.id AND m.status = 'published'
-         LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/module/'||m.slug AND t.lang=$1
-         LEFT JOIN public_locale_supplement_ready bio ON NOT bio.on_docs AND bio.path='/authors#bio/'||u.id AND bio.lang=$1
-         WHERE u.is_seller AND u.seller_status = 'approved' AND NOT u.is_anonymized
-         GROUP BY u.id,bio.summary
-         ORDER BY COUNT(m.id) DESC, u.display_name, u.id",
-    )
-    .bind(&lang)
-    .fetch_all(&state.db)
-    .await?;
+    let cache_key = format!(
+        "authors:wall:{lang}:{}:{}",
+        state.cache.catalog_epoch(),
+        state.cache.locale_epoch()
+    );
+    let db = state.db.clone();
+    let lang_q = lang.clone();
+    let cached_rows = state.cache.get_or_load::<Vec<AuthorRow>, _, _>(
+        cache_key,
+        |rows| (rows.len() * 512 + 256) as u32,
+        move || async move {
+            let rows: Vec<AuthorRow> = sqlx::query_as(
+                "SELECT coalesce(u.author_slug,'') AS author_slug,
+                        CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS display_name,
+                        CASE WHEN $1='ru' THEN u.bio ELSE coalesce(bio.summary,'') END AS bio,
+                        COALESCE(array_agg(m.slug ORDER BY coalesce(t.title,m.title),m.slug)
+                            FILTER (WHERE m.id IS NOT NULL), '{}') AS slugs,
+                        COALESCE(array_agg(coalesce(t.title,m.title) ORDER BY coalesce(t.title,m.title),m.slug)
+                            FILTER (WHERE m.id IS NOT NULL), '{}') AS titles
+                 FROM users u
+                 LEFT JOIN modules m ON m.seller_id = u.id AND m.status = 'published'
+                 LEFT JOIN public_locale_ready t ON $1<>'ru' AND NOT t.on_docs AND t.path='/module/'||m.slug AND t.lang=$1
+                 LEFT JOIN public_locale_supplement_ready bio ON $1<>'ru' AND NOT bio.on_docs AND bio.path='/authors#bio/'||u.id AND bio.lang=$1
+                 WHERE u.is_seller AND u.seller_status = 'approved' AND NOT u.is_anonymized
+                 GROUP BY u.id,bio.summary
+                 ORDER BY COUNT(m.id) DESC, u.display_name, u.id",
+            )
+            .bind(&lang_q)
+            .fetch_all(&db)
+            .await?;
+            Ok(rows)
+        },
+    ).await?;
+    let rows = (*cached_rows).clone();
 
     Ok(HtmlTemplate(AuthorsTemplate {
         lang,
         authors: rows
             .into_iter()
             .map(|row| AuthorView {
+                slug: row.author_slug,
                 name: row.display_name,
                 bio: row.bio,
                 modules: row
@@ -673,6 +1370,145 @@ pub async fn authors_wall(
                     .collect(),
             })
             .collect(),
+    }))
+}
+
+#[derive(Clone, sqlx::FromRow)]
+struct AuthorProfileRow {
+    id: Uuid,
+    name: String,
+    bio: String,
+    legal_type: String,
+}
+
+#[derive(Clone, sqlx::FromRow)]
+struct AuthorModuleProfileRow {
+    slug: String,
+    title: String,
+    summary: String,
+    category: String,
+    builds: Vec<String>,
+    price_kopecks: i64,
+    is_free: bool,
+    rating: f64,
+    reviews_count: i32,
+    sales_count: i32,
+}
+
+pub async fn author_profile(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(slug): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let profile_key = format!(
+        "author:profile:{slug}:{lang}:{}:{}",
+        state.cache.catalog_epoch(),
+        state.cache.locale_epoch()
+    );
+    let db_prof = state.db.clone();
+    let slug_q = slug.clone();
+    let lang_q = lang.clone();
+    let cached_profile = state
+        .cache
+        .get_or_load::<Option<(AuthorProfileRow, Vec<AuthorModuleProfileRow>)>, _, _>(
+            profile_key,
+            |opt| opt.as_ref().map_or(64, |(a, m)| (a.bio.len() + m.len() * 256 + 128) as u32),
+            move || async move {
+                let author: Option<AuthorProfileRow> = sqlx::query_as(
+                    "SELECT u.id,
+                            CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS name,
+                            CASE WHEN $2='ru' THEN u.bio ELSE coalesce(bio.summary,'') END AS bio,
+                            coalesce(u.seller_legal_type,'') AS legal_type
+                     FROM users u
+                     LEFT JOIN public_locale_supplement_ready bio
+                       ON $2<>'ru' AND NOT bio.on_docs AND bio.path='/authors#bio/'||u.id AND bio.lang=$2
+                     WHERE u.author_slug=$1 AND u.is_seller AND u.seller_status='approved' AND NOT u.is_anonymized",
+                )
+                .bind(&slug_q)
+                .bind(&lang_q)
+                .fetch_optional(&db_prof)
+                .await?;
+                let Some(author) = author else {
+                    return Ok(None);
+                };
+                let rows: Vec<AuthorModuleProfileRow> = sqlx::query_as(
+                    "SELECT m.slug,
+                            coalesce(lt.title, m.title) AS title,
+                            coalesce(lt.summary, m.short_summary) AS summary,
+                            coalesce(ct.title, c.name_ru) AS category,
+                            m.compatible_builds AS builds,
+                            CASE WHEN m.is_free THEN 0 ELSE module_public_unit_price(m.id, m.price_kopecks) END AS price_kopecks,
+                            m.is_free,
+                            m.rating_avg::float8 AS rating,
+                            m.reviews_count,
+                            m.sales_count
+                     FROM modules m
+                     JOIN categories c ON c.id=m.category_id
+                     LEFT JOIN public_locale_ready lt ON $2<>'ru' AND NOT lt.on_docs AND lt.path='/module/'||m.slug AND lt.lang=$2
+                     LEFT JOIN public_locale_ready ct ON $2<>'ru' AND NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$2
+                     WHERE m.seller_id=$1 AND m.status='published' AND NOT m.is_demo AND ($2='ru' OR lt.lang IS NOT NULL)
+                     ORDER BY m.sales_count DESC, m.rating_avg DESC, m.title",
+                )
+                .bind(author.id)
+                .bind(&lang_q)
+                .fetch_all(&db_prof)
+                .await?;
+                Ok(Some((author, rows)))
+            },
+        )
+        .await?;
+    let Some((author, rows)) = (*cached_profile).clone() else {
+        return Err(AppError::NotFound);
+    };
+
+    let mut total_sales = 0_i32;
+    let modules: Vec<AuthorProfileModule> = rows
+        .into_iter()
+        .map(|row| {
+            total_sales = total_sales.saturating_add(row.sales_count);
+            AuthorProfileModule {
+                slug: row.slug,
+                title: row.title,
+                summary: row.summary,
+                category: row.category,
+                builds_label: miropencart_templates::locale::translate(&lang, &card_builds(&row.builds)).to_owned(),
+                price: Kopecks(if row.is_free { 0 } else { row.price_kopecks }),
+                rating: row.rating,
+                reviews_count: row.reviews_count,
+                sales_count: row.sales_count,
+            }
+        })
+        .collect();
+    let modules_count = modules.len();
+    let is_company = author.legal_type == "ooo";
+    let origin = state.config.primary_origin.as_str().trim_end_matches('/');
+    let url = format!("{origin}{}", miropencart_templates::locale::path(&lang, &format!("/authors/{slug}")));
+    let profile_json = serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "ProfilePage",
+        "url": url,
+        "inLanguage": lang,
+        "mainEntity": {
+            "@type": if is_company { "Organization" } else { "Person" },
+            "name": author.name,
+            "description": author.bio,
+            "url": url,
+            "knowsAbout": ["OpenCart", "ocStore", "PHP"],
+        }
+    })
+    .to_string()
+    .replace('<', "\\u003c");
+
+    Ok(HtmlTemplate(AuthorDetailTemplate {
+        lang,
+        slug,
+        name: author.name,
+        bio: author.bio,
+        is_company,
+        modules_count,
+        total_sales,
+        modules,
+        profile_json,
     }))
 }
 
@@ -719,51 +1555,232 @@ async fn load_module_cards(
     locale: &str,
     semantic: Option<&[Uuid]>,
 ) -> Result<Vec<ModuleCardView>, AppError> {
-    let terms = query.map(super::search::variants);
-    let rows: Vec<ModuleCardRow> = sqlx::query_as(
-        "SELECT m.slug, coalesce(l.title,t.title,m.title) AS title, coalesce(l.summary,t.short_summary,m.short_summary) AS short_summary, module_public_unit_price(m.id,m.price_kopecks) AS price_kopecks, m.cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
-                m.compatible_builds AS builds,
-                m.compatible_php, coalesce(ct.title,c.name_ru) AS category, m.rating_avg::float8 AS rating,
-                m.reviews_count, m.sales_count,
-                first_docs_chapter(m.id,m.slug,$4) AS chapter,
-                CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
-         FROM modules m JOIN users u ON u.id = m.seller_id
-         JOIN categories c ON c.id = m.category_id
-         LEFT JOIN module_translations t ON t.module_id=m.id AND t.lang=$4
-         LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path='/module/'||m.slug AND l.lang=$4
-         LEFT JOIN public_locale_ready ct ON NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$4
-         LEFT JOIN catalog_search_matches(coalesce($2::text[],ARRAY[]::text[]),$4,$5,$6,$7,
-                 CASE WHEN $9::text IS NULL THEN $3::int+$11::bigint::int ELSE greatest($3::int+$11::bigint::int,96) END) hit ON hit.module_id=m.id
-         WHERE m.status = 'published' AND ($4='ru' OR l.lang IS NOT NULL) AND ($1::bool IS NULL OR m.is_featured = $1)
-           AND ($2::text[] IS NULL OR hit.module_id IS NOT NULL OR ($4<>'ru' AND EXISTS (
-             SELECT 1 FROM unnest($2::text[]) q WHERE strpos(lower(l.title),q)>0 OR q <% lower(l.title)
-               OR websearch_to_tsquery('simple',q) @@ to_tsvector('simple',l.title||' '||l.summary)
-           )))
-           AND ($5::text IS NULL OR $5=ANY(m.compatible_builds))
-           AND ($6::text IS NULL OR $6=ANY(m.compatible_php))
-           AND (NOT $7::boolean OR m.is_free)
-           AND ($8::uuid[] IS NULL OR m.id=ANY($8))
-           AND catalog_search_preset(m.compatible_builds,m.is_free,$9)
-           AND ($10::uuid IS NULL OR m.category_id=$10 OR EXISTS(
-             SELECT 1 FROM module_extra_categories a WHERE a.module_id=m.id AND a.category_id=$10))
-         ORDER BY hit.rank DESC NULLS LAST, array_position($8,m.id) NULLS LAST,
-            m.created_at DESC, m.slug LIMIT $3 OFFSET $11",
-    )
-    .bind(featured)
-    .bind(terms)
-    .bind(limit as i32)
-    .bind(locale)
-    .bind(filters.and_then(|query| query.build.as_deref()))
-    .bind(filters.and_then(|query| query.php.as_deref()))
-    .bind(filters.and_then(|query| query.free_only).unwrap_or(false))
-    .bind(semantic)
-    .bind(filters.and_then(|query| super::search::preset(&query.preset)))
-    .bind(filters.and_then(|query| query.category))
-    .bind(filters.map_or(0, |query| query.offset))
-    .fetch_all(&state.db)
-    .await?;
+    let offset = filters.map_or(0, |q| q.offset);
+    let build = filters.and_then(|q| q.build.as_deref());
+    let php = filters.and_then(|q| q.php.as_deref());
+    let free_only = filters.and_then(|q| q.free_only).unwrap_or(false);
+    let preset_val = filters.and_then(|q| super::search::preset(&q.preset));
+    let category = filters.and_then(|q| q.category);
 
-    let (previews, video_mode) = super::presentation::CURRENT.try_with(|layout| (layout.card_previews, layout.card_video.as_str())).unwrap_or((true, "click"));
+    let builds_any = filters.and_then(|q| q.builds_any.as_deref());
+    let integration_slug = filters.and_then(|q| q.integration_slug.as_deref());
+
+    // L1 cache for catalog, category, virtual SEO hub, preset, and integration browsing pages (first 3 pages, no ad-hoc search).
+    let cacheable_browse = query.is_none() && semantic.is_none() && offset <= 48;
+    if cacheable_browse {
+        let (previews, video_mode) = super::presentation::CURRENT
+            .try_with(|layout| (layout.card_previews, layout.card_video.as_str()))
+            .unwrap_or((true, "click"));
+        let builds_any_key = builds_any.map(|v| v.join(",")).unwrap_or_default();
+        let key = format!(
+            "cards:browse:{locale}:{featured:?}:{category:?}:{limit}:{offset}:{previews}:{video_mode}:{build:?}:{php:?}:{free_only}:{preset_val:?}:{builds_any_key}:{integration_slug:?}:{}:{}:{}",
+            state.cache.catalog_epoch(),
+            state.cache.locale_epoch(),
+            state.cache.layout_epoch()
+        );
+        let st = state.clone();
+        let loc = locale.to_owned();
+        let owned_build = build.map(str::to_owned);
+        let owned_php = php.map(str::to_owned);
+        let owned_preset = preset_val.map(str::to_owned);
+        let owned_builds_any = builds_any.map(|v| v.to_vec());
+        let owned_integration = integration_slug.map(str::to_owned);
+        let cached = state
+            .cache
+            .get_or_load::<Vec<ModuleCardView>, _, _>(
+                key,
+                |items| (items.len() * 1024 + 256) as u32,
+                move || async move {
+                    let local_filters = CatalogQuery {
+                        build: owned_build,
+                        php: owned_php,
+                        free_only: free_only.then_some(true),
+                        preset: owned_preset,
+                        category,
+                        offset,
+                        builds_any: owned_builds_any,
+                        integration_slug: owned_integration,
+                        ..Default::default()
+                    };
+                    load_module_cards_uncached(
+                        &st,
+                        featured,
+                        None,
+                        limit,
+                        Some(&local_filters),
+                        &loc,
+                        None,
+                        previews,
+                        video_mode,
+                    )
+                    .await
+                },
+            )
+            .await?;
+        return Ok((*cached).clone());
+    }
+    let (previews, video_mode) = super::presentation::CURRENT
+        .try_with(|layout| (layout.card_previews, layout.card_video.as_str()))
+        .unwrap_or((true, "click"));
+    load_module_cards_uncached(
+        state, featured, query, limit, filters, locale, semantic, previews, video_mode,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn load_module_cards_uncached(
+    state: &AppState,
+    featured: Option<bool>,
+    query: Option<&str>,
+    limit: i64,
+    filters: Option<&CatalogQuery>,
+    locale: &str,
+    semantic: Option<&[Uuid]>,
+    previews: bool,
+    video_mode: &'static str,
+) -> Result<Vec<ModuleCardView>, AppError> {
+    let terms = query.map(super::search::variants);
+    let build = filters.and_then(|q| q.build.as_deref());
+    let php = filters.and_then(|q| q.php.as_deref());
+    let free_only = filters.and_then(|q| q.free_only).unwrap_or(false);
+    let preset_val = filters.and_then(|q| super::search::preset(&q.preset));
+    let category = filters.and_then(|q| q.category);
+    let offset = filters.map_or(0, |q| q.offset);
+    let builds_any = filters.and_then(|q| q.builds_any.as_deref());
+    let integration_slug = filters.and_then(|q| q.integration_slug.as_deref());
+
+    // Fast path: RU listing without search query avoids public_locale_ready VIEWs and catalog_search_matches() entirely.
+    let rows: Vec<ModuleCardRow> = if locale == "ru" && terms.is_none() {
+        sqlx::query_as(
+            "SELECT m.slug, m.title, m.short_summary, module_public_unit_price(m.id,m.price_kopecks) AS price_kopecks, m.cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
+                    m.compatible_builds AS builds,
+                    m.compatible_php, c.name_ru AS category, m.rating_avg::float8 AS rating,
+                    m.reviews_count, m.sales_count,
+                    first_docs_chapter(m.id,m.slug,'ru') AS chapter,
+                    CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
+             FROM modules m JOIN users u ON u.id = m.seller_id
+             JOIN categories c ON c.id = m.category_id
+             WHERE m.status = 'published' AND ($1::bool IS NULL OR m.is_featured = $1)
+               AND ($3::text IS NULL OR $3=ANY(m.compatible_builds))
+               AND ($4::text IS NULL OR $4=ANY(m.compatible_php))
+               AND (NOT $5::boolean OR m.is_free)
+               AND ($6::uuid[] IS NULL OR m.id=ANY($6))
+               AND catalog_search_preset(m.compatible_builds,m.is_free,$7)
+               AND ($8::uuid IS NULL OR m.category_id=$8 OR EXISTS(
+                 SELECT 1 FROM module_extra_categories a WHERE a.module_id=m.id AND a.category_id=$8))
+               AND ($10::text[] IS NULL OR m.compatible_builds && $10)
+               AND ($11::text IS NULL OR EXISTS(
+                 SELECT 1 FROM module_match_profiles p
+                 WHERE p.module_id=m.id AND (seo_transliterate_slug(p.integration, p.task)=$11 OR p.task=$11)))
+             ORDER BY array_position($6,m.id) NULLS LAST, m.created_at DESC, m.slug LIMIT $2 OFFSET $9",
+        )
+        .bind(featured)
+        .bind(limit as i32)
+        .bind(build)
+        .bind(php)
+        .bind(free_only)
+        .bind(semantic)
+        .bind(preset_val)
+        .bind(category)
+        .bind(offset)
+        .bind(builds_any)
+        .bind(integration_slug)
+        .fetch_all(&state.db)
+        .await?
+    } else if terms.is_none() {
+        // Non-RU listing without search query avoids catalog_search_matches().
+        sqlx::query_as(
+            "SELECT m.slug, coalesce(l.title,t.title,m.title) AS title, coalesce(l.summary,t.short_summary,m.short_summary) AS short_summary, module_public_unit_price(m.id,m.price_kopecks) AS price_kopecks, m.cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
+                    m.compatible_builds AS builds,
+                    m.compatible_php, coalesce(ct.title,c.name_ru) AS category, m.rating_avg::float8 AS rating,
+                    m.reviews_count, m.sales_count,
+                    first_docs_chapter(m.id,m.slug,$3) AS chapter,
+                    CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
+             FROM modules m JOIN users u ON u.id = m.seller_id
+             JOIN categories c ON c.id = m.category_id
+             LEFT JOIN module_translations t ON t.module_id=m.id AND t.lang=$3
+             LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path='/module/'||m.slug AND l.lang=$3
+             LEFT JOIN public_locale_ready ct ON NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$3
+             WHERE m.status = 'published' AND l.lang IS NOT NULL AND ($1::bool IS NULL OR m.is_featured = $1)
+               AND ($4::text IS NULL OR $4=ANY(m.compatible_builds))
+               AND ($5::text IS NULL OR $5=ANY(m.compatible_php))
+               AND (NOT $6::boolean OR m.is_free)
+               AND ($7::uuid[] IS NULL OR m.id=ANY($7))
+               AND catalog_search_preset(m.compatible_builds,m.is_free,$8)
+               AND ($9::uuid IS NULL OR m.category_id=$9 OR EXISTS(
+                 SELECT 1 FROM module_extra_categories a WHERE a.module_id=m.id AND a.category_id=$9))
+               AND ($11::text[] IS NULL OR m.compatible_builds && $11)
+               AND ($12::text IS NULL OR EXISTS(
+                 SELECT 1 FROM module_match_profiles p
+                 WHERE p.module_id=m.id AND (seo_transliterate_slug(p.integration, p.task)=$12 OR p.task=$12)))
+             ORDER BY array_position($7,m.id) NULLS LAST, m.created_at DESC, m.slug LIMIT $2 OFFSET $10",
+        )
+        .bind(featured)
+        .bind(limit as i32)
+        .bind(locale)
+        .bind(build)
+        .bind(php)
+        .bind(free_only)
+        .bind(semantic)
+        .bind(preset_val)
+        .bind(category)
+        .bind(offset)
+        .bind(builds_any)
+        .bind(integration_slug)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        sqlx::query_as(
+            "SELECT m.slug, coalesce(l.title,t.title,m.title) AS title, coalesce(l.summary,t.short_summary,m.short_summary) AS short_summary, module_public_unit_price(m.id,m.price_kopecks) AS price_kopecks, m.cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
+                    m.compatible_builds AS builds,
+                    m.compatible_php, coalesce(ct.title,c.name_ru) AS category, m.rating_avg::float8 AS rating,
+                    m.reviews_count, m.sales_count,
+                    first_docs_chapter(m.id,m.slug,$4) AS chapter,
+                    CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
+             FROM modules m JOIN users u ON u.id = m.seller_id
+             JOIN categories c ON c.id = m.category_id
+             LEFT JOIN module_translations t ON $4<>'ru' AND t.module_id=m.id AND t.lang=$4
+             LEFT JOIN public_locale_ready l ON $4<>'ru' AND NOT l.on_docs AND l.path='/module/'||m.slug AND l.lang=$4
+             LEFT JOIN public_locale_ready ct ON $4<>'ru' AND NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$4
+             LEFT JOIN catalog_search_matches(coalesce($2::text[],ARRAY[]::text[]),$4,$5,$6,$7,
+                     CASE WHEN $9::text IS NULL THEN $3::int+$11::bigint::int ELSE greatest($3::int+$11::bigint::int,96) END) hit ON hit.module_id=m.id
+             WHERE m.status = 'published' AND ($4='ru' OR l.lang IS NOT NULL) AND ($1::bool IS NULL OR m.is_featured = $1)
+               AND ($2::text[] IS NULL OR hit.module_id IS NOT NULL OR ($4<>'ru' AND EXISTS (
+                 SELECT 1 FROM unnest($2::text[]) q WHERE strpos(lower(l.title),q)>0 OR q <% lower(l.title)
+                   OR websearch_to_tsquery('simple',q) @@ to_tsvector('simple',l.title||' '||l.summary)
+               )))
+               AND ($5::text IS NULL OR $5=ANY(m.compatible_builds))
+               AND ($6::text IS NULL OR $6=ANY(m.compatible_php))
+               AND (NOT $7::boolean OR m.is_free)
+               AND ($8::uuid[] IS NULL OR m.id=ANY($8))
+               AND catalog_search_preset(m.compatible_builds,m.is_free,$9)
+               AND ($10::uuid IS NULL OR m.category_id=$10 OR EXISTS(
+                 SELECT 1 FROM module_extra_categories a WHERE a.module_id=m.id AND a.category_id=$10))
+               AND ($12::text[] IS NULL OR m.compatible_builds && $12)
+               AND ($13::text IS NULL OR EXISTS(
+                 SELECT 1 FROM module_match_profiles p
+                 WHERE p.module_id=m.id AND (seo_transliterate_slug(p.integration, p.task)=$13 OR p.task=$13)))
+             ORDER BY hit.rank DESC NULLS LAST, array_position($8,m.id) NULLS LAST,
+                m.created_at DESC, m.slug LIMIT $3 OFFSET $11",
+        )
+        .bind(featured)
+        .bind(terms)
+        .bind(limit as i32)
+        .bind(locale)
+        .bind(build)
+        .bind(php)
+        .bind(free_only)
+        .bind(semantic)
+        .bind(preset_val)
+        .bind(category)
+        .bind(offset)
+        .bind(builds_any)
+        .bind(integration_slug)
+        .fetch_all(&state.db)
+        .await?
+    };
+
     let ids: Vec<_> = rows.iter().flat_map(|row| {
         card_cover(&row.gallery_media, row.cover_url.as_deref()).into_iter().chain(gallery_images(&row.gallery_media))
     }).filter_map(|url| media::image_location(url).map(|(id, _)| id)).collect();
@@ -907,13 +1924,47 @@ fn compact_php(versions: &[String]) -> String {
 }
 
 async fn enrich_videos<'a>(state: &AppState, videos: impl Iterator<Item=&'a mut VideoView>) -> Result<(), AppError> {
+    use sha2::{Digest, Sha256};
     let videos: Vec<_> = videos.collect();
     if videos.is_empty() { return Ok(()); }
-    let keys: Vec<_> = videos.iter().map(|v| v.embed_url.as_str()).collect();
-    let rows: Vec<(String,Option<String>,Option<String>,Option<f64>,Option<String>,String)> = sqlx::query_as(
-        "SELECT DISTINCT ON(embed_url) embed_url,title,thumbnail,aspect_ratio,published_on::text,description FROM module_video_metadata
-         WHERE embed_url=ANY($1) ORDER BY embed_url,refresh_at DESC"
-    ).bind(keys).fetch_all(&state.db).await?;
+    let mut keys: Vec<String> = videos.iter().map(|v| v.embed_url.clone()).collect();
+    keys.sort();
+    keys.dedup();
+    let mut hasher = Sha256::new();
+    for k in &keys {
+        hasher.update(k.as_bytes());
+        hasher.update(b"\0");
+    }
+    let digest = hasher.finalize();
+    let mut hash_hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hash_hex, "{b:02x}");
+    }
+    let cache_key = format!(
+        "mod:vmeta:{hash_hex}:{}:{}",
+        state.cache.catalog_epoch(),
+        state.cache.video_gateway_epoch()
+    );
+    let db = state.db.clone();
+    let rows = state
+        .cache
+        .get_or_load::<Vec<(String, Option<String>, Option<String>, Option<f64>, Option<String>, String)>, _, _>(
+            cache_key,
+            |rows| (rows.len() * 320 + 64) as u32,
+            move || async move {
+                let rows = sqlx::query_as(
+                    "SELECT DISTINCT ON(embed_url) embed_url,title,thumbnail,aspect_ratio,published_on::text,description
+                     FROM module_video_metadata
+                     WHERE embed_url=ANY($1) ORDER BY embed_url,refresh_at DESC",
+                )
+                .bind(keys)
+                .fetch_all(&db)
+                .await?;
+                Ok(rows)
+            },
+        )
+        .await?;
     for video in videos {
         if let Some((_,title,thumb,ratio,published_on,description))=rows.iter().find(|row| row.0==video.embed_url) {
             if video.title.is_empty() {video.title=title.clone().unwrap_or_default();}
@@ -992,5 +2043,40 @@ mod gallery_tests {
         assert_eq!(card_cover(&gallery, Some("/original")), Some("/custom"));
         assert_eq!(gallery_images(&gallery).collect::<Vec<_>>(), ["/frame"]);
         assert_eq!(card_cover(&json!([]), Some("/original")), Some("/original"));
+    }
+
+    #[test]
+    fn fallback_seo_helpers_compose_descriptive_titles_and_descriptions() {
+        let title = fallback_search_title(
+            "ЮKassa Pro",
+            &["oc30".into(), "ocstore30".into()],
+            "Оплата",
+            false,
+            "ru",
+        );
+        assert!(title.contains("ЮKassa Pro"));
+        assert!(title.contains("модуль для"));
+        assert!(title.contains("Оплата"));
+
+        let free_title = fallback_search_title(
+            "IndexNow",
+            &["oc40".into(), "oc41".into()],
+            "SEO",
+            true,
+            "ru",
+        );
+        assert!(free_title.contains("бесплатный модуль для"));
+
+        let desc = fallback_search_description(
+            "Приём онлайн-оплаты с чеками 54-ФЗ",
+            &["oc30".into(), "ocstore30".into()],
+            &["8.1".into(), "8.2".into()],
+            false,
+            199000,
+            "ru",
+        );
+        assert!(desc.contains("Приём онлайн-оплаты"));
+        assert!(desc.contains("1990 ₽"));
+        assert!(desc.chars().count() <= 180);
     }
 }

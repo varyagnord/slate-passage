@@ -10,17 +10,533 @@ mod state;
 
 use axum::{
     Router,
+    body::Body,
     extract::{Request, State},
-    http::{header, uri::Authority},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header, uri::Authority},
     middleware,
+    response::{IntoResponse, Response},
     serve::ListenerExt,
 };
+use http_body_util::BodyExt;
 use sqlx::postgres::PgPoolOptions;
-use std::net::SocketAddr;
+use std::{
+    collections::HashSet,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::{sync::Semaphore, task::JoinSet};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-use crate::{config::AppConfig, state::AppState};
+use crate::{
+    config::AppConfig,
+    services::cache::{CachedPage, Encoding, PageKey, PageScope, SiteCache},
+    state::AppState,
+};
+
+const MAX_CACHED_PAGE_BYTES: usize = 2 * 1024 * 1024;
+
+struct RevalidateGuard {
+    cache: Arc<SiteCache>,
+    key: PageKey,
+}
+
+impl Drop for RevalidateGuard {
+    fn drop(&mut self) {
+        self.cache.finish_revalidate(&self.key);
+    }
+}
+
+fn is_guest_request(st: &AppState, headers: &HeaderMap) -> bool {
+    routes::session::Kind::Customer.value(st, headers).is_none()
+        && routes::session::Kind::Admin.value(st, headers).is_none()
+        && routes::session::Kind::AdminPending.value(st, headers).is_none()
+        && !routes::visitor::has_cookie(st, headers)
+}
+
+fn set_normalized_uri(req: &mut Request, path: &str, query: &str) {
+    let raw = if query.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{query}")
+    };
+    if let Ok(uri) = raw.parse::<axum::http::Uri>() {
+        *req.uri_mut() = uri;
+    }
+}
+
+fn apply_encoding_header(req: &mut Request, encoding: Encoding) {
+    match encoding {
+        Encoding::Identity => {
+            req.headers_mut().remove(header::ACCEPT_ENCODING);
+        }
+        _ => {
+            req.headers_mut().insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static(encoding.header_value()),
+            );
+        }
+    }
+}
+
+fn build_internal_request(
+    path: &str,
+    query: &str,
+    host: Option<&HeaderValue>,
+    encoding: Encoding,
+    hx_request: bool,
+    lang: &str,
+) -> Option<Request> {
+    let uri = if query.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{query}")
+    };
+    let mut builder = Request::builder().method(Method::GET).uri(&uri);
+    if let Some(host_hdr) = host {
+        builder = builder.header(header::HOST, host_hdr.clone());
+    }
+    if encoding != Encoding::Identity {
+        builder = builder.header(header::ACCEPT_ENCODING, encoding.header_value());
+    }
+    if hx_request {
+        builder = builder.header("hx-request", "true");
+    }
+    let mut req = builder.body(Body::empty()).ok()?;
+    req.extensions_mut().insert(i18n::ActiveLang(lang.to_owned()));
+    Some(req)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn render_dynamic(
+    st: AppState,
+    main_svc: Router,
+    docs_svc: Router,
+    on_docs: bool,
+    req: Request,
+    reading: bool,
+    explicit: Option<String>,
+    path: String,
+    language: String,
+    apply_locale_cookie: bool,
+) -> Response {
+    let layout = match routes::presentation::route(&st, on_docs, &path).await {
+        Ok(layout) => layout,
+        Err(error) => return error.into_response(),
+    };
+    if reading
+        && (matches!(
+            path.as_str(),
+            "/robots.txt"
+                | "/sitemap.xml"
+                | "/llms.txt"
+                | "/indexnow-key.txt"
+                | "/news/rss.xml"
+                | "/news/dzen.xml"
+                | "/speculation-rules.json"
+        ) || path.starts_with("/sitemaps/"))
+    {
+        if explicit.is_some() && path == "/news/rss.xml" {
+            return axum::response::Redirect::permanent("/news/rss.xml").into_response();
+        }
+        return tower::ServiceExt::oneshot(if on_docs { docs_svc } else { main_svc }, req)
+            .await
+            .unwrap_or_else(|e| match e {});
+    }
+    let check_customer = reading && !on_docs && !path.starts_with("/api/");
+    let check_admin = check_customer && !path.starts_with("/admin");
+    let (customer, admin_viewer) = if check_customer {
+        let cust_fut = routes::customer::current(&st, req.headers());
+        let headers = req.headers();
+        let admin_fut = async {
+            if check_admin {
+                routes::auth::admin_viewer(&st, headers).await
+            } else {
+                Ok(None)
+            }
+        };
+        match tokio::try_join!(cust_fut, admin_fut) {
+            Ok(pair) => pair,
+            Err(error) => return error.into_response(),
+        }
+    } else {
+        (None, None)
+    };
+    let signed_in = customer.is_some();
+    let is_admin = admin_viewer.is_some();
+    let is_seller = customer.as_ref().is_some_and(|c| c.is_seller)
+        || admin_viewer.as_ref().is_some_and(|(_, _, seller)| *seller);
+    let viewer_name = if path.starts_with("/seller/") || path == "/seller" {
+        admin_viewer
+            .as_ref()
+            .map(|(_, name, _)| name.clone())
+            .or_else(|| customer.as_ref().map(|c| c.display_name.clone()))
+            .unwrap_or_default()
+    } else {
+        customer
+            .as_ref()
+            .map(|c| c.display_name.clone())
+            .or_else(|| admin_viewer.as_ref().map(|(_, name, _)| name.clone()))
+            .unwrap_or_default()
+    };
+    let mut page = if reading {
+        match i18n::page(&st, on_docs, &path, req.uri().query(), language, signed_in).await {
+            Ok(page) => page,
+            Err(error) => return error.into_response(),
+        }
+    } else {
+        miropencart_templates::locale::Page {
+            locale: language,
+            on_docs,
+            route: path.clone(),
+            active_section: miropencart_templates::locale::section_for_route(on_docs, &path).into(),
+            docs_origin: st.config.docs_origin.as_str().trim_end_matches('/').into(),
+            ..Default::default()
+        }
+    };
+    page.news_feed = layout.page("news");
+    page.is_seller = is_seller;
+    page.is_admin = is_admin;
+    page.viewer_name = viewer_name;
+    let secure = if on_docs {
+        st.config.docs_origin.scheme() == "https"
+    } else {
+        st.config.primary_origin.scheme() == "https"
+    };
+    let private_locale = reading && !on_docs && (path.starts_with("/auth/") || path == "/account");
+    let page_noindex = page.noindex;
+    let service = async move {
+        let mut response = tower::ServiceExt::oneshot(if on_docs { docs_svc } else { main_svc }, req)
+            .await
+            .unwrap_or_else(|e| match e {});
+        delivery::page_cache(on_docs, &path, signed_in || is_admin, &mut response);
+        if page_noindex {
+            response.headers_mut().insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
+        }
+        if apply_locale_cookie {
+            if let Some(language) = explicit {
+                i18n::set_preference(&mut response, &language, secure);
+            } else if private_locale {
+                i18n::set_preference(&mut response, "ru", secure);
+            }
+        }
+        response
+    };
+    let render = routes::presentation::CURRENT.scope(layout, i18n::PAGE.scope(page, service));
+    if check_customer {
+        routes::customer::PAGE_CUSTOMER.scope(customer, render).await
+    } else {
+        render.await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn warm_single_page(
+    st: &AppState,
+    main_svc: &Router,
+    docs_svc: &Router,
+    on_docs: bool,
+    host: Option<&HeaderValue>,
+    path: &str,
+    lang: &str,
+    scope: PageScope,
+    encoding: Encoding,
+) -> bool {
+    let key = PageKey {
+        on_docs,
+        path: path.to_owned(),
+        query: String::new(),
+        lang: lang.to_owned(),
+        hx_request: false,
+        encoding,
+        epoch: st.cache.scope_epoch(scope),
+    };
+    let Some(req) = build_internal_request(path, "", host, encoding, false, lang) else {
+        return false;
+    };
+    let explicit = if lang == "ru" { None } else { Some(lang.to_owned()) };
+    let response = render_dynamic(
+        st.clone(),
+        main_svc.clone(),
+        docs_svc.clone(),
+        on_docs,
+        req,
+        true,
+        explicit,
+        path.to_owned(),
+        lang.to_owned(),
+        false,
+    )
+    .await;
+    if !services::cache::response_cacheable(scope, response.status(), response.headers()) {
+        return false;
+    }
+    let (parts, body) = response.into_parts();
+    if let Ok(collected) = body.collect().await {
+        let bytes = collected.to_bytes();
+        if bytes.len() <= MAX_CACHED_PAGE_BYTES {
+            let cached = CachedPage::from_parts(parts.status, &parts.headers, bytes);
+            st.cache.store_page(key, cached).await;
+            return true;
+        }
+    }
+    false
+}
+
+struct WarmupTarget {
+    on_docs: bool,
+    path: String,
+    lang: String,
+    scope: PageScope,
+    encodings: &'static [Encoding],
+}
+
+async fn run_startup_warmup(worker_state: AppState, main_router: Router, docs_router: Router) {
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let started = Instant::now();
+    let main_host = worker_state
+        .config
+        .primary_origin
+        .host_str()
+        .and_then(|h| HeaderValue::from_str(h).ok());
+    let docs_host = worker_state
+        .config
+        .docs_origin
+        .host_str()
+        .and_then(|h| HeaderValue::from_str(h).ok());
+
+    const CORE_ENCODINGS: &[Encoding] = &[
+        Encoding::Zstd,
+        Encoding::Brotli,
+        Encoding::Gzip,
+        Encoding::Identity,
+    ];
+    const PAGE_ENCODINGS: &[Encoding] = &[
+        Encoding::Zstd,
+        Encoding::Brotli,
+        Encoding::Identity,
+    ];
+
+    let mut targets: Vec<WarmupTarget> = Vec::with_capacity(200);
+    let mut seen: HashSet<(bool, String, String)> = HashSet::with_capacity(200);
+    let mut push_target = |on_docs: bool, path: String, lang: &str, scope: PageScope, encodings: &'static [Encoding]| {
+        if seen.insert((on_docs, path.clone(), lang.to_owned())) {
+            targets.push(WarmupTarget {
+                on_docs,
+                path,
+                lang: lang.to_owned(),
+                scope,
+                encodings,
+            });
+        }
+    };
+
+    // L1 config & feed warmup in parallel (prevents cold DB roundtrips on first visitor/crawler requests)
+    let _ = tokio::join!(
+        services::exchange::load_settings_cached(&worker_state),
+        services::forum_ai::load_config(&worker_state),
+        services::autopublish::load_graph_cached(&worker_state),
+        services::autopublish::render_dzen_rss_cached(&worker_state),
+        services::video_gateway::load_graph_cached(&worker_state),
+    );
+
+    for &(path, scope) in &[
+        ("/", PageScope::Home),
+        ("/catalog", PageScope::Catalog),
+        ("/exchange", PageScope::Exchange),
+        ("/sitemap.xml", PageScope::Sitemap),
+        ("/authors", PageScope::Authors),
+        ("/blog", PageScope::Content),
+        ("/news", PageScope::Content),
+        ("/forum", PageScope::Forum),
+    ] {
+        push_target(false, path.to_owned(), "ru", scope, CORE_ENCODINGS);
+    }
+    push_target(true, "/".to_owned(), "ru", PageScope::Docs, CORE_ENCODINGS);
+
+    // Run all 5 warmup target discovery queries concurrently
+    let module_limit = services::cache::warmup_module_limit();
+    let cats_fut = async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT slug FROM categories WHERE published ORDER BY sort_order, name_ru, slug LIMIT 60",
+        )
+        .fetch_all(&worker_state.db)
+        .await
+        .unwrap_or_default()
+    };
+    let ints_fut = async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT '/integrations/' || seo_transliterate_slug(p.integration, p.task)
+             FROM module_match_profiles p
+             JOIN modules m ON m.id = p.module_id AND m.status = 'published' AND NOT m.is_demo
+             ORDER BY 1
+             LIMIT 40",
+        )
+        .fetch_all(&worker_state.db)
+        .await
+        .unwrap_or_default()
+    };
+    let mods_fut = async {
+        sqlx::query_as::<_, (String, bool)>(
+            "SELECT m.slug,
+                    EXISTS(
+                        SELECT 1 FROM public_locale_ready r
+                        WHERE NOT r.on_docs AND r.path = '/module/' || m.slug AND r.lang = 'en'
+                    ) AS has_en
+             FROM modules m
+             WHERE m.status = 'published'
+             ORDER BY m.is_featured DESC, m.sales_count DESC, m.updated_at DESC, m.created_at DESC
+             LIMIT $1",
+        )
+        .bind(module_limit)
+        .fetch_all(&worker_state.db)
+        .await
+        .unwrap_or_default()
+    };
+    let ex_fut = async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT slug
+             FROM exchange_tasks
+             WHERE status = 'open' AND NOT is_private_nda AND visible_to_all_at <= now()
+             ORDER BY is_urgent DESC, created_at DESC
+             LIMIT 20",
+        )
+        .fetch_all(&worker_state.db)
+        .await
+        .unwrap_or_default()
+    };
+    let forum_fut = async {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT c.slug, t.slug
+             FROM forum_topics t
+             JOIN forum_categories c ON c.id = t.category_id
+             WHERE NOT t.hidden
+             ORDER BY t.has_solution DESC, t.votes_count DESC, t.last_post_at DESC
+             LIMIT 25",
+        )
+        .fetch_all(&worker_state.db)
+        .await
+        .unwrap_or_default()
+    };
+
+    let (categories, integrations, modules, exchange_tasks, forum_topics) =
+        tokio::join!(cats_fut, ints_fut, mods_fut, ex_fut, forum_fut);
+
+    let cat_count = categories.len();
+    for slug in categories {
+        push_target(false, format!("/catalog/{slug}"), "ru", PageScope::Catalog, PAGE_ENCODINGS);
+    }
+    for hub in [
+        "/catalog/opencart-4",
+        "/catalog/ocstore-3",
+        "/catalog/opencart-3",
+        "/catalog/opencart-2-3",
+        "/catalog/free",
+    ] {
+        push_target(false, hub.to_owned(), "ru", PageScope::Catalog, PAGE_ENCODINGS);
+    }
+
+    let int_count = integrations.len();
+    for path in integrations {
+        push_target(false, path, "ru", PageScope::Catalog, PAGE_ENCODINGS);
+    }
+
+    let module_count = modules.len();
+    for (slug, has_en) in modules {
+        let path = format!("/module/{slug}");
+        push_target(false, path.clone(), "ru", PageScope::Module, PAGE_ENCODINGS);
+        if has_en {
+            push_target(false, path, "en", PageScope::Module, PAGE_ENCODINGS);
+        }
+    }
+
+    let exchange_count = exchange_tasks.len();
+    for slug in exchange_tasks {
+        push_target(
+            false,
+            format!("/exchange/tasks/{slug}"),
+            "ru",
+            PageScope::Exchange,
+            PAGE_ENCODINGS,
+        );
+    }
+
+    let forum_count = forum_topics.len();
+    for (cat, slug) in forum_topics {
+        push_target(
+            false,
+            format!("/forum/{cat}/{slug}"),
+            "ru",
+            PageScope::Forum,
+            PAGE_ENCODINGS,
+        );
+    }
+
+    let concurrency = services::cache::warmup_concurrency();
+    let permits = Arc::new(Semaphore::new(concurrency));
+    let mut join_set = JoinSet::new();
+    for target in targets {
+        let sem = permits.clone();
+        let st = worker_state.clone();
+        let main_svc = main_router.clone();
+        let docs_svc = docs_router.clone();
+        let host = if target.on_docs {
+            docs_host.clone()
+        } else {
+            main_host.clone()
+        };
+        join_set.spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return (0usize, 0usize);
+            };
+            let mut ok_variants = 0usize;
+            for &encoding in target.encodings {
+                if warm_single_page(
+                    &st,
+                    &main_svc,
+                    &docs_svc,
+                    target.on_docs,
+                    host.as_ref(),
+                    &target.path,
+                    &target.lang,
+                    target.scope,
+                    encoding,
+                )
+                .await
+                {
+                    ok_variants += 1;
+                }
+            }
+            (usize::from(ok_variants > 0), ok_variants)
+        });
+    }
+
+    let mut warmed_pages = 0usize;
+    let mut warmed_variants = 0usize;
+    while let Some(res) = join_set.join_next().await {
+        if let Ok((p, v)) = res {
+            warmed_pages += p;
+            warmed_variants += v;
+        }
+    }
+
+    tracing::info!(
+        pages = warmed_pages,
+        variants = warmed_variants,
+        modules = module_count,
+        categories = cat_count,
+        integrations = int_count,
+        exchange_tasks = exchange_count,
+        forum_topics = forum_count,
+        concurrency,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "L2-кэш страниц прогрет после старта"
+    );
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -44,12 +560,28 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let cfg = AppConfig::from_env()?;
-    if args.as_slice()==["http-monitor"] {return monitor::worker::run(cfg).await;}
+    if args.as_slice() == ["http-monitor"] {
+        return monitor::worker::run(cfg).await;
+    }
     cfg.check_release_storage()?;
 
+    let http_pool_size = std::env::var("DB_POOL_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|value| (4..=64).contains(value))
+        .unwrap_or(24);
+    let worker_pool_size = std::env::var("DB_WORKER_POOL_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|value| (1..=16).contains(value))
+        .unwrap_or(4);
+
     let pool = PgPoolOptions::new()
-        .max_connections(std::env::var("DB_POOL_SIZE").ok().and_then(|value| value.parse::<u32>().ok())
-            .filter(|value| (1..=64).contains(value)).unwrap_or(24))
+        .max_connections(http_pool_size)
+        .min_connections(2.min(http_pool_size))
+        .acquire_timeout(Duration::from_secs(5))
+        .idle_timeout(Duration::from_secs(300))
+        .max_lifetime(Duration::from_secs(1800))
         .connect(&cfg.database_url)
         .await?;
 
@@ -111,41 +643,73 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let media_root = tokio::fs::canonicalize(&cfg.media_dir).await?;
+    // Выделенный пул для фоновых воркеров, чтобы они не отбирали соединения у живых HTTP-запросов
+    let worker_pool = PgPoolOptions::new()
+        .max_connections(worker_pool_size)
+        .acquire_timeout(Duration::from_secs(10))
+        .idle_timeout(Duration::from_secs(300))
+        .max_lifetime(Duration::from_secs(1800))
+        .connect(&cfg.database_url)
+        .await?;
     let state = AppState::new(pool, cfg.clone())?;
+    let worker_state = state.with_db(worker_pool);
     miropencart_templates::load_assets(&cfg.static_dir)?;
 
-    // Фоновый воркер PostgreSQL SKIP LOCKED: ИИ-переводы блога/чата/ЛС, ИИ-активность, снятие холда
-    tokio::spawn(services::ai_service::run_background_worker(state.clone()));
-    tokio::spawn(services::public_locales::scheduler(state.clone()));
-    tokio::spawn(services::indexnow::run(state.clone()));
-    tokio::spawn(services::promotion::run(state.clone()));
-    tokio::spawn(services::marketplace_activation::run(state.clone()));
-    tokio::spawn(routes::chat_bridge::worker(state.clone()));
-    tokio::spawn(services::payout_npd::run(state.clone()));
-    tokio::spawn(routes::npd::worker(state.clone()));
-    tokio::spawn(routes::payout_statement_sync::worker(state.clone()));
-    tokio::spawn(routes::staff_email::deliver_notices(state.clone()));
-    tokio::spawn(services::elba::worker::run(state.clone()));
-    tokio::spawn(services::seller_integrations::run(state.clone()));
-    tokio::spawn(services::russian_ca::run_auto_updater(state.clone()));
-    tokio::spawn(services::esignature::run_diadoc_roaming_autopilot(state.clone()));
-    tokio::spawn(routes::author_applications::deliver_decisions(state.clone()));
-    tokio::spawn(services::video_metadata::run(state.clone()));
-    tokio::spawn(services::media::backfill_posters(state.clone()));
-    tokio::spawn(services::media::backfill_filmstrips(state.clone()));
-    tokio::spawn(services::media::backfill_catalog_variants(state.clone()));
+    // Фоновые воркеры работают через изолированный worker_state (общий SiteCache, отдельный PgPool)
+    tokio::spawn(services::ai_service::run_background_worker(worker_state.clone()));
+    tokio::spawn(services::public_locales::scheduler(worker_state.clone()));
+    tokio::spawn(services::indexnow::run(worker_state.clone()));
+    tokio::spawn(services::promotion::run(worker_state.clone()));
+    tokio::spawn(services::ai_growth::run(worker_state.clone()));
+    tokio::spawn(services::forum_ai::run(worker_state.clone()));
+    tokio::spawn(services::author_notifications::worker(worker_state.clone()));
+    tokio::spawn(services::dm_bridge::email_worker(worker_state.clone()));
+    tokio::spawn(services::autopublish::worker(worker_state.clone()));
+    tokio::spawn(services::video_gateway::worker(worker_state.clone()));
+    tokio::spawn(services::editorial_ai::worker(worker_state.clone()));
+    tokio::spawn(services::licensing_hub::invalidation_listener(worker_state.clone()));
+    tokio::spawn(services::subscriptions::worker(worker_state.clone()));
+    tokio::spawn(services::marketplace_activation::run(worker_state.clone()));
+    tokio::spawn(routes::chat_bridge::worker(worker_state.clone()));
+    tokio::spawn(services::payout_npd::run(worker_state.clone()));
+    tokio::spawn(routes::npd::worker(worker_state.clone()));
+    tokio::spawn(routes::payout_statement_sync::worker(worker_state.clone()));
+    tokio::spawn(routes::staff_email::deliver_notices(worker_state.clone()));
+    tokio::spawn(services::elba::worker::run(worker_state.clone()));
+    tokio::spawn(services::seller_integrations::run(worker_state.clone()));
+    tokio::spawn(services::russian_ca::run_auto_updater(worker_state.clone()));
+    tokio::spawn(services::esignature::run_diadoc_roaming_autopilot(worker_state.clone()));
+    tokio::spawn(routes::author_applications::deliver_decisions(worker_state.clone()));
+    tokio::spawn(routes::admin_modules::deliver_notices(worker_state.clone()));
+    tokio::spawn(services::release_scanner::run_worker(worker_state.clone()));
+    tokio::spawn(services::video_metadata::run(worker_state.clone()));
+    tokio::spawn(services::media::backfill_posters(worker_state.clone()));
+    tokio::spawn(services::media::backfill_filmstrips(worker_state.clone()));
+    tokio::spawn(services::media::backfill_catalog_variants(worker_state.clone()));
+    tokio::spawn(services::media::backfill_social_previews(worker_state.clone()));
     if let Some(incoming) = std::env::var_os("MEDIA_INCOMING_DIR") {
-        tokio::spawn(services::media::run_imports(state.clone(), incoming.into()));
+        tokio::spawn(services::media::run_imports(worker_state.clone(), incoming.into()));
     }
 
     let (monitor_stop, monitor_writer) = monitor::start(&state).await?;
     let main_router = routes::main_router(state.clone());
     let docs_router = routes::docs_portal::router(state.clone());
 
+    if services::cache::warmup_enabled() {
+        tokio::spawn(run_startup_warmup(
+            worker_state.clone(),
+            main_router.clone(),
+            docs_router.clone(),
+        ));
+    }
+
     // Host-based диспетчер: docs.miropencart.ru -> портал документации, miropencart.ru -> маркетплейс
     let file_routes = Router::new()
-        .merge(Router::new().nest_service("/static", delivery::assets(&cfg.static_dir))
-            .layer(middleware::from_fn(delivery::static_cache)))
+        .merge(
+            Router::new()
+                .nest_service("/static", delivery::assets(&cfg.static_dir))
+                .layer(middleware::from_fn(delivery::static_cache)),
+        )
         .merge(
             Router::new()
                 .nest_service("/media", delivery::media(&media_root))
@@ -169,13 +733,18 @@ async fn main() -> anyhow::Result<()> {
                     .and_then(|v| v.to_str().ok())
                     .and_then(|value| value.parse::<Authority>().ok());
 
-                let on_docs = host.as_ref().zip(st.config.docs_origin.host_str())
+                let on_docs = host
+                    .as_ref()
+                    .zip(st.config.docs_origin.host_str())
                     .is_some_and(|(host, docs)| host.host().eq_ignore_ascii_case(docs));
-                use axum::response::IntoResponse;
-                let reading = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
+                let method = req.method().clone();
+                let is_head = method == Method::HEAD;
+                let reading = matches!(method, Method::GET | Method::HEAD);
                 let explicit = i18n::dissect(on_docs, &mut req);
                 let path = req.uri().path().to_owned();
-                let mut language = req.extensions().get::<i18n::ActiveLang>()
+                let mut language = req
+                    .extensions()
+                    .get::<i18n::ActiveLang>()
                     .map_or_else(|| "ru".into(), |lang| lang.0.clone());
                 if let Some(lang) = &explicit {
                     language.clone_from(lang);
@@ -188,62 +757,186 @@ async fn main() -> anyhow::Result<()> {
                     language = i18n::detect_from_accept_language(lang).into();
                 }
                 req.extensions_mut().insert(i18n::ActiveLang(language.clone()));
-                let layout = match routes::presentation::route(&st, on_docs, &path).await {
-                    Ok(layout) => layout,
-                    Err(error) => return Ok(error.into_response()),
-                };
-                if reading && matches!(path.as_str(), "/robots.txt" | "/sitemap.xml" | "/indexnow-key.txt" | "/news/rss.xml") {
-                    if explicit.is_some() && path == "/news/rss.xml" {
-                        return Ok(axum::response::Redirect::permanent("/news/rss.xml").into_response());
-                    }
-                    return tower::ServiceExt::oneshot(if on_docs { docs_svc } else { main_svc }, req).await;
-                }
-                let check_customer = reading && !on_docs && !path.starts_with("/api/");
-                let customer = if check_customer {
-                    match routes::customer::current(&st, req.headers()).await {
-                        Ok(customer) => customer,
-                        Err(error) => return Ok(error.into_response()),
-                    }
-                } else { None };
-                let signed_in = customer.is_some();
-                let mut page = if reading {
-                    match i18n::page(&st, on_docs, &path, req.uri().query(), language, signed_in).await {
-                        Ok(page) => page,
-                        Err(error) => return Ok(error.into_response()),
-                    }
+
+                let secure = if on_docs {
+                    st.config.docs_origin.scheme() == "https"
                 } else {
-                    miropencart_templates::locale::Page {
-                        locale: language,
+                    st.config.primary_origin.scheme() == "https"
+                };
+
+                // L2 «Mini-LSCache»: предсжатые страницы в RAM только для гостей (без сессионных cookie)
+                if reading
+                    && let Some(scope) = services::cache::page_scope(on_docs, &path, req.uri().query())
+                    && is_guest_request(&st, req.headers())
+                {
+                    let encoding = Encoding::negotiate(req.headers());
+                    let hx_request = req.headers().contains_key("hx-request");
+                    let query = services::cache::normalize_query_for_route(on_docs, &path, req.uri().query());
+                    let page_key = PageKey {
                         on_docs,
-                        route: path.clone(),
-                        active_section: miropencart_templates::locale::section_for_route(on_docs, &path).into(),
-                        docs_origin: st.config.docs_origin.as_str().trim_end_matches('/').into(),
-                        ..Default::default()
+                        path: path.clone(),
+                        query: query.clone(),
+                        lang: language.clone(),
+                        hx_request,
+                        encoding,
+                        epoch: st.cache.scope_epoch(scope),
+                    };
+
+                    if let Some((cached, stale)) = st.cache.lookup_page(&page_key).await {
+                        let mut response = cached.into_response(
+                            is_head,
+                            req.headers(),
+                            if stale { "STALE" } else { "HIT" },
+                        );
+                        if let Some(lang) = &explicit {
+                            i18n::set_preference(&mut response, lang, secure);
+                        }
+                        if stale && !is_head && st.cache.try_begin_revalidate(&page_key) {
+                            let host_hdr = req.headers().get(header::HOST).cloned();
+                            let bg_state = st.clone();
+                            let bg_main = main_svc.clone();
+                            let bg_docs = docs_svc.clone();
+                            let bg_explicit = explicit.clone();
+                            let bg_path = path.clone();
+                            let bg_lang = language.clone();
+                            let bg_key = page_key.clone();
+                            tokio::spawn(async move {
+                                let _guard = RevalidateGuard {
+                                    cache: bg_state.cache.clone(),
+                                    key: bg_key.clone(),
+                                };
+                                if let Some(bg_req) = build_internal_request(
+                                    &bg_path,
+                                    &query,
+                                    host_hdr.as_ref(),
+                                    encoding,
+                                    hx_request,
+                                    &bg_lang,
+                                ) {
+                                    let bg_resp = render_dynamic(
+                                        bg_state.clone(),
+                                        bg_main,
+                                        bg_docs,
+                                        on_docs,
+                                        bg_req,
+                                        true,
+                                        bg_explicit,
+                                        bg_path,
+                                        bg_lang,
+                                        false,
+                                    )
+                                    .await;
+                                    if services::cache::response_cacheable(
+                                        scope,
+                                        bg_resp.status(),
+                                        bg_resp.headers(),
+                                    ) {
+                                        let (parts, body) = bg_resp.into_parts();
+                                        if let Ok(collected) = body.collect().await {
+                                            let bytes = collected.to_bytes();
+                                            if bytes.len() <= MAX_CACHED_PAGE_BYTES {
+                                                let fresh = CachedPage::from_parts(
+                                                    parts.status,
+                                                    &parts.headers,
+                                                    bytes,
+                                                );
+                                                bg_state.cache.store_page(bg_key, fresh).await;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        return Ok::<_, std::convert::Infallible>(response);
                     }
-                };
-                page.news_feed = layout.page("news");
-                let secure = if on_docs { st.config.docs_origin.scheme() == "https" }
-                    else { st.config.primary_origin.scheme() == "https" };
-                let private_locale = reading && !on_docs && (path.starts_with("/auth/") || path == "/account");
-                let service = async move {
-                    let mut response = tower::ServiceExt::oneshot(if on_docs { docs_svc } else { main_svc }, req).await?;
-                    delivery::page_cache(&path, &mut response);
-                    if signed_in {
-                        response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("private, no-store"));
+
+                    st.cache.record_page_miss();
+                    let req_headers_for_etag = req.headers().clone();
+                    req.headers_mut().remove(header::IF_NONE_MATCH);
+                    req.headers_mut().remove(header::IF_MODIFIED_SINCE);
+                    apply_encoding_header(&mut req, encoding);
+                    // Render HEAD misses via GET internally so L2 cache is populated with ETag/Content-Length.
+                    if is_head {
+                        *req.method_mut() = Method::GET;
                     }
-                    if let Some(language) = explicit {
-                        i18n::set_preference(&mut response, &language, secure);
-                    } else if private_locale {
-                        i18n::set_preference(&mut response, "ru", secure);
+                    // Sanitize query on L2 miss so ad/referral noise (utm_*, erid, yclid, ref)
+                    // never drops hreflang alternates or triggers noindex inside cached HTML.
+                    set_normalized_uri(&mut req, &path, &query);
+
+                    let mut response = render_dynamic(
+                        st.clone(),
+                        main_svc,
+                        docs_svc,
+                        on_docs,
+                        req,
+                        true,
+                        explicit.clone(),
+                        path,
+                        language,
+                        false,
+                    )
+                    .await;
+
+                    if services::cache::response_cacheable(scope, response.status(), response.headers()) {
+                        let (parts, body) = response.into_parts();
+                        match body.collect().await {
+                            Ok(collected) => {
+                                let bytes = collected.to_bytes();
+                                let cached = CachedPage::from_parts(parts.status, &parts.headers, bytes.clone());
+                                let mut out = cached.into_response(is_head, &req_headers_for_etag, "MISS");
+                                if bytes.len() <= MAX_CACHED_PAGE_BYTES {
+                                    st.cache.store_page(page_key, cached).await;
+                                }
+                                if let Some(lang) = &explicit {
+                                    i18n::set_preference(&mut out, lang, secure);
+                                }
+                                return Ok(out);
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "Не удалось буферизовать тело ответа для L2-кэша");
+                                return Ok(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                            }
+                        }
                     }
-                    Ok::<_, std::convert::Infallible>(response)
-                };
-                let render = routes::presentation::CURRENT.scope(layout, i18n::PAGE.scope(page, service));
-                if check_customer {
-                    routes::customer::PAGE_CUSTOMER.scope(customer, render).await
-                } else {
-                    render.await
+
+                    if let Some(lang) = &explicit {
+                        i18n::set_preference(&mut response, lang, secure);
+                    }
+                    response.headers_mut().insert(
+                        HeaderName::from_static("x-miro-cache"),
+                        HeaderValue::from_static("BYPASS"),
+                    );
+                    return Ok(response);
                 }
+
+                let req_headers_for_bypass = if reading {
+                    Some(req.headers().clone())
+                } else {
+                    None
+                };
+                let mut response = render_dynamic(
+                    st,
+                    main_svc,
+                    docs_svc,
+                    on_docs,
+                    req,
+                    reading,
+                    explicit,
+                    path,
+                    language,
+                    true,
+                )
+                .await;
+                if let Some(bypass_headers) = req_headers_for_bypass {
+                    response = delivery::apply_public_html_etag(&bypass_headers, is_head, response).await;
+                    if !response.headers().contains_key("x-miro-cache") {
+                        response.headers_mut().insert(
+                            HeaderName::from_static("x-miro-cache"),
+                            HeaderValue::from_static("BYPASS"),
+                        );
+                    }
+                }
+                Ok::<_, std::convert::Infallible>(response)
             }
         })
         .layer(middleware::from_fn_with_state(
@@ -264,14 +957,18 @@ async fn main() -> anyhow::Result<()> {
         }
     });
     tracing::info!(
-        "Мир OpenCart запущен на http://{addr} (main: {}, docs: {})",
+        "Мир OpenCart запущен на http://{addr} (main: {}, docs: {}, http_pool={}, worker_pool={})",
         cfg.primary_origin,
-        cfg.docs_origin
+        cfg.docs_origin,
+        http_pool_size,
+        worker_pool_size
     );
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    axum::serve(listener, app).with_graceful_shutdown(async move {
-        tokio::select! { _ = terminate.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
-    }).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            tokio::select! { _ = terminate.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+        })
+        .await?;
     let _ = monitor_stop.send(());
     monitor_writer.await?;
     Ok(())

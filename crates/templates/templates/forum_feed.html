@@ -1,0 +1,66 @@
+{% if topics.is_empty() %}
+<div class="forum-empty">
+  <p class="forum-empty-title">{{ "Подходящих обсуждений пока нет"|tr }}</p>
+  <p class="forum-meta">{{ "Попробуйте ослабить фильтры или задайте первый вопрос — автор модуля и ИИ-дежурный помогут с диагностикой."|tr }}</p>
+  <a href="{{ ""|locale_prefix }}/forum/new" class="primary-button mt-3 inline-flex">{{ "Создать тему"|tr }}</a>
+</div>
+{% else %}
+<ul class="forum-topic-list">
+  {% for topic in topics %}
+  <li class="forum-topic-row">
+    <span class="forum-avatar" aria-hidden="true">{{ topic.author_initial }}</span>
+    <div class="forum-topic-main">
+      <div class="forum-topic-head">
+        <a href="{{ ""|locale_prefix }}{{ topic.path }}" class="forum-title">{{ topic.title }}</a>
+        {% if topic.pinned %}<span class="forum-status-pinned">{{ "Закреплено"|tr }}</span>{% endif %}
+      </div>
+      {% if !topic.snippet.is_empty() %}
+      <p class="forum-snippet">{{ topic.snippet }}</p>
+      {% endif %}
+      <p class="forum-meta">
+        <span>{{ topic.category }}</span>
+        {% if !topic.oc_build.is_empty() %}<span aria-hidden="true">·</span><span>{{ topic.oc_build }}</span>{% endif %}
+        {% if !topic.php_version.is_empty() %}<span aria-hidden="true">·</span><span>{{ topic.php_version }}</span>{% endif %}
+        {% if !topic.theme_name.is_empty() %}<span aria-hidden="true">·</span><span>{{ topic.theme_name }}</span>{% endif %}
+        {% if !topic.module_name.is_empty() %}<span aria-hidden="true">·</span><a href="{{ ""|locale_prefix }}/module/{{ topic.module_slug }}" class="forum-module-inline">{{ "Модуль:"|tr }} {{ topic.module_name }}</a>{% endif %}
+      </p>
+      <p class="forum-meta forum-author-line">
+        <strong>{{ topic.author }}</strong> · {{ topic.author_role }} · {{ topic.date }}{% if topic.replies > 0 %} · {{ "последний ответ:"|tr }} {{ topic.last_author }}{% endif %}
+      </p>
+    </div>
+
+    <div class="forum-topic-aside">
+      <div class="forum-topic-status">
+        {% if topic.solved %}
+        <span class="forum-state-solved">{{ "Решено"|tr }}</span>
+        {% else if topic.replies == 0 %}
+        <span class="forum-state-open">{{ "Без ответа"|tr }}</span>
+        {% else %}
+        <span class="forum-state-active">{{ "Обсуждается"|tr }}</span>
+        {% endif %}
+      </div>
+      <dl class="forum-metrics tabular-nums">
+        <div>
+          <dt>{{ "Полезно"|tr }}</dt>
+          <dd>{{ topic.votes }}</dd>
+        </div>
+        <div>
+          <dt>{{ "Ответы"|tr }}</dt>
+          <dd>{{ topic.replies }}</dd>
+        </div>
+        <div>
+          <dt>{{ "Просмотры"|tr }}</dt>
+          <dd>{{ topic.views }}</dd>
+        </div>
+      </dl>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% if !previous.is_empty() || !next.is_empty() %}
+<nav class="forum-pages" aria-label="{{ "Страницы"|tr }}">
+  {% if !previous.is_empty() %}<a class="secondary-button" href="{{ previous }}" hx-get="{{ previous }}" hx-target="#forum-feed" hx-swap="innerMorph transition:true" hx-push-url="true">{{ "← Назад"|tr }}</a>{% endif %}
+  {% if !next.is_empty() %}<a class="secondary-button" href="{{ next }}" hx-get="{{ next }}" hx-target="#forum-feed" hx-swap="innerMorph transition:true" hx-push-url="true">{{ "Дальше →"|tr }}</a>{% endif %}
+</nav>
+{% endif %}
+{% endif %}

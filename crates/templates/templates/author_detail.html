@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% import "social_metadata.html" as preview %}
+{% import "breadcrumbs.html" as crumbs %}
+{% block seo %}
+<meta name="description" content="{% if !bio.is_empty() %}{{ bio }}{% else %}{{ name }} — {{ "Профиль автора"|tr }} · {{ "Модули для OpenCart и ocStore"|tr }}{% endif %}">
+{% if !page.noindex && !profile_json.is_empty() %}<script type="application/ld+json">{{ profile_json|safe }}</script>{% endif %}
+{% endblock %}
+{% block social %}{{ preview::card(page, name, bio, "", "profile") }}{% endblock %}
+{% block title %}{{ name }} — {{ "Профиль автора"|tr }} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block breadcrumbs %}{{ crumbs::trail(marketplace, name, "Авторы"|tr, "/authors") }}{% endblock %}
+{% block before_footer %}{% include "author_invite.html" %}{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-5xl space-y-8">
+  <header class="rounded-2xl border border-(--border) bg-(--surface-warm) p-6 sm:p-8">
+    <p class="text-xs font-semibold uppercase tracking-wide text-(--muted)">
+      {% if is_company %}{{ "Компания"|tr }}{% else %}{{ "Независимый разработчик"|tr }}{% endif %}
+    </p>
+    <h1 class="mt-2 text-3xl font-extrabold tracking-tight text-(--ink) sm:text-4xl">{{ name }}</h1>
+    {% if !bio.is_empty() %}
+    <p class="mt-4 max-w-3xl text-base leading-relaxed text-(--ink-secondary)">{{ bio }}</p>
+    {% endif %}
+    <dl class="mt-6 grid max-w-lg grid-cols-2 gap-4 border-t border-(--border) pt-5 text-sm">
+      <div>
+        <dt class="text-(--muted)">{{ "Опубликованных модулей"|tr }}</dt>
+        <dd class="mt-1 text-2xl font-bold tabular-nums text-(--ink)">{{ modules_count }}</dd>
+      </div>
+      <div>
+        <dt class="text-(--muted)">{{ "Установок и покупок"|tr }}</dt>
+        <dd class="mt-1 text-2xl font-bold tabular-nums text-(--ink)">{{ total_sales }}</dd>
+      </div>
+    </dl>
+  </header>
+
+  <section aria-labelledby="author-modules-heading">
+    <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <h2 id="author-modules-heading" class="text-2xl font-bold text-(--ink)">{{ "Модули автора"|tr }}</h2>
+      <a class="admin-link" href="{{ ""|locale_prefix }}/authors" hx-preload="mousedown">{{ "Авторы модулей"|tr }} →</a>
+    </div>
+    {% if modules.is_empty() %}
+    <p class="surface text-(--ink-secondary)">{{ "Опубликованных модулей пока нет."|tr }}</p>
+    {% else %}
+    <ul class="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+      {% for m in modules %}
+      <li class="flex flex-col rounded-(--brand-radius) border border-(--border) bg-white p-5">
+        <p class="text-xs text-(--muted) truncate">{{ m.category }} · {{ m.builds_label }}</p>
+        <h3 class="mt-2 text-lg font-bold leading-snug text-(--ink)">
+          <a class="hover:text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown">{{ m.title }}</a>
+        </h3>
+        <p class="mt-2 text-sm leading-relaxed text-(--ink-secondary)">{{ m.summary }}</p>
+        <div class="mt-auto flex items-baseline justify-between border-t border-(--border) pt-4 mt-4 text-sm">
+          {% if m.reviews_count > 0 %}<span class="text-(--rating-ink) font-semibold tabular-nums">★ {{ m.rating }} ({{ m.reviews_count }})</span>{% else %}<span class="text-(--muted)">{{ "Новинка"|tr }}</span>{% endif %}
+          <strong class="font-bold text-(--ink) tabular-nums">{{ m.price }}</strong>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+</section>
+{% endblock %}

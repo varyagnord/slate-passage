@@ -205,6 +205,32 @@ pub async fn public_media(
             Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
     }
+    if let Some(id) = media::social_preview_location(path) {
+        let registered: sqlx::Result<bool> = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1 AND social_preview_ready)",
+        )
+        .bind(id)
+        .fetch_one(&state.db)
+        .await;
+        return match registered {
+            Ok(true) => {
+                let mut response = next.run(request).await;
+                response.headers_mut().insert(
+                    header::X_CONTENT_TYPE_OPTIONS,
+                    header::HeaderValue::from_static("nosniff"),
+                );
+                if response.status().is_success() {
+                    response.headers_mut().insert(
+                        header::CACHE_CONTROL,
+                        header::HeaderValue::from_static("public, max-age=31536000, immutable"),
+                    );
+                }
+                response
+            }
+            Ok(false) => StatusCode::NOT_FOUND.into_response(),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+    }
     let poster = media::poster_location(path);
     if let Some((id, extension)) = media::image_location(path).or_else(|| poster.map(|id| (id, ""))) {
         let registered: sqlx::Result<bool> = sqlx::query_scalar(

@@ -1,0 +1,207 @@
+{% extends "base.html" %}
+{% block title %}Видеообзоры и видеошлюз — Кабинет автора — Мир OpenCart{% endblock %}
+{% block head_scripts %}
+<script defer src="{{ "/static/js/media-gateway-live.js"|asset }}"></script>
+{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-5xl space-y-6" data-seller-video-console data-ws-url="/ws/video-jobs" data-jobs-url="/seller/videos/jobs">
+  {% include "workspace_nav.html" %}
+
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h1 class="text-3xl font-bold">Видеохостинг и видеообзоры</h1>
+      <p class="mt-1 text-sm text-(--muted)">
+        Загружайте видеообзоры напрямую из кабинета автора: файл потоково уходит на VK Видео или RUTUBE, а вы получаете готовую ссылку для карточки модуля.
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <span class="rounded-md border border-(--border) bg-white px-3 py-1.5 text-slate-700" data-vg-user-ws-state>Live-статус…</span>
+      <span class="rounded-md border border-(--border) bg-slate-50 px-3 py-1.5 font-medium tabular-nums">
+        Квота сегодня: {{ used_today }} / {{ daily_quota }} · до {{ max_file_mb }} МиБ
+      </span>
+    </div>
+  </header>
+
+  {% if !notice.is_empty() %}
+  <p role="status" class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
+    {% if notice == "queued" %}Видеофайл принят в очередь видеошлюза. Следите за прогрессом загрузки в списке ниже.
+    {% else if notice == "duplicate" %}Этот видеофайл уже был загружен ранее — повторная загрузка не требуется.
+    {% else if notice == "vk_connected" %}Личный канал VK Видео подключён. Новые ролики будут загружаться на ваш канал без премодерации.
+    {% else if notice == "disconnected" %}Подключение канала удалено.
+    {% else %}Изменения сохранены.{% endif %}
+  </p>
+  {% endif %}
+
+  <div class="grid gap-6 lg:grid-cols-12">
+    <!-- Левая колонка: форма загрузки -->
+    <section class="surface lg:col-span-7 space-y-4">
+      <h2 class="text-xl font-bold">Загрузить видеоролик</h2>
+      {% if !gateway_enabled %}
+      <p class="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+        Видеошлюз временно отключён администратором. Вы по-прежнему можете вставлять ссылки с RUTUBE и VK Видео прямо в редакторе карточки модуля.
+      </p>
+      {% else %}
+      <form method="post" action="/seller/videos/upload" enctype="multipart/form-data"
+            hx-post="/seller/videos/upload"
+            hx-encoding="multipart/form-data"
+            hx-target="#seller-video-jobs"
+            hx-swap="outerMorph"
+            data-vg-upload-form
+            data-max-file-mb="{{ max_file_mb }}"
+            class="space-y-4">
+        <label class="block text-sm">Название ролика
+          <input class="field-input mt-1" name="title" maxlength="160" placeholder="Установка и настройка модуля за 3 минуты" required>
+        </label>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="block text-sm">Модуль (для привязки к плейлисту категории)
+            <select class="field-input mt-1" name="module_id">
+              <option value="">Без привязки к модулю</option>
+              {% for (mid, mtitle) in modules %}
+              <option value="{{ mid }}">{{ mtitle }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label class="block text-sm">Назначение
+            <select class="field-input mt-1" name="purpose">
+              <option value="module_review">Видеообзор модуля</option>
+              <option value="module_guide">Инструкция / настройка</option>
+              <option value="exchange_demo">Демо для Биржи</option>
+            </select>
+          </label>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="block text-sm">Видеохостинг
+            <select class="field-input mt-1" name="provider">
+              <option value="auto">Автовыбор (графом плейлистов)</option>
+              <option value="vk_video">VK Видео</option>
+              <option value="rutube">RUTUBE</option>
+            </select>
+          </label>
+          <label class="block text-sm">Режим размещения
+            <select class="field-input mt-1" name="ownership_preference">
+              <option value="auto">{% if vk_connection.connected && prefer_author_oauth %}Авто (сначала мой канал VK){% else %}Авто (гибридный шлюз){% endif %}</option>
+              {% if vk_connection.connected %}<option value="author_oauth">Только мой личный канал VK</option>{% endif %}
+              <option value="platform_pool">Пул площадки (через карантин)</option>
+            </select>
+          </label>
+        </div>
+        <label class="block text-sm">Короткое описание (появится под видео)
+          <textarea class="field-input mt-1" name="description" rows="2" maxlength="2000" placeholder="Кратко расскажите, что показано в обзоре…"></textarea>
+        </label>
+        <label class="block text-sm">Видеофайл (MP4, MOV или WebM · до {{ max_file_mb }} МиБ)
+          <input class="field-input mt-1" type="file" name="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" required>
+        </label>
+        <div class="hidden space-y-1.5" data-vg-form-progress-wrap>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+            <div class="h-full bg-blue-600 transition-all duration-150" style="width: 0%" data-vg-form-progress-bar></div>
+          </div>
+          <p class="text-xs text-(--muted)" data-vg-form-progress-label>Загрузка файла на шлюз…</p>
+        </div>
+        <button type="submit" class="primary-button">Загрузить видео</button>
+      </form>
+      {% endif %}
+    </section>
+
+    <!-- Правая колонка: подключение личного канала VK Видео -->
+    <aside class="surface lg:col-span-5 space-y-4">
+      <div>
+        <h2 class="text-lg font-bold">Личный канал автора (приоритетный режим)</h2>
+        <p class="mt-1 text-xs text-(--muted)">
+          При подключении своего канала VK Видео ролики публикуются сразу от вашего имени, без очереди премодерации и с полным сохранением прав и просмотров у вас.
+        </p>
+      </div>
+
+      {% if vk_connection.connected %}
+      <div class="rounded-lg border border-emerald-200 bg-emerald-50/70 p-4 space-y-2 text-xs">
+        <p class="font-semibold text-emerald-900">VK Видео подключён</p>
+        <p>Канал: <strong>{% if vk_connection.display_name.is_empty() %}Личный аккаунт{% else %}{{ vk_connection.display_name }}{% endif %}</strong></p>
+        {% if !vk_connection.external_owner_id.is_empty() %}<p class="font-mono">owner_id: {{ vk_connection.external_owner_id }}</p>{% endif %}
+        {% if !vk_connection.playlist_id.is_empty() %}<p class="font-mono">Плейлист: {{ vk_connection.playlist_id }}</p>{% endif %}
+        <form method="post" action="/seller/videos/disconnect/vk_video" class="pt-2">
+          <button type="submit" class="secondary-button text-xs text-rose-700">Отключить канал</button>
+        </form>
+      </div>
+      {% else %}
+      <form method="post" action="/seller/videos/connect/vk" class="space-y-3 rounded-lg border border-(--border) bg-slate-50/70 p-4">
+        <label class="block text-xs">Название канала / сообщества
+          <input class="field-input mt-1" name="display_name" maxlength="80" placeholder="Мой канал OpenCart">
+        </label>
+        <label class="block text-xs">ID владельца или сообщества (например, -220001234; пусто — личный профиль)
+          <input class="field-input mt-1" name="external_owner_id" maxlength="32" placeholder="-220001234">
+        </label>
+        <label class="block text-xs">ID плейлиста по умолчанию (опционально)
+          <input class="field-input mt-1" name="playlist_id" maxlength="32" placeholder="1">
+        </label>
+        <label class="block text-xs">OAuth-токен VK с правом <code>video</code> (шифруется AES-GCM)
+          <input class="field-input mt-1" type="password" name="access_token" autocomplete="new-password" required>
+        </label>
+        <button type="submit" class="primary-button text-xs">Подключить VK Видео</button>
+      </form>
+      {% endif %}
+
+      <div class="rounded-lg border border-slate-200 p-3 text-xs text-(--muted) space-y-1">
+        <p class="font-semibold text-(--ink)">Как работает пул площадки:</p>
+        <p>• Если личный канал не подключён, видео уходит в официальный пул Мир OpenCart в закрытом режиме (карантин).</p>
+        <p>• После быстрой проверки модератора ролик автоматически открывается и добавляется в тематический плейлист вашей категории.</p>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Список задач загрузки автора -->
+  <section class="surface space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="text-xl font-bold">Мои загрузки</h2>
+      <button type="button" class="admin-link text-xs"
+              hx-get="/seller/videos/jobs"
+              hx-target="#seller-video-jobs"
+              hx-swap="outerMorph">Обновить список</button>
+    </div>
+
+    {% block video_jobs_list %}
+    <div id="seller-video-jobs" class="space-y-3">
+      {% if jobs.is_empty() %}
+      <p class="text-sm text-(--muted)">Вы ещё не загружали видео через видеошлюз.</p>
+      {% else %}
+      {% for job in jobs %}
+      <article class="rounded-lg border border-(--border) p-4 space-y-2" data-video-job-id="{{ job.id }}">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <span class="text-xs font-semibold text-(--accent)">{{ job.provider_label }} · {{ job.ownership_label }}</span>
+            <h3 class="text-base font-bold">{{ job.title }}</h3>
+            <p class="text-xs text-(--muted)">
+              {{ job.created_at }} МСК · {{ job.file_size_mb }} МиБ{% if !job.module_title.is_empty() %} · Модуль: {{ job.module_title }}{% endif %}
+            </p>
+          </div>
+          <span class="text-xs font-semibold {% if job.status == "approved" %}text-emerald-700{% else if job.status == "failed" || job.status == "rejected" %}text-rose-700{% else %}text-amber-700{% endif %}" data-job-status-label>
+            {{ job.status_label }} ({{ job.progress_pct }}%)
+          </span>
+        </div>
+
+        <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+          <div class="h-full {% if job.status == "approved" %}bg-emerald-600{% else if job.status == "failed" || job.status == "rejected" %}bg-rose-500{% else %}bg-blue-600{% endif %} transition-all duration-200" style="width: {{ job.progress_pct }}%" data-job-progress-bar></div>
+        </div>
+
+        {% if !job.public_url.is_empty() %}
+        <div class="flex flex-wrap items-center gap-3 pt-1 text-xs">
+          <a href="{{ job.public_url }}" target="_blank" rel="noopener" class="font-medium text-(--accent) underline">{{ job.public_url }}</a>
+          <button type="button" class="admin-link text-xs" data-copy-text="{{ job.public_url }}">Копировать ссылку для карточки</button>
+          {% if !job.module_id.is_empty() %}
+          <a href="/seller/modules/{{ job.module_id }}" class="admin-link text-xs">Открыть карточку модуля →</a>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        {% if !job.moderation_note.is_empty() %}
+        <p class="text-xs text-slate-600">Модератор: {{ job.moderation_note }}</p>
+        {% endif %}
+        {% if !job.last_error.is_empty() %}
+        <p class="rounded bg-rose-50 px-3 py-1.5 text-xs text-rose-800">{{ job.last_error }}</p>
+        {% endif %}
+      </article>
+      {% endfor %}
+      {% endif %}
+    </div>
+    {% endblock %}
+  </section>
+</section>
+{% endblock %}

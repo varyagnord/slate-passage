@@ -1,0 +1,37 @@
+<section id="exchange-task-bids-block" class="p-6 space-y-4">
+  <h2 class="text-base font-bold text-(--ink)">Отклики исполнителей (<span class="tabular-nums">{{ bids.len() }}</span>)</h2>
+  {% if bids.is_empty() %}
+  <p class="text-xs text-(--muted)">Пока нет откликов на задачу.</p>
+  {% else %}
+  <div class="divide-y divide-(--border) border-t border-(--border)">
+    {% for b in bids %}
+    <article class="py-4 space-y-2" data-bid-id="{{ b.id }}">
+      <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:flex-nowrap">
+        <div class="min-w-0 flex-1 text-sm font-bold text-(--ink)">
+          {{ b.executor_name }}
+          {% if b.executor_pro %}<span class="text-xs font-mono text-(--accent)"> · PRO · OCMOD Clean</span>{% endif %}
+          {% if b.is_boosted %}<span class="text-xs font-mono text-amber-700"> · Закреплён</span>{% endif %}
+          {% if b.contact_leak_flagged %}<span class="text-xs font-mono text-amber-700"> · Фильтр контактов</span>{% endif %}
+          <div class="text-[11px] font-mono font-normal text-(--muted)">{{ b.created_at }}</div>
+        </div>
+        <div class="font-mono text-sm font-bold text-(--ink) tabular-nums whitespace-nowrap shrink-0 sm:text-right">
+          {{ b.price }} · {{ b.days }} дн.
+        </div>
+      </div>
+      <p class="text-sm text-(--muted)">{{ b.pitch }}</p>
+      {% if is_buyer && status == "open" %}
+      <form method="post" action="{{ ""|locale_prefix }}/exchange/tasks/{{ slug }}/accept" class="flex flex-wrap items-center justify-end gap-2 pt-1">
+        <input type="hidden" name="bid_id" value="{{ b.id }}">
+        <select name="settlement_mode" class="field-input text-xs">
+          <option value="{{ settlement_mode }}">Стандартный канал ({{ settlement_mode }})</option>
+          <option value="b2c_cloudpayments">CloudPayments Холд + 54-ФЗ</option>
+          <option value="b2b_elba_nominal">Контур.Эльба B2B + Номинальный счёт</option>
+        </select>
+        <button type="submit" class="primary-button text-xs">Открыть эскроу →</button>
+      </form>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>

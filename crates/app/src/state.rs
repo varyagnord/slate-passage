@@ -15,8 +15,10 @@ pub struct AppState {
     pub ai_http: Client,
     pub media_jobs: Arc<Semaphore>,
     pub presentation: Arc<crate::routes::presentation::Cache>,
+    pub cache: Arc<crate::services::cache::SiteCache>,
     pub password_checks: Arc<Semaphore>,
     pub speech_jobs: Arc<Semaphore>,
+    pub chat_hub: Arc<crate::services::chat_hub::ChatHub>,
 }
 
 impl AppState {
@@ -31,8 +33,29 @@ impl AppState {
             ai_http: crate::services::ai_provider::client()?,
             media_jobs: Arc::new(Semaphore::new(1)),
             presentation: Arc::default(),
+            cache: Arc::new(crate::services::cache::SiteCache::from_env()),
             password_checks: Arc::new(Semaphore::new(4)),
             speech_jobs: Arc::new(Semaphore::new(2)),
+            chat_hub: Arc::new(crate::services::chat_hub::ChatHub::from_env()),
         })
+    }
+
+    /// Creates a handle sharing all caches and HTTP clients while using a dedicated DB pool
+    /// (used to isolate background workers from live HTTP traffic).
+    pub fn with_db(&self, db: PgPool) -> Self {
+        Self {
+            db,
+            config: self.config.clone(),
+            http: self.http.clone(),
+            russian_ca: self.russian_ca.clone(),
+            oauth_http: self.oauth_http.clone(),
+            ai_http: self.ai_http.clone(),
+            media_jobs: self.media_jobs.clone(),
+            presentation: self.presentation.clone(),
+            cache: self.cache.clone(),
+            password_checks: self.password_checks.clone(),
+            speech_jobs: self.speech_jobs.clone(),
+            chat_hub: self.chat_hub.clone(),
+        }
     }
 }

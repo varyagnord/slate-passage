@@ -6,7 +6,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{Redirect, Response},
 };
-use miropencart_templates::{CustomerAccountTemplate, CustomerEntryTemplate};
+use miropencart_templates::{
+    AccountLicenseView, AccountSubscriptionView, CustomerAccountTemplate, CustomerEntryTemplate,
+    Kopecks,
+};
 use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -41,6 +44,8 @@ pub struct Customer {
     pub has_password: bool,
     pub fresh: bool,
     pub auth_epoch: i64,
+    pub is_seller: bool,
+    pub dm_email_notifications: bool,
     #[sqlx(skip)]
     pub digest: [u8; 32],
 }
@@ -56,7 +61,9 @@ pub async fn current(state: &AppState, headers: &HeaderMap) -> Result<Option<Cus
     };
     let user = sqlx::query_as::<_,Customer>(
         "SELECT u.id, u.email, u.email_verified_at IS NOT NULL AS email_verified, u.display_name,
-                u.password_hash IS NOT NULL AS has_password, true AS fresh, u.auth_epoch
+                u.password_hash IS NOT NULL AS has_password, s.fresh_until > now() AS fresh, u.auth_epoch,
+                (u.is_seller AND u.seller_status='approved') AS is_seller,
+                u.dm_email_notifications
          FROM customer_sessions s JOIN users u ON u.id=s.user_id
          WHERE s.token_hash=$1 AND s.expires_at>now() AND u.role_code IN ('buyer','seller')
            AND NOT u.is_anonymized AND NOT u.is_ai_bot",
@@ -535,23 +542,89 @@ pub async fn account(
         let path = format!("/checkout/{slug}");
         checkout_slug(&path).map(|_| slug)
     });
-    let [yandex, vk, sber] = oauth::availability_list(&state, false).await?;
-    let links: Vec<String> =
-        sqlx::query_scalar("SELECT provider FROM oauth_accounts WHERE user_id=$1")
+    let orders_page = query.orders_page.unwrap_or(1).clamp(1, 100000);
+    let library_page = query.library_page.unwrap_or(1).clamp(1, 100000);
+    let needs_suggested_email = user.email.is_none();
+    let (
+        [yandex, vk, sber],
+        links,
+        suggested,
+        (library, library_more),
+        purchases,
+        raw_licenses,
+        raw_subscriptions,
+    ) = tokio::try_join!(
+        oauth::availability_list(&state, false),
+        async {
+            sqlx::query_scalar::<_, String>("SELECT provider FROM oauth_accounts WHERE user_id=$1")
+                .bind(user.id)
+                .fetch_all(&state.db)
+                .await
+                .map_err(AppError::from)
+        },
+        async {
+            if needs_suggested_email {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT a.email FROM oauth_accounts a JOIN customer_oauth_config c ON c.provider=a.provider
+                     WHERE a.user_id=$1 AND a.email IS NOT NULL AND c.request_email
+                     ORDER BY a.created_at DESC LIMIT 1",
+                )
+                .bind(user.id)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(AppError::from)
+            } else {
+                Ok(None)
+            }
+        },
+        super::activity::library(&state, user.id, &lang, library_page),
+        async {
+            sqlx::query_as::<_, (Uuid, String, String, bool)>(
+                "SELECT o.id,m.title,o.status,coalesce(c.is_test,b.is_test,true) FROM orders o LEFT JOIN cloudpayments_orders c ON c.order_id=o.id
+                 LEFT JOIN business_orders b ON b.order_id=o.id
+                 JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
+                 WHERE o.buyer_id=$1 AND (c.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY o.created_at DESC,o.id,i.id LIMIT 21 OFFSET $2",
+            )
+            .bind(user.id)
+            .bind(i64::from(orders_page - 1) * 20)
+            .fetch_all(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, (Uuid, String, String, String, String, Option<String>, Option<String>, i16, i16)>(
+                "SELECT g.id, m.title, m.slug, g.license_key_masked, g.status, g.main_domain, g.test_domain,
+                        g.domain_changes_used, m.max_domain_changes
+                 FROM license_grants g
+                 JOIN modules m ON m.id = g.module_id
+                 WHERE g.buyer_id = $1 AND g.status <> 'revoked'
+                 ORDER BY g.created_at DESC LIMIT 50",
+            )
             .bind(user.id)
             .fetch_all(&state.db)
-            .await?;
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, (Uuid, String, String, String, String, i64, String, bool)>(
+                "SELECT s.id, m.title, p.title, p.billing_model, s.status, s.price_kopecks,
+                        to_char(s.current_period_end AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY'),
+                        NOT s.auto_renew
+                 FROM module_subscriptions s
+                 JOIN module_subscription_plans p ON p.id = s.plan_id
+                 JOIN modules m ON m.id = s.module_id
+                 WHERE s.buyer_id = $1
+                 ORDER BY s.created_at DESC LIMIT 30",
+            )
+            .bind(user.id)
+            .fetch_all(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
+    )?;
     let yandex_linked = links.iter().any(|name| name == "yandex");
     let vk_linked = links.iter().any(|name| name == "vk");
     let sber_linked = links.iter().any(|name| name == "sber");
-    let suggested = if user.email.is_none() {
-        sqlx::query_scalar("SELECT a.email FROM oauth_accounts a JOIN customer_oauth_config c ON c.provider=a.provider
-                            WHERE a.user_id=$1 AND a.email IS NOT NULL AND c.request_email
-                            ORDER BY a.created_at DESC LIMIT 1")
-            .bind(user.id).fetch_optional(&state.db).await?
-    } else {
-        None
-    };
     let note = match query.notice.as_deref() {
         Some("linked") => "Способ входа привязан.",
         Some("unlinked") => "Способ входа отвязан.",
@@ -559,17 +632,12 @@ pub async fn account(
         Some("confirmed") => "Личность подтверждена.",
         Some("invalid") => "Не удалось подтвердить вход. Проверьте способ входа.",
         Some("last") => "Оставьте хотя бы один доступный способ входа.",
+        Some("dm_email_saved") => "Настройка уведомлений о сообщениях сохранена.",
+        Some("domain_assigned") => "Домен привязан, лицензия активирована и вебхук отправлен автору.",
+        Some("domain_transfer_submitted") => "Запрос на перенос домена обработан.",
+        Some("subscription_updated") => "Статус подписки обновлён.",
         _ => "",
     };
-    let orders_page=query.orders_page.unwrap_or(1).clamp(1,100000);
-    let library_page=query.library_page.unwrap_or(1).clamp(1,100000);
-    let (library,library_more)=super::activity::library(&state,user.id,&lang,library_page).await?;
-    let purchases: Vec<(Uuid,String,String,bool)> = sqlx::query_as(
-        "SELECT o.id,m.title,o.status,coalesce(c.is_test,b.is_test,true) FROM orders o LEFT JOIN cloudpayments_orders c ON c.order_id=o.id
-         LEFT JOIN business_orders b ON b.order_id=o.id
-         JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
-         WHERE o.buyer_id=$1 AND (c.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY o.created_at DESC,o.id,i.id LIMIT 21 OFFSET $2"
-    ).bind(user.id).bind(i64::from(orders_page-1)*20).fetch_all(&state.db).await?;
     let orders_more=purchases.len()>20;
     let purchases = purchases.into_iter().take(20).map(|(id,title,status,sandbox)| {
         let status = match status.as_str() {
@@ -578,8 +646,59 @@ pub async fn account(
         };
         (id.to_string(),title,status,sandbox)
     }).collect();
-    let seller: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND is_seller AND seller_status='approved')")
-        .bind(user.id).fetch_one(&state.db).await?;
+    let licenses = raw_licenses
+        .into_iter()
+        .map(
+            |(id, module_title, module_slug, license_key, status, main_domain, test_domain, domain_changes_used, max_domain_changes)| {
+                let status_label = match status.as_str() {
+                    "pending_domain" => "Ждёт указания домена",
+                    "active" => "Активна",
+                    "grace" => "Льготный период (grace)",
+                    "suspended" => "Приостановлена",
+                    _ => "Закрыта",
+                };
+                AccountLicenseView {
+                    id: id.to_string(),
+                    module_title,
+                    module_slug,
+                    license_key,
+                    status,
+                    status_label,
+                    main_domain: main_domain.unwrap_or_default(),
+                    test_domain: test_domain.unwrap_or_default(),
+                    domain_changes_used,
+                    max_domain_changes,
+                }
+            },
+        )
+        .collect();
+    let subscriptions = raw_subscriptions
+        .into_iter()
+        .map(
+            |(id, module_title, plan_title, billing_model, status, price_kopecks, period_end, cancel_at_period_end)| {
+                let status_label = match status.as_str() {
+                    "trialing" => "Пробный период",
+                    "active" => "Активна",
+                    "past_due" => "Ожидает оплаты (grace)",
+                    "paused" => "На паузе",
+                    "canceled" => "Отменена",
+                    _ => "Завершена",
+                };
+                AccountSubscriptionView {
+                    id: id.to_string(),
+                    module_title,
+                    plan_title,
+                    billing_model,
+                    status,
+                    status_label,
+                    price_kopecks: Kopecks(price_kopecks),
+                    period_end,
+                    cancel_at_period_end,
+                }
+            },
+        )
+        .collect();
+    let seller = user.is_seller;
     Ok(session::no_store(HtmlTemplate(CustomerAccountTemplate {
         lang,
         display_name: user.display_name,
@@ -596,9 +715,52 @@ pub async fn account(
         sber_linked,
         note,
         purchases,library,library_more,orders_more,library_page,orders_page,
+        licenses,
+        subscriptions,
         seller,
         checkout,
+        dm_email_notifications: user.dm_email_notifications,
     })))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct DmEmailPrefForm {
+    dm_email_notifications: Option<String>,
+}
+
+pub async fn save_dm_email_pref(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<DmEmailPrefForm>,
+) -> Result<Response, AppError> {
+    use axum::response::IntoResponse;
+    require_same_origin(&state, &headers)?;
+    let user = current(&state, &headers)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let enabled = form.dm_email_notifications.is_some();
+    sqlx::query("UPDATE users SET dm_email_notifications = $2, updated_at = now() WHERE id = $1")
+        .bind(user.id)
+        .bind(enabled)
+        .execute(&state.db)
+        .await?;
+    if headers.get("hx-request").and_then(|v| v.to_str().ok()) == Some("true") {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        let msg = if enabled {
+            "Уведомления о сообщениях на почту включены"
+        } else {
+            "Уведомления о сообщениях на почту отключены"
+        };
+        if let Ok(val) = axum::http::HeaderValue::from_str(
+            &serde_json::json!({ "miro:toast": { "message": msg, "tone": "success" } }).to_string(),
+        ) {
+            resp.headers_mut()
+                .insert(axum::http::HeaderName::from_static("hx-trigger"), val);
+        }
+        return Ok(session::no_store(resp));
+    }
+    Ok(Redirect::to("/account?notice=dm_email_saved").into_response())
 }
 
 #[derive(Deserialize)]

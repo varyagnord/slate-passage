@@ -162,22 +162,36 @@ async fn load_layout(state: &AppState) -> Result<Settings, AppError> {
         layout.brand_revision = brand.revision;
     }
     layout.calendar_day = day;
-    layout.catalog_sections = super::categories::navigation(state).await?;
-    if !layout.catalog_sections.is_empty() {
-        let translations: Vec<(String, String, String)> = sqlx::query_as(
+    let nav_fut = super::categories::navigation(state);
+    let catalog_tr_fut = async {
+        sqlx::query_as::<_, (String, String, String)>(
             "SELECT lang,substr(path,10),title FROM public_locale_ready WHERE NOT on_docs AND path LIKE '/catalog/%'",
-        ).fetch_all(&state.db).await?;
-        for (lang, slug, label) in translations {
-            layout.catalog_translations.entry(lang).or_default().insert(slug,label);
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let menu_tr_fut = async {
+        if revision == 0 {
+            return Ok(Vec::new());
+        }
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT lang,substr(path,8),title FROM public_locale_supplement_ready WHERE NOT on_docs AND path LIKE '/#menu/%'",
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let (sections, catalog_translations, menu_translations) =
+        tokio::try_join!(nav_fut, catalog_tr_fut, menu_tr_fut)?;
+    layout.catalog_sections = sections;
+    if !layout.catalog_sections.is_empty() {
+        for (lang, slug, label) in catalog_translations {
+            layout.catalog_translations.entry(lang).or_default().insert(slug, label);
         }
     }
-    if revision != 0 {
-        let translations: Vec<(String, String, String)> = sqlx::query_as(
-            "SELECT lang,substr(path,8),title FROM public_locale_supplement_ready WHERE NOT on_docs AND path LIKE '/#menu/%'",
-        ).fetch_all(&state.db).await?;
-        for (lang, id, label) in translations {
-            layout.menu_translations.entry(lang).or_default().insert(id,label);
-        }
+    for (lang, id, label) in menu_translations {
+        layout.menu_translations.entry(lang).or_default().insert(id, label);
     }
     Ok((revision, Arc::new(layout)))
 }
@@ -298,6 +312,7 @@ async fn save_layout(
             .into_response());
     }
     state.presentation.layout.invalidate();
+    state.cache.bump_layout();
     Ok(Redirect::to("/admin/presentation").into_response())
 }
 
@@ -331,6 +346,7 @@ pub async fn persist_initial(state: &AppState) -> Result<(), AppError> {
         .execute(&state.db)
         .await?;
         state.presentation.layout.invalidate();
+        state.cache.bump_layout();
     }
     Ok(())
 }

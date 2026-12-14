@@ -1,0 +1,40 @@
+{% let ws_page = ""|page %}
+{% let ws_section = ws_page.seller_section() %}
+<nav aria-label="{{ "Навигация кабинета"|tr }}" class="workspace-bar">
+  {% if ws_page.workspace_count() > 1 || (ws_page.signed_in && !ws_page.is_seller) %}
+  <div class="workspace-bar-top">
+    {% if ws_page.workspace_count() > 1 %}
+    <div class="workspace-switcher" role="group" aria-label="{{ "Переключение кабинета"|tr }}">
+      {% if ws_page.signed_in %}
+      <a class="workspace-tab" href="{{ "/account"|local_path }}" hx-preload="mousedown"{% if ws_page.in_account() %} aria-current="page"{% endif %}>{{ "Кабинет покупателя"|tr }}</a>
+      {% endif %}
+      {% if ws_page.is_seller %}
+      <a class="workspace-tab" href="{{ "/seller/modules"|local_path }}" hx-preload="mousedown"{% if ws_page.in_seller_cabinet() %} aria-current="page"{% endif %}>{{ "Кабинет автора"|tr }}</a>
+      {% endif %}
+      {% if ws_page.is_admin %}
+      <a class="workspace-tab" href="/admin" hx-preload="mousedown">{{ "Админка площадки"|tr }}</a>
+      {% endif %}
+    </div>
+    {% endif %}
+    {% if ws_page.signed_in && !ws_page.is_seller %}
+    <a class="workspace-cta-link" href="{{ "/authors/apply"|local_path }}" hx-preload="mousedown">{{ "Стать автором"|tr }} →</a>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if ws_page.in_seller_cabinet() %}
+  <div class="workspace-subnav">
+    <div class="workspace-sublinks">
+      <a class="workspace-sublink" href="{{ "/seller/modules"|local_path }}" hx-preload="mousedown"{% if ws_section == "modules" %} aria-current="page"{% endif %}>{{ "Мои модули"|tr }}</a>
+      <a class="workspace-sublink" href="{{ "/seller/messages"|local_path }}" hx-preload="mousedown"{% if ws_section == "messages" %} aria-current="page"{% endif %}>{{ "Диалоги покупателей"|tr }}<span class="live-counter-badge" data-live-counter="dm" hidden>0</span></a>
+      <a class="workspace-sublink" href="{{ "/seller/notifications"|local_path }}" hx-preload="mousedown"{% if ws_section == "notifications" %} aria-current="page"{% endif %}>{{ "Уведомления"|tr }}</a>
+      <a class="workspace-sublink" href="{{ "/seller/videos"|local_path }}" hx-preload="mousedown"{% if ws_section == "videos" %} aria-current="page"{% endif %}>{{ "Видео"|tr }}</a>
+      <a class="workspace-sublink" href="{{ "/seller/payouts"|local_path }}" hx-preload="mousedown"{% if ws_section == "payouts" %} aria-current="page"{% endif %}>{{ "Выплаты"|tr }}</a>
+      <a class="workspace-sublink" href="{{ "/seller/payouts/npd"|local_path }}" hx-preload="mousedown"{% if ws_section == "npd" %} aria-current="page"{% endif %}>{{ "Реестр НПД"|tr }}</a>
+      <a class="workspace-sublink" href="{{ "/seller/agreements"|local_path }}" hx-preload="mousedown"{% if ws_section == "agreements" %} aria-current="page"{% endif %}>{{ "Договор автора"|tr }}</a>
+    </div>
+    {% if ws_page.route != "/seller/modules/new" %}
+    <a class="primary-button workspace-new-btn" href="{{ "/seller/modules/new"|local_path }}" hx-preload="mousedown">{{ "Новый модуль"|tr }}</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</nav>

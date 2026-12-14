@@ -9,27 +9,74 @@ pub(super) async fn summary(state: &AppState) -> Result<view::ValueSummary, AppE
          FROM promotion_order_value p LEFT JOIN promotion_order_attribution a ON a.order_id=p.id WHERE p.paid_at>now()-interval '30 days'",
     ).fetch_one(&state.db).await?;
     let rows: Vec<(
-        uuid::Uuid, String, i64, i64, Option<i64>, Option<i64>, bool, bool, Option<String>, Option<String>,
+        uuid::Uuid,
+        String,
+        i64,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        bool,
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
     )> = sqlx::query_as(
         "SELECT p.id,to_char(p.paid_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),p.gross,p.refunded,
             p.acquiring,p.contribution,(a.yclid IS NOT NULL),
-            (a.client_id IS NOT NULL),crm.status,e.status
+            (a.client_id IS NOT NULL),a.utm_source,a.utm_campaign,crm.status,e.status
          FROM promotion_order_value p LEFT JOIN promotion_order_attribution a ON a.order_id=p.id
          LEFT JOIN promotion_crm_orders crm ON crm.order_id=p.id
          LEFT JOIN promotion_events e ON e.order_id=p.id AND e.event='market_paid'
          WHERE p.paid_at>now()-interval '30 days' ORDER BY p.paid_at DESC,p.id LIMIT 30",
-    ).fetch_all(&state.db).await?;
+    )
+    .fetch_all(&state.db)
+    .await?;
     let options: Option<(bool, String, String)> = sqlx::query_as(
         "SELECT a.value='true'::jsonb,coalesce(b.value#>>'{}',''),coalesce(c.value#>>'{}','') FROM site_settings a
          LEFT JOIN site_settings b ON b.key='promotion_crm_evidence'
          LEFT JOIN site_settings c ON c.key='promotion_crm_goal'
          WHERE a.key='promotion_crm_enabled'",
-    ).fetch_optional(&state.db).await?;
+    )
+    .fetch_optional(&state.db)
+    .await?;
     let (crm_enabled, evidence, crm_goal) = options.unwrap_or_default();
     let orders = rows
         .into_iter()
         .map(
-            |(id, date, gross, refunded, acquiring, contribution, click, client, crm, legacy)| {
+            |(
+                id,
+                date,
+                gross,
+                refunded,
+                acquiring,
+                contribution,
+                click,
+                client,
+                utm_source,
+                utm_campaign,
+                crm,
+                legacy,
+            )| {
+                let utm_suffix = match (utm_source.as_deref(), utm_campaign.as_deref()) {
+                    (Some(src), Some(camp)) => format!("{src} / {camp}"),
+                    (Some(src), None) => src.to_owned(),
+                    (None, Some(camp)) => camp.to_owned(),
+                    (None, None) => String::new(),
+                };
+                let attribution = if click {
+                    if utm_suffix.is_empty() {
+                        "Рекламный переход".into()
+                    } else {
+                        format!("Рекламный переход · {utm_suffix}")
+                    }
+                } else if !utm_suffix.is_empty() {
+                    format!("UTM · {utm_suffix}")
+                } else if client {
+                    "Визит Метрики".into()
+                } else {
+                    "Без атрибуции".into()
+                };
                 view::OrderValue {
                     id: id.to_string(),
                     date,
@@ -41,13 +88,7 @@ pub(super) async fn summary(state: &AppState) -> Result<view::ValueSummary, AppE
                     contribution: contribution
                         .map(format_money)
                         .unwrap_or_else(|| "Ожидает сверки".into()),
-                    attribution: if click {
-                        "Рекламный переход"
-                    } else if client {
-                        "Визит Метрики"
-                    } else {
-                        "Без атрибуции"
-                    },
+                    attribution,
                     delivery: match (crm.as_deref(), legacy.as_deref()) {
                         (Some("uploaded"), _) => "CRM · загружен, проверьте отчёт",
                         (Some("rejected"), _) => "CRM · Яндекс отклонил загрузку",

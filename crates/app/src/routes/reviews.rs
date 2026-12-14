@@ -1,14 +1,124 @@
 use axum::{
     Form,
     extract::{Extension, Path, State},
-    http::HeaderMap,
-    response::{IntoResponse, Redirect},
+    http::{HeaderMap, HeaderValue},
+    response::{IntoResponse, Redirect, Response},
 };
+use miropencart_templates::{ModuleReviewsPartialTemplate, ReviewView};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{auth, customer, visitor};
-use crate::{error::AppError, i18n::ActiveLang, state::AppState};
+use crate::{
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    state::AppState,
+};
+
+pub(super) type CachedReviewRow = (Uuid, String, i16, String, bool, Option<String>, bool, Option<String>);
+
+pub(super) async fn load_module_reviews_cached(
+    state: &AppState,
+    module_id: Uuid,
+) -> Result<Vec<CachedReviewRow>, AppError> {
+    let rev_key = format!("mod:rev:{module_id}:{}", state.cache.reviews_epoch());
+    let db_rev = state.db.clone();
+    let cached = state
+        .cache
+        .get_or_load::<Vec<CachedReviewRow>, _, _>(
+            rev_key,
+            |rows| (rows.len() * 384 + 128) as u32,
+            move || async move {
+                let rows = sqlx::query_as(
+                    "SELECT r.id, u.display_name, r.rating, r.body, r.is_verified_buyer, r.seller_reply,
+                            r.reviewed_free, r.reviewed_version
+                     FROM module_reviews r JOIN users u ON u.id = r.author_id
+                     WHERE r.module_id = $1 ORDER BY r.created_at DESC, r.id DESC",
+                )
+                .bind(module_id)
+                .fetch_all(&db_rev)
+                .await?;
+                Ok(rows)
+            },
+        )
+        .await?;
+    Ok((*cached).clone())
+}
+
+async fn render_reviews_partial(
+    state: &AppState,
+    slug: &str,
+    viewer_id: Option<Uuid>,
+    notice: &str,
+    toast: &str,
+) -> Result<Response, AppError> {
+    let (module_id, is_demo, seller_id): (Uuid, bool, Uuid) = sqlx::query_as(
+        "SELECT id, is_demo, seller_id FROM modules WHERE slug = $1 AND status = 'published'",
+    )
+    .bind(slug)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    let (rows, can_rev, is_admin) = tokio::try_join!(
+        load_module_reviews_cached(state, module_id),
+        can_review(state, slug, viewer_id),
+        async {
+            if let Some(uid) = viewer_id {
+                let adm: bool = sqlx::query_scalar("SELECT role_code IN ('admin','superadmin') FROM users WHERE id = $1")
+                    .bind(uid)
+                    .fetch_optional(&state.db)
+                    .await?
+                    .unwrap_or(false);
+                Ok::<bool, AppError>(adm)
+            } else {
+                Ok(false)
+            }
+        },
+    )?;
+
+    let (reviews_count, review_sum) = rows
+        .iter()
+        .filter(|row| row.4 || row.6 || is_demo)
+        .fold((0_i32, 0_f64), |(c, s), row| (c.saturating_add(1), s + f64::from(row.2)));
+    let score = if reviews_count > 0 { review_sum / f64::from(reviews_count) } else { 0.0 };
+    let rating = (score * 100.0).round() / 100.0;
+    let can_reply = viewer_id == Some(seller_id) || is_admin;
+
+    let reviews = rows
+        .into_iter()
+        .map(|(rid, author, stars, body, verified, reply, free, reviewed_version)| ReviewView {
+            id: rid.to_string(),
+            author,
+            stars,
+            body,
+            verified,
+            free,
+            reviewed_version,
+            seller_reply: reply,
+        })
+        .collect();
+
+    let mut resp = visitor::no_store(HtmlTemplate(ModuleReviewsPartialTemplate {
+        slug: slug.to_owned(),
+        can_review: can_rev,
+        can_reply,
+        is_demo,
+        reviews_count,
+        rating,
+        reviews,
+        notice: notice.to_owned(),
+    }));
+    crate::delivery::vary_hx_request(&mut resp);
+    let trig = serde_json::json!({ "miro:toast": { "message": toast, "tone": "success" } }).to_string();
+    if let Ok(val) = HeaderValue::from_str(&trig) {
+        resp.headers_mut().insert(
+            axum::http::header::HeaderName::from_static("hx-trigger"),
+            val,
+        );
+    }
+    Ok(resp)
+}
 
 const ELIGIBLE: &str = "
     SELECT m.id, paid.eligible IS TRUE AS paid,
@@ -59,7 +169,7 @@ pub(super) async fn post(
     Path(slug): Path<String>,
     headers: HeaderMap,
     Form(form): Form<ReviewForm>,
-) -> Result<impl IntoResponse, AppError> {
+) -> Result<Response, AppError> {
     auth::require_same_origin(&state, &headers)?;
     let buyer = customer::current(&state, &headers).await?.ok_or(AppError::Unauthorized)?;
     let body = form.body.trim();
@@ -71,8 +181,8 @@ pub(super) async fn post(
         SELECT id,$2,$3,$4,paid,free,version FROM ({ELIGIBLE}) AS eligible
         ON CONFLICT (module_id,author_id) DO NOTHING");
     let mut tx = state.db.begin().await?;
-    let module: Uuid = sqlx::query_scalar(
-        "SELECT id FROM modules WHERE slug=$1 AND status='published' AND NOT is_demo FOR UPDATE",
+    let (module, seller_id, module_title): (Uuid, Uuid, String) = sqlx::query_as(
+        "SELECT id, seller_id, title FROM modules WHERE slug=$1 AND status='published' AND NOT is_demo FOR UPDATE",
     ).bind(&slug).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let change = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&slug)
@@ -95,6 +205,28 @@ pub(super) async fn post(
          ) WHERE id=$1",
     ).bind(module).execute(&mut *tx).await?;
     tx.commit().await?;
+    state.cache.bump_reviews();
+    let preview: String = body.chars().take(240).collect();
+    let _ = crate::services::author_notifications::enqueue_event(
+        &state.db,
+        seller_id,
+        crate::services::author_notifications::AuthorEventKind::Review,
+        Some(&format!("review:{module}:{}", buyer.id)),
+        &format!("Новый отзыв ({}/5) на «{module_title}»", form.rating),
+        &preview,
+        &format!("/module/{slug}#reviews"),
+    )
+    .await;
+    if headers.contains_key("hx-request") {
+        return render_reviews_partial(
+            &state,
+            &slug,
+            Some(buyer.id),
+            "Спасибо! Ваш отзыв опубликован и учтён в рейтинге.",
+            "Отзыв опубликован",
+        )
+        .await;
+    }
     Ok(visitor::no_store(Redirect::to(&reviews_url(&lang, &slug))))
 }
 
@@ -109,7 +241,7 @@ pub(super) async fn reply(
     Path((slug, review_id)): Path<(String, Uuid)>,
     headers: HeaderMap,
     Form(form): Form<ReplyForm>,
-) -> Result<impl IntoResponse, AppError> {
+) -> Result<Response, AppError> {
     auth::require_same_origin(&state, &headers)?;
     let actor = match auth::admin_session(&state, &headers).await? {
         Some(admin) => admin.user_id,
@@ -131,6 +263,17 @@ pub(super) async fn reply(
     .execute(&state.db)
     .await?;
     if changed.rows_affected() != 1 { return Err(AppError::NotFound); }
+    state.cache.bump_reviews();
+    if headers.contains_key("hx-request") {
+        return render_reviews_partial(
+            &state,
+            &slug,
+            Some(actor),
+            "Ответ автора добавлен к отзыву.",
+            "Ответ автора опубликован",
+        )
+        .await;
+    }
     Ok(visitor::no_store(Redirect::to(&reviews_url(&lang, &slug))))
 }
 

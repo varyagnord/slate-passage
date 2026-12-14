@@ -1,11 +1,10 @@
 {% extends "admin_shell.html" %}
 {% block title %}Сообщения по товарам — Мир OpenCart{% endblock %}
-{% block head_scripts %}<script defer src="{{ "/static/js/htmx.min.js"|asset }}"></script>{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Сообщения по товарам</h1>
 <div class="mt-4 flex gap-2" aria-label="Фильтр диалогов">
-  <a class="admin-link" href="/admin/messages" hx-get="/admin/messages" hx-select="#admin-inbox-results" hx-target="#admin-inbox-results" hx-swap="outerMorph" hx-push-url="true">Все</a>
-  <a class="admin-link" href="/admin/messages?unread=true" hx-get="/admin/messages?unread=true" hx-select="#admin-inbox-results" hx-target="#admin-inbox-results" hx-swap="outerMorph" hx-push-url="true">Непрочитанные</a>
+  <a class="admin-link" href="/admin/messages" hx-get="/admin/messages" hx-select="#admin-inbox-results" hx-target="#admin-inbox-results" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">Все</a>
+  <a class="admin-link" href="/admin/messages?unread=true" hx-get="/admin/messages?unread=true" hx-select="#admin-inbox-results" hx-target="#admin-inbox-results" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">Непрочитанные</a>
 </div>
 {% include "admin_inbox_results.html" %}
 {% endblock %}

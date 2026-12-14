@@ -105,14 +105,19 @@ pub async fn apply(
             .bind(user.id)
             .fetch_one(&mut *tx)
             .await?;
+    let mut approved_now = false;
     if status == "none" || status == "rejected" {
         let auto=sqlx::query_scalar::<_,bool>("SELECT coalesce((SELECT value->>'seller_registration_mode' FROM site_settings WHERE key='marketplace'),'manual_approval')='auto_approve'").fetch_one(&mut *tx).await?;
         let status = if auto { "approved" } else { "pending" };
         sqlx::query("INSERT INTO author_applications(user_id,author_name,proposal,status,reviewed_at,mail_due) VALUES($1,$2,$3,$4,CASE WHEN $4='approved' THEN now() END,CASE WHEN $4='approved' THEN now() END)")
             .bind(user.id).bind(name).bind(proposal).bind(status).execute(&mut *tx).await?;
         set_status(&mut tx, user.id, status, name).await?;
+        approved_now = auto;
     }
     tx.commit().await?;
+    if approved_now {
+        state.cache.bump_catalog();
+    }
     Ok(session::no_store(Redirect::to(
         &miropencart_templates::locale::path(&lang, "/authors/apply?submitted=true"),
     )))
@@ -168,6 +173,9 @@ pub async fn decide(
         .bind(id).bind(status).bind(actor.user_id).bind(feedback).execute(&mut *tx).await?;
     set_status(&mut tx, user, status, &name).await?;
     tx.commit().await?;
+    if status == "approved" {
+        state.cache.bump_catalog();
+    }
     Ok(session::no_store(Redirect::to(
         "/admin/authors/applications",
     )))

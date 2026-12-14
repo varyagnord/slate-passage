@@ -1,0 +1,200 @@
+{% extends "base.html" %}
+{% block title %}Уведомления в Telegram и MAX — Кабинет автора — Мир OpenCart{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-5xl space-y-6">
+  {% include "workspace_nav.html" %}
+
+  <header class="border-b border-(--border) pb-4">
+    <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-(--ink)">Уведомления в Telegram и MAX</h1>
+    <p class="mt-1 text-sm text-(--muted)">
+      Мгновенные оповещения о продажах, вопросах покупателей в личке, отзывах и темах на форуме — с возможностью отвечать клиентам в ЛС прямо через Reply в Telegram, MAX или по Email.
+    </p>
+  </header>
+
+  <div id="seller-notify-status" role="status" class="empty:hidden"></div>
+
+  {% if !notice.is_empty() %}
+  <div class="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-sm font-medium text-emerald-900" role="status">
+    {% if notice == "prefs_saved" %}Настройки событий и тихих часов сохранены.
+    {% else if notice == "unlinked" %}Мессенджер отвязан от вашего кабинета автора.
+    {% else if notice == "test_queued" %}Тестовое уведомление поставлено в очередь и придёт в течение нескольких секунд.
+    {% else if notice == "channel_disabled" %}Этот канал сейчас отключён администратором площадки.
+    {% else %}{{ notice }}
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if !pending_link_code.is_empty() %}
+  <div class="rounded-xl border border-blue-200 bg-blue-50/70 p-4 space-y-2">
+    <p class="text-sm font-semibold text-blue-950">
+      Одноразовая ссылка привязки {% if pending_link_provider == "telegram" %}Telegram{% else %}MAX{% endif %} (действует 15 минут):
+    </p>
+    <p class="text-sm text-blue-900">
+      Нажмите кнопку ниже и отправьте команду <code class="font-mono font-semibold">/start {{ pending_link_code }}</code> боту в личном чате — привязка завершится автоматически.
+    </p>
+    <div class="flex flex-wrap items-center gap-3 pt-1">
+      <a href="{{ pending_link_url }}" target="_blank" rel="noopener noreferrer" class="primary-button whitespace-nowrap">
+        Открыть бота {% if pending_link_provider == "telegram" %}Telegram{% else %}MAX{% endif %} →
+      </a>
+      <code class="rounded border border-blue-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800">/start {{ pending_link_code }}</code>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="grid gap-5 md:grid-cols-2">
+    {% for ch in channels %}
+    <article class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h2 class="text-lg font-bold text-(--ink)">{{ ch.label }}</h2>
+          <p class="mt-0.5 text-xs text-(--muted)">
+            {% if !ch.admin_enabled %}
+              <strong class="text-amber-700">Отключён администратором площадки</strong>
+            {% else if !ch.bot_ready %}
+              <strong class="text-(--muted)">Бот ещё настраивается администратором</strong>
+            {% else if ch.linked %}
+              <strong class="text-emerald-700">Подключён</strong>
+              {% if !ch.handle.is_empty() %} · {{ ch.handle }}{% endif %}
+              {% if !ch.linked_at.is_empty() %} · {{ ch.linked_at }}{% endif %}
+            {% else %}
+              Не подключён
+            {% endif %}
+          </p>
+        </div>
+      </div>
+
+      {% if !ch.admin_enabled %}
+      <p class="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+        Доставка уведомлений через {{ ch.label }} временно выключена администратором. Ваши привязки сохранены и заработают снова после включения канала.
+      </p>
+      {% else %}
+      <div class="flex flex-wrap items-center gap-2">
+        {% if ch.linked %}
+        <form method="post" action="/seller/notifications/test/{{ ch.provider }}"
+              hx-post="/seller/notifications/test/{{ ch.provider }}" hx-target="#seller-notify-status" hx-swap="innerHTML" hx-disable="find button">
+          <button type="submit" class="primary-button whitespace-nowrap shrink-0"{% if !ch.bot_ready %} disabled{% endif %}>
+            Отправить тест
+          </button>
+        </form>
+        <form method="post" action="/seller/notifications/unlink/{{ ch.provider }}">
+          <button type="submit" class="secondary-button whitespace-nowrap shrink-0">
+            Отвязать {{ ch.label }}
+          </button>
+        </form>
+        {% else %}
+        <form method="post" action="/seller/notifications/link/{{ ch.provider }}">
+          <button type="submit" class="primary-button whitespace-nowrap shrink-0"{% if !ch.bot_ready %} disabled{% endif %}>
+            Подключить {{ ch.label }}
+          </button>
+        </form>
+        {% endif %}
+      </div>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
+
+  <form method="post" action="/seller/notifications/prefs"
+        hx-post="/seller/notifications/prefs" hx-target="#seller-notify-status" hx-swap="innerHTML" hx-disable="find button" class="rounded-xl border border-(--border) bg-white p-5 space-y-5">
+    <div>
+      <h2 class="text-base font-bold text-(--ink)">Какие события присылать</h2>
+      <p class="mt-0.5 text-xs text-(--muted)">Уведомления отправляются только по активным и подключённым каналам.</p>
+    </div>
+
+    <div class="grid gap-3 sm:grid-cols-2">
+      <label class="flex items-start gap-2.5 text-sm">
+        <input type="checkbox" name="telegram_enabled" value="1" class="mt-1"{% if telegram_enabled %} checked{% endif %}>
+        <span><strong>Получать в Telegram</strong><span class="block text-xs text-(--muted)">Личный переключатель канала Telegram</span></span>
+      </label>
+      <label class="flex items-start gap-2.5 text-sm">
+        <input type="checkbox" name="max_enabled" value="1" class="mt-1"{% if max_enabled %} checked{% endif %}>
+        <span><strong>Получать в MAX</strong><span class="block text-xs text-(--muted)">Личный переключатель канала MAX</span></span>
+      </label>
+      <label class="flex items-start gap-2.5 text-sm">
+        <input type="checkbox" name="allow_tg_max_reply" value="1" class="mt-1"{% if allow_tg_max_reply %} checked{% endif %}>
+        <span><strong>Отвечать на ЛС из Telegram / MAX</strong><span class="block text-xs text-(--muted)">Сделайте Reply на сообщение бота — ответ сразу уйдёт покупателю на сайт</span></span>
+      </label>
+      <label class="flex items-start gap-2.5 text-sm">
+        <input type="checkbox" name="notify_dm_email" value="1" class="mt-1"{% if notify_dm_email %} checked{% endif %}>
+        <span>
+          <strong>Дублировать ЛС на Email</strong>
+          <span class="block text-xs text-(--muted)">
+            {% if !email_bridge_enabled %}Отключено администратором площадки{% else if email_reply_enabled %}Можно отвечать прямо на письмо — ответ попадёт в диалог на сайте{% else %}Только уведомления на почту{% endif %}
+          </span>
+        </span>
+      </label>
+    </div>
+
+    <hr class="border-(--border)">
+
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <label class="flex items-start gap-2.5 text-sm">
+        <input type="checkbox" name="notify_sales" value="1" class="mt-1"{% if notify_sales %} checked{% endif %}>
+        <span><strong>Продажи и заказы</strong><span class="block text-xs text-(--muted)">Оплата лицензий и начисления</span></span>
+      </label>
+      <label class="flex items-start gap-2.5 text-sm">
+        <input type="checkbox" name="notify_dm" value="1" class="mt-1"{% if notify_dm %} checked{% endif %}>
+        <span><strong>Личные сообщения</strong><span class="block text-xs text-(--muted)">Новые вопросы покупателей</span></span>
+      </label>
+      <label class="flex items-start gap-2.5 text-sm">
+        <input type="checkbox" name="notify_reviews" value="1" class="mt-1"{% if notify_reviews %} checked{% endif %}>
+        <span><strong>Отзывы о модулях</strong><span class="block text-xs text-(--muted)">Новые оценки покупателей</span></span>
+      </label>
+      <label class="flex items-start gap-2.5 text-sm">
+        <input type="checkbox" name="notify_forum" value="1" class="mt-1"{% if notify_forum %} checked{% endif %}>
+        <span><strong>Темы на форуме</strong><span class="block text-xs text-(--muted)">Вопросы с привязкой к модулю</span></span>
+      </label>
+      <label class="flex items-start gap-2.5 text-sm">
+        <input type="checkbox" name="notify_payouts" value="1" class="mt-1"{% if notify_payouts %} checked{% endif %}>
+        <span><strong>Выплаты и отчёты</strong><span class="block text-xs text-(--muted)">Статус платежей и агентских отчётов</span></span>
+      </label>
+      <label class="flex items-start gap-2.5 text-sm">
+        <input type="checkbox" name="notify_moderation" value="1" class="mt-1"{% if notify_moderation %} checked{% endif %}>
+        <span><strong>Модерация релизов</strong><span class="block text-xs text-(--muted)">Проверка архивов и карточек</span></span>
+      </label>
+    </div>
+
+    <div class="rounded-lg border border-(--border) bg-slate-50/70 p-4 space-y-3">
+      <label class="flex items-center gap-2.5 text-sm font-semibold text-(--ink)">
+        <input type="checkbox" name="quiet_hours_enabled" value="1"{% if quiet_hours_enabled %} checked{% endif %}>
+        <span>Тихие часы (по Москве, UTC+3) — откладывать продажи, ЛС и отзывы до утра</span>
+      </label>
+      <div class="flex flex-wrap items-center gap-4 text-sm">
+        <label class="inline-flex items-center gap-2">
+          <span>С</span>
+          <input type="number" name="quiet_start_hour" min="0" max="23" value="{{ quiet_start_hour }}" class="field-input w-20 tabular-nums">
+          <span>:00</span>
+        </label>
+        <label class="inline-flex items-center gap-2">
+          <span>До</span>
+          <input type="number" name="quiet_end_hour" min="0" max="23" value="{{ quiet_end_hour }}" class="field-input w-20 tabular-nums">
+          <span>:00</span>
+        </label>
+      </div>
+    </div>
+
+    <div>
+      <button type="submit" class="primary-button">Сохранить настройки уведомлений</button>
+    </div>
+  </form>
+
+  {% if !recent.is_empty() %}
+  <section class="rounded-xl border border-(--border) bg-white p-5 space-y-3">
+    <h2 class="text-base font-bold text-(--ink)">Последние уведомления</h2>
+    <ul class="divide-y divide-(--border) text-sm">
+      {% for item in recent %}
+      <li class="py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <strong class="text-(--ink)">{{ item.title }}</strong>
+          <span class="ml-2 text-xs text-(--muted)">{% if item.provider == "telegram" %}Telegram{% else %}MAX{% endif %} · {{ item.created_at }}</span>
+        </div>
+        <span class="text-xs font-semibold {% if item.state == "sent" %}text-emerald-700{% else if item.state == "failed" %}text-red-700{% else %}text-(--muted){% endif %}">
+          {% if item.state == "sent" %}Доставлено{% else if item.state == "queued" %}В очереди{% else if item.state == "skipped" %}Пропущено{% else %}Ошибка{% endif %}
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+</section>
+{% endblock %}

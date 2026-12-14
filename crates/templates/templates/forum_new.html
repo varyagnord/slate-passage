@@ -1,16 +1,87 @@
 {% extends "base.html" %}
 {% import "breadcrumbs.html" as crumbs %}
-{% block title %}{{ "Создать тему"|tr }} · {{ "Форум"|tr }}{% endblock %}
-{% block head_scripts %}{% include "forum_scripts.html" %}{% endblock %}
-{% block breadcrumbs %}{{ crumbs::trail(marketplace,"Создать тему"|tr,"Форум"|tr,"/forum") }}{% endblock %}
+{% block seo %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}{{ "Новая тема"|tr }} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block breadcrumbs %}{{ crumbs::trail(marketplace, "Новая тема"|tr, "Форум"|tr, "/forum", "", "") }}{% endblock %}
 {% block content %}
-<div class="forum-wrap max-w-3xl"><h1>{{ "Создать тему"|tr }}</h1>
-<form method="post" class="forum-form mt-5">
-  <input type="hidden" name="nonce" value="{{ nonce }}">
-  <label>{{ "Раздел форума"|tr }}<select name="category" required class="field-input"><option value="">—</option>{% for c in categories %}<option value="{{ c.slug }}"{% if selected==c.slug %} selected{% endif %}>{{ c.title }}</option>{% endfor %}</select></label>
-  <label>{{ "Заголовок"|tr }}<input class="field-input" name="title" minlength="3" maxlength="160" required></label>
-  <label>{{ "Модуль (необязательно)"|tr }}<select class="field-input" name="module"><option value="">—</option>{% for (slug,title) in modules %}<option value="{{ slug }}">{{ title }}</option>{% endfor %}</select></label>
-  {% include "forum_message_field.html" %}
-  <button class="primary-button">{{ "Опубликовать тему"|tr }}</button>
-</form></div>
+<div class="forum-wrap forum-thread">
+  <div class="forum-question-card">
+    <h1>{{ "Новая тема на форуме"|tr }}</h1>
+    <p class="forum-meta mt-2">{{ "Укажите сборку OpenCart, версию PHP и модуль — так сообщество и автор дадут точное решение с первого ответа."|tr }}</p>
+
+    <form method="post" action="{{ ""|locale_prefix }}/forum/new" class="forum-form mt-6" data-forum-compose>
+      <input type="hidden" name="nonce" value="{{ nonce }}">
+
+      <div class="forum-compose-grid">
+        <label>{{ "Раздел форума"|tr }}
+          <select name="category" class="field-input" required>
+            {% for c in categories %}
+            <option value="{{ c.slug }}"{% if c.slug == selected %} selected{% endif %}>{{ c.title }}</option>
+            {% endfor %}
+          </select>
+        </label>
+
+        <label>{{ "Модуль из каталога (если вопрос по нему)"|tr }}
+          <select name="module" class="field-input" id="compose-module">
+            <option value="">{{ "Не привязано к модулю"|tr }}</option>
+            {% for (slug, title) in modules %}
+            <option value="{{ slug }}"{% if slug.as_str() == selected_module.as_str() %} selected{% endif %}>{{ title }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+
+      <label>{{ "Заголовок вопроса"|tr }}
+        <input name="title" required minlength="5" maxlength="140" class="field-input"
+               placeholder="{{ "Например: Ошибка 500 при передаче ставки НДС 5% в ocStore 3.0.3.7 на PHP 8.2"|tr }}"
+               hx-get="/forum/suggest"
+               hx-target="#forum-suggest-box"
+               hx-swap="innerMorph"
+               hx-trigger="input changed delay:300ms"
+               hx-include="#compose-module"
+               hx-params="title,module"
+               hx-vals="js:{q: event.target.value}">
+      </label>
+
+      <div id="forum-suggest-box" class="w-full" aria-live="polite"></div>
+
+      <fieldset class="forum-env-fieldset">
+        <legend>{{ "Окружение магазина (ускоряет ответ в 3 раза)"|tr }}</legend>
+        <div class="forum-env-grid">
+          <label>{{ "Сборка OpenCart"|tr }}
+            <select name="oc_build" class="field-input">
+              <option value="">{{ "Не выбрано"|tr }}</option>
+              <option value="OpenCart 4.1">OpenCart 4.1</option>
+              <option value="OpenCart 4.0">OpenCart 4.0</option>
+              <option value="ocStore 3.0.3.7">ocStore 3.0.3.7</option>
+              <option value="OpenCart 3.0">OpenCart 3.0</option>
+              <option value="ocStore 2.3">ocStore 2.3</option>
+            </select>
+          </label>
+          <label>{{ "Версия PHP"|tr }}
+            <select name="php_version" class="field-input">
+              <option value="">{{ "Не выбрано"|tr }}</option>
+              <option value="PHP 8.4">PHP 8.4</option>
+              <option value="PHP 8.3">PHP 8.3</option>
+              <option value="PHP 8.2">PHP 8.2</option>
+              <option value="PHP 8.1">PHP 8.1</option>
+              <option value="PHP 7.4">PHP 7.4</option>
+            </select>
+          </label>
+          <label>{{ "Шаблон оформления"|tr }}
+            <input name="theme_name" maxlength="48" class="field-input" placeholder="{{ "Journal3, UniShop2, Default..."|tr }}">
+          </label>
+        </div>
+      </fieldset>
+
+      {% include "forum_message_field.html" %}
+
+      <div class="forum-composer-actions">
+        <button type="submit" class="primary-button">{{ "Опубликовать тему"|tr }}</button>
+        <a href="{{ ""|locale_prefix }}/forum" class="secondary-button">{{ "Отмена"|tr }}</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% include "forum_scripts.html" %}
 {% endblock %}
