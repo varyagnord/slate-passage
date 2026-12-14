@@ -91,6 +91,11 @@ def main():
 
     _, data = request(market, "/sitemap.xml")
     urls = {node.text for node in ET.fromstring(data).findall(".//{*}loc")}
+    if ET.fromstring(data).tag.endswith("}sitemapindex"):
+        modules = "/sitemaps/modules.xml"
+        assert args.market + modules in urls
+        _, data = request(market, modules)
+        urls = {node.text for node in ET.fromstring(data).findall(".//{*}loc")}
     assert args.market + "/module/tbank-acquiring" in urls
     assert all("/admin" not in url and "/account" not in url and "/api/" not in url for url in urls)
     if args.watch:

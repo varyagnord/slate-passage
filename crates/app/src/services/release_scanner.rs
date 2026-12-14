@@ -1104,12 +1104,39 @@ fn finalize_report(
 }
 
 fn is_safe_storage_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 128
-        && !key.contains('/')
-        && !key.contains('\\')
-        && !key.contains("..")
-        && !key.contains('\0')
+    key.len() <= 1024
+        && !key.contains(['\\', ':'])
+        && !key.chars().any(char::is_control)
+        && key.split('/').all(|part| {
+            !matches!(part, "" | "." | "..") && part.len() <= 255
+        })
+}
+
+pub(crate) async fn release_path(root: &std::path::Path, key: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::io::{Error, ErrorKind};
+    if !is_safe_storage_key(key) {
+        return Err(Error::from(ErrorKind::InvalidInput));
+    }
+    let mut path = root.to_owned();
+    for component in key.split('/') {
+        path.push(component);
+        if tokio::fs::symlink_metadata(&path).await?.is_symlink() {
+            return Err(Error::from(ErrorKind::PermissionDenied));
+        }
+    }
+    if !tokio::fs::metadata(&path).await?.is_file() {
+        return Err(Error::from(ErrorKind::InvalidData));
+    }
+    Ok(path)
+}
+
+#[test]
+fn legacy_release_paths() {
+    assert!(is_safe_storage_key("tbank-3.15.3/module.ocmod.zip"));
+    assert!(is_safe_storage_key("module.zip"));
+    for key in ["", "/tmp/file", "../file", "dir/../x", "dir//x", "./x", "dir/.", "C:\\dir", "dir/\0x"] {
+        assert!(!is_safe_storage_key(key));
+    }
 }
 
 async fn auto_quarantine_enabled(state: &AppState) -> bool {
@@ -1188,7 +1215,7 @@ pub async fn scan_release_by_id(
                 Instant::now(),
             )
         } else {
-            let path = state.config.release_dir.join(&storage_key);
+            let path = release_path(&state.config.release_dir, &storage_key).await?;
             match tokio::fs::read(&path).await {
                 Ok(bytes) => tokio::task::spawn_blocking(move || scan_zip_bytes(&bytes))
                     .await

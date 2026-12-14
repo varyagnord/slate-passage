@@ -1,4 +1,4 @@
-use std::{io, path::Path as FilePath};
+use std::io;
 
 use axum::{
     body::{Body, Bytes},
@@ -132,14 +132,7 @@ async fn storage_metadata(state: &AppState, file: &ReleaseFile) -> Option<std::p
     {
         return None;
     }
-    let key = FilePath::new(&file.storage_key);
-    if !key
-        .components()
-        .all(|c| matches!(c, std::path::Component::Normal(_)))
-    {
-        return None;
-    }
-    let path = state.config.release_dir.join(key);
+    let path = crate::services::release_scanner::release_path(&state.config.release_dir, &file.storage_key).await.ok()?;
     let meta = fs::symlink_metadata(&path).await.ok()?;
     (meta.is_file() && meta.len() == file.size as u64).then_some(path)
 }
