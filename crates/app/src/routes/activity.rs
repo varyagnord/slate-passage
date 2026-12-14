@@ -235,7 +235,7 @@ async fn report(
         next,
         prev,
     };
-    let mut response = if h.get("hx-target").and_then(|v| v.to_str().ok()) == Some("author-report")
+    let mut response = if crate::delivery::hx_target_is(&h,"section","author-report")
     {
         super::session::no_store(HtmlTemplate(view.as_report()))
     } else {

@@ -44,6 +44,30 @@ pub async fn static_cache(uri: OriginalUri, request: Request, next: Next) -> Res
     response
 }
 
+/// HTMX 4 sends a CSS target such as "section#author-report"; older clients sent only the id.
+pub fn hx_target_is(headers: &axum::http::HeaderMap, tag: &str, id: &str) -> bool {
+    if headers.contains_key("hx-history-restore-request") || headers.get("hx-request").is_none_or(|v| v!="true") {
+        return false;
+    }
+    let Some(target)=headers.get("hx-target").and_then(|v|v.to_str().ok()) else {return false};
+    target==id || target.strip_prefix('#')==Some(id)
+        || target.strip_prefix(tag).and_then(|v|v.strip_prefix('#'))==Some(id)
+}
+
+#[test]
+fn htmx_target_is_exact_and_history_is_a_document() {
+    let mut headers=axum::http::HeaderMap::new();
+    headers.insert("hx-request","true".parse().unwrap());
+    for (target,expected) in [("forum-feed",true),("#forum-feed",true),("div#forum-feed",true),("div#forum-feed-other",false),("body",false)] {
+        headers.insert("hx-target",target.parse().unwrap());
+        assert_eq!(hx_target_is(&headers,"div","forum-feed"),expected);
+    }
+    headers.insert("hx-target","section#author-report".parse().unwrap());
+    assert!(hx_target_is(&headers,"section","author-report"));
+    headers.insert("hx-history-restore-request","true".parse().unwrap());
+    assert!(!hx_target_is(&headers,"section","author-report"));
+}
+
 pub fn vary_hx_request(response: &mut Response) {
     let headers = response.headers_mut();
     let already = headers

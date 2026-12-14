@@ -7,6 +7,8 @@ pub struct Category {
     pub title: String,
     pub description: String,
     pub count: i64,
+    pub solved: i64,
+    pub unanswered: i64,
 }
 
 #[derive(Clone)]
@@ -61,7 +63,7 @@ pub struct Summary {
 }
 
 #[derive(Template)]
-#[template(path = "forum.html")]
+#[template(path = "forum.html", blocks=["panel"])]
 pub struct Listing {
     pub lang: String,
     pub category: String,
@@ -73,6 +75,7 @@ pub struct Listing {
     pub topics: Vec<Summary>,
     pub leaderboard: Vec<LeaderboardHelper>,
     pub unanswered_sidebar: Vec<SidebarTopic>,
+    pub all_topics: i64,
     pub total_topics: i64,
     pub solved_topics: i64,
     pub unanswered_topics: i64,

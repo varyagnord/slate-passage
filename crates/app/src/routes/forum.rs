@@ -202,11 +202,13 @@ async fn categories_cached(state: &AppState, lang: &str) -> Result<Vec<view::Cat
     let cached = state
         .cache
         .get_or_load(key, |v: &Vec<view::Category>| (v.len() * 192) as u32, move || async move {
-            let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
-                "SELECT c.slug, c.title, c.description,
-                        (SELECT count(*) FROM forum_topics t WHERE t.category_id = c.id AND NOT t.hidden)
+            let rows: Vec<(String, String, String, i64, i64, i64)> = sqlx::query_as(
+                "SELECT c.slug,c.title,c.description,count(t.id),
+                        count(t.id) FILTER (WHERE t.has_solution),
+                        count(t.id) FILTER (WHERE t.replies_count=0)
                  FROM forum_categories c
-                 ORDER BY c.sort_order, c.title",
+                 LEFT JOIN forum_topics t ON t.category_id=c.id AND NOT t.hidden
+                 GROUP BY c.id ORDER BY c.sort_order,c.title",
             )
             .fetch_all(&state_clone.db)
             .await?;
@@ -214,13 +216,13 @@ async fn categories_cached(state: &AppState, lang: &str) -> Result<Vec<view::Cat
             let trs = localized(&state_clone, false, &lang_owned, &paths).await?;
             Ok(rows
                 .into_iter()
-                .map(|(slug, title, description, count)| {
+                .map(|(slug, title, description, count, solved, unanswered)| {
                     let t = trs.get(&format!("/forum/{slug}"));
                     view::Category {
                         title: t.and_then(|x| x.get("title")).cloned().unwrap_or(title),
                         description: t.and_then(|x| x.get("summary")).cloned().unwrap_or(description),
                         slug,
-                        count,
+                        count, solved, unanswered,
                     }
                 })
                 .collect())
@@ -323,27 +325,6 @@ async fn unanswered_sidebar_cached(state: &AppState) -> Result<Vec<view::Sidebar
 }
 
 /// Счётчики ленты (всего, решённых, без ответа) в Moka L1 кэше.
-async fn forum_totals_cached(state: &AppState) -> Result<(i64, i64, i64), AppError> {
-    let key = format!("forum:totals:{}", state.cache.forum_epoch());
-    let db = state.db.clone();
-    let cached = state
-        .cache
-        .get_or_load(key, |_| 64, move || async move {
-            let row: (i64, i64, i64) = sqlx::query_as(
-                "SELECT COUNT(*)::bigint,
-                        COUNT(*) FILTER (WHERE has_solution)::bigint,
-                        COUNT(*) FILTER (WHERE replies_count = 0)::bigint
-                 FROM forum_topics
-                 WHERE NOT hidden",
-            )
-            .fetch_one(&db)
-            .await?;
-            Ok(row)
-        })
-        .await?;
-    Ok(*cached)
-}
-
 /// Похожие и решённые темы из графа `forum_topic_relations` (глубина до 2 переходов + Moka L1 кэш).
 async fn related_topics_cached(state: &AppState, topic_id: Uuid) -> Result<Vec<view::RelatedTopic>, AppError> {
     let key = format!("forum:related2:{}:{}", state.cache.forum_epoch(), topic_id);
@@ -447,7 +428,7 @@ async fn list(
     let filter = clean_filter(browse.filter.as_deref());
     let build = clean_build(browse.build.as_deref());
     let page = browse.page.unwrap_or(1).max(1);
-    let offset = (page - 1) * PER_PAGE;
+    let offset = (page - 1).saturating_mul(PER_PAGE);
     let cat_slug = active.map(|c| c.slug.as_str());
 
     macro_rules! feed_sql { ($order:literal) => { concat!(
@@ -593,11 +574,7 @@ async fn list(
     let next = if more { page_url(page + 1) } else { String::new() };
 
     // HTMX 4: частичный рендер только ленты при смене вкладки / фильтра / живом поиске
-    let is_hx_feed = headers
-        .get("hx-target")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|t| t == "forum-feed");
-    if is_hx_feed {
+    if crate::delivery::hx_target_is(headers,"div","forum-feed") {
         let fragment = view::ListingFeed {
             topics,
             filter: filter.to_owned(),
@@ -606,15 +583,17 @@ async fn list(
             previous,
             next,
         };
-        return Ok(Html(fragment.render()?).into_response());
+        return Ok(super::session::no_store(Html(fragment.render()?)));
     }
 
-    let (leaderboard, unanswered_sidebar, (total_topics, solved_topics, unanswered_topics)) =
-        tokio::try_join!(
-            leaderboard_cached(state),
-            unanswered_sidebar_cached(state),
-            forum_totals_cached(state),
-        )?;
+    let panel = crate::delivery::hx_target_is(headers,"section","forum-panel");
+    let (leaderboard, unanswered_sidebar) = if panel {
+        (Vec::new(),Vec::new())
+    } else {
+        tokio::try_join!(leaderboard_cached(state),unanswered_sidebar_cached(state))?
+    };
+    let totals = cats.iter().fold((0,0,0), |(n,s,u),c| (n+c.count,s+c.solved,u+c.unanswered));
+    let (total_topics,solved_topics,unanswered_topics) = active.map(|c| (c.count,c.solved,c.unanswered)).unwrap_or(totals);
 
     // Индексируем только чистые канонические URL без поисковых/фильтрующих параметров
     let noindex = !q.is_empty() || filter != "all" || !build.is_empty() || page > 1;
@@ -636,6 +615,7 @@ async fn list(
         topics,
         leaderboard,
         unanswered_sidebar,
+        all_topics: totals.0,
         total_topics,
         solved_topics,
         unanswered_topics,
@@ -644,6 +624,9 @@ async fn list(
         next,
         noindex,
     };
+    if panel {
+        return Ok(super::session::no_store(Html(template.as_panel().render()?)));
+    }
     let mut response = Html(template.render()?).into_response();
     if noindex {
         response.headers_mut().insert(

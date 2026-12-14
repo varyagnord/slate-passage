@@ -10,11 +10,11 @@
       <h1>{{ title }}</h1>
       <p>{{ description }}</p>
       <p class="forum-kpi-line tabular-nums">
-        <span><strong>{{ total_topics }}</strong> {{ "обсуждений"|tr }}</span>
+        <span>{{ "Обсуждения на форуме"|tr }} <strong>{{ total_topics }}</strong></span>
         <span aria-hidden="true">·</span>
-        <span class="forum-kpi-solved"><strong>{{ solved_topics }}</strong> {{ "с решением"|tr }}</span>
+        <span class="forum-kpi-solved">{{ "Решённые"|tr }} <strong>{{ solved_topics }}</strong></span>
         <span aria-hidden="true">·</span>
-        <span><strong>{{ unanswered_topics }}</strong> {{ "ждут ответа"|tr }}</span>
+        <span>{{ "Без ответа"|tr }} <strong>{{ unanswered_topics }}</strong></span>
       </p>
     </div>
     <div class="forum-hero-actions">
@@ -23,21 +23,22 @@
   </header>
 
   <div class="forum-layout">
-    <section class="forum-main" aria-label="{{ "Лента обсуждений"|tr }}">
+    {% block panel %}
+    <section id="forum-panel" class="forum-main" aria-label="{{ "Лента обсуждений"|tr }}">
       <div class="forum-toolbar">
         <nav class="forum-tabs" aria-label="{{ "Фильтр тем"|tr }}">
-          <a href="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" hx-target="#forum-feed" hx-swap="innerMorph transition:true" hx-push-url="true" class="forum-tab{% if filter == "all" %} is-active{% endif %}">{{ "Все"|tr }}</a>
-          <a href="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=active" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=active" hx-target="#forum-feed" hx-swap="innerMorph transition:true" hx-push-url="true" class="forum-tab{% if filter == "active" %} is-active{% endif %}">{{ "Активные"|tr }}</a>
-          <a href="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=unanswered" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=unanswered" hx-target="#forum-feed" hx-swap="innerMorph transition:true" hx-push-url="true" class="forum-tab{% if filter == "unanswered" %} is-active{% endif %}">{{ "Без ответа"|tr }}</a>
-          <a href="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=solved" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=solved" hx-target="#forum-feed" hx-swap="innerMorph transition:true" hx-push-url="true" class="forum-tab{% if filter == "solved" %} is-active{% endif %}">{{ "Решённые"|tr }}</a>
-          <a href="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=popular" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=popular" hx-target="#forum-feed" hx-swap="innerMorph transition:true" hx-push-url="true" class="forum-tab{% if filter == "popular" %} is-active{% endif %}">{{ "Популярные"|tr }}</a>
+          <a href="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" hx-target="#forum-panel" hx-select="#forum-panel" hx-swap="outerMorph" hx-push-url="true" hx-sync="#forum-panel:replace" hx-include="#forum-search select, #forum-search input[type=search]" class="forum-tab{% if filter == "all" %} is-active{% endif %}">{{ "Все"|tr }}</a>
+          <a href="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=active" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=active" hx-target="#forum-panel" hx-select="#forum-panel" hx-swap="outerMorph" hx-push-url="true" hx-sync="#forum-panel:replace" hx-include="#forum-search select, #forum-search input[type=search]" class="forum-tab{% if filter == "active" %} is-active{% endif %}">{{ "Активные"|tr }}</a>
+          <a href="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=unanswered" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=unanswered" hx-target="#forum-panel" hx-select="#forum-panel" hx-swap="outerMorph" hx-push-url="true" hx-sync="#forum-panel:replace" hx-include="#forum-search select, #forum-search input[type=search]" class="forum-tab{% if filter == "unanswered" %} is-active{% endif %}">{{ "Без ответа"|tr }}</a>
+          <a href="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=solved" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=solved" hx-target="#forum-panel" hx-select="#forum-panel" hx-swap="outerMorph" hx-push-url="true" hx-sync="#forum-panel:replace" hx-include="#forum-search select, #forum-search input[type=search]" class="forum-tab{% if filter == "solved" %} is-active{% endif %}">{{ "Решённые"|tr }}</a>
+          <a href="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=popular" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}?filter=popular" hx-target="#forum-panel" hx-select="#forum-panel" hx-swap="outerMorph" hx-push-url="true" hx-sync="#forum-panel:replace" hx-include="#forum-search select, #forum-search input[type=search]" class="forum-tab{% if filter == "popular" %} is-active{% endif %}">{{ "Популярные"|tr }}</a>
         </nav>
 
-        <form method="get" action="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" class="forum-controls" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" hx-target="#forum-feed" hx-swap="innerMorph transition:true" hx-push-url="true" hx-sync="this:abort">
+        <form method="get" action="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" id="forum-search" class="forum-controls" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" hx-target="#forum-panel" hx-select="#forum-panel" hx-swap="outerMorph" hx-push-url="true" hx-sync="#forum-panel:replace">
           <input type="hidden" name="filter" value="{{ filter }}">
           <label class="forum-build-select">
             <span class="sr-only">{{ "Сборка OpenCart"|tr }}</span>
-            <select name="build" class="field-input" hx-trigger="change">
+            <select name="build" class="field-input" hx-trigger="change" hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" hx-target="#forum-feed" hx-include="closest form" hx-sync="#forum-panel:replace" hx-push-url="true">
               <option value="">{{ "Любая сборка"|tr }}</option>
               <option value="OpenCart 4.1"{% if build == "OpenCart 4.1" %} selected{% endif %}>OpenCart 4.1</option>
               <option value="OpenCart 4.0"{% if build == "OpenCart 4.0" %} selected{% endif %}>OpenCart 4.0</option>
@@ -50,7 +51,7 @@
             <input type="search" name="q" value="{{ query }}" maxlength="120" class="field-input"
                    placeholder="{{ "Поиск по темам, ошибкам и модулям..."|tr }}"
                    aria-label="{{ "Поиск по форуму"|tr }}"
-                   hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" hx-target="#forum-feed" hx-swap="innerMorph transition:true"
+                   hx-get="{{ ""|locale_prefix }}/forum{% if !category.is_empty() %}/{{ category }}{% endif %}" hx-target="#forum-feed" hx-swap="innerHTML" hx-sync="#forum-panel:replace" hx-replace-url="true"
                    hx-trigger="input changed delay:280ms, search" hx-include="closest form">
           </div>
           <button type="submit" class="secondary-button whitespace-nowrap shrink-0">{{ "Найти"|tr }}</button>
@@ -61,6 +62,7 @@
         {% include "forum_feed.html" %}
       </div>
     </section>
+    {% endblock %}
 
     <aside class="forum-sidebar" aria-label="{{ "Разделы и рейтинг сообщества"|tr }}">
       <section class="forum-side-card">
@@ -69,7 +71,7 @@
           <li>
             <a href="{{ ""|locale_prefix }}/forum" class="forum-cat-link{% if category.is_empty() %} is-current{% endif %}">
               <span>{{ "Все разделы"|tr }}</span>
-              <span class="tabular-nums forum-cat-count">{{ total_topics }}</span>
+              <span class="tabular-nums forum-cat-count">{{ all_topics }}</span>
             </a>
           </li>
           {% for c in categories %}

@@ -768,6 +768,8 @@ async fn main() -> anyhow::Result<()> {
                 // L2 «Mini-LSCache»: предсжатые страницы в RAM только для гостей (без сессионных cookie)
                 if reading
                     && let Some(scope) = services::cache::page_scope(on_docs, &path, req.uri().query())
+                    // The forum has multiple fragments per URL. Keep them out of the document cache.
+                    && !(matches!(scope,services::cache::PageScope::Forum) && req.headers().contains_key("hx-request"))
                     && is_guest_request(&st, req.headers())
                 {
                     let encoding = Encoding::negotiate(req.headers());
