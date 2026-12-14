@@ -589,6 +589,7 @@ async fn main() -> anyhow::Result<()> {
     sqlx::migrate!("../../migrations").run(&pool).await?;
 
     match args.as_slice() {
+        [command] if command == "migrate" => return Ok(()),
         [] => {}
         [command, path] if command == "media-import" => {
             use tokio::io::AsyncReadExt;
@@ -638,7 +639,7 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         _ => anyhow::bail!(
-            "Использование: miropencart-app [set-admin-password|issue-admin-enrollment-code ЛОГИН|media-import ПУТЬ|configure-easytokens МОДЕЛЬ]"
+            "Использование: miropencart-app [migrate|set-admin-password|issue-admin-enrollment-code ЛОГИН|media-import ПУТЬ|configure-easytokens МОДЕЛЬ]"
         ),
     }
 
