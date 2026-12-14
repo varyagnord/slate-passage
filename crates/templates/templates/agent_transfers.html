@@ -1,0 +1,38 @@
+{% extends "admin_shell.html" %}
+{% block title %}Биржа · банковская сверка{% endblock %}
+{% block admin_content %}
+<a class="admin-link" href="/admin/exchange">← Управление биржей</a>
+<h1 class="text-3xl font-bold mt-4">Расчёты по агентскому договору</h1>
+<p class="my-4">Для организаций и ИП. Покупатель платит на расчётный счёт ООО. Проверьте полномочия агента и реквизиты до выдачи счёта. Импортируйте выписку через раздел выплат. Сверка не отправляет деньги.</p>
+{% if deals.is_empty() %}<p class="surface">Сделок с оплатой на расчётный счёт пока нет.</p>{% endif %}
+{% for (id,number,title,gross,hold,inn,status,net,fee,refund) in deals %}
+<article class="surface mb-4 space-y-3">
+<h2 class="font-semibold">{{ number }} · {{ title }} · {{ gross }}</h2>
+<p class="break-all text-sm">Идентификатор для назначения платежа {{ id }}</p>
+{% if hold=="pending_hold" %}
+<form method="post" class="grid gap-3 sm:grid-cols-2">
+<input type="hidden" name="deal" value="{{ id }}">
+<label>ИНН заказчика<input class="field-input" name="buyer_inn" required pattern="[0-9]{10}([0-9]{2})?"></label>
+<label>Номер соглашения автора<input class="field-input" name="agreement" required maxlength="120"></label>
+<label>Банк ООО<select class="field-input" name="bank" required><option value="">Выберите банк</option><option value="tochka">Точка</option><option value="tbank">Т-Банк</option></select></label>
+<label>БИК<input class="field-input" name="bik" required pattern="[0-9]{9}"></label>
+<label>Расчётный счёт ООО<input class="field-input" name="account" required pattern="40702810[0-9]{12}"></label>
+<label><input name="verified" type="checkbox" required value="yes"> Проверены полномочия на приём оплаты, статус заказчика, сумма, налоги и принадлежность счёта ООО</label>
+<button class="primary-button">Выдать реквизиты заказчику</button>
+</form>
+{% else if hold=="b2b_invoice_issued" %}
+<p>Ожидаем оплату от ИНН {{ inn }}. Для сверки нужны совпадение суммы, счёта, ИНН и идентификатора сделки в выписке.</p>
+{% for (deal,posting,reference,date,api) in candidates %}{% if deal==id %}
+<form method="post" class="space-y-3">
+<input type="hidden" name="deal" value="{{ id }}"><input type="hidden" name="posting" value="{{ posting }}">
+<p>{{ date }} МСК · {{ reference }} · {% if *api %}API банка{% else %}Загруженная выписка{% endif %}</p>
+<label><input type="checkbox" name="verified" value="yes" required> Проверил зачисление в банке и отсутствие возврата</label>
+<button class="primary-button">Подтвердить зачисление</button>
+</form>{% endif %}{% endfor %}
+{% else if status.is_empty() %}<p>Поступление сверено. Ожидается приёмка или решение спора.</p>
+{% else %}<p>Автору {{ net }} · комиссия {{ fee }} · возврат {{ refund }}</p>
+<p>{% if status=="confirmed" %}Перевод подтверждён{% else %}До выплаты проверьте статус исполнителя, акт, отчёт агента и банковские операции. Автоматического перевода нет.{% endif %}</p>
+{% endif %}
+</article>
+{% endfor %}
+{% endblock %}

@@ -71,7 +71,7 @@
     avatar.textContent = ev.author_initial || '•';
     if (/^[0-9a-f-]{36}$/.test(ev.photo)) {
       const img = document.createElement("img");
-      img.src = "/photos/" + ev.photo; img.alt = ""; img.className = "profile-icon";
+      img.src = "/photos/" + ev.photo + "?w=32"; img.srcset = "/photos/" + ev.photo + "?w=64 2x"; img.alt = ""; img.className = "profile-icon";
       avatar.replaceChildren(img);
     }
     const metaWrap = document.createElement('div');
@@ -96,7 +96,7 @@
       ref.className = 'forum-quote-ref';
       const a = document.createElement('a');
       a.className = 'forum-quote-jump';
-      a.href = `#post-${encodeURIComponent(ev.reply_to_post_id || '')}`;
+      a.href = ev.reply_to_post_id ? '#post-' + encodeURIComponent(ev.reply_to_post_id) : '#topic-body';
       if (ev.reply_to_post_id) a.dataset.jumpPost = ev.reply_to_post_id;
       const qMeta = document.createElement('span');
       qMeta.className = 'forum-meta';

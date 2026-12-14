@@ -26,12 +26,14 @@ impl FeeTier {
 pub enum SettlementChannel {
     B2cCloudpayments54Fz,
     B2bElbaNominalEdo,
+    AgentTransfer,
 }
 
 impl SettlementChannel {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::B2cCloudpayments54Fz => "b2c_cloudpayments_54fz",
+            Self::AgentTransfer => "agent_transfer",
             Self::B2bElbaNominalEdo => "b2b_elba_nominal_edo",
         }
     }

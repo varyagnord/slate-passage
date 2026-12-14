@@ -25,7 +25,7 @@
       <p class="truncate text-[0.8125rem] leading-snug text-(--muted) tabular-nums" title="{{ m.builds_label }} · {{ m.php_label }}">{{ m.builds_label }} · {{ m.php_label }}</p>
       {% if is_catalog %}<h2{% else %}<h3{% endif %} class="mt-2 line-clamp-2 min-h-[2.75rem] text-[1.0625rem] leading-snug font-bold text-(--ink)" title="{{ m.title }}">{{ m.title }}{% if is_catalog %}</h2>{% else %}</h3>{% endif %}
       <p class="mt-2 text-sm leading-relaxed text-(--ink-secondary)">{{ m.summary }}</p>
-      <p class="mt-3 truncate text-[0.8125rem] text-(--muted)" title="{{ m.category }} · {{ m.author }}">{% if !m.photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ m.photo }}" width="21" height="21">{% endif %}{{ m.category }} · {{ m.author }}</p>
+      <p class="mt-3 truncate text-[0.8125rem] text-(--muted)" title="{{ m.category }} · {{ m.author }}">{% if !m.photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ m.photo }}?w=32" srcset="/photos/{{ m.photo }}?w=64 2x" width="21" height="21">{% endif %}{{ m.category }} · {{ m.author }}</p>
       <div class="mt-auto pt-5">
         <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-(--border) pt-3">
           {% if m.is_demo || m.has_reviews() %}<span class="text-[0.8125rem] text-(--ink-secondary) tabular-nums">{% if m.is_demo %}{{ "Демо"|tr }}{% else %}{{ m.trust_label() }}{% endif %}</span>{% endif %}

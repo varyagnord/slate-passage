@@ -26,6 +26,7 @@ pub mod blog;
 mod brand;
 pub mod catalog;
 pub mod exchange;
+mod agent_transfer;
 mod avatar;
 mod reviews;
 mod categories;
@@ -124,6 +125,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/payouts/trials",post(payouts::trial))
         .route("/admin/payouts/trials/{id}",post(payouts::act))
         .route("/admin/exchange", get(exchange::admin_index))
+        .route("/admin/exchange/transfers",get(agent_transfer::editor).post(agent_transfer::save).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/exchange/settings", post(exchange::admin_save_settings).layer(DefaultBodyLimit::max(8192)))
         .route("/admin/exchange/disputes/{id}/resolve", post(exchange::admin_resolve_dispute).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/elba", get(elba::editor))

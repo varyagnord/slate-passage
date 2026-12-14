@@ -129,6 +129,7 @@ pub struct ExchangeDealMessageView {
 #[derive(Template)]
 #[template(path = "exchange_deal.html")]
 pub struct ExchangeDealTemplate {
+    pub invoice:Option<(String,String,String,String)>,
     pub lang: String,
     pub deal_id: String,
     pub deal_number: String,
@@ -253,4 +254,12 @@ pub struct AdminExchangeSettingsView {
     pub notify_email_bridge: bool,
     pub anti_bypass_guard_enabled: bool,
     pub ai_brief_enabled: bool,
+}
+
+#[derive(Template)]
+#[template(path="agent_transfers.html")]
+pub struct AgentTransfers {
+    pub lang:String,
+    pub deals:Vec<(String,String,String,crate::Kopecks,String,String,String,crate::Kopecks,crate::Kopecks,crate::Kopecks)>,
+    pub candidates:Vec<(String,String,String,String,bool)>,
 }

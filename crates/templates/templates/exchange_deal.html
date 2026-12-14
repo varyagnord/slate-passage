@@ -8,12 +8,12 @@
     <header class="p-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4 sm:flex-nowrap">
       <div class="min-w-0 flex-1 space-y-1">
         <div class="flex flex-wrap items-center gap-2">
-          <p class="text-xs font-mono text-(--muted)">СДЕЛКА {{ deal_number }} · {{ settlement_channel }}</p>
+          <p class="text-xs font-mono text-(--muted)">СДЕЛКА {{ deal_number }} · {% if settlement_channel=="agent_transfer" %}Перевод по счёту · агент{% else %}{{ settlement_channel }}{% endif %}</p>
           <span data-deal-presence class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">Комната сделки</span>
         </div>
         <h1 class="text-2xl font-bold text-(--ink) leading-snug">{{ title }}</h1>
         <p class="text-xs text-(--muted) font-mono">
-          {% if !buyer_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ buyer_photo }}" width="25" height="25">{% endif %}{{ buyer_name }} → {% if !executor_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ executor_photo }}" width="25" height="25">{% endif %}{{ executor_name }}
+          {% if !buyer_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ buyer_photo }}?w=32" srcset="/photos/{{ buyer_photo }}?w=64 2x" width="25" height="25">{% endif %}{{ buyer_name }} → {% if !executor_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ executor_photo }}?w=32" srcset="/photos/{{ executor_photo }}?w=64 2x" width="25" height="25">{% endif %}{{ executor_name }}
         </p>
       </div>
       <div class="sm:text-right font-mono tabular-nums shrink-0">
@@ -25,7 +25,9 @@
 
     <div class="px-6 py-3.5 bg-stone-50/70 text-xs font-mono text-(--muted)">
       <ol class="flex flex-wrap items-center gap-3">
-        {% if payment_hold_status == "held_in_escrow" || payment_hold_status == "b2b_funded_nominal" %}
+        {% if payment_hold_status=="agent_received" %}
+        <li class="font-semibold text-emerald-700">1. Зачисление сверено</li>
+        {% else if payment_hold_status == "held_in_escrow" || payment_hold_status == "b2b_funded_nominal" %}
         <li class="font-semibold text-emerald-700">1. Резерв подтверждён</li>
         {% else %}
         <li class="font-semibold">1. Подтверждение оплаты</li>
@@ -37,19 +39,30 @@
         <li aria-hidden="true">→</li>
         <li>4. Приёмка ПЭП 63-ФЗ</li>
         <li aria-hidden="true">→</li>
-        <li>5. Выплата {{ payout_bank }}</li>
+        <li>5. Выплата {% if settlement_channel=="agent_transfer" %}по договору{% else %}{{ payout_bank }}{% endif %}</li>
       </ol>
     </div>
 
-    {% if status == "awaiting_funding" %}
+    {% if status=="awaiting_funding" && settlement_channel=="agent_transfer" %}
+    <section class="space-y-3 p-4">
+    {% if let Some((inn,bik,account,date))=invoice %}
+    <h2 class="text-xl font-semibold">Счёт {{ deal_number }} от {{ date }} · {{ gross }}</h2>
+    <p>Плательщик с ИНН {{ inn }} · {{ title }}</p>
+    <p>Получатель ООО «АЛЬФА - ИТ» · ИНН 2900000310 · КПП 290001001</p>
+    <p>БИК {{ bik }} · расчётный счёт <strong>{{ account }}</strong></p>
+    <p class="break-all">Укажите в назначении платежа идентификатор сделки <strong>{{ deal_id }}</strong>. Условия и НДС сверьте с подписанными документами. Оплатите точную сумму одним переводом с расчётного счёта заказчика.</p>
+    {% else %}<p>Дождитесь проверки договора и оплаты. Реквизиты доступны только заказчику в этой сделке.</p>{% endif %}
+    <p>ООО принимает оплату как агент. Эскроу не используется. До сверки поступления не начинайте работу и не передавайте доступы.</p>
+    </section>
+    {% else if status == "awaiting_funding" %}
     <p class="p-4" role="status">Банк ещё не подтвердил резерв. Не передавайте доступы и не начинайте работу.</p>
-    {% else if status == "completed" && (payment_hold_status == "held_in_escrow" || payment_hold_status == "b2b_funded_nominal") %}
+    {% else if status == "completed" && (payment_hold_status=="agent_received" || payment_hold_status == "held_in_escrow" || payment_hold_status == "b2b_funded_nominal") %}
     <p class="p-4" role="status">Работы закрыты. Расчёты ожидают проверки, выплата не подтверждена.</p>
     {% endif %}
     <div class="grid sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-(--border) text-xs">
       <div class="p-4 space-y-1">
         <div class="font-semibold text-(--ink)">Канал расчёта</div>
-        <div class="font-mono text-(--muted)">{{ settlement_channel }}</div>
+        <div class="font-mono text-(--muted)">{% if settlement_channel=="agent_transfer" %}Перевод по счёту · агент{% else %}{{ settlement_channel }}{% endif %}</div>
       </div>
       <div class="p-4 space-y-1">
         <div class="font-semibold text-(--ink)">ФНС НПД 422-ФЗ</div>
@@ -57,7 +70,7 @@
       </div>
       <div class="p-4 space-y-1">
         <div class="font-semibold text-(--ink)">Банк выплаты</div>
-        <div class="font-mono text-(--muted)">{{ payout_bank }}</div>
+        <div class="font-mono text-(--muted)">{% if settlement_channel=="agent_transfer" %}по договору{% else %}{{ payout_bank }}{% endif %}</div>
       </div>
       <div class="p-4 space-y-1">
         <div class="font-semibold text-(--ink)">Статус сделки</div>

@@ -14,7 +14,7 @@
   <li id="post-{{ r.id }}" class="forum-post-card{% if r.solution %} is-solution{% endif %}{% if r.is_ai_helper %} is-ai-helper{% endif %}" data-post-id="{{ r.id }}" data-post-author="{{ r.author }}">
     <header class="forum-post-head">
       <div class="forum-post-author">
-        <span class="forum-avatar forum-avatar-sm{% if r.is_ai_helper %} is-ai{% endif %}" aria-hidden="true">{% if r.photo.is_empty() %}{{ r.author_initial }}{% else %}<img class="profile-thumb" alt="" loading="lazy" src="/photos/{{ r.photo }}" width="36" height="36">{% endif %}</span>
+        <span class="forum-avatar forum-avatar-sm{% if r.is_ai_helper %} is-ai{% endif %}" aria-hidden="true">{% if r.photo.is_empty() %}{{ r.author_initial }}{% else %}<img class="profile-thumb" alt="" loading="lazy" src="/photos/{{ r.photo }}?w=64" srcset="/photos/{{ r.photo }}?w=96 2x" width="36" height="36">{% endif %}</span>
         <div>
           <p class="forum-author-name">
             <strong>{{ r.author }}</strong>
@@ -53,7 +53,7 @@
 
     {% if !r.quoted_excerpt.is_empty() %}
     <div class="forum-quote-ref">
-      <a href="#post-{{ r.reply_to_post_id }}" class="forum-quote-jump" data-jump-post="{{ r.reply_to_post_id }}">
+      <a href="{% if r.reply_to_post_id.is_empty() %}#topic-body{% else %}#post-{{ r.reply_to_post_id }}{% endif %}" class="forum-quote-jump" data-jump-post="{{ r.reply_to_post_id }}">
         <span class="forum-meta">{{ "В ответ на сообщение"|tr }}{% if !r.quoted_author.is_empty() %} <strong>{{ r.quoted_author }}</strong>{% endif %}:</span>
         <span class="forum-quote-text">«{{ r.quoted_excerpt }}»</span>
       </a>

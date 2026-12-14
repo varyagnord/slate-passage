@@ -1046,3 +1046,71 @@ pub async fn run_imports(state: AppState, incoming: PathBuf) {
         }
     }
 }
+
+/// Bounded, private workspace. A photo is published only after all sizes pass decoding.
+pub async fn avatar_variants(input: Vec<u8>) -> anyhow::Result<[Vec<u8>;4]> {
+    let dir=Workspace::new()?;
+    let pixels=if matches!(Format::from_bytes(&input)?,Format::Avif) {
+        let source=dir.0.join("upload.avif");
+        fs::write(&source,input).await?;
+        let info=inspect(&source).await?;
+        ensure!(info.delays.len()==1 && info.width.min(info.height)>=32,"invalid avatar");
+        let png=dir.0.join("input.png");
+        decode(&source,0,&png).await?;
+        fs::read(png).await?
+    } else {input};
+    let square=tokio::task::spawn_blocking(move||avatar_square(&pixels)).await?.context("invalid photo")?;
+    let mut output=std::array::from_fn(|_|Vec::new());
+    for (index,size) in [32,64,96,192].into_iter().enumerate(){
+        let src=dir.0.join("avatar.png");
+        let target=dir.0.join(format!("{size}.avif"));
+        let small=square.resize_exact(size,size,image::imageops::FilterType::Lanczos3);
+        small.to_rgba8().save(&src)?;
+        let mut cmd=program("avifenc");
+        cmd.args(["--jobs","1","--speed","6","--qcolor","70","--qalpha","100","--yuv","444"])
+           .arg(&src).arg(&target);
+        process(cmd).await?;
+        decode(&target,0,&dir.0.join("proof.png")).await?;
+        ensure!(image::image_dimensions(dir.0.join("proof.png"))?==(size,size),"invalid size");
+        output[index]=fs::read(target).await?;
+    }
+    Ok(output)
+}
+fn avatar_square(bytes: &[u8]) -> Option<image::DynamicImage> {
+    use image::{GenericImageView, ImageFormat, ImageReader};
+    use std::io::Cursor;
+    let format = image::guess_format(bytes).ok()?;
+    if !matches!(
+        format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+    ) {
+        return None;
+    }
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(6000);
+    limits.max_image_height = Some(6000);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    use image::ImageDecoder;
+    let mut decoder = reader.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
+    if w.min(h) < 32
+        || u64::from(w) * u64::from(h) > 12_000_000
+        || decoder.total_bytes() > 64 * 1024 * 1024
+    {
+        return None;
+    }
+    let orientation = decoder.orientation().ok()?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    decoded.apply_orientation(orientation);
+    let (w, h) = decoded.dimensions();
+    let side = w.min(h);
+    Some(decoded.crop_imm((w-side)/2,(h-side)/2,side,side).resize_exact(192,192,image::imageops::FilterType::Lanczos3))
+}
+#[test]
+fn rejects_active_and_broken_formats() {
+    assert!(avatar_square(b"<svg onload='x()'/>").is_none());
+    assert!(avatar_square(b"GIF89a").is_none());
+    assert!(avatar_square(b"\x89PNG\r\n\x1a\n").is_none());
+}

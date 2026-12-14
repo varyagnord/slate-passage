@@ -160,6 +160,25 @@ fn strip_html_text(html: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn checked_excerpt(html:&str,requested:Option<&str>)->Result<String,AppError>{
+    let normalize=|s:&str|s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let doc=dom_query::Document::from(html);
+    let source=normalize(&doc.select("body").text());
+    let q=requested.map(normalize).filter(|s|!s.is_empty()).unwrap_or_else(||source.chars().take(180).collect());
+    if q.is_empty() || q.chars().count()>MAX_QUOTED_CHARS || !source.contains(&q){
+        return Err(AppError::BadRequest("Выделите фрагмент исходного сообщения заново.".into()))
+    }
+    Ok(q)
+}
+
+#[test]
+fn validate_forum_quote(){
+    let body="<p>Код <b>PHP</b> &amp; SQL</p>";
+    assert!(checked_excerpt(body,Some("Код PHP & SQL")).is_ok());
+    assert!(checked_excerpt(body,Some("Подмена")).is_err());
+    assert!(checked_excerpt(body,Some("amp;")).is_err());
+}
+
 fn make_snippet(html: &str, max_chars: usize) -> String {
     let plain = strip_html_text(html);
     let mut s: String = plain.chars().take(max_chars).collect();
@@ -1529,7 +1548,7 @@ pub async fn permalink(
 pub struct ReplyForm {
     pub body: String,
     pub nonce: Option<Uuid>,
-    pub reply_to_post_id: Option<Uuid>,
+    pub reply_to_post_id: Option<String>,
     pub quoted_excerpt: Option<String>,
 }
 
@@ -1586,7 +1605,8 @@ pub async fn reply(
 
     // Кросс-топиковая IDOR-защита цитирования: проверяем, что цитируемый пост принадлежит ЭТОЙ теме
     let (verified_parent, verified_quote, quoted_author): (Option<Uuid>, Option<String>, String) =
-        if let Some(parent_id) = form.reply_to_post_id {
+        if let Some(raw_id) = form.reply_to_post_id.as_deref().filter(|s|!s.is_empty()) {
+            let parent_id=Uuid::parse_str(raw_id).map_err(|_|AppError::BadRequest("Некорректная ссылка на ответ.".into()))?;
             let parent_row: Option<(String, String)> = sqlx::query_as(
                 "SELECT p.body_html, u.display_name
                  FROM forum_posts p
@@ -1598,17 +1618,16 @@ pub async fn reply(
             .fetch_optional(&mut *tx)
             .await?;
             if let Some((phtml, pauthor)) = parent_row {
-                let raw_q = form
-                    .quoted_excerpt
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.chars().take(MAX_QUOTED_CHARS).collect::<String>())
-                    .unwrap_or_else(|| make_snippet(&phtml, 180));
-                (Some(parent_id), Some(raw_q), pauthor)
+                let excerpt=checked_excerpt(&phtml,form.quoted_excerpt.as_deref())?;
+                (Some(parent_id),Some(excerpt),pauthor)
             } else {
-                (None, None, String::new())
+                return Err(AppError::BadRequest("Цитируемый ответ недоступен.".into()))
             }
+        } else if let Some(q)=form.quoted_excerpt.as_deref().filter(|v|!v.trim().is_empty()) {
+            let (source,name):(String,String)=sqlx::query_as(
+              "SELECT t.body_html,u.display_name FROM forum_topics t JOIN users u ON u.id=t.author_id WHERE t.id=$1 AND NOT t.hidden")
+              .bind(topic_id).fetch_one(&mut *tx).await?;
+            (None,Some(checked_excerpt(&source,Some(q))?),name)
         } else {
             (None, None, String::new())
         };

@@ -71,7 +71,7 @@
   {% block social %}{{ social::card(page, "Мир OpenCart", "Модули и документация для OpenCart"|tr, "", "website") }}{% endblock %}
   {% endif %}
   {% if page.route == "/" && !page.on_docs && page.locale == "ru" && !page.market_origin.is_empty() %}
-  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"{{ page.market_origin }}/#site","name":"Мир OpenCart","url":"{{ page.market_origin }}/","inLanguage":"ru","publisher":{"@id":"{{ page.market_origin }}/#organization"},"potentialAction":{"@type":"SearchAction","target":{"@type":"EntryPoint","urlTemplate":"{{ page.market_origin }}/catalog?q={search_term_string}"},"query-input":"required name=search_term_string"}},{"@type":"Organization","@id":"{{ page.market_origin }}/#organization","name":"Мир OpenCart","legalName":"ООО «АЛЬФА - ИТ»","taxID":"2900000310","url":"{{ page.market_origin }}/","logo":{"@type":"ImageObject","url":"{{ page.market_origin }}{{ "/static/brand-logo-512.png"|asset }}","width":512,"height":512},"address":{"@type":"PostalAddress","postalCode":"166000","addressCountry":"RU","addressRegion":"НАО","addressLocality":"г. Нарьян-Мар","streetAddress":"ул. Октябрьская, д. 11, кв. 6"},"contactPoint":{"@type":"ContactPoint","contactType":"customer support","url":"{{ page.market_origin }}/contact-admin","availableLanguage":["Russian"]},"sameAs":["https://miropencart.ru","https://xn--80ajghddoeb5c.xn--p1ai"]}]}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"{{ page.market_origin }}/#site","name":"Мир OpenCart","url":"{{ page.market_origin }}/","inLanguage":"ru","publisher":{"@id":"{{ page.market_origin }}/#organization"},"potentialAction":{"@type":"SearchAction","target":{"@type":"EntryPoint","urlTemplate":"{{ page.market_origin }}/catalog?q={search_term_string}"},"query-input":"required name=search_term_string"}},{"@type":"Organization","@id":"{{ page.market_origin }}/#organization","name":"Мир OpenCart","legalName":"ООО «АЛЬФА - ИТ»","taxID":"2900000310","url":"{{ page.market_origin }}/","logo":{"@type":"ImageObject","url":"{{ page.market_origin }}{{ "/static/brand-logo-512.png"|asset }}","width":512,"height":512},"contactPoint":{"@type":"ContactPoint","contactType":"customer support","url":"{{ page.market_origin }}/contact-admin","availableLanguage":["Russian"]},"sameAs":["https://miropencart.ru","https://xn--80ajghddoeb5c.xn--p1ai"]}]}</script>
   {% endif %}
   {% block seo %}{% endblock %}
   <link rel="icon" type="image/svg+xml" sizes="any" href="{{ "/static/brand.svg"|asset }}" />
@@ -111,7 +111,7 @@
         {% else if page.has_account_menu() %}
         <details class="account-switcher" data-account-menu>
           <summary class="account-trigger">
-            <span class="account-avatar" aria-hidden="true">{% if page.viewer_photo.is_empty() %}{{ page.viewer_initial() }}{% else %}<img class="profile-thumb" alt="" width="32" height="32" src="/photos/{{ page.viewer_photo }}">{% endif %}</span>
+            <span class="account-avatar" aria-hidden="true">{% if page.viewer_photo.is_empty() %}{{ page.viewer_initial() }}{% else %}<img class="profile-thumb" alt="" width="32" height="32" src="/photos/{{ page.viewer_photo }}?w=32" srcset="/photos/{{ page.viewer_photo }}?w=64 2x">{% endif %}</span>
             <span class="account-trigger-label">{{ page.trigger_label()|tr }}</span>
             <span class="live-counter-badge" data-live-counter="total" hidden>0</span>
             <span class="account-chevron" aria-hidden="true"></span>
@@ -210,7 +210,7 @@
     <div class="brand-footer mx-auto grid max-w-7xl gap-6 px-4 py-10 text-sm text-(--muted) sm:grid-cols-2 sm:px-6 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
       <div>
         <p class="font-semibold text-(--ink)" lang="ru">ООО «АЛЬФА - ИТ» · ИНН 2900000310 · ОГРН 1232900006239</p>
-        <p class="mt-1" lang="ru">166000, НАО, г. Нарьян-Мар, ул. Октябрьская, д. 11, кв. 6 · miropencart.ru / миропенкарт.рф</p>
+        <a class="mt-1 inline-block hover:underline" href="{{ marketplace }}{{ ""|locale_prefix }}/legal/offer" lang="ru">Реквизиты и адрес продавца</a>
       </div>
       <div><h2>{{ "Каталог"|tr }}</h2>
         {% for link in marketplace|nav_links %}{% if link.id != "contact-admin" && link.id != "offer" && link.id != "privacy" && link.id != "refund" %}<a href="{{ link.href }}">{{ link.label }}</a>{% endif %}{% endfor %}

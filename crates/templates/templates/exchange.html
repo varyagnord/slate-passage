@@ -59,7 +59,7 @@
           </div>
           <p class="text-sm text-(--muted)">{{ t.summary }}</p>
           <p class="text-xs text-(--muted) font-mono tabular-nums">
-            {% if !t.buyer_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ t.buyer_photo }}" width="25" height="25">{% endif %}{{ t.buyer_name }} · {{ t.oc_version }} · {{ t.php_version }} · Срок {{ t.deadline_days }} дн. · <span data-task-bids="{{ t.slug }}">Откликов: {{ t.bids_count }}</span> · {{ t.created_at }}
+            {% if !t.buyer_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ t.buyer_photo }}?w=32" srcset="/photos/{{ t.buyer_photo }}?w=64 2x" width="25" height="25">{% endif %}{{ t.buyer_name }} · {{ t.oc_version }} · {{ t.php_version }} · Срок {{ t.deadline_days }} дн. · <span data-task-bids="{{ t.slug }}">Откликов: {{ t.bids_count }}</span> · {{ t.created_at }}
             {% if t.is_urgent %} · Срочный (TG/MAX){% endif %}
             {% if t.is_friendly_repeat %} · По знакомству ({{ fee_friendly_pct }}%){% endif %}
             {% if t.pro_head_start_active %} · Фора PRO{% endif %}
@@ -74,7 +74,7 @@
         <p><strong>Заказчику</strong> · Укажите версию магазина, ожидаемый результат, бюджет и срок. Сравните отклики и обсудите этапы работы.</p>
         <p><strong>Разработчику</strong> · Откройте задачу, опишите решение и назовите цену. Для сделки потребуется проверенный профиль исполнителя.</p>
         <details><summary class="cursor-pointer font-semibold py-2">Что нельзя публиковать?</summary><p>Не указывайте пароли, ключи API, данные покупателей и реквизиты карт. Замените их в примерах и журналах ошибок.</p></details>
-        <p class="rounded-lg bg-amber-50 p-4 text-amber-900"><strong>Оплата пока недоступна.</strong> Банк не резервирует деньги. Не переводите средства напрямую и не начинайте работу до подтверждения оплаты.</p>
+        <p class="rounded-lg bg-amber-50 p-4 text-amber-900"><strong>Для ИП и организаций доступен запрос счёта.</strong> ООО принимает оплату как агент после проверки договора. Банковского резервирования нет. Начинайте работу после сверки поступления.</p>
       </section>
       {% if !services.is_empty() %}
       <div class="space-y-3">
@@ -96,7 +96,7 @@
               </div>
               <div class="p-4 space-y-2">
                 <p class="text-xs font-mono text-(--muted) flex items-center justify-between">
-                  <span>{% if !svc.author_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ svc.author_photo }}" width="25" height="25">{% endif %}{{ svc.author_name }}</span>
+                  <span>{% if !svc.author_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ svc.author_photo }}?w=32" srcset="/photos/{{ svc.author_photo }}?w=64 2x" width="25" height="25">{% endif %}{{ svc.author_name }}</span>
                   <span>Выполнено: {{ svc.orders_count }}</span>
                 </p>
                 <h3 class="text-sm font-bold text-(--ink)">{{ svc.title }}</h3>
@@ -197,8 +197,9 @@
         <label class="block space-y-1">
           <span class="font-medium text-(--ink)">Предпочитаемый способ оплаты</span>
           <select name="settlement_mode" class="field-input w-full">
-            <option value="b2c_cloudpayments">Картой</option>
-            {% if b2b %}<option value="b2b_elba_nominal">По счёту для ИП или компании</option>{% endif %}
+            <option value="agent_transfer">ИП или компания · по счёту через агента</option>
+            <option value="b2c_cloudpayments">Картой · пока только сбор заявок</option>
+
           </select>
         </label>
         <button type="submit" class="primary-button w-full">Опубликовать задачу</button>

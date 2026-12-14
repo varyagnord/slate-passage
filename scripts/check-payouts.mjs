@@ -243,4 +243,21 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
     await checkNpdRegister({owner,site,post,sql,ownerId,payBank,bik,src,dst,bank});
   }
   await expectStatus(await owner.request.get(site+home),200);
+  const transferPath='/admin/exchange/transfers';
+  const deal=randomUUID(), buyer_inn='7703389295';
+  sql(`INSERT INTO exchange_deals(id,deal_number,buyer_id,executor_id,title,settlement_channel,fee_tier,gross_kopecks,applied_fee_bps,platform_fee_kopecks,executor_net_kopecks,status)
+    VALUES('${deal}','agent-test','${ownerId}','${seller}','Test','agent_transfer','standard',10000,1000,1000,9000,'awaiting_funding')`);
+  const issue={deal,agreement:'fixture',bank:payBank,bik,account:src,buyer_inn,verified:'yes'};
+  await expectStatus(await post(owner,transferPath,{...issue,agreement:'wrong'}),400);
+  await expectStatus(await post(owner,transferPath,issue),303);
+  await expectStatus(await post(owner,transferPath,issue),400);
+  await new Promise(resolve=>setTimeout(resolve,30));
+  const movements=[9999,10000].map((n,j)=>movement(deal,'agent-'+j,'credit',n,{counterparty_inn:buyer_inn}));
+  await expectStatus(await uploaded(sheet(src,990000,movements)),303);
+  for(const [j,expected] of [[0,400],[1,303],[1,400]]){
+    const posting=sql(`select id from payout_bank_postings where operation='agent-${j}'`);
+    await expectStatus(await post(owner,transferPath,{deal,posting,verified:'yes'}),expected);
+  }
+  assert.equal(sql(`select status||':'||payment_hold_status from exchange_deals where id='${deal}'`),'in_progress:agent_received');
+  console.log('PASS agency agreement, duplicate invoice, wrong amount, reconciled statement and replay');
 }

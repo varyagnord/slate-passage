@@ -15,7 +15,7 @@
     <p class="text-xs font-semibold uppercase tracking-wide text-(--muted)">
       {% if is_company %}{{ "Компания"|tr }}{% else %}{{ "Независимый разработчик"|tr }}{% endif %}
     </p>
-    <h1 class="mt-2 text-3xl font-extrabold tracking-tight text-(--ink) sm:text-4xl">{% if !photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ photo }}" width="64" height="64">{% endif %}{{ name }}</h1>
+    <h1 class="mt-2 text-3xl font-extrabold tracking-tight text-(--ink) sm:text-4xl">{% if !photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ photo }}?w=96" srcset="/photos/{{ photo }}?w=192 2x" width="64" height="64">{% endif %}{{ name }}</h1>
     {% if !bio.is_empty() %}
     <p class="mt-4 max-w-3xl text-base leading-relaxed text-(--ink-secondary)">{{ bio }}</p>
     {% endif %}

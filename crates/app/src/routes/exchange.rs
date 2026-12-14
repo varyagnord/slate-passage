@@ -394,7 +394,7 @@ pub async fn create_task(
     let is_urgent = checked(&form.is_urgent);
     let is_private_nda = checked(&form.is_private_nda);
     let is_friendly = checked(&form.is_friendly_repeat);
-    let settlement = if form.settlement_mode == "b2b_elba_nominal" && settings.allow_b2b_nominal_escrow {
+    let settlement = if form.settlement_mode=="agent_transfer" { "agent_transfer" } else if form.settlement_mode == "b2b_elba_nominal" && settings.allow_b2b_nominal_escrow {
         "b2b_elba_nominal"
     } else {
         "b2c_cloudpayments"
@@ -410,7 +410,7 @@ pub async fn create_task(
 
     if !matches!(form.category.as_str(),""|"custom-dev"|"54fz-payments"|"speed-cwv"|"erp-1c-sync")
         || !(1..=180).contains(&form.deadline_days) || form.oc_version.chars().count()>80 || form.php_version.chars().count()>40
-        || !matches!(form.settlement_mode.as_str(),"b2c_cloudpayments"|"b2b_elba_nominal") {
+        || !matches!(form.settlement_mode.as_str(),"b2c_cloudpayments"|"b2b_elba_nominal"|"agent_transfer") {
         return Err(AppError::BadRequest("Проверьте категорию, версии, способ оплаты и срок задачи.".into()));
     }
     let category = if form.category.trim().is_empty() {
@@ -758,6 +758,7 @@ pub async fn deal_room(
     )?;
 
     let tpl = ExchangeDealTemplate {
+        invoice: if user.id==deal.buyer_id && deal.payment_hold_status=="b2b_invoice_issued" {sqlx::query_as("SELECT buyer_inn,bik,account,to_char(issued_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') FROM exchange_agent_invoices WHERE deal_id=$1").bind(id).fetch_optional(&state.db).await?}else{None},
         lang,
         deal_id: deal.id.to_string(),
         deal_number: deal.deal_number,

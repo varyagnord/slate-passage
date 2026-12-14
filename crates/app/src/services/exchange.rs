@@ -788,7 +788,7 @@ pub async fn accept_bid_start_escrow(
     if settlement_mode=="b2b_elba_nominal" && !settings.allow_b2b_nominal_escrow {
         return Err(AppError::BadRequest("Оплата по счёту отключена. Согласуйте способ оплаты с исполнителем.".into()));
     }
-    let channel = if settlement_mode == "b2b_elba_nominal" && settings.allow_b2b_nominal_escrow {
+    let channel = if settlement_mode=="agent_transfer" { SettlementChannel::AgentTransfer } else if settlement_mode == "b2b_elba_nominal" && settings.allow_b2b_nominal_escrow {
         SettlementChannel::B2bElbaNominalEdo
     } else {
         SettlementChannel::B2cCloudpayments54Fz
@@ -950,7 +950,7 @@ pub async fn scan_and_submit_milestone(
             "forbidden",
         ));
     }
-    if deal_status != "in_progress" || !matches!(payment_hold_status.as_str(),"held_in_escrow"|"b2b_funded_nominal") {
+    if deal_status != "in_progress" || !matches!(payment_hold_status.as_str(),"held_in_escrow"|"b2b_funded_nominal"|"agent_received") {
         return Err(AppError::BadRequest(
             "Загрузка архива доступна только для активной сделки в работе".into(),
         ));
@@ -1061,7 +1061,7 @@ pub async fn accept_milestone(
             "forbidden",
         ));
     }
-    if deal_status != "in_progress" || !matches!(hold_status.as_str(),"held_in_escrow"|"b2b_funded_nominal") {
+    if deal_status != "in_progress" || !matches!(hold_status.as_str(),"held_in_escrow"|"b2b_funded_nominal"|"agent_received") {
         return Err(AppError::BadRequest(
             "Приёмка этапа недоступна: сделка уже завершена или находится в арбитраже".into(),
         ));
@@ -1330,7 +1330,7 @@ pub async fn resolve_dispute(
                 d.applied_fee_bps, d.b2b_surcharge_bps, disp.status
          FROM exchange_disputes disp
          JOIN exchange_deals d ON d.id = disp.deal_id
-         WHERE disp.id = $1 AND d.status='disputed' AND d.payment_hold_status IN ('held_in_escrow','b2b_funded_nominal') FOR UPDATE",
+         WHERE disp.id = $1 AND d.status='disputed' AND d.payment_hold_status IN ('held_in_escrow','b2b_funded_nominal','agent_received') FOR UPDATE",
     )
     .bind(dispute_id)
     .fetch_optional(&mut *tx)

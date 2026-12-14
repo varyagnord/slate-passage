@@ -121,14 +121,46 @@ try {
   assert.equal((await upload(sample)).status(),303);
   await testBuyer.goto(site+'/profile/photo/customer');
   const url=await testBuyer.locator('main img[src^="/photos/"]').first().getAttribute('src',{timeout:3000});
-  assert.equal((await publicExchange.request.get(site+url)).headers()['content-type'],'image/webp');
+  assert.equal((await publicExchange.request.get(site+url)).headers()['content-type'],'image/avif');
   assert.ok(await testBuyer.locator('a[href="/admin"]').count());
   const taskSlug=sql("select slug from exchange_tasks where title='Проверить скорость магазина'");
   await testBuyer.goto(site+"/exchange/tasks/"+taskSlug);
-  assert.ok(await testBuyer.locator('main img[src="'+url+'"]').count(),"shared task photo");
+  assert.ok(await testBuyer.locator('main img[src^="'+url.split('?')[0]+'"]').count(),"shared task photo");
+  for(const w of [32,64,96,192]){
+    const image=await publicExchange.request.get(site+url.split('?')[0]+'?w='+w);
+    assert.equal(image.headers()['content-type'],'image/avif');
+    const data=await image.body();
+    assert.equal(data.toString('ascii',4,12),'ftypavif');
+    assert.equal(await testBuyer.evaluate(async bytes=>{
+      const img=new Image();img.src='data:image/avif;base64,'+bytes;await img.decode();return img.naturalWidth;
+    },data.toString('base64')),w);
+  }
+  const topicPath=sql("select '/forum/'||c.slug||'/'||t.slug from forum_topics t join forum_categories c on c.id=t.category_id where not t.locked and not t.hidden limit 1");
+  if (topicPath) {
+    await testBuyer.goto(site+topicPath);
+    await testBuyer.locator('#topic-body').evaluate(el=>{
+      const range=document.createRange();range.selectNodeContents(el.querySelector('p')||el);
+      const sel=getSelection();sel.removeAllRanges();sel.addRange(range);
+    });
+    const quote=testBuyer.locator('.forum-selection button').first();
+    await quote.waitFor({timeout:4000});
+    assert.match(await quote.innerText(),/Цитировать/);
+    await quote.click();
+    assert.ok((await testBuyer.locator('[data-reply-quote-input]').inputValue()).length);
+    const editor=testBuyer.locator('[data-forum-reply-form] [data-forum-textarea]');
+    await editor.fill('Текст');await editor.selectText();await editor.press('Control+b');
+    assert.equal(await editor.inputValue(),'**Текст**');
+    const reply=await testBuyer.locator('[data-forum-reply-form]').evaluate(el=>Object.fromEntries(new FormData(el)));
+    assert.equal((await post(testBuyer,topicPath,{...reply,quoted_excerpt:'forged-quote-123'})).status(),400);
+    assert.equal((await post(testBuyer,topicPath,reply)).status(),303);
+    await testBuyer.goto(site+topicPath);
+    assert.ok(await testBuyer.locator('.forum-quote-ref').count());
+    assert.ok(await testBuyer.locator('main img[src^="'+url.split('?')[0]+'"]').count());
+    console.log('PASS quote selection and keyboard formatting');
+  }
   assert.equal((await post(testBuyer,'/profile/photo/customer/delete',{})).status(),303);
   assert.equal((await publicExchange.request.get(site+url)).status(),404);
-  console.log('PASS profile WebP, role isolation, deletion, admin sign-in link');
+  console.log('PASS profile AVIF, role isolation, deletion, admin sign-in link');
   await testBuyer.close();
   await publicExchange.close();
   console.log('PASS exchange intake, audit, desktop and narrow viewport');
@@ -163,6 +195,7 @@ try {
     assert.equal(sql("select count(*) from module_subscription_plans where service_code='strizh' and enabled"),'3');
     assert.equal((await owner.goto(site+'/admin/payments/refunds')).status(),200);
     assert.equal((await owner.goto(site+'/admin/payments/support')).status(),200);
+    assert.equal((await owner.goto(site+'/admin/exchange/transfers')).status(),200);
     console.log('PASS grouped support, discounts, removal, refund screen');
     assert.equal(sql("select count(*) from module_subscriptions"),'0');
     console.log('PASS subscription price split, invalid inputs, seller preview and no implicit charges');

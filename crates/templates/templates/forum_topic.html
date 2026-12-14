@@ -8,7 +8,7 @@
   <article class="forum-question-card">
     <header class="forum-question-head">
       <div class="forum-question-top">
-        <span class="forum-avatar forum-avatar-lg" aria-hidden="true">{% if t.photo.is_empty() %}{{ t.author_initial }}{% else %}<img class="profile-thumb" alt="" loading="lazy" src="/photos/{{ t.photo }}" width="36" height="36">{% endif %}</span>
+        <span class="forum-avatar forum-avatar-lg" aria-hidden="true">{% if t.photo.is_empty() %}{{ t.author_initial }}{% else %}<img class="profile-thumb" alt="" loading="lazy" src="/photos/{{ t.photo }}?w=64" srcset="/photos/{{ t.photo }}?w=96 2x" width="36" height="36">{% endif %}</span>
         <div class="min-w-0 flex-1">
           <h1>{{ t.title }}</h1>
           <p class="forum-meta">
@@ -62,7 +62,7 @@
     </div>
     {% endif %}
 
-    <div class="prose forum-body" hx-ignore>{{ t.html|safe }}</div>
+    <div class="prose forum-body" id="topic-body" data-post-body data-post-author="{{ t.author }}" hx-ignore>{{ t.html|safe }}</div>
 
     <div id="forum-solution-banner">
       {% if !t.solution.is_empty() %}

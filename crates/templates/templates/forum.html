@@ -91,7 +91,7 @@
         <ol class="forum-leaders">
           {% for h in leaderboard %}
           <li class="forum-leader-row">
-            <span class="forum-avatar forum-avatar-sm" aria-hidden="true">{% if h.photo.is_empty() %}{{ h.initial }}{% else %}<img class="profile-thumb" alt="" loading="lazy" src="/photos/{{ h.photo }}" width="36" height="36">{% endif %}</span>
+            <span class="forum-avatar forum-avatar-sm" aria-hidden="true">{% if h.photo.is_empty() %}{{ h.initial }}{% else %}<img class="profile-thumb" alt="" loading="lazy" src="/photos/{{ h.photo }}?w=64" srcset="/photos/{{ h.photo }}?w=96 2x" width="36" height="36">{% endif %}</span>
             <div class="forum-leader-info">
               <strong>{{ h.name }}</strong>
               <span>{{ h.role }} · <span class="tabular-nums">{{ h.solutions }}</span> {{ "реш."|tr }}</span>
