@@ -1,0 +1,13 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'ru.miro.probe'
+    compileSdk 36
+    buildFeatures { aidl true }
+    defaultConfig {
+        applicationId 'ru.miro.probe'
+        minSdk 23
+        targetSdk 36
+        versionCode 1
+        versionName '1.0'
+    }
+}

@@ -4,7 +4,7 @@ android {
  compileSdk 36
  defaultConfig {
   applicationId 'ru.miro.fiscal.lab'
-  minSdk 24
+  minSdk 23
   targetSdk 36
   versionCode 1
   testInstrumentationRunner 'ru.miro.fiscal.LabTests'
