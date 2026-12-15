@@ -1,0 +1,24 @@
+[Unit]
+Description=Refresh statement-only SberBusiness access for Mir OpenCart
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/miro-sber-statements/grant.json
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/miro-sber-statements refresh
+TimeoutStartSec=45
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/miro-sber-statements /etc/miropencart/services
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_CHOWN

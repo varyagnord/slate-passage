@@ -99,8 +99,16 @@ pub async fn reserve(
     Extension(a): Extension<AdminSession>,
     Form(f): Form<Reserve>,
 ) -> Result<Redirect, AppError> {
-    let mut tx = s.db.begin().await?;
-    strong(&mut tx, a).await?;
+    reserve_checked(&s,Some(a),f.request_id,f.order).await
+}
+pub(super) async fn reserve_checked(s:&AppState,admin:Option<AdminSession>,request_id:Uuid,order:Uuid)->Result<Redirect,AppError>{
+    let f=Reserve{request_id,order};
+    let mut tx=s.db.begin().await?;
+    let automatic=admin.is_none();
+    let actor=if let Some(a)=admin { strong(&mut tx,a).await?; a.user_id } else {
+        if std::env::var("PAYOUT_AUTO_RESERVE").as_deref()!=Ok("1"){return Err(bad("Автоматический резерв выключен."));}
+        super::admin_access::OWNER
+    };
     if !pilot() {
         return Err(bad("Боевой пилот ещё не открыт."));
     }
@@ -113,7 +121,15 @@ pub async fn reserve(
         .ok_or(AppError::NotFound)?;
     let seller:Uuid=sqlx::query_scalar("SELECT sp.user_id FROM seller_profiles sp JOIN order_items i ON i.seller_id=sp.user_id WHERE i.order_id=$1 AND sp.user_id<>$2
         AND sp.verified_at IS NOT NULL AND sp.legal_type IN ('ooo','ip','self_employed_npd') AND sp.payout_state='ready' FOR UPDATE OF sp")
-        .bind(f.order).bind(a.user_id).fetch_optional(&mut *tx).await?.ok_or_else(||bad("Проверьте статус выплат и реквизиты автора."))?;
+        .bind(f.order).bind(actor).fetch_optional(&mut *tx).await?.ok_or_else(||bad("Проверьте статус выплат и реквизиты автора."))?;
+    let intent = sqlx::query_as::<_,(Uuid,Uuid,i64,Uuid)>("SELECT id,anchor_id,amount,recipient_version FROM seller_pay_requests WHERE seller=$1 AND state IN ('queued','review') FOR UPDATE")
+        .bind(seller).fetch_optional(&mut *tx).await?;
+    if intent.is_some_and(|(id,order,_,_)| id!=f.request_id || order!=f.order) || (intent.is_none() && (automatic || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM seller_pay_requests WHERE id=$1 AND state<>'reserved')").bind(f.request_id).fetch_one(&mut *tx).await?)) {
+        return Err(bad("Проверьте активную заявку в казначействе."));
+    }
+    if automatic && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM seller_pay_requests WHERE id=$1 AND state='queued')").bind(f.request_id).fetch_one(&mut *tx).await? {return Err(bad("Заявка требует проверки."));}
+    let limit=intent.map(|v|v.2);
+    let version=intent.map(|v|v.3);
     if let Some(old) =
         sqlx::query_scalar::<_, Uuid>("SELECT order_id FROM payout_instructions WHERE id=$1")
             .bind(f.request_id)
@@ -142,37 +158,43 @@ pub async fn reserve(
             "Сначала сверьте возвраты, долги и неподтверждённые начисления автора.",
         ));
     }
-    let (bik,acct):(String,String)=sqlx::query_as("SELECT billing_snapshot#>>'{bank,bik}',billing_snapshot#>>'{bank,account}' FROM business_orders WHERE order_id=$1 AND NOT is_test AND reconciliation='verified'")
-        .bind(f.order).fetch_optional(&mut *tx).await?.ok_or_else(||bad("В пилоте доступны оплаченные и сверенные счета Эльбы."))?;
+    let (bik,acct):(String,String)=sqlx::query_as("SELECT bik,account FROM payout_funding_groups WHERE order_id=$1")
+        .bind(f.order).fetch_optional(&mut *tx).await?.ok_or_else(||bad("Нет подтверждённых начислений по этому заказу."))?;
     let source = account_digest(&bik, &acct)?;
     lock_funds(&mut tx, &source).await?;
     // The chosen sale identifies the contract and source; allocate every positive,
     // mature line in that pool while holding the seller and account locks.
     let inserted=sqlx::query("WITH anchor AS (SELECT * FROM payout_funding_groups WHERE order_id=$5)
         INSERT INTO payout_instructions(id,item_id,order_id,seller_id,mode,bank,source_digest,beneficiary_ref,recipient_digest,amount,report_ref,reserved_by,recipient_version,recipient_name,recipient_inn,recipient_kpp,source_account,source_bik)
-        SELECT $1,v.item_id,v.order_id,v.seller_id,v.mode,CASE WHEN v.mode='nominal' THEN v.preferred_bank ELSE coalesce((SELECT bank FROM payout_bank_statements WHERE source_digest=$2 AND beneficiary='' ORDER BY as_of DESC LIMIT 1),v.preferred_bank) END,$2,v.beneficiary_ref,k.recipient_digest,v.group_free,v.report_version::text,$3,k.id,sp.legal_name,sp.inn,coalesce(sp.kpp,''),v.account,v.bik
+        SELECT $1,v.item_id,v.order_id,v.seller_id,v.mode,CASE WHEN v.mode='nominal' THEN v.preferred_bank ELSE coalesce((SELECT bank FROM payout_bank_statements WHERE source_digest=$2 AND beneficiary='' ORDER BY as_of DESC LIMIT 1),v.preferred_bank) END,$2,v.beneficiary_ref,k.recipient_digest,coalesce($7::bigint,v.group_free),v.report_version::text,$3,k.id,sp.legal_name,sp.inn,coalesce(sp.kpp,''),v.account,v.bik
         FROM anchor v JOIN seller_profiles sp ON sp.user_id=v.seller_id JOIN payout_policy p ON p.singleton
         JOIN LATERAL(SELECT * FROM payout_recipient_versions WHERE seller_id=sp.user_id ORDER BY id DESC LIMIT 1) k ON k.usable_after<=now() AND k.inn=sp.inn
-        WHERE v.group_free>=CASE WHEN sp.tax_regime<>'npd' THEN p.min_business
+        WHERE ($8::uuid IS NULL OR k.id=$8) AND coalesce($7::bigint,v.group_free)<=v.group_free AND coalesce($7::bigint,v.group_free)>=CASE WHEN sp.tax_regime<>'npd' THEN p.min_business
           WHEN v.preferred_bank='tochka' THEN p.min_npd_tochka WHEN v.preferred_bank='tbank' THEN p.min_npd_tbank END AND sp.legal_name<>''
         AND (sp.tax_regime<>'npd' OR (SELECT count(DISTINCT n.kind) FROM npd_orders n JOIN payout_candidates g ON g.order_id=n.order_id
           WHERE n.pilot_id=(SELECT pilot_id FROM npd_orders WHERE order_id=v.order_id) AND
              (g.seller_id,g.seller_agreement_id,g.mode,g.bik,g.account)=(v.seller_id,v.seller_agreement_id,v.mode,v.bik,v.account))=2) AND v.seller_id=$4 AND (v.mode='operating' OR $6)")
-        .bind(f.request_id).bind(&source).bind(a.user_id).bind(seller).bind(f.order).bind(nominal_pilot()).execute(&mut *tx).await?;
+        .bind(f.request_id).bind(&source).bind(actor).bind(seller).bind(f.order).bind(nominal_pilot()).bind(limit).bind(version).execute(&mut *tx).await?;
     if inserted.rows_affected() != 1 {
         return Err(bad(
             "Проверьте принятый отчёт, холд, общий порог по договору и дату проверки реквизитов.",
         ));
     }
     sqlx::query("INSERT INTO payout_allocations(instruction_id,item_id,amount,report_version)
-        SELECT $1,v.item_id,v.free,v.report_version FROM payout_funding_groups v JOIN payout_funding_groups anchor
+        SELECT $1,item_id,least(free,cap-before_amount)::bigint,report_version FROM (
+        SELECT v.item_id,v.free,v.report_version,coalesce($3::bigint,v.group_free) cap,
+        sum(v.free) OVER(ORDER BY (v.order_id=$2) DESC,v.paid_at,v.item_id)-v.free AS before_amount
+        FROM payout_funding_groups v JOIN payout_funding_groups anchor
         ON anchor.order_id=$2 AND v.seller_id=anchor.seller_id AND v.seller_agreement_id=anchor.seller_agreement_id
         AND (v.mode,v.bik,v.account,v.account_id,v.beneficiary_ref) IS NOT DISTINCT FROM
-        (anchor.mode,anchor.bik,anchor.account,anchor.account_id,anchor.beneficiary_ref)")
-        .bind(f.request_id).bind(f.order).execute(&mut *tx).await?;
+        (anchor.mode,anchor.bik,anchor.account,anchor.account_id,anchor.beneficiary_ref)) lines WHERE before_amount<cap")
+        .bind(f.request_id).bind(f.order).bind(limit).execute(&mut *tx).await?;
     if !sqlx::query_scalar::<_,bool>("SELECT i.amount=(SELECT sum(amount) FROM payout_allocations WHERE instruction_id=i.id) FROM payout_instructions i WHERE i.id=$1")
         .bind(f.request_id).fetch_one(&mut *tx).await? {return Err(bad("Состав начислений изменился. Обновите страницу."));}
     check_funds(&mut tx, f.request_id).await?;
+    if intent.is_some() {
+        sqlx::query("UPDATE seller_pay_requests SET state='reserved',instruction=id,automatic=$2 WHERE id=$1").bind(f.request_id).bind(automatic).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(Redirect::to(HOME))
 }

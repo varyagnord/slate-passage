@@ -284,3 +284,17 @@ impl AgentTransfers {
         self.fixed.iter().find(|row|row.0==id)
     }
 }
+pub struct PayPanel{
+pub cadence:String,pub key:String,pub busy:bool,pub enabled:bool,
+pub options:Vec<(String,String,String,String,bool,String)>,
+pub history:Vec<(String,String,String,&'static str,bool)>
+}
+#[derive(Template)]
+#[template(path="treasury.html")]
+pub struct Treasury{
+pub lang:String,pub simulation:Option<(String,String)>,pub liability:String,pub exchange:String,pub unmatched:i64,pub alarms:i64,
+pub statements:Vec<(String,String,String,bool)>,
+pub pending:Vec<(String,String,String,String,&'static str,&'static str,String)>,
+pub credits:Vec<(String,String,String,String,String)>,
+pub batches:Vec<(String,String,i64,String,String,String,String,String,bool)>
+}

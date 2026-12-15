@@ -62,6 +62,15 @@ async fn public_card(state: &AppState, product: &Product) -> Result<bool, AppErr
     if state.config.cloudpayments_mode == "test" {
         return Ok(state.config.cloudpayments_test_buyer.is_none() && state.config.primary_origin.scheme()!="https");
     }
+    if state.config.cloudpayments_live_scope!="public" { return Ok(false); }
+    if !product.direct_seller && (std::env::var("PAYOUT_AGENT_RECONCILIATION").as_deref()!=Ok("1")
+        || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM cp_expected e JOIN orders o ON o.id=e.sale
+            LEFT JOIN cp_lines l ON l.operation=e.operation LEFT JOIN cp_tax_reviews t ON t.batch=l.batch
+            WHERE t.batch IS NULL AND o.paid_at<now()-interval '7 days')
+            OR EXISTS(SELECT FROM cp_batches b JOIN payout_bank_postings m ON m.id=b.posting JOIN payout_bank_postings rev
+            ON rev.bank=m.bank AND rev.source_digest=m.source_digest AND rev.reverses=m.operation)").fetch_one(&state.db).await?) {
+        return Ok(false);
+    }
     if !product.checkout_ready || !activation_ready(state, product, false) {
         return Ok(false);
     }
@@ -703,7 +712,7 @@ async fn receipt(
             let phone = phone.unwrap_or_default();
             if name.trim().is_empty()
                 || crate::services::commission::validate_inn_checksum(&inn).is_err()
-                || ((npd || fiscal_cfg.require_purveyor_tags) && phone.trim().is_empty())
+                || ((!test || npd || fiscal_cfg.require_purveyor_tags) && phone.trim().is_empty())
             {
                 return Err(config_error());
             }

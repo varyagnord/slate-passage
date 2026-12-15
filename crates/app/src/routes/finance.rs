@@ -1,0 +1,434 @@
+use super::{
+    admin_access,
+    auth::{AdminSession, require_same_origin},
+    media::seller_id,
+    payout_treasury,
+    payouts::{amount, bad},
+    visitor::no_store,
+};
+use crate::{
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    services::payouts::{nonnegative_rubles, rubles},
+    state::AppState,
+};
+use axum::{
+    Form,
+    extract::{Extension, Multipart, State},
+    http::{HeaderMap, header},
+    response::{Redirect, Response},
+};
+use miropencart_templates::exchange::{PayPanel, Treasury};
+use serde::Deserialize;
+use uuid::Uuid;
+const HOME: &str = "/admin/treasury";
+const SELLER: &str = "/seller/payouts";
+fn label(state: &str) -> &'static str {
+    match state {
+        "queued" => "В очереди",
+        "cancelled" => "Отменена",
+        "reserved" => "Сумма зарезервирована",
+        "review" => "На проверке",
+        _ => super::payouts::status(state),
+    }
+}
+
+pub(super) async fn author(s: &AppState, id: Uuid) -> Result<PayPanel, AppError> {
+    let cadence = sqlx::query_scalar("SELECT cadence FROM seller_pay_schedule WHERE seller=$1")
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await?
+        .unwrap_or_else(|| "manual".to_string());
+    let options=sqlx::query_as::<_,(Uuid,String,i64,i64)>("SELECT order_id,preferred_bank,amount,minimum FROM seller_pay_options WHERE seller_id=$1 AND minimum IS NOT NULL ORDER BY amount DESC").bind(id).fetch_all(&s.db).await?
+.into_iter().map(|(id,bank,n,m)|(id.to_string(),bank,amount(n),amount(m),n>=m,format!("{}.{:02}",n/100,n%100))).collect();
+    let rows=sqlx::query_as::<_,(Uuid,String,i64,String)>("SELECT r.id,to_char(requested_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),r.amount,coalesce(i.state,r.state) FROM seller_pay_requests r LEFT JOIN payout_instruction_status i ON i.id=r.instruction WHERE r.seller=$1 ORDER BY requested_at DESC LIMIT 20").bind(id).fetch_all(&s.db).await?;
+    let busy = rows
+        .iter()
+        .any(|r| matches!(r.3.as_str(), "queued" | "review"));
+    let history = rows
+        .into_iter()
+        .map(|(id, d, n, t)| {
+            (
+                id.to_string(),
+                d,
+                amount(n),
+                label(&t),
+                matches!(t.as_str(), "queued" | "review"),
+            )
+        })
+        .collect();
+    Ok(PayPanel {
+        cadence,
+        options,
+        history,
+        busy,
+        enabled: payout_treasury::pilot(),
+        key: Uuid::now_v7().to_string(),
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Request {
+    action: String,
+    cadence: Option<String>,
+    id: Option<Uuid>,
+    order: Option<Uuid>,
+    sum: Option<String>,
+}
+pub async fn request(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Form(f): Form<Request>,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&s, &headers)?;
+    let uid = seller_id(&s, &headers).await?;
+    let err = || bad("Проверьте сумму, порог выплаты и состояние заявки. Обновите страницу.");
+    let mut tx = s.db.begin().await?;
+    sqlx::query("SELECT 1 FROM seller_profiles WHERE user_id=$1 FOR UPDATE")
+        .bind(uid)
+        .fetch_one(&mut *tx)
+        .await?;
+    match f.action.as_str(){
+"schedule" if payout_treasury::pilot()=>{
+let v=f.cadence.filter(|v|matches!(v.as_str(),"manual"|"weekly"|"monthly")).ok_or_else(err)?;
+sqlx::query("INSERT INTO seller_pay_schedule(seller,cadence) VALUES($1,$2) ON CONFLICT(seller) DO UPDATE SET cadence=$2,changed_at=now()").bind(uid).bind(v).execute(&mut *tx).await?;
+},
+"cancel"=>{
+if sqlx::query("UPDATE seller_pay_requests SET state='cancelled' WHERE id=$1 AND seller=$2 AND state IN ('queued','review')").bind(f.id.ok_or_else(err)?).bind(uid).execute(&mut *tx).await?.rows_affected()!=1{return Err(err())}
+},
+"request" if payout_treasury::pilot()=>{
+let id=f.id.ok_or_else(err)?;
+let order=f.order.ok_or_else(err)?;
+let sum=f.sum.as_deref().and_then(rubles).ok_or_else(err)?;
+let saved=sqlx::query("INSERT INTO seller_pay_requests(id,seller,anchor_id,amount,cadence,recipient_version)
+ SELECT $1,$2,$3,$4,'manual',recipient FROM seller_pay_options WHERE seller_id=$2 AND order_id=$3 AND $4 BETWEEN minimum AND amount ON CONFLICT DO NOTHING")
+.bind(id).bind(uid).bind(order).bind(sum).execute(&mut *tx).await?;
+if saved.rows_affected()==0 && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM seller_pay_requests WHERE id=$1 AND seller=$2 AND anchor_id=$3 AND amount=$4)").bind(id).bind(uid).bind(order).bind(sum).fetch_one(&mut *tx).await? {return Err(err())}
+},_=>return Err(err())}
+    tx.commit().await?;
+    Ok(Redirect::to(SELLER))
+}
+
+async fn cycle(s: &AppState) -> Result<(), AppError> {
+    sqlx::query("INSERT INTO payout_owner_notices(dedup,title,target)
+        SELECT 'cp-review:'||b.batch,'Проверьте доход по возмещению в КУДиР','/admin/treasury'
+        FROM cp_batches b LEFT JOIN cp_tax_reviews t USING(batch) WHERE t.batch IS NULL AND b.created_at<now()-interval '24 hours'
+        UNION ALL SELECT 'cp-reversal:'||b.batch,'Банк отменил возмещение. Приостановите расчёты и проверьте реестр','/admin/treasury'
+        FROM cp_batches b JOIN payout_bank_postings m ON m.id=b.posting JOIN payout_bank_postings x
+        ON x.bank=m.bank AND x.source_digest=m.source_digest AND x.reverses=m.operation
+        ON CONFLICT DO NOTHING").execute(&s.db).await?;
+    if !payout_treasury::pilot() {
+        return Ok(());
+    }
+    sqlx::query("WITH today AS (SELECT (now() AT TIME ZONE 'Europe/Moscow')::date AS d),
+ due AS (SELECT p.seller,p.cadence,date_trunc(CASE WHEN p.cadence='weekly' THEN 'week' ELSE 'month' END,d::timestamp)::date AS period
+ FROM seller_pay_schedule p CROSS JOIN today WHERE p.cadence<>'manual' AND (p.changed_at AT TIME ZONE 'Europe/Moscow')::date <
+ date_trunc(CASE WHEN p.cadence='weekly' THEN 'week' ELSE 'month' END,d::timestamp)::date
+ AND EXISTS(SELECT FROM payout_calendar WHERE working AND day=d)
+ AND NOT EXISTS(SELECT FROM seller_pay_requests r WHERE r.seller=p.seller AND r.state IN ('queued','review')))
+ INSERT INTO seller_pay_requests(id,seller,anchor_id,amount,cadence,period,recipient_version)
+ SELECT uuidv7(),d.seller,g.order_id,g.amount,d.cadence,d.period,g.recipient FROM due d JOIN LATERAL
+ (SELECT * FROM seller_pay_options WHERE seller_id=d.seller AND amount>=minimum ORDER BY amount DESC,order_id LIMIT 1) g ON true
+ ON CONFLICT DO NOTHING").execute(&s.db).await?;
+    sqlx::query("INSERT INTO payout_owner_notices(dedup,title,target) SELECT 'pay:'||id::text,'Новая заявка на выплату','/admin/treasury' FROM seller_pay_requests WHERE state='queued' ON CONFLICT DO NOTHING").execute(&s.db).await?;
+    if std::env::var("PAYOUT_AUTO_RESERVE").as_deref() != Ok("1") {
+        return Ok(());
+    }
+    let rows=sqlx::query_as::<_,(Uuid,Uuid)>("WITH due AS (SELECT id FROM seller_pay_requests WHERE state='queued' AND next_attempt<=now() ORDER BY next_attempt LIMIT 12 FOR UPDATE SKIP LOCKED)
+UPDATE seller_pay_requests r SET next_attempt=now()+interval '10 minutes' FROM due WHERE r.id=due.id RETURNING r.id,r.anchor_id").fetch_all(&s.db).await?;
+    for (id, order) in rows {
+        if payout_treasury::reserve_checked(s, None, id, order)
+            .await
+            .is_err()
+        {
+            sqlx::query(
+                "UPDATE seller_pay_requests SET state='review' WHERE id=$1 AND state='queued'",
+            )
+            .bind(id)
+            .execute(&s.db)
+            .await?;
+        }
+    }
+    Ok(())
+}
+pub async fn worker(s: AppState) {
+    loop {
+        if cycle(&s).await.is_err() {
+            tracing::warn!("Payout queue requires review");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+}
+
+const HEADER: &str =
+    "batch_id,settled_on,transaction_id,order_id,kind,gross_kopecks,fee_kopecks,net_kopecks";
+fn parse(raw: &str) -> Result<(String, String, serde_json::Value), AppError> {
+    let err = || {
+        bad(
+            "Нужен один реестр CloudPayments с заголовком, датой и суммами в копейках. Проверьте столбцы и повторы.",
+        )
+    };
+    let mut lines = raw.trim_start_matches('\u{feff}').lines();
+    if lines.next() != Some(HEADER) {
+        return Err(err());
+    }
+    let mut key = None;
+    let mut seen = std::collections::HashSet::new();
+    let mut data = vec![];
+    for row in lines {
+        let fields = row.split(',').collect::<Vec<_>>();
+        let [batch, date, op, order, kind, g, f, n] = fields.as_slice() else {
+            return Err(err());
+        };
+        if key.get_or_insert((*batch, *date)) != &(*batch, *date)
+            || batch.len() > 80
+            || !batch
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            || !batch
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || op.is_empty()
+            || op.len() > 30
+            || op.starts_with('0')
+            || !op.bytes().all(|x| x.is_ascii_digit())
+            || !seen.insert(*op)
+            || seen.len() > 10000
+        {
+            return Err(err());
+        }
+        time::Date::parse(
+            date,
+            time::macros::format_description!("[year]-[month]-[day]"),
+        )
+        .map_err(|_| err())?;
+        let id = Uuid::parse_str(order).map_err(|_| err())?;
+        let num = |s: &str| {
+            s.parse::<i64>()
+                .ok()
+                .filter(|v| v.unsigned_abs() <= 100_000_000_000_000)
+                .ok_or_else(err)
+        };
+        let (gross, fee, net) = (num(g)?, num(f)?, num(n)?);
+        if !matches!((*kind, gross), ("payment", 1..) | ("refund", ..=-1))
+            || gross - fee != net
+            || fee.unsigned_abs() > gross.unsigned_abs()
+            || fee < 0 && gross > 0
+        {
+            return Err(err());
+        }
+        data.push(serde_json::json!({"op":op,"sale":id,"gross":gross,"fee":fee,"net":net}));
+    }
+    let (b, d) = key.ok_or_else(err)?;
+    Ok((b.into(), d.into(), serde_json::Value::Array(data)))
+}
+
+pub async fn import(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+    headers: HeaderMap,
+    mut file: Multipart,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&s, &headers)?;
+    super::payouts::owner(a)?;
+    let err = || {
+        bad("Проверьте банковскую операцию, сумму, дату и состав возмещения. Реестр не сохранён.")
+    };
+    let (mut posting, mut csv, mut payer) = (None, None, None);
+    while let Some(v) = file.next_field().await.map_err(|_| err())? {
+        match v.name() {
+            Some("payer") if payer.is_none() => payer = Some(v.text().await.map_err(|_| err())?),
+            Some("posting") if posting.is_none() => {
+                posting =
+                    Some(Uuid::parse_str(&v.text().await.map_err(|_| err())?).map_err(|_| err())?)
+            }
+            Some("csv") if csv.is_none() => {
+                csv = Some(
+                    String::from_utf8(v.bytes().await.map_err(|_| err())?.to_vec())
+                        .map_err(|_| err())?,
+                )
+            }
+            _ => return Err(err()),
+        }
+    }
+    let (batch, date, rows) = parse(&csv.ok_or_else(err)?)?;
+    let count = rows.as_array().ok_or_else(err)?.len();
+    let mut tx = admin_access::management(&s, a).await?;
+    let added=sqlx::query("INSERT INTO cp_batches(batch,settled,posting,imported_by)
+SELECT $1,$2::text::date,m.id,$4 FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api
+WHERE m.id=$3 AND m.counterparty_inn=$5 AND $5 ~ '^[0-9]{10}$' AND m.direction='credit' AND m.beneficiary='' AND m.document IS NULL AND m.reverses IS NULL
+AND (m.booked_at AT TIME ZONE 'Europe/Moscow')::date=$2::text::date AND NOT EXISTS(SELECT FROM payout_bank_postings x WHERE x.bank=m.bank AND x.source_digest=m.source_digest AND x.reverses=m.operation)
+ON CONFLICT DO NOTHING").bind(&batch).bind(&date).bind(posting.ok_or_else(err)?).bind(a.user_id).bind(payer.ok_or_else(err)?).execute(&mut *tx).await.map_err(|_|err())?;
+    if added.rows_affected() != 1 {
+        return Err(err());
+    }
+    let n=sqlx::query("INSERT INTO cp_lines(operation,batch,sale,gross,acquiring,net,model,income,principal)
+SELECT x.op,$1,x.sale,x.gross,x.fee,x.net,e.model,e.income,x.gross-e.income FROM jsonb_to_recordset($2) x(op text,sale uuid,gross bigint,fee bigint,net bigint)
+JOIN cp_expected e ON e.operation=x.op AND e.sale=x.sale AND e.gross=x.gross ON CONFLICT DO NOTHING")
+.bind(&batch).bind(&rows).execute(&mut *tx).await?;
+    if n.rows_affected()!=count as u64||!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM cp_summary c JOIN payout_bank_postings m ON m.id=c.posting AND c.net=m.amount WHERE c.batch=$1)").bind(&batch).fetch_one(&mut *tx).await?{return Err(err())}
+    tx.commit().await?;
+    Ok(Redirect::to(HOME))
+}
+#[derive(Deserialize)]
+pub struct Review {
+    batch: String,
+    income: i64,
+    verified: Option<String>,
+}
+pub async fn review(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(f): Form<Review>,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&s, &headers)?;
+    let mut tx = admin_access::management(&s, a).await?;
+    if f.verified.as_deref()!=Some("yes")||sqlx::query("INSERT INTO cp_tax_reviews(batch,reviewer,income) SELECT batch,$2,income FROM cp_summary WHERE batch=$1 AND income=$3 ON CONFLICT DO NOTHING").bind(&f.batch).bind(a.user_id).bind(f.income).execute(&mut *tx).await?.rows_affected()!=1{return Err(bad("Сумма дохода не совпала или реестр уже проверен."))}
+    tx.commit().await?;
+    Ok(Redirect::to(HOME))
+}
+pub async fn export(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+) -> Result<Response, AppError> {
+    let mut tx = admin_access::management(&s, a).await?;
+    let lines=sqlx::query_scalar::<_,String>("SELECT concat_ws(';',b.settled::text,l.batch,l.operation,l.sale::text,l.model,l.gross,l.acquiring,l.net,coalesce(l.income::text,'REVIEW'),coalesce(l.principal::text,'REVIEW'),CASE WHEN r.batch IS NULL THEN 'open' ELSE 'checked' END)
+FROM cp_lines l JOIN cp_batches b USING(batch) LEFT JOIN cp_tax_reviews r USING(batch) ORDER BY b.settled,l.batch,l.operation LIMIT 50001").fetch_all(&mut *tx).await?;
+    if lines.len() > 50000 {
+        return Err(bad("Слишком много строк для одного файла."));
+    }
+    let out = format!(
+        "\u{feff}Дата;Реестр;Транзакция;Заказ;Модель;Оплата_коп;Эквайринг_коп;Банк_коп;Расчёт_дохода_коп;Автор_коп;Сверка\r\n{}\r\n",
+        lines.join("\r\n")
+    );
+    Ok(no_store((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=settlements.csv",
+            ),
+        ],
+        out,
+    )))
+}
+
+#[derive(Deserialize, Default)]
+pub struct Simulation {
+    own: Option<String>,
+    reserve: Option<String>,
+    rate: Option<String>,
+    days: Option<u32>,
+}
+fn simulate(f: Simulation) -> Result<Option<(String, String)>, AppError> {
+    if f.own.is_none() {
+        return Ok(None);
+    }
+    let parse = |v: Option<String>| {
+        v.as_deref()
+            .and_then(nonnegative_rubles)
+            .filter(|x| *x <= 100_000_000_000_000)
+            .ok_or_else(|| bad("Укажите сумму в рублях с точностью до копейки."))
+    };
+    let own = parse(f.own)?;
+    let reserve = parse(f.reserve)?;
+    let rate = parse(f.rate)?;
+    let days = f.days.unwrap_or(0);
+    if rate > 10000 || !(1..=365).contains(&days) {
+        return Err(bad("Срок от 1 до 365 дней, ставка от 0 до 100%."));
+    }
+    let free = (own - reserve).max(0);
+    let interest = (i128::from(free) * i128::from(rate) * i128::from(days) + 1825000) / 3650000;
+    Ok(Some((amount(free), amount(interest as i64))))
+}
+
+pub async fn dashboard(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+) -> Result<Response, AppError> {
+    render(&s, a, lang, None).await
+}
+pub async fn estimate(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(f): Form<Simulation>,
+) -> Result<Response, AppError> {
+    require_same_origin(&s, &headers)?;
+    render(&s, a, lang, simulate(f)?).await
+}
+async fn render(
+    s: &AppState,
+    a: AdminSession,
+    lang: String,
+    simulation: Option<(String, String)>,
+) -> Result<Response, AppError> {
+    let mut tx = admin_access::management(s, a).await?;
+    let pending=sqlx::query_as::<_,(Uuid,String,Uuid,i64,String,String,String)>("SELECT r.id,u.display_name,r.anchor_id,r.amount,r.state,r.cadence,to_char(r.requested_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI') FROM seller_pay_requests r JOIN users u ON u.id=r.seller WHERE r.state IN ('queued','review') ORDER BY r.requested_at LIMIT 100").fetch_all(&mut *tx).await?
+.into_iter().map(|(id,u,o,n,t,c,d)|(id.to_string(),u,o.to_string(),amount(n),label(&t),match c.as_str(){"weekly"=>"за неделю","monthly"=>"за месяц",_=>"по заявке"},d)).collect();
+    let statements=sqlx::query_as::<_,(String,String,i64,bool)>("SELECT DISTINCT ON (bank,source_digest) bank,to_char(as_of AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),closing,as_of>now()-interval '30 minutes' FROM payout_bank_statements WHERE beneficiary='' AND bank_api ORDER BY bank,source_digest,as_of DESC").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,n,f)|(b,d,amount(n),f)).collect();
+    let credits=sqlx::query_as::<_,(Uuid,String,String,i64,String)>("SELECT m.id,m.bank,to_char(m.booked_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),m.amount,right(m.operation,10) FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api WHERE m.beneficiary='' AND m.direction='credit' AND m.reverses IS NULL AND m.document IS NULL AND NOT EXISTS(SELECT FROM cp_batches WHERE posting=m.id) AND NOT EXISTS(SELECT FROM exchange_agent_matches WHERE posting_id=m.id) ORDER BY m.booked_at DESC LIMIT 300").fetch_all(&mut *tx).await?.into_iter().map(|(i,b,d,n,r)|(i.to_string(),b,d,amount(n),r)).collect();
+    let batches=sqlx::query_as::<_,(String,String,i64,i64,i64,i64,Option<i64>,Option<i64>,bool)>("SELECT batch,settled::text,lines,gross,acquiring,net,income,principal,reviewed FROM cp_summary ORDER BY settled DESC,batch LIMIT 100").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,l,g,f,n,i,p,r)|(b,d,l,amount(g),amount(f),amount(n),i.map(amount).unwrap_or_default(),p.map(amount).unwrap_or_default(),r)).collect();
+    let (liability,exchange,unmatched,alarms):(i64,i64,i64,i64)=sqlx::query_as("SELECT
+(SELECT coalesce(sum(greatest(0,v.remaining-coalesce(t.sent,0))),0)::bigint FROM payout_sale_balances v LEFT JOIN payout_item_totals t USING(item_id)),
+(SELECT coalesce(sum(coalesce(q.executor_net+q.buyer_refund,f.amount_kopecks)-coalesce((SELECT sum(l.amount) FROM exchange_agent_legs l JOIN exchange_agent_debits d ON d.leg_id=l.id WHERE l.deal_id=f.deal_id),0)),0)::bigint FROM exchange_funding f LEFT JOIN exchange_settlement_queue q USING(deal_id) WHERE f.channel='agent_transfer'),
+(SELECT count(*) FROM cp_expected e WHERE NOT EXISTS(SELECT FROM cp_lines l WHERE l.operation=e.operation)),
+(SELECT count(*) FROM cp_batches b JOIN payout_bank_postings m ON m.id=b.posting JOIN payout_bank_postings rev ON rev.bank=m.bank AND rev.source_digest=m.source_digest AND rev.reverses=m.operation)").fetch_one(&mut *tx).await?;
+    Ok(no_store(HtmlTemplate(Treasury {
+        lang,
+        statements,
+        pending,
+        batches,
+        credits,
+        simulation,
+        liability: amount(liability),
+        exchange: amount(exchange),
+        unmatched,
+        alarms,
+    })))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_and_unique() {
+        let row = "test_1,2026-12-14,17,019af100-0000-7000-8000-000000000001,payment,1000000,30000,970000";
+        let csv = format!("{HEADER}\n{row}");
+        assert!(parse(&csv).is_ok());
+        for v in [
+            format!("{csv}\n{row}"),
+            csv.replace("970000", "969999"),
+            csv.replace("payment,", "refund,"),
+            csv.replace("test_1", "=cmd"),
+            csv.replace("12-14", "13-14"),
+        ] {
+            assert!(parse(&v).is_err());
+        }
+        assert!(
+            parse(&csv.replace(
+                "payment,1000000,30000,970000",
+                "refund,-1000000,-30000,-970000"
+            ))
+            .is_ok()
+        );
+    }
+    #[test]
+    fn only_own_funds() {
+        let f = |v: &str| {
+            simulate(Simulation {
+                own: Some("10000".into()),
+                reserve: Some(v.into()),
+                rate: Some("14".into()),
+                days: Some(365),
+            })
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(f("1000").1, amount(126000));
+        assert_eq!(f("20000").0, amount(0));
+    }
+}

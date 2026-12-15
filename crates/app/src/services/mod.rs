@@ -73,3 +73,4 @@ pub(crate) fn service_key(name: &str) -> anyhow::Result<[u8; 32]> {
     anyhow::ensure!(key.len()==32 && key.iter().any(|b| *b!=0), "invalid {name} key");
     Ok(key.try_into().map_err(|_|anyhow::anyhow!("invalid key length"))?)
 }
+pub mod nominal_providers;

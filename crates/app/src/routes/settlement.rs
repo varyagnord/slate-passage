@@ -135,7 +135,7 @@ pub async fn save(
     if cfg.test
         || !matches!(
             f.proposal.as_str(),
-            "none" | "tochka" | "tbank" | "sber" | "cloudpayments"
+            "none" | "cyclops" | "tochka" | "tbank" | "sber" | "cloudpayments"
         )
         || !matches!(f.scope.as_str(), "exchange" | "market" | "support" | "all")
     {

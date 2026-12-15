@@ -549,7 +549,13 @@ async fn synchronize(
     if day>today || (live && !sqlx::query_scalar::<_,bool>(
         "SELECT EXISTS(SELECT FROM exchange_agent_invoices i JOIN exchange_deals d ON d.id=i.deal_id
           LEFT JOIN exchange_settlement_queue q USING(deal_id)
-          WHERE i.bank=$1 AND i.account_digest=$2 AND (d.status='awaiting_funding' OR q.state='submitted'))")
+          WHERE i.bank=$1 AND i.account_digest=$2 AND (d.status='awaiting_funding' OR q.state='submitted'))
+          OR EXISTS(SELECT FROM payout_instruction_status WHERE bank=$1 AND source_digest=$2 AND state IN ('submitted','unknown','processing'))
+          OR EXISTS(SELECT FROM settlement_bindings b JOIN settlement_profiles p USING(revision)
+          JOIN orders o ON o.id=b.entity JOIN cloudpayments_orders c ON c.order_id=o.id
+          WHERE b.bank=$1 AND b.scope='market' AND NOT c.is_test AND NOT c.smoke AND o.paid_at>now()-interval '7 days'
+          AND encode(sha256(convert_to('bank-account-v1/'||(p.accounts->b.bank->>'bik')||'/'||(p.accounts->b.bank->>'account'),'UTF8')),'hex')=$2
+          AND NOT EXISTS(SELECT FROM cp_lines l WHERE l.sale=o.id AND l.gross>0))")
           .bind(account.bank).bind(&account.digest).fetch_one(&s.db).await?) {
         return Ok(());
     }

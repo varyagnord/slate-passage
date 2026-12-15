@@ -1,0 +1,22 @@
+<section class="surface space-y-4">
+<div><h2 class="text-xl font-bold">Получение денег</h2>
+<p class="text-sm">После 14 дней по продаже проверяем отчёт, возвраты и реквизиты. Суммы по разным договорам и счетам выплачиваются отдельно.</p></div>
+{% if !pay.enabled %}<p role="status">Приём заявок пока закрыт. Начисления и отчёты можно проверить ниже.</p>
+{% else %}
+{% if !pay.busy %}
+{% for (order,bank,total,threshold,ok,n) in pay.options %}
+<form method="post" action="/seller/payouts" class="grid gap-3 border-t py-4">
+<input type="hidden" name="action" value="request"><input type="hidden" name="order" value="{{ order }}"><input type="hidden" name="id" value="{{ pay.key }}">
+<div><strong class="text-xl">{{ total }}</strong> · {{ bank }} · минимум {{ threshold }}</div>
+{% if *ok %}<label>Сумма выплаты, ₽<input class="field-input w-full" required name="sum" inputmode="decimal" value="{{ n }}"></label>
+<button class="primary-button">Запросить выплату</button>{% else %}<p>Сумма ниже порога. Начисления сохранятся до следующей продажи. Для окончательного расчёта обратитесь в поддержку.</p>{% endif %}
+</form>
+{% else %}<p>Пока нет подтверждённых сумм. Проверьте причины в разделе начислений и примите отчёт.</p>{% endfor %}
+{% else %}<p>Ваша заявка принята. Новую можно подать после обработки текущей.</p>{% endif %}
+<details><summary class="cursor-pointer font-bold py-3">Расписание заявок · {% if pay.cadence=="weekly" %}еженедельно{% else if pay.cadence=="monthly" %}ежемесячно{% else %}вручную{% endif %}</summary>
+<form method="post" action="/seller/payouts" class="grid gap-3"><input type="hidden" name="action" value="schedule">
+<select name="cadence" class="field-input w-full" aria-label="Как часто создавать заявку"><option value="manual">Только по моей заявке</option><option value="weekly" {% if pay.cadence=="weekly" %}selected{% endif %}>Еженедельно</option><option value="monthly" {% if pay.cadence=="monthly" %}selected{% endif %}>Ежемесячно</option></select>
+<p>Со следующего периода в рабочий день создадим одну заявку на наибольшую доступную сумму по одному договору и счёту. Банк подтверждает перевод отдельно.</p><button class="primary-button">Сохранить расписание</button></form></details>
+{% endif %}
+{% for (id,date,sum,state,cancel) in pay.history %}<div class="flex flex-wrap gap-2 justify-between items-center border-t py-3"><p><strong>{{ sum }}</strong> · {{ state }} · {{ date }} МСК</p>{% if *cancel %}<form method="post" action="/seller/payouts"><input type="hidden" name="action" value="cancel"><input type="hidden" name="id" value="{{ id }}"><button class="admin-link min-h-11">Отменить заявку</button></form>{% endif %}</div>{% endfor %}
+</section>

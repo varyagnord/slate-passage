@@ -53,7 +53,7 @@ pub(super) async fn audit(
         .await?;
     Ok(())
 }
-fn amount(k: i64) -> String {
+pub(super) fn amount(k: i64) -> String {
     if k == 0 {
         return "0 ₽".into();
     }
@@ -84,7 +84,7 @@ async fn balances(s: &AppState, seller: Option<Uuid>) -> Result<Vec<BalanceRow>,
     let rows:Vec<(String,String,String,i64,i64,i64,i64,i64,i64,i64,i64)>=sqlx::query_as(
         "SELECT u.display_name,coalesce(r.mode,'unclassified'),v.source,
         coalesce(sum(v.remaining) FILTER(WHERE v.available_after>now() AND v.check_state='matched'),0)::bigint,
-        coalesce(sum(g.free) FILTER(WHERE g.group_free>=CASE WHEN sp.tax_regime<>'npd' THEN p.min_business WHEN g.preferred_bank='tochka' THEN p.min_npd_tochka ELSE p.min_npd_tbank END AND NOT payout_seller_blocked(v.seller_id)
+        coalesce(sum(g.free) FILTER(WHERE g.group_free>=CASE WHEN sp.tax_regime<>'npd' THEN p.min_business WHEN g.preferred_bank='tochka' THEN p.min_npd_tochka WHEN g.preferred_bank='tbank' THEN p.min_npd_tbank END AND NOT payout_seller_blocked(v.seller_id)
           AND sp.verified_at IS NOT NULL AND sp.payout_state='ready' AND k.inn=sp.inn AND k.usable_after<=now()),0)::bigint,
         coalesce(sum(x.booked),0)::bigint,coalesce(sum(x.sent),0)::bigint,
         count(*) FILTER(WHERE v.check_state<>'matched' OR r.order_id IS NULL),count(*),
@@ -130,7 +130,7 @@ async fn sale_reasons(s:&AppState,seller:Uuid)->Result<Vec<(String,String,String
         WHEN g.item_id IS NULL THEN 'Ожидает принятого отчёта с актуальной суммой и подтверждения поступления'
         WHEN payout_seller_blocked(v.seller_id) THEN 'На сверке · проверяем возвраты и задолженность'
         WHEN g.group_free<CASE WHEN sp.tax_regime<>'npd' THEN p.min_business
-          WHEN g.preferred_bank='tochka' THEN p.min_npd_tochka ELSE p.min_npd_tbank END THEN 'Сумма ниже порога по договору'
+          WHEN g.preferred_bank='tochka' THEN p.min_npd_tochka WHEN g.preferred_bank='tbank' THEN p.min_npd_tbank END THEN 'Сумма ниже порога по договору'
         ELSE 'Доступно к выплате' END
         FROM payout_sale_balances v JOIN order_items oi ON oi.id=v.item_id JOIN modules m ON m.id=oi.module_id
         JOIN payout_policy p ON p.singleton JOIN seller_profiles sp ON sp.user_id=v.seller_id
@@ -337,6 +337,7 @@ pub async fn author(
         balances(&s, Some(user)),
     )?;
     Ok(no_store(HtmlTemplate(AuthorPayouts {
+        pay:super::finance::author(&s,user).await?,
         lang,
         reasons,
         reports,
@@ -378,6 +379,9 @@ pub async fn save(
     let active:Option<String>=sqlx::query_scalar("SELECT coalesce(nullif(market,'inherit'),base) FROM settlement_profiles ORDER BY revision DESC LIMIT 1").fetch_optional(&mut *tx).await?;
     if active.as_ref().is_some_and(|b| f.mode!="operating" || b!=&f.bank) {
         return Err(bad("Банк задаётся в правилах расчётов платформы."));
+    }
+    if (f.min_business,f.min_tochka,f.min_tbank)!=(3000,5000,2500){
+        return Err(bad("Пороги должны соответствовать опубликованным тарифам."));
     }
     if !matches!(f.mode.as_str(), "operating" | "nominal")
         || (active.is_none() && !matches!(f.bank.as_str(), "tbank" | "tochka"))
@@ -510,7 +514,7 @@ pub async fn beneficiary(
     tx.commit().await?;
     Ok(Redirect::to(HOME))
 }
-fn status(code: &str) -> &'static str {
+pub(super) fn status(code: &str) -> &'static str {
     match code {
         "submitted" => "Передано в банк",
         "canceled" => "Резерв снят",

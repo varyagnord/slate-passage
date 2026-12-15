@@ -206,7 +206,7 @@ pub async fn finance_dashboard(State(state): State<AppState>,headers:HeaderMap) 
         "sublicense_extra_bps": if personal.is_some(){0}else{fiscal_cfg.sublicense_extra_fee_bps},
         "vat_b2b_strategy": fiscal_cfg.vat_b2b_strategy,
         "hold_days": state.config.default_hold_days.clamp(0, 365),
-        "author_offer_version": "2.0",
+        "author_offer_version": crate::services::esignature::VERSION,
         "author_offer_url": "/legal/author-offer",
         "author_tax_memo_url": "/legal/author-tax-memo",
         "author_tariffs_url": "/legal/author-tariffs"

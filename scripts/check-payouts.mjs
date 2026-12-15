@@ -103,12 +103,36 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
   report=sql("select id from current_payout_reports");
   await expectStatus(await post(author,'/seller/payouts/reports/'+report,{decision:'accepted'}),303);
   await expectStatus(await author.request.get(site+'/seller/payouts'),200);
-  await author.close();
+  await expectStatus(await owner.request.get(site+'/admin/treasury'),200);
+  await expectStatus(await post(owner,'/admin/treasury/estimate',{own:'10000',reserve:'1000',rate:'14',days:'365'}),200);
+  const draw={action:'request',id:randomUUID(),order:sql(`select order_id from seller_pay_options where seller_id='${seller}'`),sum:'3100.01'};
+  for(const sum of ['2999','3400.01','-1','1e9'])await expectStatus(await post(author,'/seller/payouts',{...draw,sum}),400);
+  for(const res of await Promise.all([0,1].map(()=>post(author,'/seller/payouts',draw))))await expectStatus(res,303);
+  await expectStatus(await post(author,'/seller/payouts',{...draw,id:randomUUID()}),400);
+  await expectStatus(await action('/reserve',r),400);
+  await expectStatus(await post(author,'/seller/payouts',{action:'cancel',id:draw.id}),303);
+  await expectStatus(await post(author,'/seller/payouts',{action:'schedule',cadence:'weekly'}),303);
+  await expectStatus(await post(author,'/seller/payouts',{action:'schedule',cadence:'manual'}),303);
+  console.log('PASS author threshold, partial request, duplicate, cancellation, schedule and treasury');
+
   const when=()=>new Date().toISOString();
   const uploaded=async(doc)=>owner.request.post(site+home+'/statements',{headers:{Origin:site},maxRedirects:0,multipart:{statement:{name:'statement.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(doc))}}});
   function sheet(account,closing,movements=[],beneficiary='',as_of=when()){return {bank:payBank,bik,account,as_of,currency:'RUB',closing_kopecks:closing,movements,beneficiary,reference:randomUUID()};}
   const initial=sheet(src,400000,[],'',new Date(Date.now()-3600000).toISOString());
   for(let k=0;k<2;k++)await expectStatus(await uploaded(initial),303);
+  await expectStatus(await action('/reserve',{order:draw.order,request_id:draw.id}),400);
+  if(process.env.PAYOUT_AUTO_FIXTURE==='1'){
+    const second={...draw,id:randomUUID()};
+    await expectStatus(await post(author,'/seller/payouts',second),303);
+    await author.close();
+    docker(['restart',app]);
+    for(let i=0;i<60 && sql(`select state from seller_pay_requests where id='${second.id}'`)==='queued';i++) await new Promise(r=>setTimeout(r,500));
+    assert.equal(sql(`select state,automatic from seller_pay_requests where id='${second.id}'`),'reserved|t');
+    assert.equal(sql(`select sum(amount) from payout_allocations where instruction_id='${second.id}'`),'310001');
+    console.log('PASS automatic partial reservation of 310001 kopecks, cancelled request cannot reserve');
+    return;
+  }
+  await author.close();
   const both=await Promise.all([r,r].map(x=>action('/reserve',x)));for(const res of both)await expectStatus(res,303);
   await expectStatus(await action('/reserve',{...r,request_id:randomUUID()}),400);
   assert.equal(sql('select count(*) from payout_allocations'),'10');
@@ -272,7 +296,7 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
       SELECT bank,account_digest,'','${op}',clock_timestamp(),0,'fixture','${ownerId}',true FROM exchange_agent_invoices WHERE deal_id='${apiDeal}' RETURNING *)
       INSERT INTO payout_bank_postings(statement_id,bank,source_digest,beneficiary,operation,booked_at,direction,currency,amount,counterparty_digest,document,counterparty_inn)
       SELECT b.id,b.bank,b.source_digest,'','${op}',CASE WHEN b.bank='tochka' THEN date_trunc('day',now(),'Europe/Moscow') ELSE now() END,'${dir}','RUB',${total},
-      (SELECT recipient_digest FROM payout_recipient_versions WHERE seller_id='${seller}' ORDER BY id DESC LIMIT 1),'${id}','${tax}' FROM b`);
+      (SELECT recipient_digest FROM payout_recipient_versions WHERE seller_id='${seller}' ORDER BY id DESC LIMIT 1),${id===null?'null':"'"+id+"'"},'${tax}' FROM b`);
   }
   booked(marker,'credit',10000,buyer_inn,'agent-api-in');
   assert.equal(reconcile(),'1');
@@ -319,4 +343,34 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
   await expectStatus(await post(owner,transferPath,{...issue,deal:frozen}),400);
   await expectStatus(await owner.request.get(site+transferPath),200);
   console.log('PASS settlement policy, bank overrides, stale revision, frozen deal and mismatched account');
+  const oid=randomUUID(), treasury='/admin/treasury';
+  sql(`INSERT INTO orders(id,buyer_id,provider,status,total_kopecks,paid_at,external_payment_id)
+    VALUES ('${oid}','${ownerId}','cloudpayments','paid',1000000,now(),'123411');
+    INSERT INTO order_items(id,order_id,module_id,seller_id,unit_price_kopecks,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,sale_legal_model,seller_agreement_id)
+    SELECT '${randomUUID()}','${oid}',module_id,seller_id,1000000,1000000,150000,850000,'agent',seller_agreement_id FROM order_items WHERE id='${line}';
+    INSERT INTO cloudpayments_orders(order_id,is_test,email,fiscal_source,terminal_public_id,checked_transaction_id,checked_at)
+    VALUES ('${oid}',false,'fake@example.org','cloud_kassir_own_kkt','fake','123411',now());
+    INSERT INTO cloudpayments_refunds(transaction_id,order_id,amount_kopecks) VALUES('123412','${oid}',200000);
+    INSERT INTO ledger_entries(user_id,order_id,entry_type,amount_kopecks,idempotency_key)
+    VALUES(NULL,'${oid}','refund_debit',-30000,'cloud-refund:123412:platform'),('${seller}','${oid}','refund_debit',-170000,'cloud-refund:123412:seller');`);
+  booked(null,'credit',770000,inn,'cp-credit');
+  const posting=sql("select id from payout_bank_postings where operation='cp-credit'");
+  const day=sql("select (now() at time zone 'Europe/Moscow')::date");
+  const csv=`batch_id,settled_on,transaction_id,order_id,kind,gross_kopecks,fee_kopecks,net_kopecks
+abc,${day},123411,${oid},payment,1000000,30000,970000
+abc,${day},123412,${oid},refund,-200000,0,-200000`;
+  const upload=(data,payer=inn)=>owner.request.post(site+treasury,{headers:{Origin:site},maxRedirects:0,multipart:{posting,payer,csv:{name:'cp.csv',mimeType:'text/csv',buffer:Buffer.from(data)}}});
+  await expectStatus(await upload(csv,buyer_inn),400);
+  await expectStatus(await upload(csv.replace('30000,970000','30001,969999')),400);
+  await expectStatus(await upload(csv),303);
+  await expectStatus(await upload(csv),400);
+  assert.equal(sql("select income,principal,net from cp_summary where batch='abc'"),'120000|680000|770000');
+  const reviewTax=income=>post(owner,treasury+'/review',{batch:'abc',income,verified:'yes'});
+  await expectStatus(await reviewTax('770000'),400);
+  await expectStatus(await reviewTax('120000'),303);
+  await expectStatus(await reviewTax('120000'),400);
+  await expectStatus(await owner.request.get(site+treasury+'/export'),200);
+  await expectStatus(await owner.request.get(site+treasury),200);
+  assert.equal(sql(`select count(*) from cp_release where sale='${oid}'`),'0');
+  console.log('PASS CP settlement, partial refund, payer, bank amount, replay, tax split, fiscal hold');
 }

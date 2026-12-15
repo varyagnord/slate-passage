@@ -37,6 +37,7 @@
 <label class="block">Провайдер<select name="proposal" class="field-input w-full">
 <option value="none">Не планируется</option>
 <option value="sber" {% if proposal=="sber" %}selected{% endif %}>Сбер · номинальный счёт</option>
+<option value="cyclops" {% if proposal=="cyclops" %}selected{% endif %}>Точка Cyclops · номинальный счёт</option>
 <option value="tochka" {% if proposal=="tochka" %}selected{% endif %}>Точка · сделки между физлицами</option>
 <option value="cloudpayments" {% if proposal=="cloudpayments" %}selected{% endif %}>CloudPayments · сделки между физлицами</option>
 <option value="tbank" {% if proposal=="tbank" %}selected{% endif %}>Т-Банк · номинальный счёт</option>

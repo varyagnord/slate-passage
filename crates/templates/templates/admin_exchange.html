@@ -70,7 +70,7 @@
     <div class="grid gap-3 sm:grid-cols-2 text-sm">
 
       <label class="flex items-center gap-2"><input type="checkbox" name="require_ocmod_scan" value="1"{% if settings.require_ocmod_scan %} checked{% endif %}> Блокировать архивы с критическими ошибками</label>
-      <label class="flex items-center gap-2"><input type="checkbox" name="allow_b2b_nominal_escrow" value="1"{% if settings.allow_b2b_nominal_escrow %} checked{% endif %}> Разрешить выбор оплаты по счёту</label>
+      <label class="flex items-center gap-2"><input type="checkbox" name="allow_b2b_nominal_escrow" value="1"{% if settings.allow_b2b_nominal_escrow %} checked{% endif %}> Разрешить номинальный сценарий B2B (требуется договор банка). Перевод агенту на расчётный счёт настраивается отдельно</label>
       <label class="flex items-center gap-2"><input type="checkbox" name="notify_tg_max_on_new_task" value="1"{% if settings.notify_tg_max_on_new_task %} checked{% endif %}> Уведомления TG / MAX</label>
       <label class="flex items-center gap-2"><input type="checkbox" name="anti_bypass_guard_enabled" value="1"{% if settings.anti_bypass_guard_enabled %} checked{% endif %}> Выявлять контакты в откликах</label>
       <label class="flex items-center gap-2"><input type="checkbox" name="ai_brief_enabled" value="1"{% if settings.ai_brief_enabled %} checked{% endif %}> Предлагать готовые модули</label>

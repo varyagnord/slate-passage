@@ -1662,7 +1662,7 @@ pub struct TrialRow {pub id:String,pub bank:String,pub rail:String,pub position:
 pub struct BankPayouts {pub statement_sync: Vec<(String,String,String,String)>,pub incidents:Vec<(String,String,String)>,pub unmatched:Vec<(String,String,String)>,pub coverage:Vec<(String,String,String,String,i64,bool)>,pub diagnostics:(String,i64,i64,i64),pub reports:Vec<(String,String,String,String,String)>,pub report_lines:Vec<(String,String,String,String)>,pub lang:String,pub bank_tochka:bool,pub bank_tbank:bool,pub banks:Vec<(String,String)>,pub sellers:Vec<(String,String)>,pub checks:Vec<(String,String,String)>,pub instructions:Vec<InstructionRow>,pub pilot:bool,pub policy:Policy,pub balances:Vec<BalanceRow>,pub accounts:Vec<(String,String,String)>,pub rows:Vec<TrialRow>,pub request_id:String}
 #[derive(Template)]
 #[template(path="author_payouts.html")]
-pub struct AuthorPayouts {pub reasons:Vec<(String,String,String)>,pub reports:Vec<(String,String,String,String,String)>,pub report_lines:Vec<(String,String,String,String)>,pub lang:String,pub instructions:Vec<InstructionRow>,pub policy:Policy,pub balances:Vec<BalanceRow>}
+pub struct AuthorPayouts {pub pay:exchange::PayPanel,pub reasons:Vec<(String,String,String)>,pub reports:Vec<(String,String,String,String,String)>,pub report_lines:Vec<(String,String,String,String)>,pub lang:String,pub instructions:Vec<InstructionRow>,pub policy:Policy,pub balances:Vec<BalanceRow>}
 
 pub struct InstructionRow{pub needs_approval:bool,pub has_archive:bool,pub bank_reference:String,pub mask:String,pub id:String,pub order:String,pub seller:String,pub mode:String,pub bank:String,pub amount:String,pub state:String,pub label:String}
 

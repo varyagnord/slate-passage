@@ -1,0 +1,47 @@
+{% extends "admin_shell.html" %}
+{% block title %}Казначейство · Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="space-y-5">
+<a href="/admin/payouts" class="admin-link">← Банки и выплаты</a>
+<h1 class="text-3xl font-bold">Казначейство</h1>
+<div class="grid gap-3 md:grid-cols-3">
+<section class="surface"><h2>К перечислению за модули</h2><strong class="text-2xl tabular-nums">{{ liability }}</strong><p>Включая холд и резерв</p></section>
+<section class="surface"><h2>Обязательства биржи</h2><strong class="text-2xl tabular-nums">{{ exchange }}</strong><p>Агентские переводы</p></section>
+<section class="surface"><h2>Операции без реестра</h2><strong class="text-2xl">{{ unmatched }}</strong><p>Оплаты и возвраты CloudPayments</p></section>
+</div>
+{% if alarms>0 %}<div role="alert" class="surface">Обнаружены обратные операции по поступлениям · {{ alarms }}. Проверьте банк и КУДиР.</div>{% endif %}
+<section class="surface space-y-3"><h2 class="text-xl font-bold">Выписки банков</h2>
+{% for (bank,date,sum,fresh) in statements %}<p>{{ bank }} · {{ date }} МСК · <strong>{{ sum }}</strong>{% if !fresh %} · Остаток старше 30 минут{% endif %}</p>{% else %}<p>Подтверждённых выписок ещё нет.</p>{% endfor %}
+<p class="text-sm">Остатки включают чужую выручку. В расчёт обязательств выше не входят налоги, отдельные авансы поддержки и будущие расходы.</p></section>
+<section class="surface space-y-3"><h2 class="text-xl font-bold">Заявки на выплату</h2>
+{% for (id,name,order,sum,state,cycle,date) in pending %}
+<form method="post" action="/admin/payouts/reserve" class="flex flex-wrap gap-3 items-center justify-between"><input type="hidden" name="request_id" value="{{ id }}"><input type="hidden" name="order" value="{{ order }}"><div><strong>{{ name }} · {{ sum }}</strong><p>{{ state }} · {{ cycle }} · {{ date }}</p></div><button class="primary-button">Проверить и зарезервировать</button></form>
+{% else %}<p>Новых заявок нет.</p>{% endfor %}</section>
+<section class="surface space-y-4"><h2 class="text-xl font-bold">Возмещения CloudPayments</h2>
+<p>Сопоставьте одно зачисление с одним реестром. Проверьте отправителя в банке. Совпадения суммы недостаточно.</p>
+{% if !credits.is_empty() %}
+<form method="post" action="/admin/treasury" enctype="multipart/form-data" class="grid gap-3">
+<label>Поступление по API банка<select required name="posting" class="field-input w-full"><option value="">Выберите операцию</option>{% for (id,b,d,n,r) in credits %}<option value="{{ id }}">{{ d }} · {{ b }} · {{ n }} · № …{{ r }}</option>{% endfor %}</select></label>
+<label>ИНН отправителя из документа о возмещении<input class="field-input w-full" required name="payer" pattern="[0-9]{10}" inputmode="numeric"></label>
+<label>Нормализованный CSV из cloudpayments_register.py<input required name="csv" type="file" accept=".csv" class="field-input w-full"></label>
+<button class="primary-button">Проверить и сохранить реестр</button></form>
+{% else %}<p>Нет свободных входящих платежей в банковских выписках.</p>{% endif %}
+<a class="admin-link" href="/admin/treasury/export">Скачать детализацию для бухгалтера · CSV</a>
+<p>Расчёт для проверки УСН без НДС. Проверьте договор и возвраты. В Эльбе корректируйте существующее поступление один раз. Подтверждение ниже сохраняется только на площадке.</p>
+{% for (b,d,l,g,f,n,i,p,ok) in batches %}
+<article class="border-t py-4 space-y-2"><h3 class="font-bold">{{ d }} · {{ b }} · операций {{ l }}</h3>
+<p>Продажи за вычетом возвратов {{ g }} · Эквайринг {{ f }} · В банке {{ n }}</p>
+{% if i.is_empty() %}<p>Требуется разбор правовой модели. Подтверждение недоступно.</p>
+{% else %}<p>Авторам {{ p }} · Расчёт дохода <strong>{{ i }}</strong></p>
+{% if *ok %}<p>Сумма подтверждена владельцем</p>{% else %}<form action="/admin/treasury/review" method="post" class="grid gap-2"><input name="batch" type="hidden" value="{{ b }}"><label>Фактический доход в КУДиР, копейки<input class="field-input" type="number" step="1" name="income" required></label><label><input type="checkbox" name="verified" value="yes" required> Проверены договор, реестр, возвраты и КУДиР</label><button class="primary-button">Сопоставить суммы</button></form>{% endif %}{% endif %}</article>
+{% endfor %}</section>
+<section id="simulation" class="surface space-y-3"><h2 class="text-xl font-bold">Овернайт и депозиты · расчёт без перевода</h2>
+<p>Введите только собственные средства после вычета всех обязательств. Доход до налога без капитализации за фактические дни, база 365.</p>
+<form action="/admin/treasury/estimate#simulation" method="post" class="grid gap-3 md:grid-cols-2">
+<label>Собственные средства, ₽<input class="field-input w-full" name="own" required inputmode="decimal"></label>
+<label>Дополнительный запас, ₽<input class="field-input w-full" name="reserve" required inputmode="decimal"></label>
+<label>Годовая ставка, %<input class="field-input w-full" name="rate" inputmode="decimal" required></label>
+<label>Дней до возврата<input class="field-input w-full" name="days" type="number" value="1" min="1" max="365" required></label>
+<button class="primary-button">Рассчитать доход</button></form>
+{% if let Some((sum,interest))=simulation %}<p role="status">Для модели {{ sum }} · Процентный доход <strong>{{ interest }}</strong></p>{% endif %}
+</section></div>{% endblock %}

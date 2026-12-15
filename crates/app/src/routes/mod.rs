@@ -28,6 +28,7 @@ pub mod catalog;
 pub mod exchange;
 mod agent_transfer;
 mod settlement;
+pub(crate) mod finance;
 mod avatar;
 mod reviews;
 mod categories;
@@ -98,6 +99,10 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/settings/search", post(admin::save_search).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/esignature/settings/consents", get(admin::agreements_consents))
         .route("/admin/brand", get(brand::editor).post(brand::save).layer(DefaultBodyLimit::max(16_384)))
+        .route("/admin/treasury",get(finance::dashboard).post(finance::import).layer(DefaultBodyLimit::max(2*1024*1024)))
+        .route("/admin/treasury/export",get(finance::export))
+        .route("/admin/treasury/review",post(finance::review))
+        .route("/admin/treasury/estimate",post(finance::estimate))
         .route("/admin/payouts",get(payouts::admin))
         .route("/admin/payouts/npd-register",get(npd::admin).post(npd::open))
         .route("/admin/payouts/npd-register/close",post(npd::close))
@@ -529,7 +534,7 @@ pub fn main_router(state: AppState) -> Router {
             get(seller::docs_editor).post(seller::save_doc_page),
         )
         .route("/seller/modules/{id}/docs/preview", post(seller::preview_doc_page))
-        .route("/seller/payouts",get(payouts::author))
+        .route("/seller/payouts",get(payouts::author).post(finance::request))
         .route("/seller/payouts/npd",get(npd::author))
         .route("/seller/payouts/npd/export/{month}",get(npd::export))
         .route("/seller/payouts/reports/{id}",post(payout_reports::decide))

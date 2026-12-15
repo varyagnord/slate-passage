@@ -1,0 +1,11 @@
+[Unit]
+Description=Check SberBusiness statement token expiry
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=sber-statements.service
+
+[Install]
+WantedBy=timers.target
