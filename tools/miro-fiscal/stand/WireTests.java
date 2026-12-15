@@ -34,6 +34,12 @@ final class WireTests{
                 DriverTests.check(j.get("task")==null);
             }
             DriverTests.check(driver.last()==119 && fake.emails==1);
+            try(Controller refund=new Controller(ctx,driver,api,fn,rn,j)){
+                refund.tick();
+                DriverTests.check(driver.last()==120 && fake.emails==1 && j.get("task")==null);
+                refund.tick();
+                DriverTests.check(driver.last()==120);
+            }
         }finally{TimeZone.setDefault(old);ctx.deleteDatabase(db);}
     }
 }

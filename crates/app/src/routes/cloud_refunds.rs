@@ -25,6 +25,11 @@ use crate::{
 const ORDER: &str = "
     SELECT o.id,o.buyer_id,m.title,o.status,o.total_kopecks,p.refunded_kopecks,
            p.is_test,p.smoke,p.terminal_public_id,o.external_payment_id AS transaction,
+           (m.slug='store-contact-schema' AND i.sale_legal_model='direct_platform' AND i.qty=1
+             AND EXISTS (SELECT FROM mspos_jobs j JOIN cloudkassir_receipts r ON r.order_id=j.order_id
+               AND r.source='mspos' AND r.kind='Income' AND r.amount_kopecks=j.amount AND r.confirmed_at IS NOT NULL
+               WHERE j.order_id=o.id AND j.operation='sale' AND j.kind='Income' AND j.amount=o.total_kopecks
+                 AND j.terminal=p.terminal_public_id AND j.ofd_at IS NOT NULL)) AS mspos_confirmed,
            o.fiscal_receipt_payload AS fiscal,p.fiscal_source='mspos' AS local_kkt,p.fiscal_source='npd_kkt' AS npd_kkt
     FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
     JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
@@ -40,6 +45,7 @@ struct Order {
     refunded_kopecks: i64,
     is_test: bool,
     smoke: bool,
+    mspos_confirmed: bool,
     terminal_public_id: Option<String>,
     transaction: Option<String>,
     fiscal: Value,
@@ -81,9 +87,20 @@ impl Order {
         self.total_kopecks - self.refunded_kopecks
     }
 
-    fn reason(&self, state: &AppState) -> Option<&'static str> {
-        if self.smoke {
-            return Some("Для закрытой покупки возврат здесь отключён.");
+    fn pilot_block(&self, actor: Uuid) -> Option<&'static str> {
+        if self.smoke && !(self.local_kkt && !self.is_test && self.total_kopecks == 1000
+            && actor == super::admin_access::OWNER) {
+            return Some("Для этой закрытой покупки возврат недоступен.");
+        }
+        if self.local_kkt && !self.mspos_confirmed {
+            return Some("Ожидается подтверждение чека прихода MSPOS в ОФД.");
+        }
+        None
+    }
+
+    fn reason(&self, state: &AppState, actor: Uuid) -> Option<&'static str> {
+        if let Some(reason) = self.pilot_block(actor) {
+            return Some(reason);
         }
         if self.status != "paid" || self.remaining() <= 0 {
             return Some("У заказа нет оплаченной суммы для возврата.");
@@ -146,8 +163,8 @@ pub async fn editor(
         } else {
             sqlx::query_as::<_,(String,String,i64,i64,bool)>("SELECT o.id::text,to_char(o.paid_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),o.total_kopecks,p.refunded_kopecks,p.is_test
              FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
-             WHERE o.provider='cloudpayments' AND o.paid_at IS NOT NULL AND NOT p.smoke
-             ORDER BY o.paid_at DESC,o.id LIMIT 20").fetch_all(&state.db).await?
+             WHERE o.provider='cloudpayments' AND o.paid_at IS NOT NULL AND (NOT p.smoke OR ($1 AND p.fiscal_source='mspos'))
+             ORDER BY o.paid_at DESC,o.id LIMIT 20").bind(admin.user_id == super::admin_access::OWNER).fetch_all(&state.db).await?
              .into_iter().map(|(id,when,paid,returned,test)|(id,when,Kopecks(paid),Kopecks(returned),test)).collect()
         },
         receipt: String::new(),
@@ -155,7 +172,7 @@ pub async fn editor(
         request_id: Uuid::now_v7().to_string(),
     };
     if let Some(order) = order {
-        template.reason = order.reason(&state);
+        template.reason = order.reason(&state, admin.user_id);
         template.order_id = order.id.to_string();
         template.paid = Kopecks(order.total_kopecks);
         template.refunded = Kopecks(order.refunded_kopecks);
@@ -268,7 +285,7 @@ pub async fn submit(
     {
         return Ok(redirect);
     }
-    if let Some(reason) = order.reason(&state) {
+    if let Some(reason) = order.reason(&state, admin.user_id) {
         return Err(AppError::BadRequest(reason.into()));
     }
     if order.refunded_kopecks != form.expected_refunded {
@@ -303,11 +320,8 @@ pub async fn submit(
         .bind(&state.config.cloudpayments_public_id).fetch_one(&mut *tx).await?) {
         return Err(AppError::BadRequest("Для возврата проверьте подключение исходной кассы.".into()));
     }
-    let fiscal = if order.npd_kkt || order.local_kkt {
-        json!({})
-    } else {
-        refund_snapshot(&order.fiscal, order.total_kopecks, refund)?
-    };
+    let payload = refund_payload(transaction, refund, order.total_kopecks, &order.fiscal,
+        order.local_kkt, order.npd_kkt)?;
     let reserved = sqlx::query(
         "INSERT INTO cloudpayments_refund_requests(id,order_id,actor_id,amount_kopecks,prior_refunded_kopecks,status,operator_reason)
          VALUES($1,$2,$3,$4,$5,'sending',$6) ON CONFLICT DO NOTHING",
@@ -330,7 +344,7 @@ pub async fn submit(
             &state,
             &creds,
             "payments/refund",
-            json!({"TransactionId":transaction,"Amount":decimal(refund),"JsonData":fiscal}),
+            payload,
             Some(form.request_id),
         )
         .await;
@@ -362,6 +376,15 @@ fn money(value: &Value) -> Option<i64> {
     value
         .as_str()
         .map_or_else(|| amount(&value.to_string()), amount)
+}
+
+fn refund_payload(transaction: u64, refund: i64, total: i64, fiscal: &Value,
+                  local_kkt: bool, npd_kkt: bool) -> Result<Value, AppError> {
+    let mut payload = json!({"TransactionId": transaction, "Amount": decimal(refund)});
+    if !local_kkt {
+        payload["JsonData"] = if npd_kkt { json!({}) } else { refund_snapshot(fiscal, total, refund)? };
+    }
+    Ok(payload)
 }
 
 pub(super) fn refund_snapshot(
@@ -511,6 +534,35 @@ async fn provider_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_owner_can_refund_verified_mspos_pilot() {
+        let owner = super::super::admin_access::OWNER;
+        let mut order = Order {
+            id: Uuid::nil(), buyer_id: Uuid::nil(), title: String::new(), status: "paid".into(),
+            total_kopecks: 1000, refunded_kopecks: 0, is_test: false, smoke: true,
+            terminal_public_id: None, transaction: None, fiscal: Value::Null,
+            npd_kkt: false, local_kkt: true, mspos_confirmed: false,
+        };
+        assert!(order.pilot_block(owner).is_some());
+        order.mspos_confirmed = true;
+        assert!(order.pilot_block(owner).is_none());
+        assert!(order.pilot_block(Uuid::nil()).is_some());
+        order.total_kopecks = 1001;
+        assert!(order.pilot_block(owner).is_some());
+        order.total_kopecks = 1000;
+        order.local_kkt = false;
+        assert!(order.pilot_block(owner).is_some());
+    }
+
+    #[test]
+    fn mspos_refund_is_acquiring_only() {
+        let receipt = json!({"cloudpayments":{"customerReceipt":{"email":"private@example.org"}}});
+        for (cents, rubles) in [(1000, 10.0), (375, 3.75)] {
+            let body = refund_payload(123, cents, 1000, &receipt, true, false).unwrap();
+            assert_eq!(body, json!({"TransactionId":123,"Amount":rubles}));
+        }
+    }
 
     #[test]
     fn mixed_full_refund_preserves_agent_and_advance() {

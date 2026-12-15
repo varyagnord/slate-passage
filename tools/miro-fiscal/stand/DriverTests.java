@@ -40,7 +40,7 @@ final class DriverTests extends IFiscalCore.Default {
     public void CloseDay(String v,IExceptionCallback cb){check(day==1 && name.equals(v));type=5;day=0;document++;}
     public void SetTaxationUsing(int v,IExceptionCallback cb){check(v==2);}
     public void ForcePrintForm(boolean v,IExceptionCallback cb){check(!v);prints++;}
-    public void OpenRec(int v,IExceptionCallback cb){check(day==1 && v==1);type=0;}
+    public void OpenRec(int v,IExceptionCallback cb){check(day==1 && v==(document==119?3:1));emails=lines=method=0;type=0;}
     public void SetTagAttribute(int t,String v,IExceptionCallback cb){
         check(type==0);
         if(t==1125)check(v.equals("1"));
@@ -55,7 +55,7 @@ final class DriverTests extends IFiscalCore.Default {
     }
     public void SendClientAddress(String email,IExceptionCallback cb){check(email.equals("test@example.invalid"));emails++;}
     public String GetRecTotal(IExceptionCallback cb){return "10.00";}
-    public void CloseRec(IExceptionCallback cb){check(type==0 && emails==1 && prints==1 && lines==1 && method==4);type=3;document++;}
+    public void CloseRec(IExceptionCallback cb){check(type==0 && emails==1 && prints==1 && lines==1 && method==4);prints=0;type=3;document++;}
     static void run(android.content.Context ctx)throws Exception{
         TimeZone before=TimeZone.getDefault();
         TimeZone.setDefault(TimeZone.getTimeZone("Europe/Moscow"));

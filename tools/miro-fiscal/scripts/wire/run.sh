@@ -24,7 +24,7 @@ site=$(docker run --pull never -d --network "container:$db" --name "$n-site" \
     -e PRIMARY_ORIGIN=https://miropencart.ru -e MSPOS_ONLY_TERMINAL=isolated \
     -e MSPOS_DEVICE_SECRET="$(printf '1%.0s' {1..64})" -e MSPOS_ACCEPTANCE=ofd_verified_no_provider_receipts \
     -e MSPOS_MAIL=ofd -e MSPOS_FN=0000000000000001 -e MSPOS_RN=0000000000000002 \
-    -e CLOUDPAYMENTS_PUBLIC_ID=isolated -e CLOUDPAYMENTS_LIVE_SCOPE=smoke -e CLOUDPAYMENTS_MODE=live \
+    -e CLOUDPAYMENTS_API_SECRET=isolated-fake -e CLOUDPAYMENTS_PUBLIC_ID=isolated -e CLOUDPAYMENTS_LIVE_SCOPE=smoke -e CLOUDPAYMENTS_MODE=live \
     -e CLOUDPAYMENTS_FISCAL_MODE=cloud_checks -e CLOUDPAYMENTS_SMOKE_MODULE=store-contact-schema "$image")
 for i in {1..30};do docker exec "$site" curl -fs http://localhost:8080/readyz >/dev/null && break;sleep 1;done
 python3 scripts/wire/relay.py &
@@ -36,3 +36,7 @@ forwarded=yes
 WIRE_TEST=1 scripts/stand.sh "$sdk" "$serial"
 [[ $(docker exec "$db" psql -U postgres -Atc "select count(*) from cloudkassir_receipts where source='mspos' and document_number='119' and confirmed_at is not null") == 1 ]]
 echo "PASS one confirmed receipt after replay"
+[[ $(docker exec "$db" psql -U postgres -Atc "select count(*) from cloudkassir_receipts where source='mspos' and document_number='120' and kind='IncomeReturn' and amount_kopecks=1000 and confirmed_at is not null") == 1 ]]
+[[ $(docker exec "$db" psql -U postgres -Atc "select count(*) from mspos_jobs") == 2 ]]
+[[ $(docker exec "$db" psql -U postgres -Atc "select count(*) from ledger_entries where entry_type='refund_debit' and amount_kopecks=-1000") == 1 ]]
+echo "PASS confirmed full refund, duplicate notification, single debit"

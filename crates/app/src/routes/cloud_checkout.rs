@@ -1112,6 +1112,21 @@ struct CloudModel {
     url: String,
 }
 
+// Own-register payments only need acquiring fields. Never serialize the stored receipt.
+fn order_payload(invoice: &Invoice, id: Uuid, buyer: Uuid, base: &str, path: &str) -> Value {
+    let mut payload = json!({
+        "Amount": decimal(invoice.amount), "Currency": "RUB", "Description": invoice.title,
+        "RequireConfirmation": false, "SendEmail": false, "InvoiceId": id, "AccountId": buyer,
+        "OfferUri": format!("{base}/legal/offer"), "SuccessRedirectUrl": format!("{base}{path}"),
+        "FailRedirectUrl": format!("{base}{path}"),
+    });
+    if !invoice.local_kkt {
+        payload["Email"] = json!(invoice.email);
+        payload["JsonData"] = if invoice.npd_kkt { json!({}) } else { invoice.fiscal.clone() };
+    }
+    payload
+}
+
 pub async fn pay_link(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -1153,12 +1168,7 @@ pub async fn pay_link(
         state.http.post("https://api.cloudpayments.ru/orders/create")
             .basic_auth(public,Some(secret))
             .header("X-Request-ID",id.to_string())
-            .json(&json!({
-                "Amount":decimal(invoice.amount),"Currency":"RUB","Description":invoice.title,
-                "Email":invoice.email,"RequireConfirmation":false,"SendEmail":false,"InvoiceId":id,"AccountId":buyer.id,
-                "OfferUri":format!("{base}/legal/offer"),"SuccessRedirectUrl":format!("{base}{path}"),
-                "FailRedirectUrl":format!("{base}{path}"),"JsonData":if invoice.npd_kkt || invoice.local_kkt {json!({})} else {invoice.fiscal},
-            })).send().await?.error_for_status()?.json().await
+            .json(&order_payload(&invoice, id, buyer.id, base, &path)).send().await?.error_for_status()?.json().await
     }.await;
     let Some(model) = result
         .ok()
@@ -1684,6 +1694,27 @@ fn fixed_sale_fee(legal_model: &str, staff_rate: Option<i16>) -> Option<i16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mspos_order_is_acquiring_only() {
+        let mut order = Invoice {
+            local_kkt: true, amount: 1000, title: "Модуль".into(), email: "private@example.org".into(),
+            fiscal: json!({"cloudpayments":{"customerReceipt":{"Items":["private"]}}}),
+            payment_url: None, is_test: false, payable: true, terminal_public_id: None,
+            smoke: true, npd_kkt: false, slug: "store-contact-schema".into(),
+        };
+        let build = |invoice: &Invoice| order_payload(invoice, Uuid::nil(), Uuid::nil(), "https://example.org", "/order");
+        let body = build(&order);
+        assert_eq!(body.as_object().unwrap().len(), 10);
+        assert_eq!(body["Amount"], json!(10.0));
+        assert_eq!(body["SendEmail"], false);
+        assert!(body.get("JsonData").is_none() && body.get("Email").is_none());
+        assert!(!body.to_string().contains("private"));
+        order.local_kkt = false;
+        assert_eq!(build(&order)["JsonData"], order.fiscal);
+        order.npd_kkt = true;
+        assert_eq!(build(&order)["JsonData"], json!({}));
+    }
+
     #[test]
     fn personal_fee_applies_to_agent_and_sublicense_sales() {
         for model in ["agent", "sublicense_platform"] {
