@@ -40,4 +40,13 @@ interface IFiscalCore {
     String GetRegNum(IExceptionCallback cb) = 7;
     String FNGetNumber(IExceptionCallback cb) = 11;
     String GetSerial(IExceptionCallback cb) = 8;
+    int OFDGetConnectionStatus(IExceptionCallback cb) = 25;
+    int OFDGetFirstQueuedDocNumber(IExceptionCallback cb) = 28;
+    String OFDGetLastNotSentDocTime(IExceptionCallback cb) = 29;
+    int GetDayNumber(IExceptionCallback cb) = 31;
+    int GetDayLastReceiptNumber(IExceptionCallback cb) = 32;
+    String GetDayOpenDateTime(IExceptionCallback cb) = 36;
+    String GetCashierTaxId(IExceptionCallback cb) = 80;
+    String GetUserName(IExceptionCallback cb) = 168;
+    int GetTimeZone(IExceptionCallback cb) = 211;
 }

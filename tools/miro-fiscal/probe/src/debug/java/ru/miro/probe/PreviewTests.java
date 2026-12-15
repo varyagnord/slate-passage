@@ -13,6 +13,7 @@ public final class PreviewTests extends Instrumentation {
         try(BufferedReader reader=new BufferedReader(new InputStreamReader(
                 getContext().getAssets().open("preview.json"),"UTF-8"))){
             String raw=reader.readLine();
+            EngineTests.run(getContext());
             new Preview(new JSONObject(raw));
             Object[][] changes={{0,"route","mspos"},{0,"openOrder",true},{0,"issuer",""},
                 {0,"direct",false},{0,"buyerReady",false},{0,"tax",2},{0,"amount",999},

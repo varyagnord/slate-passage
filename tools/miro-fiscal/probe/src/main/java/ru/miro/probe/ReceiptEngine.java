@@ -1,0 +1,79 @@
+package ru.miro.probe;
+
+import java.math.BigDecimal;
+import java.util.regex.Pattern;
+
+/** Direct licence pilot. Server must allocate one permanent fiscal source before payment. */
+final class ReceiptEngine {
+    interface Port extends Shift.Core {
+        void invoke(String method, Object... args) throws Exception;
+        String total() throws Exception;
+        boolean ready() throws Exception;
+        long sign() throws Exception;
+    }
+    interface Store extends Shift.Journal {
+        boolean reserve(String operation,long previous) throws Exception;
+        void complete(String operation,long number,long sign) throws Exception;
+        boolean unresolved();
+    }
+    static final Pattern CONTACT=Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}");
+    static final class Job {
+        final String operation,email,title;
+        final boolean refund;
+        final long amount;
+        Job(String source,String id,boolean refund,long amount,String title,String email){
+            if(!"mspos".equals(source) || !id.matches("[a-zA-Z0-9_:-]{1,96}") ||
+                amount<=0 || amount>1000 || (!refund && amount!=1000) ||
+                !"Право использования модуля «Визитка магазина в Schema.org»".equals(title) ||
+                email.length()>64 || !CONTACT.matcher(email).matches()) throw new IllegalArgumentException();
+            this.operation=id;
+            this.refund=refund;
+            this.amount=amount;
+            this.title=title.replace('«','"').replace('»','"');
+            this.email=email;
+        }
+    }
+
+    // Only the scheduler calls this, including on idle ticks and immediately before every receipt.
+    static synchronized Shift.Action tick(Port driver,Store store,boolean exclusive,long ageMs,
+            Job job,boolean paper) throws Exception {
+        Shift.Action act=Shift.decide(exclusive,driver.open(),ageMs,job!=null,
+                !driver.idle(),driver.ready(),store.unresolved());
+        String pending=store.pending();
+        if(pending!=null){
+            if(!exclusive || store.unresolved())return Shift.Action.REVIEW;
+            Shift.Action prior=Shift.Action.valueOf(pending.split("/")[0]);
+            return Shift.change(prior,driver,store)?Shift.Action.WAIT:Shift.Action.REVIEW;
+        }
+        if(act==Shift.Action.OPEN || act==Shift.Action.CLOSE)
+            return Shift.change(act,driver,store)?act:Shift.Action.REVIEW;
+        if(act!=Shift.Action.ACCEPT || job==null)return act;
+        long last=driver.last();
+        if(last<=0 || !store.reserve(job.operation,last))return Shift.Action.REVIEW;
+        if(!driver.idle() || !driver.open() || !driver.ready() || last!=driver.last())
+            return Shift.Action.REVIEW;
+        String rub=BigDecimal.valueOf(job.amount,2).toPlainString();
+        driver.invoke("SetTaxationUsing",2);
+        // true is a no-op in FiscalCore. Never continue after an uncertain command.
+        if(!paper)driver.invoke("ForcePrintForm",false);
+        driver.invoke("OpenRec",job.refund?3:1);
+        driver.invoke("SetTagAttribute",1125,"1");
+        driver.invoke("SetTagAttribute",1187,"miropencart.ru");
+        driver.invoke("SetItemTaxes",5);
+        driver.invoke("SetTagAttribute",1212,"9");
+        driver.invoke("SetTagAttribute",1214,"4");
+        driver.invoke("PrintRecItem","1",rub,job.title,"");
+        driver.invoke("SendClientAddress",job.email);
+        driver.invoke("PrintRecTotal");
+        if(new BigDecimal(driver.total()).compareTo(new BigDecimal(rub))!=0)
+            return Shift.Action.REVIEW;
+        driver.invoke("PrintRecItemPay",1,rub,"БЕЗНАЛИЧНЫМИ");
+        driver.invoke("CloseRec");
+        if(!driver.idle() || driver.last()!=last+1 || driver.documentType()!=3)
+            return Shift.Action.REVIEW;
+        long sign=driver.sign();
+        if(sign<=0 || driver.last()!=last+1)return Shift.Action.REVIEW;
+        store.complete(job.operation,last+1,sign);
+        return act;
+    }
+}

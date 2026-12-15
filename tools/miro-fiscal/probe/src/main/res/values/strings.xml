@@ -1,4 +1,5 @@
 <resources>
     <string name="title">Мир OpenCart   /   MSPOS-K</string>
     <string name="refresh">Проверить кассу</string>
+    <string name="paper">Бумажная копия чека</string>
 </resources>

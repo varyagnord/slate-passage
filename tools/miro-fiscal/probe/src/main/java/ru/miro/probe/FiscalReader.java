@@ -66,7 +66,8 @@ final class FiscalReader implements ServiceConnection {
             if(version==null || !(version.equals("1.39.195") || version.startsWith("1.39.195."))) throw new IllegalStateException();
             for(int j=0;j<20 && !a.IsReady();j++) SystemClock.sleep(300);
             if(!a.IsReady()) throw new IllegalStateException();
-            if (!"0".equals(get("shiftBefore",a::GetDayState))
+            String shift=get("shiftBefore",a::GetDayState);
+            if (!shift.matches("[01]")
                     || !"0".equals(get("docBefore",a::FNGetCurrentDocType)))
                 throw new IllegalStateException();
             get("module",a::GetFiscalModuleVersion);
@@ -74,7 +75,23 @@ final class FiscalReader implements ServiceConnection {
             get("warnings",a::FNGetWarningFlags);
             get("currentDoc",a::FNGetCurrentDocType);
             get("shift",a::GetDayState);
-            get("ofdQueue",a::OFDGetQueuedMessagesCount);
+            get("zone",a::GetTimeZone);
+            get("day",a::GetDayNumber);
+            if ("1".equals(shift)) {
+                get("since",a::GetDayOpenDateTime);
+                get("receipts",a::GetDayLastReceiptNumber);
+            }
+            get("cashierInn",cb->digits(a.GetCashierTaxId(cb))==12);
+            get("cashierName",cb->{
+                String name=a.GetUserName(cb);
+                return name!=null && !name.trim().isEmpty();
+            });
+            get("connection",a::OFDGetConnectionStatus);
+            String count=get("ofdQueue",a::OFDGetQueuedMessagesCount);
+            if(count.matches("[1-9][0-9]*")){
+                get("firstQueued",a::OFDGetFirstQueuedDocNumber);
+                get("unsentTime",a::OFDGetLastNotSentDocTime);
+            }
             get("expiry",a::FNGetLifetime);
             get("owner",cb -> owner(a.GetTaxId(cb)));
             String n=get("registrations",a::FNGetRegistrationsMade);
@@ -95,7 +112,7 @@ final class FiscalReader implements ServiceConnection {
                 get("registrationOwner",cb->owner(a.GetRegistrationParameter(reg,1018,cb)));
 
             }
-            if(!"0".equals(out.getString("shift")) || !"0".equals(out.getString("currentDoc")))
+            if(!shift.equals(out.getString("shift")) || !"0".equals(out.getString("currentDoc")))
                 throw new IllegalStateException();
             get("agent",a::GetAgentTag);
             get("fnFfd",a::FNGetFnFfdVersion);
@@ -108,7 +125,7 @@ final class FiscalReader implements ServiceConnection {
             get("blocked",a::IsKktBlocked);
             String fd=get("lastFd",a::FNGetLastFDNumber);
             if (fd.matches("[1-9][0-9]{0,8}") && "0".equals(out.getString("currentDoc"))
-                    && "0".equals(out.getString("shift")) && "match".equals(out.getString("owner"))) {
+                    && shift.equals(out.getString("shift")) && "match".equals(out.getString("owner"))) {
                 Errors err=new Errors();
                 a.QueryFiscalDocInfo(Integer.parseInt(fd),err);
                 if (err.error!=null) throw new IllegalStateException();
@@ -124,7 +141,7 @@ final class FiscalReader implements ServiceConnection {
             if (!"true".equals(out.getString("archiveMatches"))
                     || !"match".equals(out.getString("registrationOwner"))
                     || !"false".equals(out.getString("blocked"))
-                    || !"0".equals(get("shiftAfter",a::GetDayState))
+                    || !shift.equals(get("shiftAfter",a::GetDayState))
                     || !"0".equals(get("currentDocAfter",a::FNGetCurrentDocType)))
                 throw new IllegalStateException();
             out.putString("check","read-only archive verified");

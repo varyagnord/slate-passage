@@ -95,14 +95,24 @@ public final class Dashboard extends Activity {
         super.onDestroy();
     }
     private void render(Bundle b){
-        card("Пробитие отключено","Проверка без записи в ФН. Для оплаты через эту кассу требуется отдельное подключение.",ALERT);
+        card("Ручная работа в 1С","Мир OpenCart только читает данные. Смена и чеки остаются под управлением кассира.",BLUE);
         if(!b.containsKey("check")){
             card("Проверка не завершена","Проверьте FiscalCore и состояние смены. Смена и открытый чек останутся без изменений.",ALERT);
         }else{
             boolean ok="true".equals(b.getString("ofdConfirmed")) && "0".equals(b.getString("ofdQueue"))
                 && "0".equals(b.getString("warnings")) && "3".equals(b.getString("fnState"));
+            boolean opened="1".equals(b.getString("shift"));
+            card("Смена № "+b.getString("day")+(opened?" открыта":" закрыта"),
+                opened?"Открытие (UTC) "+b.getString("since")+"\nПоследний чек № "+b.getString("receipts"):
+                "До следующего расчёта открывать смену не нужно.",BLUE);
             card(ok?"ОФД подтвердил ФД № "+b.getString("lastFd"):"Проверьте ФН и ОФД",
-                "Смена закрыта  ·  В очереди "+b.getString("ofdQueue")+"\nПредупреждения ФН "+b.getString("warnings"),ok?OK:ALERT);
+                 "В очереди "+b.getString("ofdQueue")+"\nПредупреждения ФН "+b.getString("warnings"),ok?OK:ALERT);
+            String flags=b.getString("connection","");
+            int connection=flags.matches("[0-9]{1,6}")?Integer.parseInt(flags):0;
+            String detail=(connection&1)!=0?"Соединение установлено":"Сейчас нет активного соединения";
+            if((connection&4)!=0)detail+=" · ждём квитанцию";
+            if(b.containsKey("firstQueued"))detail+="\nПервый в очереди ФД № "+b.getString("firstQueued")+"\nПоследний неотправленный "+b.getString("unsentTime");
+            card("Связь с ОФД",detail,ok?BLUE:ALERT);
             boolean valid=true;
             for(String[] pair:new String[][]{{"company","tag1048"},{"address","tag1009"},{"place","tag1187"},{"sno","tag1062"},{"regSno","sno"}}){
                 String v=b.getString(pair[0],"").trim();
@@ -111,8 +121,20 @@ public final class Dashboard extends Activity {
             valid &= "2".equals(b.getString("sno")) && "true".equals(b.getString("sender"))
                     && "16".equals(b.getString("fnNo")) && "16".equals(b.getString("regNo")) && "12".equals(b.getString("serial"));
             card(valid?"ИНН совпал  ·  УСН «Доходы»":"Сверьте реквизиты",b.getString("company")+"\n"+b.getString("address")+"\n"+b.getString("ofd"),valid?OK:ALERT);
+            boolean msk="2".equals(b.getString("zone"));
+            card("Часовая зона  ·  1011",msk?"Москва  ·  UTC+3":"Проверьте код "+b.getString("zone"),msk?OK:ALERT);
+            card("Кассир в FiscalCore","Имя "+("true".equals(b.getString("cashierName"))?"задано":"не задано")
+                +"  ·  ИНН "+("true".equals(b.getString("cashierInn"))?"задан":"не задан"),BLUE);
             card("Место расчётов  ·  1187",b.getString("place")+"\nДля чека в интернете проверьте передачу miropencart.ru и признака 1125.",ALERT);
         }
+        card("Электронный чек","Отправка покупателю обязательна. Настройка бумаги относится только к будущим интернет-чекам MSPOS.",BLUE);
+        Switch paper=new Switch(this);
+        paper.setText(R.string.paper);
+        paper.setTextColor(INK);
+        paper.setMinHeight(dp(56));
+        paper.setChecked(PrintPolicy.paper(this));
+        paper.setOnCheckedChangeListener((btn,on)->PrintPolicy.set(this,on));
+        list.addView(paper,new LinearLayout.LayoutParams(-1,-2));
         try(InputStream in=getAssets().open("preview.json"); BufferedReader reader=new BufferedReader(new InputStreamReader(in,"UTF-8"))){
             Preview p=new Preview(new JSONObject(reader.readLine()));
             String stamp=new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm",java.util.Locale.ROOT).format(new java.util.Date(p.at*1000));
