@@ -1,0 +1,13 @@
+plugins { id 'com.android.application' version '9.1.0'; id 'org.jetbrains.kotlin.android' version '2.3.0' apply false }
+android {
+ namespace 'ru.miro.fiscal'
+ compileSdk 36
+ defaultConfig {
+  applicationId 'ru.miro.fiscal.lab'
+  minSdk 23
+  targetSdk 36
+  versionCode 1
+  testInstrumentationRunner 'ru.miro.fiscal.LabTests'
+  versionName '0.1-lab'
+ }
+}
