@@ -758,7 +758,7 @@ pub async fn deal_room(
     )?;
 
     let tpl = ExchangeDealTemplate {
-        invoice: if user.id==deal.buyer_id && deal.payment_hold_status=="b2b_invoice_issued" {sqlx::query_as("SELECT buyer_inn,bik,account,to_char(issued_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') FROM exchange_agent_invoices WHERE deal_id=$1").bind(id).fetch_optional(&state.db).await?}else{None},
+        invoice: if user.id==deal.buyer_id && deal.payment_hold_status=="b2b_invoice_issued" {sqlx::query_as("SELECT buyer_inn,bik,account,to_char(issued_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),payment_ref::text FROM exchange_agent_invoices WHERE deal_id=$1").bind(id).fetch_optional(&state.db).await?}else{None},
         lang,
         deal_id: deal.id.to_string(),
         deal_number: deal.deal_number,

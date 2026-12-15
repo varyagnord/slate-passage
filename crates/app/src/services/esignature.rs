@@ -58,7 +58,7 @@ struct Diadoc {
 impl Diadoc {
     fn configured() -> Option<Self> {
         let box_id = std::env::var("DIADOC_MY_BOX_ID").ok()?.parse().ok()?;
-        let token = std::env::var("DIADOC_ACCESS_TOKEN").ok()?;
+        let token = super::signature_crypto::service_token("DIADOC_ACCESS_TOKEN")?;
         let signer = std::env::var("DIADOC_SIGNER_INN").ok()?;
         (!token.is_empty()
             && token.len() <= 8192

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# No production credentials. Must have created the stage project network first.
+# Disposable standalone database. No production credentials.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-docker network inspect miro-stage_edge >/dev/null
-db=$(docker run --network miro-stage_edge --rm -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture postgres:19-bookworm)
+db=$(docker run --rm -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture postgres:19-bookworm)
 trap 'docker rm -fv "$db" >/dev/null' EXIT
 export PRIMARY_ORIGIN=http://localhost:18587 DOCS_ORIGIN=http://docs.localhost:18587
 export RENEWAL_FIXTURE=1 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0

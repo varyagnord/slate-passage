@@ -45,12 +45,12 @@
 
     {% if status=="awaiting_funding" && settlement_channel=="agent_transfer" %}
     <section class="space-y-3 p-4">
-    {% if let Some((inn,bik,account,date))=invoice %}
+    {% if let Some((inn,bik,account,date,payment_ref))=invoice %}
     <h2 class="text-xl font-semibold">Счёт {{ deal_number }} от {{ date }} · {{ gross }}</h2>
     <p>Плательщик с ИНН {{ inn }} · {{ title }}</p>
     <p>Получатель ООО «АЛЬФА - ИТ» · ИНН 2900000310 · КПП 290001001</p>
     <p>БИК {{ bik }} · расчётный счёт <strong>{{ account }}</strong></p>
-    <p class="break-all">Укажите в назначении платежа идентификатор сделки <strong>{{ deal_id }}</strong>. Условия и НДС сверьте с подписанными документами. Оплатите точную сумму одним переводом с расчётного счёта заказчика.</p>
+    <p class="break-all">Укажите в назначении платежа код <strong class="select-all">MO-EX-{{ payment_ref }}</strong>. Условия и НДС сверьте с подписанными документами. Оплатите точную сумму одним переводом с расчётного счёта заказчика.</p>
     {% else %}<p>Дождитесь проверки договора и оплаты. Реквизиты доступны только заказчику в этой сделке.</p>{% endif %}
     <p>ООО принимает оплату как агент. Эскроу не используется. До сверки поступления не начинайте работу и не передавайте доступы.</p>
     </section>

@@ -59,20 +59,30 @@ fn string<'a>(item: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 fn purpose_id(purpose: &str, direction: &str) -> Option<Uuid> {
-    let markers = if direction == "debit" {
-        [("Распоряжение ",36),("Возврат по заказу ",36)]
-    } else {
-        [("Заказ ",36),("MO-BILL-",32)]
-    };
-    for (marker,length) in markers {
-        if let Some((_,tail))=purpose.split_once(marker)
-            && let Some(part)=tail.get(..length)
-            && tail.get(length..).is_some_and(|rest|!rest.starts_with(|c:char|c.is_ascii_hexdigit()))
-            && let Ok(id)=Uuid::parse_str(part) {
-            return Some(id);
+    let mut found = None;
+    for (marker, length, side) in [
+        ("Распоряжение ", 36, "debit"),
+        ("Возврат по заказу ", 36, "debit"),
+        ("MO-OUT-", 36, "debit"),
+        ("Заказ ", 36, "credit"),
+        ("MO-BILL-", 32, "credit"),
+        ("MO-EX-", 36, "credit"),
+    ] {
+        for (start, _) in purpose.match_indices(marker) {
+            let tail = &purpose[start + marker.len()..];
+            if found.is_some()
+                || direction != side
+                || purpose[..start].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                || tail
+                    .get(length..)?
+                    .starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-')
+            {
+                return None;
+            }
+            found = Some(Uuid::parse_str(tail.get(..length)?).ok()?);
         }
     }
-    None
+    found
 }
 
 fn counterpart(bik: Option<&str>, number: Option<&str>) -> (String, String) {
@@ -114,8 +124,10 @@ fn moscow() -> UtcOffset {
     UtcOffset::from_hms(3, 0, 0).expect("constant UTC offset")
 }
 
-fn checked_inn(value:&str)->Option<String> {
-    crate::services::commission::validate_inn_checksum(value).ok().map(|()|value.to_owned())
+fn checked_inn(value: &str) -> Option<String> {
+    crate::services::commission::validate_inn_checksum(value)
+        .ok()
+        .map(|()| value.to_owned())
 }
 
 fn tbank_movement(operation: &Value) -> Result<Option<Movement>> {
@@ -148,7 +160,10 @@ fn tbank_movement(operation: &Value) -> Result<Option<Movement>> {
         amount_kopecks: money(&operation["accountAmount"])?,
         counterparty_bik,
         counterparty_account,
-        counterparty_inn: counterparty["inn"].as_str().or(side["inn"].as_str()).and_then(checked_inn),
+        counterparty_inn: counterparty["inn"]
+            .as_str()
+            .or(side["inn"].as_str())
+            .and_then(checked_inn),
         document: purpose_id(
             operation["payPurpose"].as_str().unwrap_or_default(),
             direction,
@@ -185,7 +200,13 @@ fn tochka_movement(transaction: &Value, day: Date) -> Result<Option<Movement>> {
         amount_kopecks: money(&transaction["Amount"]["amount"])?,
         counterparty_bik,
         counterparty_account,
-        counterparty_inn: transaction[if direction=="debit" {"CreditorParty"} else {"DebtorParty"}]["inn"].as_str().and_then(checked_inn),
+        counterparty_inn: transaction[if direction == "debit" {
+            "CreditorParty"
+        } else {
+            "DebtorParty"
+        }]["inn"]
+            .as_str()
+            .and_then(checked_inn),
         document: purpose_id(
             transaction["description"].as_str().unwrap_or_default(),
             direction,
@@ -229,6 +250,7 @@ async fn tbank(
         .midnight()
         .assume_offset(moscow())
         .to_offset(UtcOffset::UTC)
+        .min(OffsetDateTime::now_utc())
         .format(&Rfc3339)?;
     let mut cursors = BTreeSet::new();
     let mut cursor = String::new();
@@ -392,36 +414,51 @@ async fn synchronize(
         })
         .transpose()?
         .unwrap_or(yesterday);
-    if day > yesterday {
+    let live = day == today;
+    if day>today || (live && !sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM exchange_agent_invoices i JOIN exchange_deals d ON d.id=i.deal_id
+          LEFT JOIN exchange_settlement_queue q USING(deal_id)
+          WHERE i.bank=$1 AND i.account_digest=$2 AND (d.status='awaiting_funding' OR q.state='submitted'))")
+          .bind(account.bank).bind(&account.digest).fetch_one(&s.db).await?) {
         return Ok(());
     }
     let claimed: Option<(Option<String>,)> = sqlx::query_as(
-        "INSERT INTO payout_statement_sync(bank,account_digest,business_day,status,next_attempt)
-         VALUES($1,$2,$3::text::date,'running',now()+interval '10 minutes')
-         ON CONFLICT(bank,account_digest,business_day) DO UPDATE SET status='running',checked_at=now(),next_attempt=excluded.next_attempt
+        "INSERT INTO payout_statement_sync(bank,account_digest,business_day,status,next_attempt,intraday)
+         VALUES($1,$2,$3::text::date,'running',now()+interval '10 minutes',$4)
+         ON CONFLICT(bank,account_digest,business_day) DO UPDATE SET status='running',
+         statement_ref=CASE WHEN payout_statement_sync.intraday=excluded.intraday THEN payout_statement_sync.statement_ref END,
+         intraday=excluded.intraday,checked_at=now(),next_attempt=excluded.next_attempt
          WHERE payout_statement_sync.status<>'done' AND payout_statement_sync.next_attempt<=now() RETURNING statement_ref",
-    ).bind(account.bank).bind(&account.digest).bind(day.to_string()).fetch_optional(&s.db).await?;
+    ).bind(account.bank).bind(&account.digest).bind(day.to_string()).bind(live).fetch_optional(&s.db).await?;
     let Some((reference,)) = claimed else {
         return Ok(());
     };
-    let until = day
+    let until = (day
         .next_day()
         .context("next business day")?
         .midnight()
         .assume_offset(moscow())
-        - Days::milliseconds(1);
+        - Days::milliseconds(1))
+    .min(OffsetDateTime::now_utc());
     let result = tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let fetched = if account.bank=="tbank" { Some(tbank(http,account,token,day).await?) }
             else { tochka(s,http,account,token,day,reference).await? };
         let Some((closing,movements)) = fetched else { return Ok(false) };
+        let reference=if live {
+            format!("live-{day}-{}",sha256(&serde_json::to_vec(&(closing,&movements))?))
+        }else{format!("api-{day}")};
         let doc = Statement {
             bank: account.bank.into(), bik: account.bik.into(), account:account.number.into(),currency:"RUB".into(),
-            reference:format!("api-{day}"),beneficiary:String::new(),as_of:until.format(&Rfc3339)?,closing_kopecks:closing,movements,
+            reference,beneficiary:String::new(),as_of:until.format(&Rfc3339)?,closing_kopecks:closing,movements,
         };
         let digest = sha256(&serde_json::to_vec(&doc)?);
         let mut tx = s.db.begin().await?;
-        save(&mut tx, OWNER, doc, digest, true).await?;
-        sqlx::query("UPDATE payout_statement_sync SET status='done',detail='',checked_at=now() WHERE bank=$1 AND account_digest=$2 AND business_day=$3::text::date")
+        if !live || !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM payout_bank_statements WHERE bank=$1 AND source_digest=$2 AND reference=$3 AND bank_api)")
+            .bind(account.bank).bind(&account.digest).bind(&doc.reference).fetch_one(&mut *tx).await? {
+            save(&mut tx, OWNER, doc, digest, true).await?;
+        }
+        sqlx::query("UPDATE payout_statement_sync SET status=CASE WHEN intraday THEN 'pending' ELSE 'done' END,
+            statement_ref=NULL,next_attempt=now()+interval '4 minutes',detail='',checked_at=now() WHERE bank=$1 AND account_digest=$2 AND business_day=$3::text::date")
             .bind(account.bank).bind(&account.digest).bind(day.to_string()).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok::<bool,anyhow::Error>(true)
@@ -441,14 +478,6 @@ async fn synchronize(
 }
 
 pub async fn worker(s: AppState) {
-    let Ok(http) = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-    else {
-        return;
-    };
     loop {
         for (bank, key, accounts) in [
             (
@@ -472,6 +501,10 @@ pub async fn worker(s: AppState) {
             if token.trim().is_empty() {
                 continue;
             }
+            let Ok(http) = crate::services::payout_bank::bank_http(bank).await else {
+                tracing::warn!(bank, "Invalid statement TLS configuration");
+                continue;
+            };
             for item in accounts.split(',').map(str::trim).take(16) {
                 let Some((bik, number)) = item.split_once(':') else {
                     continue;
@@ -491,6 +524,20 @@ pub async fn worker(s: AppState) {
                 {
                     tracing::warn!(bank, "Statement sync state could not be saved");
                 }
+                // Independent transaction: retry reconciliation even after a worker crash.
+                match sqlx::query_scalar::<_, i32>("SELECT reconcile_agent_bank($1,$2,$3)")
+                    .bind(bank)
+                    .bind(&account.digest)
+                    .bind(OWNER)
+                    .fetch_one(&s.db)
+                    .await
+                {
+                    Ok(n) if n > 0 => {
+                        s.cache.bump_exchange();
+                    }
+                    Err(_) => tracing::warn!(bank, "Agent reconciliation failed"),
+                    _ => {}
+                }
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(300)).await;
@@ -500,6 +547,23 @@ pub async fn worker(s: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unambiguous_bank_markers() {
+        let id = Uuid::now_v7();
+        for (marker, side) in [("MO-EX-", "credit"), ("MO-OUT-", "debit")] {
+            let note = format!("Договор {marker}{id}. Без НДС");
+            assert_eq!(purpose_id(&note, side), Some(id));
+            for bad in [
+                format!("{note} {note}"),
+                format!("X{marker}{id}"),
+                format!("{marker}{id}a"),
+                format!("{note} Заказ {id}"),
+            ] {
+                assert!(purpose_id(&bad, side).is_none());
+            }
+        }
+        assert!(purpose_id(&format!("MO-EX-{id}"), "debit").is_none());
+    }
     #[test]
     fn amounts_and_draft_movements() {
         assert_eq!(money(&json!("1000.20")).unwrap(), 100020);

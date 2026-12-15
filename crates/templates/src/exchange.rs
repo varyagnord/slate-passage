@@ -129,7 +129,7 @@ pub struct ExchangeDealMessageView {
 #[derive(Template)]
 #[template(path = "exchange_deal.html")]
 pub struct ExchangeDealTemplate {
-    pub invoice:Option<(String,String,String,String)>,
+    pub invoice:Option<(String,String,String,String,String)>,
     pub lang: String,
     pub deal_id: String,
     pub deal_number: String,
@@ -262,4 +262,7 @@ pub struct AgentTransfers {
     pub lang:String,
     pub deals:Vec<(String,String,String,crate::Kopecks,String,String,String,crate::Kopecks,crate::Kopecks,crate::Kopecks)>,
     pub candidates:Vec<(String,String,String,String,bool)>,
+    pub alerts:Vec<String>,
+    pub banks: Vec<(&'static str,bool,bool,String)>,
+    pub legs: Vec<(String,String,String,crate::Kopecks,bool,String,bool)>,
 }

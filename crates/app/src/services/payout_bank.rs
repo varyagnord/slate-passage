@@ -42,6 +42,30 @@ impl Draft<'_> {
         })
     }
 }
+pub async fn bank_http(bank: &str) -> anyhow::Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(4));
+    if bank == "tbank" {
+        if let Some(path) = std::env::var_os("PAYOUT_TBANK_CA_PEM_FILE").filter(|p| !p.is_empty()) {
+            let pem = tokio::fs::read(path).await?;
+            for cert in reqwest::Certificate::from_pem_bundle(&pem)? {
+                builder = builder.tls_certs_merge([cert]);
+            }
+        }
+        if let Some(path) =
+            std::env::var_os("PAYOUT_TBANK_IDENTITY_PEM_FILE").filter(|p| !p.is_empty())
+        {
+            builder = builder.identity(reqwest::Identity::from_pem(&tokio::fs::read(path).await?)?);
+        }
+    }
+    Ok(builder.build()?)
+}
+
 pub struct BankClient {
     http: reqwest::Client,
     bank: String,
@@ -57,33 +81,11 @@ impl BankClient {
             "tbank" => "PAYOUT_TBANK_DRAFT_TOKEN",
             _ => return None,
         };
-        std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+        super::signature_crypto::service_token(name)
     }
     pub async fn new(bank: &str) -> anyhow::Result<Self> {
         let token = Self::token(bank).context("Draft token unavailable")?;
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(20))
-            .connect_timeout(Duration::from_secs(4));
-        if bank == "tbank" {
-            if let Some(path) =
-                std::env::var_os("PAYOUT_TBANK_CA_PEM_FILE").filter(|p| !p.is_empty())
-            {
-                let pem = tokio::fs::read(path).await?;
-                for cert in reqwest::Certificate::from_pem_bundle(&pem)? {
-                    builder = builder.tls_certs_merge([cert]);
-                }
-            }
-            if let Some(path) =
-                std::env::var_os("PAYOUT_TBANK_IDENTITY_PEM_FILE").filter(|p| !p.is_empty())
-            {
-                builder =
-                    builder.identity(reqwest::Identity::from_pem(&tokio::fs::read(path).await?)?);
-            }
-        }
-        let http = builder.build()?;
+        let http = bank_http(bank).await?;
         Ok(Self {
             http,
             bank: bank.to_owned(),

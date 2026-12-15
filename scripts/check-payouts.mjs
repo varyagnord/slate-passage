@@ -260,4 +260,42 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
   }
   assert.equal(sql(`select status||':'||payment_hold_status from exchange_deals where id='${deal}'`),'in_progress:agent_received');
   console.log('PASS agency agreement, duplicate invoice, wrong amount, reconciled statement and replay');
+  const apiDeal=randomUUID();
+  sql(`INSERT INTO exchange_deals(id,deal_number,buyer_id,executor_id,title,settlement_channel,fee_tier,gross_kopecks,applied_fee_bps,platform_fee_kopecks,executor_net_kopecks,status)
+    VALUES('${apiDeal}','agent-api','${ownerId}','${seller}','Test','agent_transfer','standard',10000,1000,1000,9000,'awaiting_funding')`);
+  await expectStatus(await post(owner,transferPath,{...issue,deal:apiDeal}),303);
+  const marker=sql(`select payment_ref from exchange_agent_invoices where deal_id='${apiDeal}'`);
+  const reconcile=()=>sql(`select reconcile_agent_bank(bank,account_digest,'${ownerId}') from exchange_agent_invoices where deal_id='${apiDeal}'`);
+  assert.equal(reconcile(),'0');
+  function booked(id,dir,total,tax,op) {
+    sql(`WITH b AS (INSERT INTO payout_bank_statements(bank,source_digest,beneficiary,reference,as_of,closing,digest,actor,bank_api)
+      SELECT bank,account_digest,'','${op}',clock_timestamp(),0,'fixture','${ownerId}',true FROM exchange_agent_invoices WHERE deal_id='${apiDeal}' RETURNING *)
+      INSERT INTO payout_bank_postings(statement_id,bank,source_digest,beneficiary,operation,booked_at,direction,currency,amount,counterparty_digest,document,counterparty_inn)
+      SELECT b.id,b.bank,b.source_digest,'','${op}',CASE WHEN b.bank='tochka' THEN date_trunc('day',now(),'Europe/Moscow') ELSE now() END,'${dir}','RUB',${total},
+      (SELECT recipient_digest FROM payout_recipient_versions WHERE seller_id='${seller}' ORDER BY id DESC LIMIT 1),'${id}','${tax}' FROM b`);
+  }
+  booked(marker,'credit',10000,buyer_inn,'agent-api-in');
+  assert.equal(reconcile(),'1');
+  assert.equal(reconcile(),'0');
+  sql(`INSERT INTO exchange_settlement_queue(deal_id,buyer_refund,executor_net,platform_fee) VALUES('${apiDeal}',2000,7200,800)`);
+  await expectStatus(await post(owner,transferPath,{deal:apiDeal,prepare:"yes",verified:"yes"}),400);
+  sql(`UPDATE exchange_deals SET status='completed' WHERE id='${apiDeal}'`);
+  const review={deal:apiDeal,prepare:'yes',verified:'yes'};
+  await expectStatus(await post(owner,transferPath,review),303);
+  await expectStatus(await post(owner,transferPath,review),400);
+  const leg=k=>sql(`select id from exchange_agent_legs where deal_id='${apiDeal}' and kind='${k}'`);
+  booked(leg('author'),'debit',7200,inn,'agent-api-out');
+  assert.equal(reconcile(),'0');
+  assert.equal(sql(`select state from exchange_settlement_queue where deal_id='${apiDeal}'`),'submitted');
+  booked(leg('refund'),'debit',2000,buyer_inn,'agent-api-refund');
+  assert.equal(reconcile(),'1');
+  assert.equal(reconcile(),'0');
+  assert.equal(sql(`select state from exchange_settlement_queue where deal_id='${apiDeal}'`),'confirmed');
+  await expectStatus(await owner.request.get(site+transferPath),200);
+  assert.equal(sql("select count(*) from exchange_agent_alerts"),'0');
+  booked(leg('refund'),'debit',2000,buyer_inn,'agent-api-late');
+  assert.equal(reconcile(),'0');
+  assert.equal(sql("select count(*) from exchange_agent_alerts"),'1');
+  assert.equal(sql("select count(*) from exchange_agent_debits"),'2');
+  console.log('PASS bank API funding, split payout, partial settlement, refund and replay');
 }

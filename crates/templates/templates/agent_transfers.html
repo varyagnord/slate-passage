@@ -3,7 +3,13 @@
 {% block admin_content %}
 <a class="admin-link" href="/admin/exchange">← Управление биржей</a>
 <h1 class="text-3xl font-bold mt-4">Расчёты по агентскому договору</h1>
-<p class="my-4">Для организаций и ИП. Покупатель платит на расчётный счёт ООО. Проверьте полномочия агента и реквизиты до выдачи счёта. Импортируйте выписку через раздел выплат. Сверка не отправляет деньги.</p>
+<p class="my-4">Для организаций и ИП. Покупатель платит на расчётный счёт ООО. Проверьте полномочия агента и реквизиты до выдачи счёта. Выписку можно импортировать через раздел выплат. Сверка не отправляет деньги.</p>
+<details class="surface mb-4"><summary>Подключение банков и последняя выписка</summary>
+{% for (label,configured,drafts,last) in banks %}
+<p class="mt-3"><strong>{{ label }}</strong> · {% if *configured %}Настройки выписок заданы{% else %}Для выписок нужны ключ и счёт{% endif %} · {% if *drafts %}Ключ черновиков задан{% else %}Без ключа черновиков{% endif %}</p>
+<p>{% if last.is_empty() %}Выписок по API пока нет{% else %}Выписка по состоянию на {{ last }} МСК{% endif %}</p>
+{% endfor %}<a class="admin-link" href="/admin/payouts#settlements">Открыть выписки и выплаты</a></details>
+{% for number in alerts %}<p role="alert" class="surface mb-4">Сделка {{ number }} · обнаружено повторное движение или сторно по сверенной операции. Приостановите переводы и проверьте выписку.</p>{% endfor %}
 {% if deals.is_empty() %}<p class="surface">Сделок с оплатой на расчётный счёт пока нет.</p>{% endif %}
 {% for (id,number,title,gross,hold,inn,status,net,fee,refund) in deals %}
 <article class="surface mb-4 space-y-3">
@@ -21,7 +27,7 @@
 <button class="primary-button">Выдать реквизиты заказчику</button>
 </form>
 {% else if hold=="b2b_invoice_issued" %}
-<p>Ожидаем оплату от ИНН {{ inn }}. Для сверки нужны совпадение суммы, счёта, ИНН и идентификатора сделки в выписке.</p>
+<p>Ожидаем оплату от ИНН {{ inn }}. Для сверки нужны совпадение суммы, счёта, ИНН и кода платежа в выписке.</p>
 {% for (deal,posting,reference,date,api) in candidates %}{% if deal==id %}
 <form method="post" class="space-y-3">
 <input type="hidden" name="deal" value="{{ id }}"><input type="hidden" name="posting" value="{{ posting }}">
@@ -32,6 +38,30 @@
 {% else if status.is_empty() %}<p>Поступление сверено. Ожидается приёмка или решение спора.</p>
 {% else %}<p>Автору {{ net }} · комиссия {{ fee }} · возврат {{ refund }}</p>
 <p>{% if status=="confirmed" %}Перевод подтверждён{% else %}До выплаты проверьте статус исполнителя, акт, отчёт агента и банковские операции. Автоматического перевода нет.{% endif %}</p>
+{% if status=="pending_review" %}
+<form method="post" action="/admin/exchange/transfers" class="space-y-3">
+<input type="hidden" name="deal" value="{{ id }}"><input type="hidden" name="prepare" value="yes">
+<label><input name="verified" type="checkbox" value="yes" required> Проверены акт, отчёт, суммы и реквизиты. Возврат допускается только на исходный счёт.</label>
+<button class="primary-button">Зафиксировать суммы и получить коды платежей</button></form>
+{% endif %}
+{% for (deal,kind,code,amount,done,draft,enabled) in legs %}{% if deal==id %}
+<p class="break-all">{% if kind=="refund" %}Возврат заказчику{% else %}Выплата автору{% endif %} · {{ amount }} · {% if *done %}Сверено{% else %}Для сверки добавьте в назначение платежа <strong class="select-all">MO-OUT-{{ code }}</strong>. Перед отправкой проверьте, нет ли уже такого платежа в банке.{% endif %}</p>
+{% if !*done && status=="submitted" %}
+{% if draft=="unknown" %}<p role="alert">Результат отправки неизвестен. Проверьте банк. Не дублируйте платёж.</p>
+{% else if draft=="created" %}<p>Черновик передан. Проверьте назначение, НДС и подпишите в банке.</p>
+{% else if *enabled %}
+<details><summary>Подготовить черновик в банке</summary>
+<form method="post" action="/admin/exchange/transfers" class="space-y-3">
+<input type="hidden" name="deal" value="{{ id }}"><input type="hidden" name="draft" value="{{ code }}">
+<label>БИК получателя<input class="field-input" name="bik" required pattern="[0-9]{9}"></label>
+<label>Счёт получателя<input class="field-input" name="account" required pattern="[0-9]{20}"></label>
+{% if kind=="refund" %}<label>Плательщик по выписке<input class="field-input" name="name" required></label>
+<label>КПП организации<input class="field-input" name="kpp" pattern="[0-9]{9}"></label>{% endif %}
+<label><input name="verified" type="checkbox" required value="yes"> Реквизиты проверены. Перевод ещё не отправлен.</label>
+<button class="primary-button">Создать черновик без подписи</button>
+</form></details>
+{% endif %}{% endif %}
+{% endif %}{% endfor %}
 {% endif %}
 </article>
 {% endfor %}

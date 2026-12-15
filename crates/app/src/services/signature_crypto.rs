@@ -23,6 +23,22 @@ pub fn sha256(bytes: &[u8]) -> String {
     hex
 }
 
+pub fn service_token(name: &str) -> Option<String> {
+    let file = format!("{name}_FILE");
+    let raw = if std::env::var_os(&file).is_some() {
+        let path = secret_file(&file)?;
+        if path.metadata().ok()?.len() > 16384 {
+            return None;
+        }
+        std::fs::read_to_string(path).ok()?
+    } else {
+        std::env::var(name).ok()?
+    };
+    let token = raw.trim();
+    (!token.is_empty() && token.len() <= 16384 && token.bytes().all(|b| b.is_ascii_graphic()))
+        .then(|| token.to_owned())
+}
+
 pub fn secret_file(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .map(PathBuf::from)
