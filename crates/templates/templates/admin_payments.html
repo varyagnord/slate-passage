@@ -3,6 +3,20 @@
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Эквайринг и чеки</h1>
 <a class="admin-link inline-flex min-h-11 items-center" href="/admin/payments/settlement">Расчёты всей платформы →</a>
+<section class="surface mt-5 space-y-3" id="mspos">
+<h2 class="text-lg font-bold">Фискализация CloudPayments</h2>
+<p>{{ fiscal_mode }}</p>
+<p class="text-sm">MSPOS-K · последний контакт по Москве — {{ control.3 }}. Ждут ОФД — {{ control.4 }}. Ждут письма площадки — {{ control.5 }}.</p>
+{% if !mspos_allowed %}<p class="text-sm">Для перехода на MSPOS-K нужны проверка кассы и подтверждение отключения автоматических чеков на терминале. Смена режима в магазине не отключает услугу провайдера.</p>{% endif %}
+<form method="post" action="/admin/payments/fiscal" class="flex flex-wrap gap-3">
+<input type="hidden" name="revision" value="{{ control.1 }}">
+{% if control.0=="pause" %}
+<button class="btn" name="mode" value="configured">Вернуть настройки сервера</button>
+<button class="btn" name="mode" value="mspos" {% if !mspos_allowed %}disabled{% endif %}>MSPOS-K · закрытая проверка</button>
+{% else %}<button class="btn" name="mode" value="pause">Приостановить оплату картой CloudPayments</button>{% endif %}
+</form>
+<p class="text-sm">Изменения доступны владельцу после повторного входа. Для переключения сначала поставьте приём карт на паузу. Возвраты сохраняют кассу заказа. Отдельный терминал НПД не затрагивается.</p>
+</section>
 <section id="acquiring" class="surface mt-5 space-y-3"><h2 class="text-lg font-bold">Провайдеры оплаты</h2>
 <p class="text-sm">Выберите способы оплаты и основной терминал для новых заказов. Уже выставленные ссылки сохраняют своего провайдера.</p>
 <form action="/admin/payments/acquiring" method="post" class="space-y-3"><input type="hidden" name="revision" value="{{ route_revision }}">

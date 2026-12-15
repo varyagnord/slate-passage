@@ -561,6 +561,14 @@ pub async fn submit(
         (vat, false)
     };
 
+    let local_kkt = if !is_bank && !test && !npd {
+        super::mspos::mode(&mut tx,&state).await?=="mspos"
+    }else{false};
+    if local_kkt && (!smoke || sale_legal_model!="direct_platform" || !product.direct_full_payment()
+        || quote.total!=CLOSED_TEST_PRICE || applied_vat_code.is_some() || fiscal_cfg.kkt_taxation_system!=1
+        || product.title!="Визитка магазина в Schema.org" || email.len()>64 || !email.is_ascii()) {
+        return Err(not_available());
+    }
     let fiscal = if is_bank {json!({})} else {receipt(
         &state,
         &mut tx,
@@ -611,7 +619,7 @@ pub async fn submit(
             else { state.config.cloudpayments_public_id.clone() };
         sqlx::query("INSERT INTO cloudpayments_orders(order_id,is_test,email,promo_id,fiscal_source,terminal_public_id,smoke) VALUES ($1,$2,$3,$4,$5,$6,$7)")
             .bind(form.request_id).bind(test).bind(email).bind(quote.promo)
-            .bind(if npd { "npd_kkt" } else { &state.config.cloudpayments_fiscal_mode }).bind(terminal).bind(smoke).execute(&mut *tx).await?;
+            .bind(if npd { "npd_kkt" } else if local_kkt {"mspos"} else { &state.config.cloudpayments_fiscal_mode }).bind(terminal).bind(smoke).execute(&mut *tx).await?;
     }
     if let Some((details,settings,billing))=company {
         sqlx::query("INSERT INTO business_orders(order_id,organization_id,bank_id,buyer_data,billing_snapshot,is_test,promo_id)
@@ -1078,6 +1086,7 @@ async fn serve_order_ws(
 
 #[derive(sqlx::FromRow)]
 struct Invoice {
+    local_kkt:bool,
     amount: i64,
     title: String,
     email: String,
@@ -1115,7 +1124,7 @@ pub async fn pay_link(
     let invoice: Invoice = sqlx::query_as(
         "SELECT o.total_kopecks AS amount,m.title,p.email,o.fiscal_receipt_payload AS fiscal,
                 p.payment_url,p.is_test,(o.status='pending' AND p.expires_at>clock_timestamp()) AS payable,
-                p.terminal_public_id,p.smoke,p.fiscal_source='npd_kkt' AS npd_kkt,m.slug
+                p.terminal_public_id,p.smoke,p.fiscal_source='mspos' AS local_kkt,p.fiscal_source='npd_kkt' AS npd_kkt,m.slug
          FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
          JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
          WHERE o.id=$1 AND o.buyer_id=$2"
@@ -1124,6 +1133,11 @@ pub async fn pay_link(
     let Some((public,secret))=payment_credentials(&state,invoice.npd_kkt,invoice.is_test,invoice.terminal_public_id.as_deref()) else {
         return Ok(visitor::no_store(Redirect::to(&path)));
     };
+    if !invoice.is_test && !invoice.npd_kkt {
+        let mut tx=state.db.begin().await?;
+        if (super::mspos::mode(&mut tx,&state).await?=="mspos")!=invoice.local_kkt {return Err(AppError::Forbidden)}
+        tx.commit().await?;
+    }
     if !invoice.payable || invoice.npd_kkt && !super::npd::card_ready(&state) || invoice.smoke && !smoke_target(&state,&invoice.slug,&buyer) {
         return Ok(visitor::no_store(Redirect::to(&path)));
     }
@@ -1143,7 +1157,7 @@ pub async fn pay_link(
                 "Amount":decimal(invoice.amount),"Currency":"RUB","Description":invoice.title,
                 "Email":invoice.email,"RequireConfirmation":false,"SendEmail":false,"InvoiceId":id,"AccountId":buyer.id,
                 "OfferUri":format!("{base}/legal/offer"),"SuccessRedirectUrl":format!("{base}{path}"),
-                "FailRedirectUrl":format!("{base}{path}"),"JsonData":if invoice.npd_kkt {json!({})} else {invoice.fiscal},
+                "FailRedirectUrl":format!("{base}{path}"),"JsonData":if invoice.npd_kkt || invoice.local_kkt {json!({})} else {invoice.fiscal},
             })).send().await?.error_for_status()?.json().await
     }.await;
     let Some(model) = result
@@ -1264,6 +1278,7 @@ struct Notification {
 
 #[derive(sqlx::FromRow)]
 struct NotificationOrder {
+    local_kkt:bool,
     id: Uuid,
     buyer_id: Uuid,
     total_kopecks: i64,
@@ -1370,7 +1385,7 @@ async fn handle_webhook(
         .filter(|id| transaction_id(id));
     let order: Option<NotificationOrder> = sqlx::query_as(
         "SELECT o.id,o.buyer_id,o.total_kopecks,o.status,o.external_payment_id,p.is_test,
-                p.checked_transaction_id,p.refunded_kopecks,p.promo_id,p.terminal_public_id,p.fiscal_source='npd_kkt' AS npd_kkt
+                p.checked_transaction_id,p.refunded_kopecks,p.promo_id,p.terminal_public_id,p.fiscal_source='mspos' AS local_kkt,p.fiscal_source='npd_kkt' AS npd_kkt
          FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id WHERE o.provider='cloudpayments'
            AND (o.id=$1 OR ($1 IS NULL AND $2::text IS NOT NULL AND o.external_payment_id=$2))
          FOR UPDATE OF o,p"
@@ -1407,6 +1422,8 @@ async fn handle_webhook(
         return Ok(13);
     }
     if event == "check" {
+        if !order.is_test && !order.npd_kkt && super::mspos::mode(tx,state).await
+            .map_or(true,|mode| (mode=="mspos")!=order.local_kkt) {return Ok(13)}
         if order.status != "pending" {
             return Ok(13);
         }
@@ -1478,6 +1495,7 @@ async fn handle_webhook(
         return Ok(13);
     }
     complete_payment(state,tx,order.id,&notice.transaction_id,order.is_test,"submitted").await?;
+    if order.local_kkt {super::mspos::queue(tx,order.id,None).await?;}
     super::npd::payment(tx,order.id,&notice.transaction_id,notice.date_time.as_deref()).await?;
     reconcile_receipts(tx,order.id).await?;
     Ok(0)
@@ -1629,6 +1647,7 @@ async fn refund(
             apply_agent_refund(tx,order.id,&format!("cloud-refund:{transaction}"),amount,order.refunded_kopecks,sum,order.total_kopecks).await?;
         }
     }
+    if order.local_kkt {super::mspos::queue(tx,order.id,Some((transaction,amount))).await?;}
     super::npd::queue_check(tx,order.id,&format!("cloud:{transaction}"),"IncomeReturn",Some(amount)).await?;
     reconcile_receipts(tx,order.id).await?;
     Ok(0)

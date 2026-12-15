@@ -676,6 +676,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(services::marketplace_activation::run(worker_state.clone()));
     tokio::spawn(routes::chat_bridge::worker(worker_state.clone()));
     tokio::spawn(services::payout_npd::run(worker_state.clone()));
+    tokio::spawn(services::receipt_mail::worker(worker_state.clone()));
     tokio::spawn(routes::npd::worker(worker_state.clone()));
     tokio::spawn(routes::finance::worker(worker_state.clone()));
     tokio::spawn(routes::payout_statement_sync::worker(worker_state.clone()));

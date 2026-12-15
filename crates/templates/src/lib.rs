@@ -951,6 +951,8 @@ pub struct AdminPaymentsTemplate {
     pub cloud_mode: &'static str,
     pub cloud_terminal: String,
     pub last_notice: Option<String>,
+    pub control:(String,i64,bool,String,i64,i64),
+    pub mspos_allowed:bool,
     pub fiscal_mode: &'static str,
     pub cloud_issue: &'static str,
     pub last_receipt: Option<String>,

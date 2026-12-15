@@ -225,7 +225,7 @@ pub async fn send_module_moderation(
     Ok(())
 }
 
-fn transport(origin: &Url) -> anyhow::Result<(AsyncSmtpTransport<Tokio1Executor>, Mailbox, Option<Mailbox>)> {
+pub(super) fn transport(origin: &Url) -> anyhow::Result<(AsyncSmtpTransport<Tokio1Executor>, Mailbox, Option<Mailbox>)> {
     let local = origin.scheme() == "http";
     let host = std::env::var("SMTP_HOST")
         .ok()

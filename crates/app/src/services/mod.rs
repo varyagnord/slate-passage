@@ -5,6 +5,7 @@ pub mod auth;
 pub mod ledger;
 pub mod marketplace_activation;
 pub mod mail;
+pub mod receipt_mail;
 pub mod payments;
 pub mod pricing;
 pub mod site_flags;

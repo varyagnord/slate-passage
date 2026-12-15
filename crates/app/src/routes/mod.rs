@@ -1,3 +1,4 @@
+pub(crate) mod mspos;
 pub(crate) mod npd;
 pub(crate) mod staff_email;
 mod activity;
@@ -258,6 +259,7 @@ pub fn main_router(state: AppState) -> Router {
         )
         .route("/admin/payments/settlement",get(settlement::editor).post(settlement::save).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/payments/acquiring/test",post(bank_trials::check))
+        .route("/admin/payments/fiscal",post(mspos::change).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/payments/acquiring",post(payments::acquiring))
         .route("/admin/payments/support",get(subscriptions::stages).post(subscriptions::attest).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/payments/refunds", get(cloud_refunds::editor).post(cloud_refunds::submit).layer(DefaultBodyLimit::max(4096)))
@@ -485,6 +487,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/webhooks/banks/{stream}",post(bank_events::receive).layer(DefaultBodyLimit::max(64_000)))
         .route("/webhooks/cloudpayments/{event}",post(cloud_checkout::webhook).layer(DefaultBodyLimit::max(32_768)))
         .route("/webhooks/cloudpayments/receipt", post(cloud_checkout::cloud_checks_webhook).layer(DefaultBodyLimit::max(64_000)))
+        .route("/webhooks/mspos",post(mspos::exchange).layer(DefaultBodyLimit::max(4096)))
         .route("/webhooks/npd-kkt/receipt", post(npd::receipt).layer(DefaultBodyLimit::max(64_000)))
         .route("/webhooks/cloudkassir/receipt", post(cloud_checkout::fiscal_webhook).layer(DefaultBodyLimit::max(64_000)))
         .route("/webhooks/yookassa", post(payments::webhook_unavailable))

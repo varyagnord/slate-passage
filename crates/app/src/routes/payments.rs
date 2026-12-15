@@ -384,12 +384,17 @@ pub async fn settings(
     } else {
         "Выключен"
     };
-    let fiscal_mode = if cloud_checks {
+    let control=sqlx::query_as::<_,(String,i64,bool,String,i64,i64)>("SELECT mode,revision,coalesce(alive_until>now() AND terminal=$1,false),
+        coalesce(to_char(last_contact AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS'),'нет связи'),
+        (SELECT count(*) FROM mspos_jobs WHERE ofd_at IS NULL),
+        (SELECT count(*) FROM mspos_jobs WHERE delivery='site' AND ofd_at IS NOT NULL AND emailed IS NULL)
+        FROM mspos_control").bind(&state.config.cloudpayments_public_id).fetch_one(&state.db).await?;
+    let fiscal_mode = if control.0=="mspos" {"MSPOS-K · закрытая проверка"} else if control.0=="pause" {"Новые оплаты картой приостановлены"} else if cloud_checks {
         "Cloud-чеки · УСН «Доходы» · без НДС"
     } else {
         "Собственная касса CloudKassir"
     };
-    let cloud_issue = if !available {
+    let cloud_issue = if control.0!="configured" {"Настройки новых оплат указаны в разделе собственной кассы."} else if !available {
         "Терминал для сайта ещё не подключён."
     } else if state.config.cloudpayments_mode == "test" {
         "Терминал в тестовом режиме. Публичный приём карт выключен."
@@ -418,6 +423,8 @@ pub async fn settings(
         cloud_terminal: state.config.cloudpayments_public_id.clone(),
         last_notice,
         fiscal_mode,
+        mspos_allowed:control.2 && super::mspos::allowed(&state),
+        control,
         cloud_issue,
         last_receipt,
         pending_orders: pending_orders

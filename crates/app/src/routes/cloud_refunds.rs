@@ -25,7 +25,7 @@ use crate::{
 const ORDER: &str = "
     SELECT o.id,o.buyer_id,m.title,o.status,o.total_kopecks,p.refunded_kopecks,
            p.is_test,p.smoke,p.terminal_public_id,o.external_payment_id AS transaction,
-           o.fiscal_receipt_payload AS fiscal,p.fiscal_source='npd_kkt' AS npd_kkt
+           o.fiscal_receipt_payload AS fiscal,p.fiscal_source='mspos' AS local_kkt,p.fiscal_source='npd_kkt' AS npd_kkt
     FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
     JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
     WHERE o.id=$1 AND o.provider='cloudpayments' ORDER BY i.id LIMIT 1";
@@ -44,6 +44,7 @@ struct Order {
     transaction: Option<String>,
     fiscal: Value,
     npd_kkt: bool,
+    local_kkt:bool,
 }
 
 impl Order {
@@ -296,7 +297,13 @@ pub async fn submit(
         .as_deref()
         .and_then(|value| value.parse::<u64>().ok())
         .ok_or_else(|| AppError::BadRequest("Номер транзакции оплаты недоступен.".into()))?;
-    let fiscal = if order.npd_kkt {
+    if order.local_kkt && (!super::mspos::allowed(&state) ||
+        !sqlx::query_scalar::<_,bool>("SELECT coalesce(alive_until>clock_timestamp() AND terminal=$1,false)
+         AND NOT EXISTS(SELECT FROM mspos_jobs WHERE ofd_at IS NULL) FROM mspos_control FOR SHARE")
+        .bind(&state.config.cloudpayments_public_id).fetch_one(&mut *tx).await?) {
+        return Err(AppError::BadRequest("Для возврата проверьте подключение исходной кассы.".into()));
+    }
+    let fiscal = if order.npd_kkt || order.local_kkt {
         json!({})
     } else {
         refund_snapshot(&order.fiscal, order.total_kopecks, refund)?
