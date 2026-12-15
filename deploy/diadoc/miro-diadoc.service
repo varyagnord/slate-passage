@@ -1,0 +1,19 @@
+[Unit]
+Description=Verify Diadoc organization and refresh access token
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/miro-diadoc.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/etc/miropencart/services /etc/miropencart/private/diadoc
+CapabilityBoundingSet=CAP_CHOWN
+UMask=0077
+LimitCORE=0
