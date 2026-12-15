@@ -43,7 +43,7 @@ final class FiscalReader implements ServiceConnection {
         if (s.matches("[0-9]{10}")) return "other-10-digit";
         return "unknown";
     }
-    private static void verifyDriver(Context context) throws Exception {
+    static void verifyDriver(Context context) throws Exception {
         android.content.pm.Signature[] signatures=context.getPackageManager()
             .getPackageInfo(PKG,android.content.pm.PackageManager.GET_SIGNATURES).signatures;
         if(signatures==null || signatures.length!=1) throw new SecurityException();

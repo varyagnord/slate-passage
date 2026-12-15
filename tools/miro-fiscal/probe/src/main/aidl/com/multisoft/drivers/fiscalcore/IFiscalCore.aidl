@@ -1,6 +1,6 @@
 package com.multisoft.drivers.fiscalcore;
 import com.multisoft.drivers.fiscalcore.IExceptionCallback;
-// Read-only subset. Explicit IDs from MultiSoft IFiscalCore v1, never renumber.
+// Audited subset. Explicit IDs from MultiSoft IFiscalCore v1, never renumber.
 interface IFiscalCore {
     String GetAidlVersion() = 0;
     boolean IsReady() = 2;
@@ -49,4 +49,21 @@ interface IFiscalCore {
     String GetCashierTaxId(IExceptionCallback cb) = 80;
     String GetUserName(IExceptionCallback cb) = 168;
     int GetTimeZone(IExceptionCallback cb) = 211;
+    void OpenDay(String cashier,IExceptionCallback cb) = 41;
+    void CloseDay(String cashier,IExceptionCallback cb) = 42;
+    void OpenRec(int type,IExceptionCallback cb) = 44;
+    void SetTaxationUsing(int tax,IExceptionCallback cb) = 47;
+    void CloseRec(IExceptionCallback cb) = 49;
+    void PrintRecItemPay(int type,String total,String text,IExceptionCallback cb) = 50;
+    String GetRecTotal(IExceptionCallback cb) = 53;
+    void PrintRecTotal(IExceptionCallback cb) = 55;
+    void SetItemTaxes(int code,IExceptionCallback cb) = 56;
+    void PrintRecItem(String qty,String price,String name,String article,IExceptionCallback cb) = 58;
+    void SetCashierTaxId(String inn,IExceptionCallback cb) = 102;
+    void SetUserName(String name,IExceptionCallback cb) = 115;
+    void SendClientAddress(String email,IExceptionCallback cb) = 117;
+    void ForcePrintForm(boolean on,IExceptionCallback cb) = 126;
+    void SetTagAttribute(int tag,String value,IExceptionCallback cb) = 132;
+    String FDI_GetDate() = 138;
+    String FDI_GetDocJSON() = 139;
 }

@@ -9,6 +9,7 @@ import org.json.JSONObject;
 /** Single-worker loop. All network failures leave the durable proof or the review marker intact. */
 final class Controller implements AutoCloseable {
     private final Driver driver;
+    boolean serverReady;
     private final Exchange api;
     private final String fn,rn;
     private final Context context;
@@ -37,7 +38,9 @@ final class Controller implements AutoCloseable {
         api.confirm(id,proof,confirmed);
         if(confirmed)journal.put("task",null);
     }
-    synchronized void tick()throws Exception{
+    synchronized void tick()throws Exception{step(true);}
+    synchronized void drain()throws Exception{step(false);}
+    private void step(boolean acceptNew)throws Exception{
         // Idle rotation must not depend on the buyer portal or an SMTP acknowledgement.
         if(owns() && driver.open() && age()>=Shift.ROTATE){
             SharedTerminal.cycle(driver,journal,fn,age(),null,false);
@@ -54,8 +57,10 @@ final class Controller implements AutoCloseable {
         }
         boolean owned=owns();
         if(raw==null){
-            if(!api.heartbeat(fn,rn,driver.open(),driver.queued(),owned,driver.ready() && age()>=0,
-                    journal.unresolved(),driver.zone()))return;
+            if(!acceptNew)return;
+            serverReady=api.heartbeat(fn,rn,driver.open(),driver.queued(),owned,driver.ready() && age()>=0,
+                    journal.unresolved(),driver.zone());
+            if(!serverReady)return;
             if(!owned || !driver.ready() || age()<0)return;
             JSONObject job=api.pull();
             if(job==null)return;
@@ -72,7 +77,7 @@ final class Controller implements AutoCloseable {
             evidence=journal.proof(job.operation);
         }
         if(evidence==null)throw new IllegalStateException();
-        SimpleDateFormat fmt=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX",Locale.US);
+        SimpleDateFormat fmt=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'+03:00'",Locale.US);
         fmt.setTimeZone(TimeZone.getTimeZone("Europe/Moscow"));
         JSONObject proof=new JSONObject().put("fn",fn).put("registration",rn).put("amount",job.amount)
             .put("fd",evidence[0]).put("fp",evidence[1]).put("kind",job.refund?"IncomeReturn":"Income")

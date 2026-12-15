@@ -76,6 +76,26 @@ final class DriverTests extends IFiscalCore.Default {
             check(driver.confirmed(119,119*31));
             check(SharedTerminal.cycle(driver,j,fn,Shift.ROTATE,null,false)==CLOSE);
             check(fake.document==120);
+            ManualReturn handoff=new ManualReturn();
+            fake.day=1;fake.type=2;fake.document=121;
+            check(!handoff.resume(driver,j,fn,0));
+            check(!handoff.resume(driver,j,fn,60000));
+            fake.day=0;fake.type=5;fake.document=122;fake.confirmed=false;
+            check(!handoff.resume(driver,j,fn,70000));
+            check(!handoff.resume(driver,j,fn,100000));
+            fake.confirmed=true;
+            j.put("task","unresolved");
+            check(!handoff.resume(driver,j,fn,140000));
+            j.put("task",null);
+            check(!handoff.resume(driver,j,fn,150000));
+            check(!handoff.resume(driver,j,fn,179999));
+            check(handoff.resume(driver,j,fn,180000));
+            check(new ShiftLease(j).owns(fn,122,false));
+            check(fake.document==122 && fake.day==0);
+            fake.document=123;fake.type=3;
+            check(!handoff.resume(driver,j,fn,200000));
+            check(!handoff.resume(driver,j,fn,250000));
+            check(new ShiftLease(j).owns(fn,122,false));
         }finally{TimeZone.setDefault(before);ctx.deleteDatabase(db);}
     }
 }

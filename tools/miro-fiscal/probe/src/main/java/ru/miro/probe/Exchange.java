@@ -9,6 +9,7 @@ import org.json.*;
 /** One authenticated device. Use only from a worker. No redirects, no request logging. */
 final class Exchange {
     private final URL endpoint;
+    javax.net.ssl.SSLSocketFactory sockets;
     private final String secret;
     Exchange(String endpoint,String secret,boolean emulator)throws Exception{
         if(!"https://miropencart.ru/webhooks/mspos".equals(endpoint) &&
@@ -20,6 +21,10 @@ final class Exchange {
     private JSONObject post(JSONObject body)throws Exception{
         HttpURLConnection conn=(HttpURLConnection)endpoint.openConnection(Proxy.NO_PROXY);
         try{
+            if(conn instanceof javax.net.ssl.HttpsURLConnection){
+                if(sockets==null)throw new SecurityException();
+                ((javax.net.ssl.HttpsURLConnection)conn).setSSLSocketFactory(sockets);
+            }
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(10000);

@@ -3,7 +3,7 @@ package ru.miro.probe;
 import com.multisoft.drivers.fiscalcore.IFiscalCore;
 import java.util.TimeZone;
 
-/** Compiled against vendor AIDL only in the isolated stand. No arbitrary Binder dispatch. */
+/** Use only on a verified and leased register. No arbitrary Binder dispatch. */
 final class Driver implements ReceiptEngine.Port {
     private final IFiscalCore core;
     private final String cashier,inn,fn,rn;
@@ -72,6 +72,13 @@ final class Driver implements ReceiptEngine.Port {
         long sign=core.FDI_GetFiscalSign();
         if(sign<=0 || sign!=core.FNGetLastFiscalSign(errors))throw new IllegalStateException();
         verify();return sign;
+    }
+    boolean confirmedClose(long fd)throws Exception{
+        if(fd<1 || fd>Integer.MAX_VALUE || !idle() || open())return false;
+        core.QueryFiscalDocInfo((int)fd,errors);verify();
+        boolean ok=core.FDI_GetDocType(errors)==5 && core.FDI_GetConfirmFromOFD(errors)
+            && sign()>0 && last()==fd;
+        verify();return ok;
     }
     boolean confirmed(int fd,long fp)throws Exception{
         if(!idle())return false;

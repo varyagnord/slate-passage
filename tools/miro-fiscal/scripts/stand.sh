@@ -16,7 +16,6 @@ cp stand/*.java "$tmp/probe/src/debug/java/ru/miro/probe/"
 cd "$tmp"
 sed -i '/EngineTests.run/a\            DriverTests.run(getContext());' probe/src/debug/java/ru/miro/probe/PreviewTests.java
 if [[ ${WIRE_TEST:-0} == 1 ]]; then
-    sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET"/>' probe/src/main/AndroidManifest.xml
     sed -i 's/usesCleartextTraffic="false"/usesCleartextTraffic="true"/' probe/src/main/AndroidManifest.xml
     sed -i '/DriverTests.run/a\            WireTests.run(getContext());' probe/src/debug/java/ru/miro/probe/PreviewTests.java
 fi

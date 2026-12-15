@@ -67,6 +67,7 @@ public final class Dashboard extends Activity {
         refresh.setOnClickListener(v->{scroll.scrollTo(0,0);refresh();});
         root.addView(refresh,new LinearLayout.LayoutParams(-1,dp(52)));
         setContentView(root);
+        TerminalService.start(this);
         refresh();
     }
     private void refresh(){
@@ -95,7 +96,7 @@ public final class Dashboard extends Activity {
         super.onDestroy();
     }
     private void render(Bundle b){
-        card("Ручная работа в 1С","Мир OpenCart только читает данные. Смена и чеки остаются под управлением кассира.",BLUE);
+        controls();
         if(!b.containsKey("check")){
             card("Проверка не завершена","Проверьте FiscalCore и состояние смены. Смена и открытый чек останутся без изменений.",ALERT);
         }else{
@@ -139,10 +140,101 @@ public final class Dashboard extends Activity {
             Preview p=new Preview(new JSONObject(reader.readLine()));
             String stamp=new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm",java.util.Locale.ROOT).format(new java.util.Date(p.at*1000));
             card("Образец  ·  10,00 ₽",p.label+"\n1 шт.  ·  Полный расчёт\nБез НДС  ·  Безналичными\nАдрес покупателя заменён.",BLUE);
-            card("Снимок сайта  ·  "+stamp,"Cloud-Чеки  ·  Закрытая покупка\nПроверка кассы не обновляет снимок.",BLUE);
+            card("Снимок сайта  ·  "+stamp,"Пример закрытой покупки\nПроверка кассы не обновляет снимок.",BLUE);
             String current=b.getString("currentFfd","");
             String ffd="3".equals(current)?"1.1":"4".equals(current)?"1.2":"не определён";
             card("Формат документов","Касса "+ffd+"  ·  Настройка сайта "+p.ffd,ffd.equals(p.ffd)?OK:ALERT);
         }catch(Exception e){card("Нет проверенного образца","Обновите снимок заказа и повторите сборку.",ALERT);}
+    }
+    private static int digit(String value,int... weights){
+        int sum=0;
+        for(int i=0;i<weights.length;i++)sum+=weights[i]*(value.charAt(i)-'0');
+        return sum%11%10;
+    }
+    static boolean validInn(String v){
+        return v.matches("[0-9]{12}") && !v.matches("0+") &&
+            digit(v,7,2,4,10,3,5,9,4,6,8)==v.charAt(10)-'0' &&
+            digit(v,3,7,2,4,10,3,5,9,4,6,8)==v.charAt(11)-'0';
+    }
+    private void controls(){
+        android.content.SharedPreferences prefs=TerminalService.prefs(this);
+        boolean active=prefs.getBoolean("auto",false);
+        long age=System.currentTimeMillis()-prefs.getLong("updated",0);
+        card(active?"Управление сайтом":"Ручная работа в 1С",
+            age>=0 && age<45000?prefs.getString("status","Проверка"):"Нет свежих данных. Обновите состояние.",BLUE);
+        if(!prefs.contains("pair"))return;
+        Button action=new Button(this);
+        action.setAllCaps(false);
+        action.setText(active?"Запросить возврат в 1С":"Передать кассу сайту");
+        action.setEnabled(!prefs.getBoolean("stop",false));
+        if(!active && prefs.contains("cashier")){
+            action.setText("Возобновить автоматическую работу");
+            Button forget=new Button(this);
+            forget.setText("Удалить профиль кассира");
+            forget.setAllCaps(false);
+            forget.setOnClickListener(v->{
+                if(prefs.getBoolean("auto",false))return;
+                prefs.edit().remove("cashier").remove("candidate").remove("import").apply();
+                refresh();
+            });
+            list.addView(forget,new LinearLayout.LayoutParams(-1,dp(52)));
+        }
+        action.setOnClickListener(v->{
+            if(!active && !prefs.getBoolean("auto",false) && prefs.contains("cashier")){
+                prefs.edit().putBoolean("auto",true).putBoolean("handover",true).remove("stop").remove("updated").apply();
+                TerminalService.start(this);refresh();return;
+            }
+            android.app.AlertDialog.Builder builder=new android.app.AlertDialog.Builder(this)
+                .setNegativeButton("Отмена",null);
+            if(active){
+                builder.setTitle("Остановить новые задания?")
+                    .setMessage("Сначала поставьте оплаты на паузу в магазине. Профиль сохранится. До подтверждения возврата не запускайте 1С.")
+                    .setPositiveButton("Остановить",(d,i)->{
+                        prefs.edit().putBoolean("stop",true).apply();
+                        TerminalService.start(this);refresh();
+                    }).show();
+                return;
+            }
+            LinearLayout panel=new LinearLayout(this);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setPadding(dp(18),0,dp(18),0);
+            EditText name=new EditText(this),inn=new EditText(this);
+            name.setHint("Должность и фамилия кассира");
+            name.setSingleLine();
+            inn.setHint("ИНН кассира");
+            inn.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            name.setSaveEnabled(false);inn.setSaveEnabled(false);
+            if("review".equals(prefs.getString("import","")) && prefs.contains("candidate")){
+                try{
+                    String[] verified=Vault.decrypt(prefs.getString("candidate","")).split("[|]");
+                    name.setText(verified[0]);inn.setText(verified[1]);
+                }catch(Exception invalid){name.setText("");inn.setText("");}
+            }
+            panel.addView(name);panel.addView(inn);
+            android.app.AlertDialog dialog=builder.setTitle("Проверьте кассира")
+                .setMessage("Проверьте должность, фамилию и ИНН. Для передачи кассы сайту закройте смену и выйдите из 1С. Не открывайте 1С до возврата управления.")
+                .setView(panel).setPositiveButton("Передать",null).create();
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.show();
+            dialog.getButton(-1).setOnClickListener(button->{
+                String n=name.getText().toString().trim(),id=inn.getText().toString().trim();
+                if(!n.matches("[А-Яа-яЁё .-]{4,60}") || !n.matches(".*[А-Яа-яЁё]{2}.*")){
+                    name.setError("Проверьте имя и должность");return;
+                }
+                if(!validInn(id)){inn.setError("Проверьте ИНН кассира");return;}
+                try{
+                    String box=Vault.seal(n,id);
+                    if(!(n+"|"+id).equals(Vault.decrypt(box)) || prefs.getBoolean("auto",false))throw new IllegalStateException();
+                    if(!prefs.edit().putString("cashier",box).remove("import").remove("candidate").putBoolean("auto",true).putBoolean("handover",true)
+                        .remove("stop").remove("updated").commit())throw new IOException();
+                    dialog.dismiss();TerminalService.start(this);refresh();
+                }catch(Exception e){inn.setError("Не удалось сохранить данные кассира");}
+            });
+        });
+        list.addView(action,new LinearLayout.LayoutParams(-1,dp(52)));
+        if(!active && prefs.contains("candidate")){
+            card("Подтвердите личность","Имя из отчёта закрытия смены. ИНН предоставлен отдельно. Исправьте данные, если требуется.",ALERT);
+            action.setText("Проверить кассира и передать сайту");
+        }
     }
 }

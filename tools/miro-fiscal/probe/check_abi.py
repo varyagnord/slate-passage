@@ -17,6 +17,6 @@ if __name__ == '__main__':
         raise SystemExit('Build first')
     for path in paths:
         local = methods(path)
-        if len(local)!=47 or any(sig is None for num,sig in local.values()) or not local.items() <= official.items():
+        if len(local)!=64 or any(sig is None for num,sig in local.values()) or not local.items() <= official.items():
             raise SystemExit('Mismatch. Do not install.')
-    print('47 read methods match SDK transaction numbers and signatures')
+    print('64 methods match SDK transaction numbers and signatures')

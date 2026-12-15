@@ -13,6 +13,16 @@ public final class PreviewTests extends Instrumentation {
         try(BufferedReader reader=new BufferedReader(new InputStreamReader(
                 getContext().getAssets().open("preview.json"),"UTF-8"))){
             String raw=reader.readLine();
+            org.json.JSONArray report=new org.json.JSONArray()
+                .put(new JSONObject().put("Tag",1021).put("Val","Кассир Тестов"))
+                .put(new JSONObject().put("Tag",1203).put("Val","123456789047"));
+            if(!"Кассир Тестов".equals(ClosingReport.parse(report,"123456789047"))
+                || ClosingReport.parse(report,"123456789046")!=null
+                || ClosingReport.parse(new org.json.JSONArray().put(report.get(0)),"123456789047")!=null
+                || !"Кассир Тестов".equals(ClosingReport.parse(new org.json.JSONArray().put(report.get(0)),"123456789047",true))
+                || ClosingReport.parse(report,"000000000000",true)!=null
+                || ClosingReport.parse(report.put(report.get(1)),"123456789047")!=null)
+                throw new AssertionError("Invalid cashier validation");
             EngineTests.run(getContext());
             new Preview(new JSONObject(raw));
             Object[][] changes={{0,"route","mspos"},{0,"openOrder",true},{0,"issuer",""},
