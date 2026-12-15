@@ -154,7 +154,7 @@ pub async fn reserve(
         FROM anchor v JOIN seller_profiles sp ON sp.user_id=v.seller_id JOIN payout_policy p ON p.singleton
         JOIN LATERAL(SELECT * FROM payout_recipient_versions WHERE seller_id=sp.user_id ORDER BY id DESC LIMIT 1) k ON k.usable_after<=now() AND k.inn=sp.inn
         WHERE v.group_free>=CASE WHEN sp.tax_regime<>'npd' THEN p.min_business
-          WHEN v.preferred_bank='tochka' THEN p.min_npd_tochka ELSE p.min_npd_tbank END AND sp.legal_name<>''
+          WHEN v.preferred_bank='tochka' THEN p.min_npd_tochka WHEN v.preferred_bank='tbank' THEN p.min_npd_tbank END AND sp.legal_name<>''
         AND (sp.tax_regime<>'npd' OR (SELECT count(DISTINCT n.kind) FROM npd_orders n JOIN payout_candidates g ON g.order_id=n.order_id
           WHERE n.pilot_id=(SELECT pilot_id FROM npd_orders WHERE order_id=v.order_id) AND
              (g.seller_id,g.seller_agreement_id,g.mode,g.bik,g.account)=(v.seller_id,v.seller_agreement_id,v.mode,v.bik,v.account))=2) AND v.seller_id=$4 AND (v.mode='operating' OR $6)")

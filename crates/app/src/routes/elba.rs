@@ -351,6 +351,9 @@ pub async fn policies(
         .bind(&settings.organization).bind(&form.bank).fetch_one(&mut *tx).await? {
         return Err(AppError::BadRequest("Этот счёт зарегистрирован как номинальный. Для обычных счетов выберите расчётный.".into()));
     }
+    if settings.bank_id != form.bank && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM settlement_profiles)").fetch_one(&mut *tx).await? {
+        return Err(AppError::BadRequest("Банк задаётся в правилах расчётов платформы.".into()));
+    }
     settings.bank_id = form.bank;
     settings.bill_template = form.bill_template;
     settings.act_template = form.act_template;

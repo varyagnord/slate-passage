@@ -35,10 +35,10 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
 
   const seller=randomUUID(),order=randomUUID(),line=randomUUID(),agreement=randomUUID(),accountId=randomUUID();
   const inn='7707083893',bik='044525225';
-  function validAccount(base) {
+  function validAccount(base,bikOverride=bik) {
     for(let i=0;i<10;i++){
       const n=base+i;
-      if ([...bik.slice(-3)+n].reduce((a,c,j)=>a+Number(c)*[7,1,3][j%3],0)%10===0)return n;
+      if ([...bikOverride.slice(-3)+n].reduce((a,c,j)=>a+Number(c)*[7,1,3][j%3],0)%10===0)return n;
     }
   }
   const src=validAccount('4070281000000000000'),dst=validAccount('4070281000000000001');
@@ -298,4 +298,25 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
   assert.equal(sql("select count(*) from exchange_agent_alerts"),'1');
   assert.equal(sql("select count(*) from exchange_agent_debits"),'2');
   console.log('PASS bank API funding, split payout, partial settlement, refund and replay');
+  const route='/admin/payments/settlement';
+  await expectStatus(await owner.request.get(site+route),200);
+  const banks=['044525974','044525104','044030653','046577904'].map((bik,i)=>({
+    ...bank,id:'business-'+i,bik,account:validAccount('407028100000000000'+i,bik)
+  }));
+  sql(`UPDATE elba_settings SET config=jsonb_set(config,'{banks}','${JSON.stringify(banks)}'::jsonb)`);
+  const policy={base:'tbank',market:'inherit',support:'kontur',exchange:'sber',proposal:'tochka',scope:'exchange',revision:'0'};
+  await expectStatus(await post(owner,route,{...policy,base:'unknown'}),400);
+  await expectStatus(await post(owner,route,policy),303);
+  await expectStatus(await post(owner,route,policy),400);
+  assert.equal(sql("select config->>'bank_id' from elba_settings"),'business-0');
+  await expectStatus(await owner.request.get(site+route),200);
+  const frozen=randomUUID();
+  sql(`INSERT INTO exchange_deals(id,deal_number,buyer_id,executor_id,title,settlement_channel,fee_tier,gross_kopecks,applied_fee_bps,platform_fee_kopecks,executor_net_kopecks,status)
+    VALUES('${frozen}','agent-route','${ownerId}','${seller}','Test','agent_transfer','standard',10000,1000,1000,9000,'awaiting_funding')`);
+  await expectStatus(await post(owner,route,{...policy,revision:sql("select max(revision) from settlement_profiles"),exchange:'inherit',base:'tochka'}),303);
+  assert.equal(sql("select preferred_bank from payout_policy"),'tochka');
+  assert.equal(sql(`select bank||':'||account from agent_bill_accounts where deal_id='${frozen}'`),'sber:'+banks[2].account);
+  await expectStatus(await post(owner,transferPath,{...issue,deal:frozen}),400);
+  await expectStatus(await owner.request.get(site+transferPath),200);
+  console.log('PASS settlement policy, bank overrides, stale revision, frozen deal and mismatched account');
 }

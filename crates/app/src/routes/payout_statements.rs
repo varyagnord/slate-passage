@@ -81,7 +81,7 @@ pub(super) async fn save(
     from_bank: bool,
 ) -> Result<(), AppError> {
     if doc.currency != "RUB"
-        || !matches!(doc.bank.as_str(), "tochka" | "tbank")
+        || !matches!(doc.bank.as_str(), "tochka" | "tbank" | "sber" | "kontur")
         || !reference(&doc.reference)
         || doc.closing_kopecks < 0
         || doc.movements.len() > 5000

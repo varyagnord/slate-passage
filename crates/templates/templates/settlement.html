@@ -1,0 +1,49 @@
+{% extends "admin_shell.html" %}
+{% block title %}Расчёты платформы · Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="space-y-5">
+<a class="admin-link" href="/admin/payments">← Эквайринг и чеки</a>
+<h1 class="text-3xl font-bold tracking-tight">Расчёты платформы</h1>
+<p>Правила для новых продаж. Существующие платежи, возвраты и подписки сохраняют исходные условия.</p>
+{% if revision==0 %}<p role="status">Общее правило ещё не задано. Сейчас действуют настройки отдельных разделов.</p>{% endif %}
+<div class="grid gap-3 md:grid-cols-2">
+{% for (key,label,last,statement,draft) in banks %}
+<section class="surface space-y-2"><h2 class="font-bold">{{ label }} {% if !last.is_empty() %} · •••• {{ last }}{% endif %}</h2>
+<p>{% if last.is_empty() %}Проверьте счёт в Эльбе{% else if statement.is_empty() %}Выписок по API пока нет{% else %}Выписка на {{ statement }} МСК{% endif %}</p>
+<p class="text-sm">{% if *draft %}Ключ для черновиков задан{% else %}Поручения в интернет-банке{% endif %}</p></section>
+{% endfor %}
+</div>
+<form method="post" class="space-y-5">
+<input type="hidden" name="revision" value="{{ revision }}">
+<fieldset class="surface space-y-4"><legend class="text-lg font-bold">Расчётный счёт ООО</legend>
+<p>Основной банк используется там, где выбран общий порядок. Для модулей изменятся счёт в Эльбе и банк выплат. В бирже счёт фиксируется при заключении сделки. Для поддержки сохраняется банк расчётов по новой подписке.</p>
+<div class="grid gap-4 md:grid-cols-2">
+{% for (field,title,current) in rows %}
+<label class="block font-medium">{{ title }}
+<select class="field-input w-full" name="{{ field }}" required>
+{% if *field!="base" %}<option value="inherit" {% if current=="inherit" %}selected{% endif %}>Как на всей платформе</option>{% endif %}
+{% for (key,label,last,statement,draft) in banks %}<option value="{{ key }}" {% if current.as_str()==*key %}selected{% endif %} {% if last.is_empty() %}disabled{% endif %}>{{ label }} {% if last.is_empty() %}· нет счёта{% else %}· •••• {{ last }}{% endif %}</option>{% endfor %}
+</select></label>{% endfor %}
+</div>
+<p class="text-sm">Эквайер, реквизиты возмещения CloudPayments и согласие клиента на автосписание остаются прежними. Если выписка не подключена, нужна ручная сверка.</p>
+</fieldset>
+<details class="surface space-y-3" {% if proposal!="none" %}open{% endif %}><summary class="font-bold cursor-pointer">Безопасная сделка · план подключения</summary>
+<p>Сохранение плана не открывает счета и не меняет приём денег. Потребуются договор, проверка участников, интеграция выплат и возвратов.</p>
+<label class="block">Область применения<select name="scope" class="field-input w-full">
+<option value="exchange" {% if scope=="exchange" %}selected{% endif %}>Биржа</option>
+<option value="market" {% if scope=="market" %}selected{% endif %}>Модули</option>
+<option value="support" {% if scope=="support" %}selected{% endif %}>Поддержка</option>
+<option value="all" {% if scope=="all" %}selected{% endif %}>Все подходящие заказы</option></select></label>
+<label class="block">Провайдер<select name="proposal" class="field-input w-full">
+<option value="none">Не планируется</option>
+<option value="sber" {% if proposal=="sber" %}selected{% endif %}>Сбер · номинальный счёт</option>
+<option value="tochka" {% if proposal=="tochka" %}selected{% endif %}>Точка · сделки между физлицами</option>
+<option value="cloudpayments" {% if proposal=="cloudpayments" %}selected{% endif %}>CloudPayments · сделки между физлицами</option>
+<option value="tbank" {% if proposal=="tbank" %}selected{% endif %}>Т-Банк · номинальный счёт</option>
+</select></label></details>
+<p>Версия {{ revision }} · Для сохранения нужна недавняя проверка владельца.</p>
+<button class="primary-button">Сохранить правила для новых заказов</button>
+</form>
+<p><a href="/admin/exchange/transfers" class="admin-link">Сверка биржи</a> · <a href="/admin/payouts" class="admin-link">Выплаты авторам</a> · <a href="/admin/elba" class="admin-link">Эльба</a></p>
+</div>
+{% endblock %}

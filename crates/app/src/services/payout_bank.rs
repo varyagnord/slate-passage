@@ -50,6 +50,16 @@ pub async fn bank_http(bank: &str) -> anyhow::Result<reqwest::Client> {
         .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(4));
+    if bank == "sber" {
+        let path = super::signature_crypto::secret_file("PAYOUT_SBER_IDENTITY_PEM_FILE")
+            .context("SberBusiness requires its own client identity")?;
+        builder = builder.identity(reqwest::Identity::from_pem(&tokio::fs::read(path).await?)?);
+        if let Some(ca) = super::signature_crypto::secret_file("PAYOUT_SBER_CA_PEM_FILE") {
+            for cert in reqwest::Certificate::from_pem_bundle(&tokio::fs::read(ca).await?)? {
+                builder = builder.tls_certs_merge([cert]);
+            }
+        }
+    }
     if bank == "tbank" {
         if let Some(path) = std::env::var_os("PAYOUT_TBANK_CA_PEM_FILE").filter(|p| !p.is_empty()) {
             let pem = tokio::fs::read(path).await?;

@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 ROOT = Path('/etc/miropencart/services')
-TOKENS = ('tbank-read', 'tbank-draft', 'tochka-read', 'tochka-draft', 'diadoc')
+TOKENS = ('sber-read', 'tbank-read', 'tbank-draft', 'tochka-read', 'tochka-draft', 'diadoc')
 
 
 def install(folder, name, data, group):

@@ -3,6 +3,7 @@
 {% block admin_content %}
 <a class="admin-link" href="/admin/exchange">← Управление биржей</a>
 <h1 class="text-3xl font-bold mt-4">Расчёты по агентскому договору</h1>
+<a class="admin-link inline-flex min-h-11 items-center" href="/admin/payments/settlement">Расчёты всей платформы →</a>
 <p class="my-4">Для организаций и ИП. Покупатель платит на расчётный счёт ООО. Проверьте полномочия агента и реквизиты до выдачи счёта. Выписку можно импортировать через раздел выплат. Сверка не отправляет деньги.</p>
 <details class="surface mb-4"><summary>Подключение банков и последняя выписка</summary>
 {% for (label,configured,drafts,last) in banks %}
@@ -14,15 +15,20 @@
 {% for (id,number,title,gross,hold,inn,status,net,fee,refund) in deals %}
 <article class="surface mb-4 space-y-3">
 <h2 class="font-semibold">{{ number }} · {{ title }} · {{ gross }}</h2>
-<p class="break-all text-sm">Идентификатор для назначения платежа {{ id }}</p>
+<p class="break-all text-sm">Номер сделки для внутренней сверки {{ id }}</p>
 {% if hold=="pending_hold" %}
 <form method="post" class="grid gap-3 sm:grid-cols-2">
 <input type="hidden" name="deal" value="{{ id }}">
 <label>ИНН заказчика<input class="field-input" name="buyer_inn" required pattern="[0-9]{10}([0-9]{2})?"></label>
 <label>Номер соглашения автора<input class="field-input" name="agreement" required maxlength="120"></label>
-<label>Банк ООО<select class="field-input" name="bank" required><option value="">Выберите банк</option><option value="tochka">Точка</option><option value="tbank">Т-Банк</option></select></label>
+{% if let Some((_,bank,bik,account))=self.bound_account(id) %}
+<p class="sm:col-span-2">Счёт закреплён за сделкой · БИК {{ bik }} · {{ account }}</p>
+<input type="hidden" name="bank" value="{{ bank }}"><input type="hidden" name="bik" value="{{ bik }}"><input type="hidden" name="account" value="{{ account }}">
+{% else %}
+<label>Банк ООО<select class="field-input" name="bank" required><option value="">Выберите банк</option><option value="tochka">Точка</option><option value="tbank">Т-Банк</option><option value="sber">Сбер</option><option value="kontur">Контур.Банк</option></select></label>
 <label>БИК<input class="field-input" name="bik" required pattern="[0-9]{9}"></label>
 <label>Расчётный счёт ООО<input class="field-input" name="account" required pattern="40702810[0-9]{12}"></label>
+{% endif %}
 <label><input name="verified" type="checkbox" required value="yes"> Проверены полномочия на приём оплаты, статус заказчика, сумма, налоги и принадлежность счёта ООО</label>
 <button class="primary-button">Выдать реквизиты заказчику</button>
 </form>

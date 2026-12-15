@@ -233,6 +233,137 @@ async fn body(response: reqwest::Response) -> Result<Value> {
     Ok(serde_json::from_slice(&body)?)
 }
 
+// SberBusiness API v2. Never follow links provided by the response with credentials.
+fn sber_amount(item: &Value) -> Result<i64> {
+    ensure!(
+        matches!(item["currencyName"].as_str(), Some("RUB" | "RUR")),
+        "Unexpected currency"
+    );
+    money(&item["amount"])
+}
+
+fn sber_movement(item: &Value, account: &Account<'_>, day: Date) -> Result<Movement> {
+    let direction = match string(item, "direction")? {
+        "CREDIT" => "credit",
+        "DEBIT" => "debit",
+        _ => anyhow::bail!("Invalid direction"),
+    };
+    let at = string(item, "operationDate")?;
+    let booked = OffsetDateTime::parse(at, &Rfc3339)
+        .or_else(|_| OffsetDateTime::parse(&format!("{at}+03:00"), &Rfc3339))?;
+    ensure!(
+        booked.to_offset(moscow()).date() == day,
+        "Unexpected bank day"
+    );
+    let (own, other) = if direction == "credit" {
+        ("payee", "payer")
+    } else {
+        ("payer", "payee")
+    };
+    let transfer = &item["rurTransfer"];
+    if let Some(number) = transfer[format!("{own}Account")].as_str() {
+        ensure!(number == account.number, "Account mismatch");
+    }
+    let (counterparty_bik, counterparty_account) = counterpart(
+        transfer[format!("{other}BankBic")].as_str(),
+        transfer[format!("{other}Account")].as_str(),
+    );
+    let id = item["uuid"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| item["operationId"].as_str())
+        .context("Missing operation ID")?;
+    ensure!(
+        id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+        "Invalid operation ID"
+    );
+    Ok(Movement {
+        operation: id.to_owned(),
+        direction: direction.into(),
+        booked_at: booked.format(&Rfc3339)?,
+        amount_kopecks: sber_amount(&item["amount"])?,
+        counterparty_bik,
+        counterparty_account,
+        counterparty_inn: transfer[format!("{other}Inn")]
+            .as_str()
+            .and_then(checked_inn),
+        document: purpose_id(
+            item["paymentPurpose"].as_str().unwrap_or_default(),
+            direction,
+        ),
+        reverses: None,
+        beneficiary: String::new(),
+    })
+}
+
+fn verify_sber(summary: &Value, items: &[Movement]) -> Result<i64> {
+    for (side, count, total) in [
+        ("credit", "creditTransactionsNumber", "creditTurnover"),
+        ("debit", "debitTransactionsNumber", "debitTurnover"),
+    ] {
+        let selected = items.iter().filter(|m| m.direction == side);
+        ensure!(
+            Some(selected.clone().count() as u64) == summary[count].as_u64(),
+            "Incomplete statement"
+        );
+        ensure!(
+            selected.map(|m| i128::from(m.amount_kopecks)).sum::<i128>()
+                == i128::from(sber_amount(&summary[total])?),
+            "Turnover mismatch"
+        );
+    }
+    let closing = sber_amount(&summary["closingBalance"])?;
+    check_balance(sber_amount(&summary["openingBalance"])?, closing, items)?;
+    Ok(closing)
+}
+
+async fn sber(
+    http: &reqwest::Client,
+    account: &Account<'_>,
+    token: &str,
+    day: Date,
+) -> Result<(i64, Vec<Movement>)> {
+    let date = day.to_string();
+    let get = |method: &str| {
+        http.get(format!(
+            "https://fintech.sberbank.ru:9443/fintech/api/v2/statement/{method}"
+        ))
+        .header("Authorization", token)
+        .header("Accept", "application/json")
+        .query(&[
+            ("accountNumber", account.number),
+            ("statementDate", date.as_str()),
+        ])
+    };
+    let summary = response(get("summary")).await?;
+    let mut seen = BTreeSet::new();
+    let mut items = Vec::new();
+    if summary["creditTransactionsNumber"] == 0 && summary["debitTransactionsNumber"] == 0 {
+        return Ok((verify_sber(&summary, &items)?, items));
+    }
+    for page in 1..=100 {
+        let data = response(get("transactions").query(&[("page", page)])).await?;
+        for item in data["transactions"]
+            .as_array()
+            .context("Missing transactions")?
+        {
+            let m = sber_movement(item, account, day)?;
+            ensure!(
+                seen.insert(m.operation.clone()) && items.len() < 5000,
+                "Repeated or oversized statement"
+            );
+            items.push(m);
+        }
+        if !data["_links"]
+            .as_array()
+            .is_some_and(|links| links.iter().any(|link| link["rel"] == "next"))
+        {
+            return Ok((verify_sber(&summary, &items)?, items));
+        }
+    }
+    anyhow::bail!("Too many pages")
+}
+
 async fn tbank(
     http: &reqwest::Client,
     account: &Account<'_>,
@@ -442,7 +573,7 @@ async fn synchronize(
     .min(OffsetDateTime::now_utc());
     let result = tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let fetched = if account.bank=="tbank" { Some(tbank(http,account,token,day).await?) }
-            else { tochka(s,http,account,token,day,reference).await? };
+            else if account.bank=="sber" { Some(sber(http,account,token,day).await?) } else { tochka(s,http,account,token,day,reference).await? };
         let Some((closing,movements)) = fetched else { return Ok(false) };
         let reference=if live {
             format!("live-{day}-{}",sha256(&serde_json::to_vec(&(closing,&movements))?))
@@ -480,6 +611,11 @@ async fn synchronize(
 pub async fn worker(s: AppState) {
     loop {
         for (bank, key, accounts) in [
+            (
+                "sber",
+                "PAYOUT_SBER_STATEMENT_TOKEN_FILE",
+                "PAYOUT_SBER_STATEMENT_ACCOUNTS",
+            ),
             (
                 "tochka",
                 "PAYOUT_TOCHKA_STATEMENT_TOKEN_FILE",
@@ -547,6 +683,29 @@ pub async fn worker(s: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sber_credit_full_reconciliation() {
+        let day = Date::from_calendar_date(2026, time::Month::December, 14).unwrap();
+        let account = Account {
+            bank: "sber",
+            bik: "044030653",
+            number: "40702810000000000000",
+            digest: String::new(),
+        };
+        let id = Uuid::now_v7();
+        let mut item = json!({"operationDate":"2026-12-14T11:33:21","operationId":"444","direction":"CREDIT","amount":{"currencyName":"RUB","amount":11.42},"paymentPurpose":format!("MO-EX-{id}"),"rurTransfer":{"payeeAccount":account.number,"payerInn":"7707083893","payerAccount":"40702810000000000001","payerBankBic":"044525225"}});
+        let m = sber_movement(&item, &account, day).unwrap();
+        assert_eq!(m.document, Some(id));
+        assert_eq!(m.counterparty_inn.as_deref(), Some("7707083893"));
+        let summary = json!({"openingBalance":{"currencyName":"RUB","amount":10},"closingBalance":{"currencyName":"RUB","amount":21.42},"creditTransactionsNumber":1,"debitTransactionsNumber":0,"creditTurnover":item["amount"],"debitTurnover":{"amount":0,"currencyName":"RUB"}});
+        assert!(verify_sber(&summary, &[]).is_err());
+        assert_eq!(verify_sber(&summary, &[m]).unwrap(), 2142);
+        item["rurTransfer"]["payeeAccount"] = json!("wrong");
+        assert!(sber_movement(&item, &account, day).is_err());
+        item["rurTransfer"]["payeeAccount"] = json!(account.number);
+        item["amount"]["currencyName"] = json!("USD");
+        assert!(sber_movement(&item, &account, day).is_err());
+    }
     #[test]
     fn unambiguous_bank_markers() {
         let id = Uuid::now_v7();

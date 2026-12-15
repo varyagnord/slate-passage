@@ -62,7 +62,12 @@ pub async fn editor(
  AND m.counterparty_inn=i.buyer_inn AND m.amount=i.amount AND m.beneficiary='' AND m.direction='credit'
  AND m.reverses IS NULL AND (m.booked_at>=i.issued_at OR (m.bank='tochka' AND b.bank_api AND m.document=i.payment_ref AND m.booked_at=date_trunc('day',i.issued_at,'Europe/Moscow'))) ORDER BY m.booked_at DESC LIMIT 200").fetch_all(&s.db).await?;
     let mut banks = Vec::new();
-    for (bank, label) in [("tbank", "Т-Банк"), ("tochka", "Точка")] {
+    for (bank, label) in [
+        ("tbank", "Т-Банк"),
+        ("tochka", "Точка"),
+        ("sber", "Сбер"),
+        ("kontur", "Контур.Банк"),
+    ] {
         let prefix = format!("PAYOUT_{}_STATEMENT", bank.to_uppercase());
         let configured =
             crate::services::signature_crypto::secret_file(&format!("{prefix}_TOKEN_FILE"))
@@ -83,8 +88,14 @@ pub async fn editor(
             last.unwrap_or_default(),
         ));
     }
-    let legs=sqlx::query_as::<_,(String,String,String,i64,bool,String,bool)>("SELECT l.deal_id::text,l.kind,l.id::text,l.amount,x.posting_id IS NOT NULL,CASE WHEN b.leg_id IS NULL THEN '' WHEN b.bank_reference IS NULL THEN 'unknown' ELSE 'created' END,i.bank='tbank' FROM exchange_agent_legs l JOIN exchange_agent_invoices i USING(deal_id) LEFT JOIN exchange_agent_drafts b ON b.leg_id=l.id LEFT JOIN exchange_agent_debits x ON x.leg_id=l.id WHERE l.deal_id=ANY($1)")
-      .bind(rows_ids).fetch_all(&s.db).await?.into_iter().map(|(d,k,id,a,done,state,tbank)|(d,k,id,Kopecks(a),done,state,super::payout_treasury::pilot() && banks[if tbank {0}else{1}].2)).collect();
+    let fixed = sqlx::query_as::<_, (String, String, String, String)>(
+        "SELECT deal_id::text,bank,bik,account FROM agent_bill_accounts WHERE deal_id=ANY($1)",
+    )
+    .bind(&rows_ids)
+    .fetch_all(&s.db)
+    .await?;
+    let legs=sqlx::query_as::<_,(String,String,String,i64,bool,String,String)>("SELECT l.deal_id::text,l.kind,l.id::text,l.amount,x.posting_id IS NOT NULL,CASE WHEN b.leg_id IS NULL THEN '' WHEN b.bank_reference IS NULL THEN 'unknown' ELSE 'created' END,i.bank FROM exchange_agent_legs l JOIN exchange_agent_invoices i USING(deal_id) LEFT JOIN exchange_agent_drafts b ON b.leg_id=l.id LEFT JOIN exchange_agent_debits x ON x.leg_id=l.id WHERE l.deal_id=ANY($1)")
+      .bind(rows_ids).fetch_all(&s.db).await?.into_iter().map(|(d,k,id,a,done,state,tbank)|(d,k,id,Kopecks(a),done,state,super::payout_treasury::pilot() && crate::services::payout_bank::BankClient::configured(&tbank))).collect();
     Ok(visitor::no_store(HtmlTemplate(AgentTransfers {
         lang,
         deals,
@@ -92,6 +103,7 @@ pub async fn editor(
         alerts,
         banks,
         legs,
+        fixed,
     })))
 }
 
@@ -234,8 +246,9 @@ pub async fn save(
         let bik = f.bik.ok_or_else(bad)?;
         let account = f.account.ok_or_else(bad)?;
         let digest = account_digest(&bik, &account)?;
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM agent_bill_accounts WHERE deal_id=$1 AND (bank,bik,account)<>($2,$3,$4))").bind(f.deal).bind(&bank).bind(&bik).bind(&account).fetch_one(&mut *tx).await? {return Err(bad());}
         if !account.starts_with("40702810")
-            || !matches!(bank.as_str(), "tochka" | "tbank")
+            || !matches!(bank.as_str(), "tochka" | "tbank" | "sber" | "kontur")
             || crate::services::commission::validate_inn_checksum(&inn).is_err()
         {
             return Err(bad());

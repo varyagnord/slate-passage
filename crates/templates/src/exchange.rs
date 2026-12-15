@@ -262,7 +262,25 @@ pub struct AgentTransfers {
     pub lang:String,
     pub deals:Vec<(String,String,String,crate::Kopecks,String,String,String,crate::Kopecks,crate::Kopecks,crate::Kopecks)>,
     pub candidates:Vec<(String,String,String,String,bool)>,
+    pub fixed:Vec<(String,String,String,String)>,
     pub alerts:Vec<String>,
     pub banks: Vec<(&'static str,bool,bool,String)>,
     pub legs: Vec<(String,String,String,crate::Kopecks,bool,String,bool)>,
+}
+
+#[derive(Template)]
+#[template(path="settlement.html")]
+pub struct SettlementPage {
+    pub lang:String,
+    pub banks: Vec<(&'static str,&'static str,String,String,bool)>,
+    pub rows: Vec<(&'static str,&'static str,String)>,
+    pub revision:i64,
+    pub proposal:String,
+    pub scope:String,
+}
+
+impl AgentTransfers {
+    pub fn bound_account(&self,id:&str)->Option<&(String,String,String,String)> {
+        self.fixed.iter().find(|row|row.0==id)
+    }
 }

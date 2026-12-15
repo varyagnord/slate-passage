@@ -374,8 +374,13 @@ pub async fn save(
     }
     let mut tx = s.db.begin().await?;
     strong(&mut tx, a).await?;
+    sqlx::query("SELECT 1 FROM payout_policy WHERE singleton FOR UPDATE").execute(&mut *tx).await?;
+    let active:Option<String>=sqlx::query_scalar("SELECT coalesce(nullif(market,'inherit'),base) FROM settlement_profiles ORDER BY revision DESC LIMIT 1").fetch_optional(&mut *tx).await?;
+    if active.as_ref().is_some_and(|b| f.mode!="operating" || b!=&f.bank) {
+        return Err(bad("Банк задаётся в правилах расчётов платформы."));
+    }
     if !matches!(f.mode.as_str(), "operating" | "nominal")
-        || !matches!(f.bank.as_str(), "tbank" | "tochka")
+        || (active.is_none() && !matches!(f.bank.as_str(), "tbank" | "tochka"))
         || [f.min_business, f.min_tochka, f.min_tbank]
             .iter()
             .any(|v| !(1..=10_000_000).contains(v))

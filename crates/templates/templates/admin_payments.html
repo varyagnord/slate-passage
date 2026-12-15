@@ -2,6 +2,7 @@
 {% block title %}Эквайринг и чеки — Мир OpenCart{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Эквайринг и чеки</h1>
+<a class="admin-link inline-flex min-h-11 items-center" href="/admin/payments/settlement">Расчёты всей платформы →</a>
 <section id="acquiring" class="surface mt-5 space-y-3"><h2 class="text-lg font-bold">Провайдеры оплаты</h2>
 <p class="text-sm">Выберите способы оплаты и основной терминал для новых заказов. Уже выставленные ссылки сохраняют своего провайдера.</p>
 <form action="/admin/payments/acquiring" method="post" class="space-y-3"><input type="hidden" name="revision" value="{{ route_revision }}">

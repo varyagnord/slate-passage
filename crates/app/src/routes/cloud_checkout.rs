@@ -372,7 +372,7 @@ pub async fn submit(
     }
     let settlement=if !product.direct_seller && !test {
         let route=crate::services::payouts::route(&mut *tx,product.seller_id,true).await?;
-        if npd && route.mode!="operating" { return Err(not_available()); }
+        if npd && (route.mode!="operating" || !matches!(route.bank.as_str(),"tochka"|"tbank")) { return Err(not_available()); }
         if route.mode=="nominal" {
             let Some((_,settings,billing))=company.as_mut() else {return Err(not_available())};
             if !is_bank || !route.invoice(settings,billing) {return Err(not_available())}

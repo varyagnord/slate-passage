@@ -27,6 +27,7 @@ mod brand;
 pub mod catalog;
 pub mod exchange;
 mod agent_transfer;
+mod settlement;
 mod avatar;
 mod reviews;
 mod categories;
@@ -247,6 +248,7 @@ pub fn main_router(state: AppState) -> Router {
             "/admin/messages/{thread}",
             get(messages::admin_thread).post(messages::reply),
         )
+        .route("/admin/payments/settlement",get(settlement::editor).post(settlement::save).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/payments/acquiring/test",post(bank_trials::check))
         .route("/admin/payments/acquiring",post(payments::acquiring))
         .route("/admin/payments/support",get(subscriptions::stages).post(subscriptions::attest).layer(DefaultBodyLimit::max(4096)))
