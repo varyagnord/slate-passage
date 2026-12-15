@@ -54,19 +54,20 @@ pub async fn bank_http(bank: &str) -> anyhow::Result<reqwest::Client> {
         let path = super::signature_crypto::secret_file("PAYOUT_SBER_IDENTITY_PEM_FILE")
             .context("SberBusiness requires its own client identity")?;
         builder = builder.identity(reqwest::Identity::from_pem(&tokio::fs::read(path).await?)?);
-        if let Some(ca) = super::signature_crypto::secret_file("PAYOUT_SBER_CA_PEM_FILE") {
-            for cert in reqwest::Certificate::from_pem_bundle(&tokio::fs::read(ca).await?)? {
-                builder = builder.tls_certs_merge([cert]);
-            }
-        }
+    }
+    let ca_key = match bank {
+        "sber" => "PAYOUT_SBER_CA_PEM_FILE",
+        "tochka" => "PAYOUT_TOCHKA_CA_PEM_FILE",
+        "tbank" => "PAYOUT_TBANK_CA_PEM_FILE",
+        _ => anyhow::bail!("unsupported bank"),
+    };
+    if let Some(path) = std::env::var_os(ca_key).filter(|p| !p.is_empty()) {
+        let pem = tokio::fs::read(path).await?;
+        let certs = reqwest::Certificate::from_pem_bundle(&pem)?;
+        anyhow::ensure!(!certs.is_empty(), "empty bank CA bundle");
+        builder = builder.tls_certs_merge(certs);
     }
     if bank == "tbank" {
-        if let Some(path) = std::env::var_os("PAYOUT_TBANK_CA_PEM_FILE").filter(|p| !p.is_empty()) {
-            let pem = tokio::fs::read(path).await?;
-            for cert in reqwest::Certificate::from_pem_bundle(&pem)? {
-                builder = builder.tls_certs_merge([cert]);
-            }
-        }
         if let Some(path) =
             std::env::var_os("PAYOUT_TBANK_IDENTITY_PEM_FILE").filter(|p| !p.is_empty())
         {
@@ -143,6 +144,11 @@ impl BankClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn unsupported_bank_cannot_inherit_another_banks_trust() {
+        assert!(super::bank_http("unknown").await.is_err());
+    }
+
     fn fixture(bank: &str) -> Draft<'_> {
         Draft {
             bank,
