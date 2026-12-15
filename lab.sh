@@ -4,7 +4,7 @@ serial=${1:-emulator-5576}
 [[ $serial =~ ^emulator-[0-9]+$ ]]
 device(){ adb -s "$serial" "$@"; }
 [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
-./gradlew assembleDebug assembleDebugAndroidTest
+./gradlew :assembleDebug :assembleDebugAndroidTest
 device install -r build/outputs/apk/debug/MiroFiscal-debug.apk
 device install -r build/outputs/apk/androidTest/debug/*-androidTest.apk
 run(){ device shell am instrument -w -e mode "$1" -e point "$2" ru.miro.fiscal.lab.test/ru.miro.fiscal.LabTests; }

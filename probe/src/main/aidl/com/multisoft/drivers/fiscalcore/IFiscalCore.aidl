@@ -20,4 +20,14 @@ interface IFiscalCore {
     int FNGetFnFfdVersion(IExceptionCallback cb) = 169;
     int GetCurrentFfdVersion(IExceptionCallback cb) = 188;
     int GetKktFfdVersion(IExceptionCallback cb) = 190;
+    String FNGetSoftwareVersion(IExceptionCallback cb) = 17;
+    int FNGetFirmwareType(IExceptionCallback cb) = 18;
+    int FNGetRegistrationsLeft(IExceptionCallback cb) = 22;
+    void QueryFiscalDocInfo(int number, IExceptionCallback cb) = 65;
+    int FDI_GetDocType(IExceptionCallback cb) = 66;
+    boolean FDI_GetConfirmFromOFD(IExceptionCallback cb) = 67;
+    long FNGetLastFiscalSign(IExceptionCallback cb) = 124;
+    long FDI_GetFiscalSign() = 137;
+    String GetKktVersion(IExceptionCallback cb) = 189;
+    boolean IsKktBlocked(IExceptionCallback cb) = 220;
 }

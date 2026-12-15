@@ -44,12 +44,14 @@ public final class ReadOnly extends Instrumentation implements ServiceConnection
         int code=0;
         try {
             Intent i=new Intent(PKG+".IFiscalCore").setClassName(PKG,"com.multisoft.fiscalcore");
-            bound=getContext().bindService(i,this,0);
+            bound=getContext().bindService(i,this,Context.BIND_AUTO_CREATE);
             if(!bound || !connected.await(8,TimeUnit.SECONDS)) throw new IllegalStateException("offline");
             IFiscalCore a=api;
             String version=a.GetAidlVersion();
             out.putString("aidl",version);
-            if(version==null || !version.startsWith("1.") || !a.IsReady()) throw new IllegalStateException();
+            if(version==null || !(version.equals("1.39.195") || version.startsWith("1.39.195."))) throw new IllegalStateException();
+            for(int j=0;j<20 && !a.IsReady();j++) SystemClock.sleep(300);
+            if(!a.IsReady()) throw new IllegalStateException();
             get("module",a::GetFiscalModuleVersion);
             get("fnState",a::FNGetState);
             get("warnings",a::FNGetWarningFlags);
@@ -70,7 +72,33 @@ public final class ReadOnly extends Instrumentation implements ServiceConnection
             get("fnFfd",a::FNGetFnFfdVersion);
             get("currentFfd",a::GetCurrentFfdVersion);
             get("kktFfd",a::GetKktFfdVersion);
-            get("lastFd",a::FNGetLastFDNumber);
+            get("kktVersion",a::GetKktVersion);
+            get("firmwareType",a::FNGetFirmwareType);
+            get("fnVersion",a::FNGetSoftwareVersion);
+            get("registrationsLeft",a::FNGetRegistrationsLeft);
+            get("blocked",a::IsKktBlocked);
+            String fd=get("lastFd",a::FNGetLastFDNumber);
+            if (fd.matches("[1-9][0-9]{0,8}") && "0".equals(out.getString("currentDoc"))
+                    && "0".equals(out.getString("shift")) && "match".equals(out.getString("owner"))) {
+                Errors err=new Errors();
+                a.QueryFiscalDocInfo(Integer.parseInt(fd),err);
+                if (err.error!=null) throw new IllegalStateException();
+                get("archiveType",a::FDI_GetDocType);
+                get("ofdConfirmed",a::FDI_GetConfirmFromOFD);
+                long sign=a.FDI_GetFiscalSign();
+                get("archiveMatches",cb -> sign>0 && sign==a.FNGetLastFiscalSign(cb));
+                if (!fd.equals(get("lastFdAfter",a::FNGetLastFDNumber))) throw new IllegalStateException();
+            }
+            for(String key: out.keySet()) {
+                if(out.getString(key,"").startsWith("error ")) throw new IllegalStateException();
+            }
+            if (!"true".equals(out.getString("archiveMatches"))
+                    || !"match".equals(out.getString("registrationOwner"))
+                    || !"false".equals(out.getString("blocked"))
+                    || !"0".equals(get("shiftAfter",a::GetDayState))
+                    || !"0".equals(get("currentDocAfter",a::FNGetCurrentDocType)))
+                throw new IllegalStateException();
+            out.putString("check","read-only archive verified");
             code=-1;
         } catch(Exception e) { out.putString("stopped",e.getClass().getSimpleName()); }
         finally {

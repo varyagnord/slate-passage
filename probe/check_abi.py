@@ -9,6 +9,6 @@ def methods(file):
 if __name__ == '__main__':
     official = methods(Path(sys.argv[1]))
     local = methods(next((Path(__file__).parent / 'build/generated').rglob('IFiscalCore.java')))
-    if len(local) != 18 or not local.items() <= official.items():
+    if len(local) != 28 or not local.items() <= official.items():
         raise SystemExit('Mismatch. Do not install.')
-    print('18 read methods match SDK transaction numbers')
+    print('28 read methods match SDK transaction numbers')
