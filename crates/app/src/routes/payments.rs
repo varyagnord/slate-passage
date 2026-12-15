@@ -389,7 +389,14 @@ pub async fn settings(
         (SELECT count(*) FROM mspos_jobs WHERE ofd_at IS NULL),
         (SELECT count(*) FROM mspos_jobs WHERE delivery='site' AND ofd_at IS NOT NULL AND emailed IS NULL)
         FROM mspos_control").bind(&state.config.cloudpayments_public_id).fetch_one(&state.db).await?;
-    let fiscal_mode = if control.0=="mspos" {"MSPOS-K · закрытая проверка"} else if control.0=="pause" {"Новые оплаты картой приостановлены"} else if cloud_checks {
+    let mspos_only = !state.config.cloudpayments_public_id.is_empty()
+        && std::env::var("MSPOS_ONLY_TERMINAL").as_deref() == Ok(state.config.cloudpayments_public_id.as_str());
+    let mspos_verified = super::mspos::allowed(&state);
+    let fiscal_mode = if control.0=="mspos" && control.2 && mspos_verified {
+        "MSPOS-K · закрытая проверка"
+    } else if mspos_only || control.0=="mspos" {
+        "Выбрана MSPOS-K · новые оплаты картой приостановлены"
+    } else if control.0=="pause" {"Новые оплаты картой приостановлены"} else if cloud_checks {
         "Cloud-чеки · УСН «Доходы» · без НДС"
     } else {
         "Собственная касса CloudKassir"
@@ -423,7 +430,7 @@ pub async fn settings(
         cloud_terminal: state.config.cloudpayments_public_id.clone(),
         last_notice,
         fiscal_mode,
-        mspos_allowed:control.2 && super::mspos::allowed(&state),
+        mspos_only, mspos_verified, mspos_allowed:control.2 && mspos_verified,
         control,
         cloud_issue,
         last_receipt,
