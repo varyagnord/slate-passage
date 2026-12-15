@@ -30,4 +30,14 @@ interface IFiscalCore {
     long FDI_GetFiscalSign() = 137;
     String GetKktVersion(IExceptionCallback cb) = 189;
     boolean IsKktBlocked(IExceptionCallback cb) = 220;
+    int GetTaxation(IExceptionCallback cb) = 48;
+    int FNGetRegTaxSystemByNum(int number,IExceptionCallback cb) = 127;
+    String GetOrgName(IExceptionCallback cb) = 74;
+    String GetOrgAddress(IExceptionCallback cb) = 75;
+    String GetPhysicalAddress(IExceptionCallback cb) = 76;
+    String GetSenderEmail(IExceptionCallback cb) = 77;
+    String GetOfdName(IExceptionCallback cb) = 72;
+    String GetRegNum(IExceptionCallback cb) = 7;
+    String FNGetNumber(IExceptionCallback cb) = 11;
+    String GetSerial(IExceptionCallback cb) = 8;
 }

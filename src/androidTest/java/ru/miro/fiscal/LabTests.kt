@@ -90,6 +90,7 @@ class LabTests : Instrumentation() {
     }
 
     private fun suite(t: Terminal,fn: FakeFn) {
+        verifyPlans()
         val batch=Demo.cycle()
         check(batch.size==22 && installments(10001,12).sum()==10001L)
         batch.forEach { check(t.enqueue(it)) }

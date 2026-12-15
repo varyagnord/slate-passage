@@ -2,3 +2,9 @@ build/
 .gradle/
 .kotlin/
 local.properties
+__pycache__/
+*.p12
+*.jks
+*.apk
+*.keystore
+preview.json
