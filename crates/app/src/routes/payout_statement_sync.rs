@@ -466,7 +466,7 @@ async fn tochka(
                 id.len() <= 40 && id.bytes().all(|v| v.is_ascii_alphanumeric() || v == b'-'),
                 "unexpected statement ID"
             );
-            sqlx::query("UPDATE payout_statement_sync SET statement_ref=$3 WHERE bank='tochka' AND account_digest=$1 AND business_day=$2::text::date")
+            sqlx::query("UPDATE payout_statement_sync SET statement_ref=$3,started_at=checked_at WHERE bank='tochka' AND account_digest=$1 AND business_day=$2::text::date")
                 .bind(&account.digest).bind(date.to_string()).bind(id).execute(&s.db).await?;
             id.to_owned()
         }
@@ -547,7 +547,12 @@ async fn synchronize(
         .unwrap_or(yesterday);
     let live = day == today;
     if day>today || (live && !sqlx::query_scalar::<_,bool>(
-        "SELECT EXISTS(SELECT FROM exchange_agent_invoices i JOIN exchange_deals d ON d.id=i.deal_id
+        "SELECT NOT EXISTS(SELECT FROM payout_bank_statements s WHERE s.bank=$1 AND s.source_digest=$2
+          AND s.bank_api AND s.beneficiary='' AND s.as_of>=now()-interval '30 minutes')
+          OR EXISTS(SELECT FROM payout_statement_sync active WHERE active.bank=$1 AND active.account_digest=$2 AND active.intraday AND active.statement_ref IS NOT NULL)
+          OR EXISTS(SELECT FROM treasury_refresh t WHERE requested_at>now()-interval '30 minutes'
+          AND NOT EXISTS(SELECT FROM payout_bank_statements s WHERE s.bank=$1 AND s.source_digest=$2 AND s.bank_api AND s.beneficiary='' AND s.as_of>=t.requested_at))
+          OR EXISTS(SELECT FROM exchange_agent_invoices i JOIN exchange_deals d ON d.id=i.deal_id
           LEFT JOIN exchange_settlement_queue q USING(deal_id)
           WHERE i.bank=$1 AND i.account_digest=$2 AND (d.status='awaiting_funding' OR q.state='submitted'))
           OR EXISTS(SELECT FROM payout_instruction_status WHERE bank=$1 AND source_digest=$2 AND state IN ('submitted','unknown','processing'))
@@ -570,19 +575,25 @@ async fn synchronize(
     let Some((reference,)) = claimed else {
         return Ok(());
     };
-    let until = (day
+    let mut until = (day
         .next_day()
         .context("next business day")?
         .midnight()
         .assume_offset(moscow())
         - Days::milliseconds(1))
     .min(OffsetDateTime::now_utc());
+    // A report generated asynchronously cannot be fresher than its request.
+    if live && reference.is_some() {
+        let start:Option<i64>=sqlx::query_scalar("SELECT floor(extract(epoch from started_at))::bigint FROM payout_statement_sync WHERE bank=$1 AND account_digest=$2 AND business_day=$3::text::date")
+            .bind(account.bank).bind(&account.digest).bind(day.to_string()).fetch_one(&s.db).await?;
+        until=until.min(start.map(OffsetDateTime::from_unix_timestamp).transpose()?.unwrap_or(day.midnight().assume_offset(moscow())));
+    }
     let result = tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let fetched = if account.bank=="tbank" { Some(tbank(http,account,token,day).await?) }
             else if account.bank=="sber" { Some(sber(http,account,token,day).await?) } else { tochka(s,http,account,token,day,reference).await? };
         let Some((closing,movements)) = fetched else { return Ok(false) };
         let reference=if live {
-            format!("live-{day}-{}",sha256(&serde_json::to_vec(&(closing,&movements))?))
+            format!("live-{day}-{}-{}",until.unix_timestamp(),sha256(&serde_json::to_vec(&(closing,&movements))?))
         }else{format!("api-{day}")};
         let doc = Statement {
             bank: account.bank.into(), bik: account.bik.into(), account:account.number.into(),currency:"RUB".into(),

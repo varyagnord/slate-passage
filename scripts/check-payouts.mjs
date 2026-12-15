@@ -350,7 +350,7 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
     SELECT '${randomUUID()}','${oid}',module_id,seller_id,1000000,1000000,150000,850000,'agent',seller_agreement_id FROM order_items WHERE id='${line}';
     INSERT INTO cloudpayments_orders(order_id,is_test,email,fiscal_source,terminal_public_id,checked_transaction_id,checked_at)
     VALUES ('${oid}',false,'fake@example.org','cloud_kassir_own_kkt','fake','123411',now());
-    INSERT INTO cloudpayments_refunds(transaction_id,order_id,amount_kopecks) VALUES('123412','${oid}',200000);
+    INSERT INTO cloudpayments_refunds(transaction_id,order_id,amount_kopecks,occurred_at) VALUES('123412','${oid}',200000,now());
     INSERT INTO ledger_entries(user_id,order_id,entry_type,amount_kopecks,idempotency_key)
     VALUES(NULL,'${oid}','refund_debit',-30000,'cloud-refund:123412:platform'),('${seller}','${oid}','refund_debit',-170000,'cloud-refund:123412:seller');`);
   booked(null,'credit',770000,inn,'cp-credit');
@@ -367,9 +367,17 @@ abc,${day},123412,${oid},refund,-200000,0,-200000`;
   assert.equal(sql("select income,principal,net from cp_summary where batch='abc'"),'120000|680000|770000');
   const reviewTax=income=>post(owner,treasury+'/review',{batch:'abc',income,verified:'yes'});
   await expectStatus(await reviewTax('770000'),400);
-  await expectStatus(await reviewTax('120000'),303);
+  const compare=values=>post(owner,treasury+'/compare',{values,verified:'yes'});
+  await expectStatus(await compare('abc;1200,00\nzzz;1'),400);
+  assert.equal(sql("select count(*) from cp_tax_reviews where batch='abc'"),'0');
+  await expectStatus(await compare('abc;7700'),400);
+  await expectStatus(await compare('abc;1200,00'),303);
   await expectStatus(await reviewTax('120000'),400);
   await expectStatus(await owner.request.get(site+treasury+'/export'),200);
+  const taxRegister=await owner.request.get(site+treasury+'/register');await expectStatus(taxRegister,200);
+  assert.match(await taxRegister.text(),/;abc;[a-z]+;2;8000,00;300,00;7700,00;6800,00;1200,00;/);
+  for(let n=0;n<2;n++)await expectStatus(await post(owner,treasury+'/refresh',{}),303);
+  assert.equal(sql('select count(*) from treasury_refresh'),'1');
   await expectStatus(await owner.request.get(site+treasury),200);
   assert.equal(sql(`select count(*) from cp_release where sale='${oid}'`),'0');
   console.log('PASS CP settlement, partial refund, payer, bank amount, replay, tax split, fiscal hold');

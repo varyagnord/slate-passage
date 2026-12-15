@@ -285,10 +285,108 @@ pub async fn review(
 ) -> Result<Redirect, AppError> {
     require_same_origin(&s, &headers)?;
     let mut tx = admin_access::management(&s, a).await?;
-    if f.verified.as_deref()!=Some("yes")||sqlx::query("INSERT INTO cp_tax_reviews(batch,reviewer,income) SELECT batch,$2,income FROM cp_summary WHERE batch=$1 AND income=$3 ON CONFLICT DO NOTHING").bind(&f.batch).bind(a.user_id).bind(f.income).execute(&mut *tx).await?.rows_affected()!=1{return Err(bad("Сумма дохода не совпала или реестр уже проверен."))}
+    if f.verified.as_deref()!=Some("yes")||sqlx::query("INSERT INTO cp_tax_reviews(batch,reviewer,income) SELECT batch,$2,income FROM treasury_checks WHERE batch=$1 AND NOT reversed AND income=$3 ON CONFLICT DO NOTHING").bind(&f.batch).bind(a.user_id).bind(f.income).execute(&mut *tx).await?.rows_affected()!=1{return Err(bad("Сумма дохода не совпала или реестр уже проверен."))}
     tx.commit().await?;
     Ok(Redirect::to(HOME))
 }
+#[derive(Deserialize)]
+pub struct Compare {
+    values: String,
+    verified: Option<String>,
+}
+pub async fn compare(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(f): Form<Compare>,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&s, &headers)?;
+    let mut tx = admin_access::management(&s, a).await?;
+    let error = || {
+        bad(
+            "Проверьте номера реестров, фактические суммы и повторные строки. Ни одна новая сверка не сохранена.",
+        )
+    };
+    if f.verified.as_deref() != Some("yes")
+        || f.values.trim().is_empty()
+        || f.values.lines().count() > 250
+    {
+        return Err(error());
+    }
+    let mut seen = std::collections::BTreeMap::new();
+    for row in f.values.trim().lines() {
+        let (id, raw) = row.trim().split_once([';', '\t']).ok_or_else(error)?;
+        let raw = raw.trim();
+        let sum = nonnegative_rubles(raw.strip_prefix('-').unwrap_or(raw)).ok_or_else(error)?;
+        let sum = if raw.starts_with('-') { -sum } else { sum };
+        if id.len() > 80 || seen.insert(id.trim(), sum).is_some() {
+            return Err(error());
+        }
+    }
+    for (id, sum) in seen {
+        let result=sqlx::query("INSERT INTO cp_tax_reviews(batch,reviewer,income)
+        SELECT batch,$2,income FROM treasury_checks WHERE batch=$1 AND income=$3 AND NOT reversed AND NOT mixed AND NOT cross_period ON CONFLICT DO NOTHING")
+        .bind(id).bind(a.user_id).bind(sum).execute(&mut *tx).await?;
+        if result.rows_affected() != 1 {
+            return Err(error());
+        }
+    }
+    tx.commit().await?;
+    Ok(Redirect::to(HOME))
+}
+pub async fn refresh(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+    headers: HeaderMap,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&s, &headers)?;
+    let mut tx = admin_access::management(&s, a).await?;
+    sqlx::query(
+        "INSERT INTO treasury_refresh(requested_by) VALUES($1)
+        ON CONFLICT(singleton) DO UPDATE SET requested_at=now(),requested_by=excluded.requested_by
+        WHERE treasury_refresh.requested_at<=now()-interval '5 minutes'",
+    )
+    .bind(a.user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Redirect::to(HOME))
+}
+
+// One settlement per line. Do not mix gross turnover, cash and tax revenue.
+pub async fn register(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+) -> Result<Response, AppError> {
+    let mut tx = admin_access::management(&s, a).await?;
+    let rows=sqlx::query_scalar::<_,String>("SELECT concat_ws(';',settled::text,batch,bank,lines,
+        replace((gross::numeric/100)::numeric(22,2)::text,'.',','),
+        replace((acquiring::numeric/100)::numeric(22,2)::text,'.',','),
+        replace((net::numeric/100)::numeric(22,2)::text,'.',','),
+        coalesce(replace((principal::numeric/100)::numeric(22,2)::text,'.',','),''),
+        CASE WHEN NOT reversed THEN coalesce(replace((income::numeric/100)::numeric(22,2)::text,'.',','),'') ELSE '' END,
+        CASE WHEN reversed THEN 'Отмена банком' WHEN income IS NULL THEN 'Квалификация договора' WHEN cross_period THEN 'Проверить период' WHEN mixed THEN 'Смешанное поступление' ELSE 'Обычная сверка' END,
+        CASE WHEN reviewed AND NOT reversed THEN 'Да' ELSE 'Нет' END)
+        FROM treasury_checks ORDER BY settled,batch LIMIT 50001").fetch_all(&mut *tx).await?;
+    if rows.len() > 50000 {
+        return Err(bad("Превышен размер отчёта."));
+    }
+    let out = format!(
+        "\u{feff}Дата зачисления;Реестр;Банк;Операций;Оборот;Эквайринг;Зачислено;Принципалам;Расчёт дохода УСН без НДС;Контроль;Подтверждено\r\n{}\r\n",
+        rows.join("\r\n")
+    );
+    Ok(no_store((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=elba-review.csv",
+            ),
+        ],
+        out,
+    )))
+}
+
 pub async fn export(
     State(s): State<AppState>,
     Extension(a): Extension<AdminSession>,
@@ -370,9 +468,10 @@ async fn render(
     let mut tx = admin_access::management(s, a).await?;
     let pending=sqlx::query_as::<_,(Uuid,String,Uuid,i64,String,String,String)>("SELECT r.id,u.display_name,r.anchor_id,r.amount,r.state,r.cadence,to_char(r.requested_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI') FROM seller_pay_requests r JOIN users u ON u.id=r.seller WHERE r.state IN ('queued','review') ORDER BY r.requested_at LIMIT 100").fetch_all(&mut *tx).await?
 .into_iter().map(|(id,u,o,n,t,c,d)|(id.to_string(),u,o.to_string(),amount(n),label(&t),match c.as_str(){"weekly"=>"за неделю","monthly"=>"за месяц",_=>"по заявке"},d)).collect();
-    let statements=sqlx::query_as::<_,(String,String,i64,bool)>("SELECT DISTINCT ON (bank,source_digest) bank,to_char(as_of AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),closing,as_of>now()-interval '30 minutes' FROM payout_bank_statements WHERE beneficiary='' AND bank_api ORDER BY bank,source_digest,as_of DESC").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,n,f)|(b,d,amount(n),f)).collect();
+    let refresh=sqlx::query_scalar::<_,String>("SELECT to_char(requested_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS') FROM treasury_refresh").fetch_optional(&mut *tx).await?.unwrap_or_default();
+    let statements=sqlx::query_as::<_,(String,String,i64,bool)>("SELECT DISTINCT ON (bank,source_digest) (CASE bank WHEN 'tbank' THEN 'Т-Банк' WHEN 'tochka' THEN 'Точка' WHEN 'sber' THEN 'Сбер' ELSE bank END)||' · '||left(source_digest,6),to_char(as_of AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS'),closing,as_of>now()-interval '30 minutes' AND NOT EXISTS(SELECT FROM treasury_refresh WHERE requested_at>as_of) FROM payout_bank_statements WHERE beneficiary='' AND bank_api ORDER BY bank,source_digest,as_of DESC").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,n,f)|(b,d,amount(n),f)).collect();
     let credits=sqlx::query_as::<_,(Uuid,String,String,i64,String)>("SELECT m.id,m.bank,to_char(m.booked_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),m.amount,right(m.operation,10) FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api WHERE m.beneficiary='' AND m.direction='credit' AND m.reverses IS NULL AND m.document IS NULL AND NOT EXISTS(SELECT FROM cp_batches WHERE posting=m.id) AND NOT EXISTS(SELECT FROM exchange_agent_matches WHERE posting_id=m.id) ORDER BY m.booked_at DESC LIMIT 300").fetch_all(&mut *tx).await?.into_iter().map(|(i,b,d,n,r)|(i.to_string(),b,d,amount(n),r)).collect();
-    let batches=sqlx::query_as::<_,(String,String,i64,i64,i64,i64,Option<i64>,Option<i64>,bool)>("SELECT batch,settled::text,lines,gross,acquiring,net,income,principal,reviewed FROM cp_summary ORDER BY settled DESC,batch LIMIT 100").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,l,g,f,n,i,p,r)|(b,d,l,amount(g),amount(f),amount(n),i.map(amount).unwrap_or_default(),p.map(amount).unwrap_or_default(),r)).collect();
+    let batches=sqlx::query_as::<_,(String,String,i64,i64,i64,i64,Option<i64>,Option<i64>,bool,String)>("SELECT batch,settled::text,lines,gross,acquiring,net,income,principal,reviewed AND NOT reversed, CASE WHEN reversed THEN 'Зачисление отменено банком' WHEN cross_period THEN 'Проверьте месяц признания дохода' WHEN mixed THEN 'Несколько моделей расчётов' ELSE '' END FROM treasury_checks ORDER BY reversed DESC,reviewed,settled DESC,batch LIMIT 100").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,l,g,f,n,i,p,r,warning)|(b,d,l,amount(g),amount(f),amount(n),i.map(amount).unwrap_or_default(),p.map(amount).unwrap_or_default(),r,warning)).collect();
     let (liability,exchange,unmatched,alarms):(i64,i64,i64,i64)=sqlx::query_as("SELECT
 (SELECT coalesce(sum(greatest(0,v.remaining-coalesce(t.sent,0))),0)::bigint FROM payout_sale_balances v LEFT JOIN payout_item_totals t USING(item_id)),
 (SELECT coalesce(sum(coalesce(q.executor_net+q.buyer_refund,f.amount_kopecks)-coalesce((SELECT sum(l.amount) FROM exchange_agent_legs l JOIN exchange_agent_debits d ON d.leg_id=l.id WHERE l.deal_id=f.deal_id),0)),0)::bigint FROM exchange_funding f LEFT JOIN exchange_settlement_queue q USING(deal_id) WHERE f.channel='agent_transfer'),
@@ -381,6 +480,7 @@ async fn render(
     Ok(no_store(HtmlTemplate(Treasury {
         lang,
         statements,
+        refresh,
         pending,
         batches,
         credits,

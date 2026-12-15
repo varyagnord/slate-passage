@@ -6,7 +6,7 @@ use crate::error::AppError;
 pub const OFFER: &str = include_str!("../../../../docs/legal/author-agency-offer.md");
 const TAX_MEMO: &str = include_str!("../../../../docs/legal/author-tax-and-kkt-memo.md");
 const TARIFFS: &str = include_str!("../../../../docs/legal/author-tariffs.md");
-pub const VERSION: &str = "2.1";
+pub const VERSION: &str = "2.2";
 
 pub fn agreement_text(id: Uuid, name: &str, inn: &str) -> String {
     format!(
