@@ -170,6 +170,26 @@ pub(super) fn unseal(value: &[u8]) -> anyhow::Result<String> {
     Ok(String::from_utf8(decrypted)?)
 }
 
+// The gateway rejects keys over 128 bytes. Keep existing short keys stable.
+fn embedding_key(key: &str) -> String {
+    if key.len() <= 128 {
+        key.to_owned()
+    } else {
+        format!("sha256:{}", super::signature_crypto::sha256(key.as_bytes()))
+    }
+}
+
+#[test]
+fn embedding_keys_fit_gateway_even_for_full_batches() {
+    let short = "a".repeat(128);
+    assert_eq!(embedding_key(&short), short);
+    let batch = format!("blog-{}-{}", Uuid::now_v7(), "b".repeat(4 * 32));
+    let key = embedding_key(&batch);
+    assert!(key.is_ascii() && key.len() <= 128);
+    assert_eq!(key, embedding_key(&batch));
+    assert_ne!(key, embedding_key(&(batch + "c")));
+}
+
 impl Provider {
     pub async fn load(state: &AppState) -> anyhow::Result<Self> {
         let (settings, encrypted) = stored(state)
@@ -268,7 +288,7 @@ impl Provider {
             .client
             .post(format!("{}/embeddings", self.origin))
             .bearer_auth(&self.key)
-            .header("Idempotency-Key", key)
+            .header("Idempotency-Key", embedding_key(key))
             .json(&json!({"model":self.settings.embedding_model,"input":inputs}))
             .send()
             .await?;
