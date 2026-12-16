@@ -1,0 +1,32 @@
+<input type="hidden" name="evidence" value="" data-proof-ids>
+{% if assistant_enabled %}
+<div class="rounded-xl border border-(--border) bg-(--surface-subtle) p-4 space-y-3" data-research hidden>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <label class="font-semibold" for="edit-instruction">Задание редактору ИИ</label>
+    <a class="admin-link" href="/admin/ai" target="_blank" rel="noopener">{{ editor_name }} ↗</a>
+  </div>
+  <textarea class="field-input" rows="2" id="edit-instruction" maxlength="1400" placeholder="Например, объясни второй абзац проще и добавь пример для магазина"></textarea>
+  <label class="block text-sm" for="edit-search">Что найти в открытых источниках <span class="text-(--muted)">· необязательно</span></label>
+  <input type="text" class="field-input" id="edit-search" maxlength="400" autocomplete="off" placeholder="Публичный поисковый запрос или ссылка HTTPS">
+  <p class="text-sm text-(--muted)">В поиск уйдёт только эта строка. Без неё ИИ использует текст и сохранённые выдержки. <a class="admin-link" href="/admin/newsroom" target="_blank" rel="noopener">Настройки источников ↗</a></p>
+  <div class="flex flex-wrap gap-3 items-center">
+    <button class="primary-button" type="button" data-edit="instruct">Предложить правку</button>
+    <span class="text-sm" data-edit-range>Весь текст</span>
+    <button class="admin-link" type="button" data-edit-stop hidden>Остановить</button>
+  </div>
+</div>
+{% endif %}
+<details class="rounded-xl border border-(--border) p-4 space-y-3" data-research-notes>
+  <summary class="cursor-pointer font-semibold">Подтверждения · только для редакции (<span data-proof-count>{{ evidence.len() }}</span>)</summary>
+  <p class="text-sm text-(--muted)">В статью и RSS эти ссылки не попадают. Совпадение фрагмента с текстом не заменяет проверку смысла. После изменения текста сверьте факты заново.</p>
+  <div class="space-y-3" data-proof-list>
+    {% for note in evidence %}
+    <article class="border-t py-3 space-y-2" data-proof>
+      <button type="button" class="admin-link" data-proof-jump>Показать в статье</button>
+      <p class="text-sm wrap-anywhere" data-proof-passage>{{ note.0 }}</p>
+      <blockquote class="border-l pl-3 text-sm wrap-anywhere" dir="auto">{{ note.4 }}</blockquote>
+      <a class="admin-link wrap-anywhere" href="{{ note.2 }}" target="_blank" rel="noopener noreferrer">{{ note.1 }} · {{ note.3 }} ↗</a>
+    </article>
+    {% endfor %}
+  </div>
+</details>

@@ -728,3 +728,42 @@ fn build_grounded_fallback_draft(
 fn unavailable() -> AppError {
     AppError::BadRequest("Помощник сейчас недоступен. Ваш текст сохранён в поле.".into())
 }
+
+#[derive(Deserialize)]
+pub struct RevisionRequest {
+    text: String,
+    instruction: String,
+    query: String,
+    draft: Option<Uuid>,
+    post: Option<Uuid>,
+}
+
+pub async fn revise(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminSession>,
+    headers: HeaderMap,
+    Json(input): Json<RevisionRequest>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state,&headers)?;
+    if input.text.chars().count()>12000 || !(1..=1400).contains(&input.instruction.trim().chars().count())
+        || input.query.chars().count()>400 || (input.draft.is_some()&&input.post.is_some())
+        || (input.text.trim().is_empty() && input.query.trim().is_empty()){
+        return Err(AppError::BadRequest("Проверьте фрагмент, задание и строку поиска.".into()));
+    }
+    if let Some(id)=input.draft && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM ai_blog_drafts WHERE id=$1 AND author_id=$2 AND status='ready')").bind(id).bind(admin.user_id).fetch_one(&state.db).await?{
+        return Err(AppError::NotFound);
+    }
+    if !permit(&state.db,"blog-revise",&admin.user_id.to_string(),30,3600).await?{
+        return Err(AppError::BadRequest("Достигнут часовой лимит правок.".into()));
+    }
+    let evidence=sqlx::query_scalar("SELECT jsonb_build_object('url',url,'title',title,'date',published,'text',quote) FROM blog_evidence
+      WHERE ((draft_id=$1 AND owner_id=$2) OR post_id=$3) ORDER BY (strpos($4,passage)>0) DESC,id DESC LIMIT 8")
+        .bind(input.draft).bind(admin.user_id).bind(input.post).bind(&input.text).fetch_all(&state.db).await?;
+    let (text,proofs)=crate::services::newsroom::revise(&state,admin.user_id,&input.text,input.instruction.trim(),input.query.trim(),evidence).await.map_err(|e| AppError::BadRequest(match e.to_string().as_str(){
+        "no_sources"=>"Не найдено разрешённых источников с подходящей датой. Проверьте запрос и настройки обзора.",
+        "proof"|"format"=>"Не удалось подтвердить правку. Уточните задание или укажите первоисточник.",
+        "budget"=>"Исчерпан дневной лимит ИИ.",
+        _=>"Не удалось подготовить правку. Попробуйте позже."
+    }.into()))?;
+    Ok(visitor::no_store(Json(json!({"text":text,"proofs":proofs}))))
+}

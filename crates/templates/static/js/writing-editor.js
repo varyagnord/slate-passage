@@ -45,6 +45,61 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     });
   }
 
+  const research = form.querySelector('[data-research]');
+  const notes = form.querySelector('[data-research-notes]');
+  function updateNotes() {
+    if (!notes) return;
+    const entries = notes.querySelectorAll('[data-proof]');
+    notes.querySelector('[data-proof-count]').textContent = entries.length;
+    for (const entry of entries) {
+      const excerpt = entry.querySelector('[data-proof-passage]').textContent;
+      const jump = entry.querySelector('[data-proof-jump]');
+      jump.disabled = !field.value.includes(excerpt);
+      jump.textContent = jump.disabled ? 'Текст изменён · нужна сверка' : 'Показать в статье';
+    }
+  }
+  if (notes) {
+    updateNotes();
+    field.addEventListener('input', updateNotes);
+    notes.addEventListener('click', event => {
+      const entry = event.target.closest('[data-proof-jump]')?.closest('[data-proof]');
+      if (!entry) return;
+      const text = entry.querySelector('[data-proof-passage]').textContent;
+      const start = field.value.indexOf(text);
+      if (start < 0) return;
+      field.focus();
+      field.setSelectionRange(start, start + text.length);
+      field.scrollIntoView({block: 'center'});
+    });
+  }
+  function showProofs(container, proofs, active) {
+    for (const proof of proofs) {
+      const row = document.createElement('article');
+      row.className = 'border-t py-3 space-y-2';
+      if (active) {
+        row.dataset.proof = '';
+        const jump = document.createElement('button');
+        jump.type = 'button';
+        jump.className = 'admin-link';
+        jump.dataset.proofJump = '';
+        row.append(jump);
+      }
+      const passage = document.createElement('p');
+      passage.dataset.proofPassage = '';
+      passage.textContent = proof.passage;
+      const quote = document.createElement('blockquote');
+      quote.className = 'border-l pl-3 text-sm wrap-anywhere';
+      quote.textContent = proof.quote;
+      const link = document.createElement('a');
+      link.className = 'admin-link wrap-anywhere';
+      link.rel = 'noopener noreferrer';
+      link.target = '_blank';
+      link.href = proof.url;
+      link.textContent = proof.title + ' · ' + proof.date + ' ↗';
+      row.append(passage, quote, link);
+      container.prepend(row);
+    }
+  }
   const controls = form.querySelector('[data-writing-controls]');
   if (!controls || !form.dataset.assistant) continue;
   controls.hidden = false;
@@ -57,11 +112,26 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
   function clearSuggestion() {
     clearTimeout(timer);
     pending?.abort();
+    if (research) research.querySelector('[data-edit-stop]').hidden = true;
     pending = undefined;
     suggestion = undefined;
     hint.hidden = true;
   }
 
+  if (research) {
+    research.hidden = false;
+    const range = research.querySelector('[data-edit-range]');
+    const refresh = () => {
+      const size = field.selectionEnd - field.selectionStart;
+      range.textContent = size ? 'Выделено символов · ' + size : 'Весь текст';
+    };
+    for (const event of ['select','input','keyup','pointerup','selectionchange']) field.addEventListener(event, refresh);
+    research.querySelector('[data-edit-stop]').onclick = () => {
+      clearSuggestion();
+      research.querySelector('[data-edit-stop]').hidden = true;
+      status.textContent = 'Запрос остановлен в редакторе.';
+    };
+  }
   function replace(result) {
     if (!result || field.value !== result.value) return;
     if (result.value.length - (result.end - result.start) + result.text.length > field.maxLength) {
@@ -72,7 +142,14 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     field.focus();
     field.dispatchEvent(new Event('input', {bubbles: true}));
     clearSuggestion();
-    status.textContent = 'Текст обновлён.';
+    if (notes && result.proofs?.length) {
+      const ids = form.querySelector('[data-proof-ids]');
+      ids.value = [ids.value, ...result.proofs.map(item => item.id)].filter(Boolean).join(',');
+      showProofs(notes.querySelector('[data-proof-list]'), result.proofs, true);
+      updateNotes();
+      notes.open = true;
+    }
+    status.textContent = 'Текст обновлён. Сохраните изменения.';
   }
 
   function completionOffset() { return field.selectionStart; }
@@ -148,7 +225,9 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     element.replaceChildren(text.slice(0, prefix), changed, text.slice(text.length - suffix));
   }
 
-  for (const button of controls.querySelectorAll('[data-edit]')) {
+  const review = document.createElement('div');
+  dialog.querySelector('[data-apply-edit]').parentElement.before(review);
+  for (const button of form.querySelectorAll('[data-edit]')) {
     button.addEventListener('click', async () => {
       clearSuggestion();
       const value = field.value;
@@ -156,7 +235,15 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
       const start = partial ? field.selectionStart : 0;
       const end = partial ? field.selectionEnd : value.length;
       const original = value.slice(start, end);
-      if (!original.trim() || Array.from(original).length > 12000) {
+      const custom = button.dataset.edit === 'instruct';
+      const instruction = custom ? research.querySelector('#edit-instruction').value.trim() : '';
+      const query = custom ? research.querySelector('#edit-search').value.trim() : '';
+      if (custom && !instruction) {
+        status.textContent = 'Опишите желаемую правку.';
+        research.querySelector('#edit-instruction').focus();
+        return;
+      }
+      if ((!original.trim() && !query) || Array.from(original).length > 12000) {
         status.textContent = 'Введите текст или выделите фрагмент до 12 000 символов.';
         return;
       }
@@ -164,7 +251,10 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
       pending = request;
       status.textContent = 'Готовим вариант…';
       try {
-        const {text} = await writingRequest(form.dataset.assistant, {
+        if (custom) research.querySelector('[data-edit-stop]').hidden = false;
+        const {text, proofs} = custom ? await writingRequest('/admin/blog/revise', {
+          instruction, query, text: original, draft: form.dataset.blogDraft || null, post: form.dataset.blogPost || null
+        }, request.signal) : await writingRequest(form.dataset.assistant, {
           operation: button.dataset.edit, text: original, before: value.slice(Math.max(0, start - 1200), start),
         }, request.signal);
         if (request.signal.aborted || pending !== request || field.value !== value) return;
@@ -172,7 +262,9 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
           status.textContent = 'Помощник не предложил изменений.';
           return;
         }
-        edit = {value, start, end, text};
+        review.replaceChildren();
+        if (proofs?.length) showProofs(review, proofs, false);
+        edit = {value, start, end, text, proofs};
         let prefix = 0, suffix = 0;
         const max = Math.min(original.length, text.length);
         while (prefix < max && original[prefix] === text[prefix]) prefix++;
@@ -182,8 +274,9 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
         status.textContent = '';
         dialog.showModal();
       } catch {
-        if (!request.signal.aborted) status.textContent = 'Помощник недоступен. Текст остался в редакторе.';
+        if (!request.signal.aborted) status.textContent = custom ? 'Правка не получена. Проверьте задание, источник и доступность модели. Исходный текст сохранён.' : 'Помощник недоступен. Текст остался в редакторе.';
       } finally {
+        if (custom && (!pending || pending === request)) research.querySelector('[data-edit-stop]').hidden = true;
         if (pending === request) pending = undefined;
       }
     });

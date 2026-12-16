@@ -287,6 +287,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/blog/posts/{id}", post(blog::edit_post).layer(DefaultBodyLimit::max(262_144)))
         .route("/admin/blog/preview", post(blog::preview).layer(DefaultBodyLimit::max(262_144)))
         .route("/admin/blog/assist", post(writing::blog).layer(DefaultBodyLimit::max(64_000)))
+        .route("/admin/blog/revise", post(writing::revise).layer(DefaultBodyLimit::max(90_000)))
         .route("/admin/logout", post(auth::logout))
         .route("/admin/security/password",post(auth::confirm_password).layer(DefaultBodyLimit::max(8192)))
         .route("/admin/security/social/confirm",post(oauth::confirm_staff_link))

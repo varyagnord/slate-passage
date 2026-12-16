@@ -49,6 +49,7 @@ pub struct FormData {
     senders: Option<String>,
     #[serde(default)]
     web: bool,
+    #[serde(default)] plan_query: bool,
     #[serde(default)]
     yandex: bool,
     folder: Option<String>,
@@ -80,7 +81,7 @@ pub async fn save(
  if sqlx::query("INSERT INTO newsroom_runs(owner_id,revision,mode) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(admin.user_id).bind(f.revision).bind(f.action).execute(&mut *tx).await?.rows_affected()==0{return Err(AppError::BadRequest("Редакция уже выполняет задание. Обновите журнал через минуту.".into()))}
  },
  "save"=>{
- let c=NewsConfig{daily:f.daily,hour:f.hour.ok_or_else(bad)?,days:f.days.ok_or_else(bad)?,mail:f.mail,host:f.host.ok_or_else(bad)?,senders:f.senders.unwrap_or_default(),web:f.web,yandex:f.yandex,folder:f.folder.unwrap_or_default(),query:f.query.unwrap_or_default(),rules:f.rules.ok_or_else(bad)?,feeds:f.feeds.unwrap_or_default(),links:f.links.unwrap_or_default(),instructions:f.instructions.ok_or_else(bad)?};
+ let c=NewsConfig{daily:f.daily,hour:f.hour.ok_or_else(bad)?,days:f.days.ok_or_else(bad)?,mail:f.mail,host:f.host.ok_or_else(bad)?,senders:f.senders.unwrap_or_default(),web:f.web,plan_query:f.plan_query,yandex:f.yandex,folder:f.folder.unwrap_or_default(),query:f.query.unwrap_or_default(),rules:f.rules.ok_or_else(bad)?,feeds:f.feeds.unwrap_or_default(),links:f.links.unwrap_or_default(),instructions:f.instructions.ok_or_else(bad)?};
  let secret=|s:Option<String>|s.filter(|s|!s.is_empty()).map(|s|ai_provider::seal(&s).map_err(|_|bad())).transpose();
  let pass=secret(f.password)?;let key=secret(f.key)?;
  let fp=f.forget_password.is_some();let fk=f.forget_key.is_some();

@@ -50,6 +50,8 @@
 {% if password %}<label><input name="forget_password" type="checkbox"> Удалить пароль</label>{% endif %}
 </details>
 <details><summary class="font-bold">Поиск · {% if c.web %}EasyTokens {% endif %}{% if c.yandex %}Яндекс{% endif %}{% if !c.web && !c.yandex %}выключен{% endif %}</summary>
+<label class="block mt-3"><input type="checkbox" name="plan_query" value="true" {% if c.plan_query %}checked{% endif %}> Поручить редактору ИИ уточнять запрос перед поиском</label>
+<p class="text-sm">Модель из раздела «Модели ИИ» уточнит тему, выберет материал и подготовит текст. Поиск выполнят включённые ниже сервисы. Письма для этого не нужны.</p>
 <label class="block mt-3">Публичный запрос без персональных данных<textarea name="query" class="field-input">{{ c.query }}</textarea></label>
 <label class="block mt-3"><input type="checkbox" name="web" value="true" {% if c.web %}checked{% endif %}> Поиск EasyTokens</label><p class="text-sm">Сначала ищем по публичному запросу, после отбора уточняем по заголовку первоисточника. До двух поисковых запросов на выпуск.</p>
 <label class="block mt-3"><input type="checkbox" name="yandex" value="true" {% if c.yandex %}checked{% endif %}> Yandex Search API · по тарифу сервиса</label>

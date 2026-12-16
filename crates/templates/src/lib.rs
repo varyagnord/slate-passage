@@ -902,6 +902,8 @@ pub struct AdminBlogTemplate {
     pub draft_title: String,
     pub draft_excerpt: String,
     pub draft_content: String,
+    pub editor_name: String,
+    pub evidence: Vec<(String,String,String,String,String)>,
     pub assistant_enabled: bool,
     pub posts: Vec<(String, String)>,
     pub post_id: String,
@@ -1775,6 +1777,7 @@ pub struct NewsConfig {
  #[serde(default)] pub mail:bool,
  pub host:String,pub senders:String,
  #[serde(default)] pub web:bool,
+ #[serde(default)] pub plan_query:bool,
  #[serde(default)] pub yandex:bool,
  pub folder:String,pub query:String,pub rules:String,pub feeds:String,pub links:String,pub instructions:String,
 }

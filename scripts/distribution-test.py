@@ -183,8 +183,16 @@ def blog_checks():
                    content="## Heading\n\n**Emphasis** [Link](/blog)\n\n" + "Example. " * 44)
     call(desk, dict(article,cover="https://example.invalid/unsafe.avif"), 400)
     call(desk, dict(article,content="short"),400)
-    call(desk, article)
+    proof=sql("""WITH ev AS (INSERT INTO blog_evidence(owner_id,passage,title,url,published,quote)
+        VALUES ('019af100-0000-7000-8000-000000000001','Example.','Private reference','https://www.php.net/hidden-proof','2026-01-01','EDITOR_ONLY_EVIDENCE') RETURNING id) SELECT id FROM ev""").decode()
+    call(desk, dict(article,evidence=proof))
     key,rev = sql("SELECT id,(extract(epoch FROM updated_at)*1000000)::bigint FROM blog_posts WHERE slug='draft-check'").decode().split("|")
+    admin=call(desk+"?post="+key,code=200)
+    assert b"EDITOR_ONLY_EVIDENCE" in admin and b"hidden-proof" in admin
+    for public in (call("/news/dzen.xml",code=200),call("/blog/draft-check",code=200)):
+        assert b"EDITOR_ONLY_EVIDENCE" not in public and b"hidden-proof" not in public
+    assert b" 303 " in request(auth=False,endpoint=desk+"?post="+key).splitlines()[0]
+    print("Private evidence stays outside public HTML and Dzen RSS")
     item, = feed()
     assert item.findtext("link")==origin+"/blog/draft-check"
     assert item.findtext("guid")=="urn:uuid:"+key

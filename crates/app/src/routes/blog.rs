@@ -327,7 +327,13 @@ pub async fn editor(
         },
     )?;
     let default_rules=crate::services::blog_drafts::DEFAULT_RULES;
+    let (_,routes)=crate::services::text_routes::read(&state.db).await?;
+    let editor_name=match routes.editorial.id(){
+        "alice"=>"Алиса","giga"=>"GigaChat","cloud"=>"GigaChat · Cloud.ru",_=>"EasyTokens"
+    }.to_owned();
     let mut view = AdminBlogTemplate {
+        editor_name,
+        evidence:vec![],
         owner, default_rules, rules_revision:history.first().map_or(0,|r|r.0),
         rules:history.first().map_or_else(||default_rules.to_owned(),|r|r.1.clone()),
         rules_history:history,cover:String::new(), dzen:false,
@@ -394,6 +400,10 @@ pub async fn editor(
         view.draft_title = body.0.title;
         view.draft_excerpt = body.0.excerpt;
         view.draft_content = body.0.content;
+    }
+    if query.post.is_some() || query.draft.is_some(){
+        view.evidence=sqlx::query_as("SELECT passage,title,url,published,quote FROM blog_evidence WHERE post_id=$1 OR (draft_id=$2 AND owner_id=$3) ORDER BY id DESC LIMIT 100")
+            .bind(query.post).bind(query.draft.filter(|_|query.post.is_none())).bind(admin.user_id).fetch_all(&state.db).await?;
     }
     Ok(super::visitor::no_store(HtmlTemplate(view)))
 }
@@ -463,6 +473,19 @@ pub async fn start_draft(
     Ok(Redirect::to("/admin/blog#drafts"))
 }
 
+async fn attach_evidence(tx:&mut sqlx::Transaction<'_,sqlx::Postgres>,admin:Uuid,draft:Option<Uuid>,post:Option<Uuid>,refs:&str,body:&str)->Result<(),AppError>{
+    let ids:Vec<Uuid>=refs.split(',').filter(|v|!v.is_empty()).map(Uuid::parse_str).collect::<Result<_,_>>().map_err(|_|AppError::BadRequest("Неверный номер подтверждения".into()))?;
+    if ids.len()>100{return Err(AppError::BadRequest("Сохраните не более 100 подтверждений за раз".into()))}
+    if !ids.is_empty(){
+        sqlx::query("UPDATE blog_evidence SET draft_id=$1,post_id=$2 WHERE id=ANY($3) AND owner_id=$4 AND draft_id IS NULL AND post_id IS NULL AND strpos($5,passage)>0")
+        .bind(draft).bind(post).bind(&ids).bind(admin).bind(body).execute(&mut **tx).await?;
+    }
+    if let (Some(d),Some(p))=(draft,post){
+        sqlx::query("UPDATE blog_evidence SET post_id=$1 WHERE draft_id=$2 AND owner_id=$3").bind(p).bind(d).bind(admin).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 pub async fn save_draft(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminSession>,
@@ -479,24 +502,28 @@ pub async fn save_draft(
     if !content.valid() || !is_supported(&form.source_lang) {
         return Err(AppError::BadRequest("Проверьте текст черновика.".into()));
     }
+    let mut tx=state.db.begin().await?;
     let result = sqlx::query(
         "UPDATE ai_blog_drafts SET content=$3,source_lang=$4
         WHERE id=$1 AND author_id=$2 AND status='ready'",
     )
     .bind(draft)
     .bind(admin.user_id)
-    .bind(sqlx::types::Json(content))
+    .bind(sqlx::types::Json(&content))
     .bind(form.source_lang)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+    attach_evidence(&mut tx,admin.user_id,Some(draft),None,&form.evidence,&content.content).await?;
+    tx.commit().await?;
     Ok(Redirect::to(&format!("/admin/blog?draft={draft}")))
 }
 
 #[derive(Deserialize)]
 pub struct PublishBlogForm {
+    #[serde(default)] evidence:String,
     draft_id: Option<Uuid>,
     slug: String,
     source_lang: String,
@@ -533,6 +560,7 @@ fn article_fields(title: &str, excerpt: &str, content: &str) -> Result<String, A
 }
 
 struct ParsedBlogForm {
+    evidence:String,
     cover: String,
     dzen: bool,
     draft_id: Option<Uuid>,
@@ -548,6 +576,7 @@ struct ParsedBlogForm {
 fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
     let mut cover=String::new();
     let mut dzen=false;
+    let mut evidence=String::new();
     let mut draft_id = None;
     let mut slug = String::new();
     let mut source_lang = String::new();
@@ -558,6 +587,7 @@ fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
     let mut module_slugs = Vec::new();
     for (k, v) in url::form_urlencoded::parse(raw.as_bytes()) {
         match k.as_ref() {
+            "evidence"=>evidence=v.into_owned(),
             "draft_id" if !v.is_empty() => {
                 draft_id = Some(Uuid::parse_str(v.as_ref()).map_err(|_| AppError::BadRequest("Некорректный draft_id".into()))?);
             }
@@ -581,6 +611,7 @@ fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
         }
     }
     Ok(ParsedBlogForm {
+        evidence,
         cover,dzen,
         draft_id,
         slug,
@@ -619,6 +650,7 @@ async fn save_post_modules(
 }
 
 pub async fn edit_post(
+    Extension(admin):Extension<AdminSession>,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -639,8 +671,9 @@ pub async fn edit_post(
     sqlx::query(
         "UPDATE blog_post_translations SET title=$3,excerpt=$4,content_html=$5,content_source=$6,updated_at=now()
          WHERE post_id=$1 AND lang=$2"
-    ).bind(id).bind(&lang).bind(form.title.trim()).bind(form.excerpt.trim()).bind(html).bind(form.content)
+    ).bind(id).bind(&lang).bind(form.title.trim()).bind(form.excerpt.trim()).bind(html).bind(&form.content)
         .execute(&mut *tx).await?;
+    attach_evidence(&mut tx,admin.user_id,None,Some(id),&form.evidence,&form.content).await?;
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
     crate::services::editorial::enqueue(&mut tx).await?;
     if translate {
@@ -713,6 +746,9 @@ pub async fn publish_post(
             "Заполните заголовок, анонс, язык и текст статьи".into(),
         ));
     }
+    if form.draft_id.is_some() && form.content.contains("## Источники") && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM newsroom_runs WHERE draft_id=$1)").bind(form.draft_id).fetch_one(&state.db).await? {
+        return Err(AppError::BadRequest("Откройте свежий черновик. Ссылки перенесены в панель подтверждений.".into()));
+    }
     let html = article_fields(title, excerpt, &form.content)?;
     validate_export(&state,&form,&html).await?;
 
@@ -745,13 +781,14 @@ pub async fn publish_post(
     .bind(title)
     .bind(excerpt)
     .bind(html)
-    .bind(form.content)
+    .bind(&form.content)
     .execute(&mut *tx)
     .await?;
     if let Some(draft)=form.draft_id {
         sqlx::query("UPDATE editorial_plan SET post_id=$1,revision=revision+1 WHERE draft_id=$2 AND author_id=$3")
             .bind(id).bind(draft).bind(admin.user_id).execute(&mut *tx).await?;
     }
+    attach_evidence(&mut tx,admin.user_id,form.draft_id,Some(id),&form.evidence,&form.content).await?;
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
     crate::services::editorial::enqueue(&mut tx).await?;
     if crate::services::ai_provider::configured_translation(&state).await? {

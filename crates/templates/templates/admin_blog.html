@@ -74,7 +74,7 @@
 {% let media_action = "/admin/media/upload" %}
 {% let media_insert = "post-text" %}
 {% include "media_uploader.html" %}
-<form method="post" action="{% if post_id.is_empty() %}/admin/blog{% else %}/admin/blog/posts/{{ post_id }}{% endif %}" class="surface mt-4 max-w-3xl space-y-4" data-writing-editor data-slug="{{ post_slug }}" data-preview="/admin/blog/preview" {% if assistant_enabled %}data-assistant="/admin/blog/assist"{% endif %}>
+<form method="post" action="{% if post_id.is_empty() %}/admin/blog{% else %}/admin/blog/posts/{{ post_id }}{% endif %}" class="surface mt-4 max-w-3xl space-y-4" data-writing-editor data-blog-post="{{ post_id }}" data-blog-draft="{{ draft_id }}" data-slug="{{ post_slug }}" data-preview="/admin/blog/preview" {% if assistant_enabled %}data-assistant="/admin/blog/assist"{% endif %}>
   {% if !draft_id.is_empty() %}<input type="hidden" name="draft_id" value="{{ draft_id }}">{% endif %}
   <div>
     <label for="post-title" class="mb-1 block text-sm font-medium">Заголовок</label>
@@ -140,6 +140,7 @@
     </select>
   </div>
   {% endif %}
+  {% include "blog_research.html" %}
   {% if assistant_enabled %}{% include "writing_tools.html" %}{% endif %}
   <button type="button" class="admin-link" data-preview-toggle aria-expanded="false" aria-controls="blog-preview" hidden>Предпросмотр</button>
   <div class="rounded-lg border border-(--border) p-4" id="blog-preview" data-writing-preview hidden>
