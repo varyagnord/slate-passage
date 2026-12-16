@@ -75,6 +75,7 @@ pub struct ExchangeBidView {
 #[derive(Template)]
 #[template(path = "exchange_task.html")]
 pub struct ExchangeTaskDetailTemplate {
+    pub brief: String,
     pub lang: String,
     pub task_id: String,
     pub slug: String,
@@ -292,6 +293,7 @@ pub history:Vec<(String,String,String,&'static str,bool)>
 #[derive(Template)]
 #[template(path="treasury.html")]
 pub struct Treasury{
+pub projects:Vec<(String,String)>,
 pub mail_status:(String,String,i64,i64,bool,bool,String),
 pub forecasts:Vec<(String,String,i64,String,String,String,String,String,String)>,
 pub others:Vec<(String,String,String,String)>,

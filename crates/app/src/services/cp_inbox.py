@@ -1,9 +1,10 @@
-"""One bounded read-only IMAP fetch. No disk attachments or external links."""
+"""One bounded IMAP fetch with targeted retention. No disk attachments or external links."""
 import email.policy
 import imaplib
 import io
 import json
 import re
+import secrets
 import ssl
 import sys
 import zipfile
@@ -83,19 +84,50 @@ def reports(raw):
     return files
 
 
-def fetch(previous, last):
+def remove_processed(client, current, expected, uid):
+    if current != expected or uid <= 0:
+        return False
+    ok, found = client.uid("search", None, "UID", str(uid))
+    if ok != "OK":
+        return False
+    if not found[0]:
+        return True
+    if found[0].split() != [str(uid).encode()]:
+        return False
+    if "UIDPLUS" not in client.capabilities:
+        # Maddy supports UID MOVE but not targeted UID EXPUNGE. Never purge INBOX.
+        if "MOVE" not in client.capabilities:
+            return False
+        folder = "processed-" + secrets.token_hex(16)
+        if client.create(folder)[0] != "OK":
+            return False
+        if client.uid("move", str(uid), folder)[0] != "OK":
+            return False
+        return client.delete(folder)[0] == "OK"
+    if client.uid("store", str(uid), "+FLAGS.SILENT", r"(\Deleted)")[0] != "OK":
+        return False
+    return client.uid("expunge", str(uid))[0] == "OK"
+
+
+def fetch(previous, last, expired=0):
     with imaplib.IMAP4_SSL("mail.master83.ru", 993, ssl_context=ssl.create_default_context(), timeout=12) as client:
         client.login(ADDRESS, Path("/run/secrets/miro-cp-imap").read_text().strip())
-        if client.select("INBOX", readonly=True)[0] != "OK":
+        if client.select("INBOX", readonly=not expired)[0] != "OK":
             raise RuntimeError()
         epoch = int(client.response("UIDVALIDITY")[1][0])
+        removed = False
+        if expired:
+            try:
+                removed = remove_processed(client, epoch, previous, expired)
+            except imaplib.IMAP4.error:
+                pass
         last = last if previous == epoch else 0
         ok, data = client.uid("search", None, "UID", str(last + 1) + ":*")
         if ok != "OK":
             raise RuntimeError()
         uid = min((n for n in map(int, data[0].split()) if n > last), default=0)
         if not uid:
-            return dict(epoch=epoch, uid=0, files=[])
+            return dict(epoch=epoch, removed=removed, uid=0, files=[])
         ok, data = client.uid("fetch", str(uid), "(RFC822.SIZE)")
         if ok != "OK":
             raise RuntimeError()
@@ -110,7 +142,7 @@ def fetch(previous, last):
             except Exception:
                 # The original stays in the mailbox for review.
                 pass
-        return dict(epoch=epoch, uid=uid, files=files)
+        return dict(epoch=epoch, removed=removed, uid=uid, files=files)
 
 
 if __name__ == "__main__":

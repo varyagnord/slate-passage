@@ -145,17 +145,26 @@
           <textarea name="summary" rows="4" required minlength="20" maxlength="8000" class="field-input w-full" placeholder="Опишите сборку OpenCart, шаблон и желаемый результат..."
                     {% if suggest %}hx-post="{{ ""|locale_prefix }}/api/v1/exchange/ai-brief"
                     hx-trigger="input changed delay:850ms"
-                    hx-include="#exchange-create-form"
+                    hx-include="#exchange-create-form" hx-params="not brief"
                     hx-target="#exchange-ai-brief-panel"
                     hx-swap="innerHTML"{% endif %}></textarea>
           <small>Описание увидят другие пользователи. Уберите пароли, контакты и данные покупателей.</small>
         </label>
+        <details class="rounded-xl border border-(--border) px-4 py-2">
+          <summary class="cursor-pointer py-3 font-semibold">Добавить техническое задание</summary>
+          <p class="text-sm text-(--muted)">Текст увидят все, кому доступна задача. Уберите пароли, ключи и данные клиентов. Файл останется на вашем устройстве.</p>
+          <label class="block py-3 text-sm">Вставить текст из файла TXT или MD · UTF-8 до 96 КБ
+            <input type="file" accept=".txt,.md" data-brief-file class="block w-full py-2">
+          </label>
+          <p role="status" data-brief-status></p>
+          <label class="block">Текст задания<textarea name="brief" rows="8" maxlength="24000" class="field-input w-full" placeholder="Что есть сейчас, ожидаемый результат, ограничения и критерии приёмки"></textarea></label>
+        </details>
         {% if suggest %}
         <div class="flex flex-wrap items-center justify-between gap-2">
           <button type="button"
                   class="secondary-button text-xs"
                   hx-post="{{ ""|locale_prefix }}/api/v1/exchange/ai-brief"
-                  hx-include="#exchange-create-form"
+                  hx-include="#exchange-create-form" hx-params="not brief"
                   hx-target="#exchange-ai-brief-panel"
                   hx-swap="innerHTML">Подобрать готовые модули</button>
         </div>

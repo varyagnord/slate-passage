@@ -1,4 +1,4 @@
-// Read-only mailbox. Untrusted attachments never approve tax records or move money.
+// Only accepted reports expire. Untrusted attachments never approve tax records or move money.
 use super::{AppError, AppState, admin_access};
 use sqlx::{Acquire, PgConnection};
 use std::time::Duration;
@@ -8,6 +8,7 @@ struct Message {
     epoch: i64,
     uid: i64,
     files: Vec<String>,
+    removed: bool,
 }
 
 pub(super) async fn status(
@@ -24,7 +25,7 @@ pub(super) async fn status(
         FROM cp_mail_status WHERE singleton").bind(admin_access::OWNER).fetch_one(db).await?)
 }
 
-async fn read(epoch: i64, last: i64) -> Option<Message> {
+async fn read(epoch: i64, last: i64, expired: i64) -> Option<Message> {
     let out = tokio::time::timeout(
         Duration::from_secs(42),
         tokio::process::Command::new("/usr/bin/python3")
@@ -36,6 +37,7 @@ async fn read(epoch: i64, last: i64) -> Option<Message> {
                 include_str!("../../services/cp_inbox.py"),
                 &epoch.to_string(),
                 &last.to_string(),
+                &expired.to_string(),
             ])
             .kill_on_drop(true)
             .output(),
@@ -82,7 +84,8 @@ async fn poll(s: &AppState) -> Result<(), AppError> {
     let Some((epoch, last)) = lease else {
         return Ok(());
     };
-    let Some(msg) = read(epoch, last).await else {
+    let expired=sqlx::query_scalar::<_,i64>("SELECT uid FROM cp_mail_processed WHERE epoch=$1 AND expire_at<=now() ORDER BY expire_at LIMIT 1").bind(epoch).fetch_optional(&s.db).await?.unwrap_or(0);
+    let Some(msg) = read(epoch, last, expired).await else {
         sqlx::query(
             "UPDATE cp_mail_status SET failed_at=coalesce(failed_at,now()) WHERE singleton",
         )
@@ -91,6 +94,13 @@ async fn poll(s: &AppState) -> Result<(), AppError> {
         return Ok(());
     };
     let mut tx = s.db.begin().await?;
+    if msg.removed && expired > 0 && msg.epoch == epoch {
+        sqlx::query("DELETE FROM cp_mail_processed WHERE epoch=$1 AND uid=$2")
+            .bind(epoch)
+            .bind(expired)
+            .execute(&mut *tx)
+            .await?;
+    }
     let mut accepted = false;
     if msg.uid > 0
         && let Some(rows) = parse(&msg.files)
@@ -99,6 +109,13 @@ async fn poll(s: &AppState) -> Result<(), AppError> {
         match super::store_reports(&mut save, rows).await {
             Ok(()) => {
                 save.commit().await?;
+                sqlx::query(
+                    "INSERT INTO cp_mail_processed(epoch,uid) VALUES($1,$2) ON CONFLICT DO NOTHING",
+                )
+                .bind(msg.epoch)
+                .bind(msg.uid)
+                .execute(&mut *tx)
+                .await?;
                 accepted = true;
             }
             Err(AppError::BadRequest(_)) => {

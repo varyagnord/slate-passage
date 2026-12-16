@@ -51,3 +51,25 @@ with patch.object(dkim.DKIM, "verify", verify):
         z.writestr("report.csv", fixture.encode("cp1251"))
     assert read(signed(archive.getvalue(), "report.zip")) == [fixture]
 print("PASS signed UTF8 and CP1251 ZIP, tamper, foreign domain and wrong format")
+
+from unittest.mock import Mock
+remove = runpy.run_path("crates/app/src/services/cp_inbox.py")["remove_processed"]
+for caps in [("MOVE",), ("UIDPLUS",)]:
+    client = Mock(capabilities=caps)
+    client.uid.return_value = ("OK", [b"31"])
+    client.create.return_value = client.delete.return_value = ("OK", [])
+    assert not remove(client, 1, 2, 31)
+    client.uid.assert_not_called()
+    assert remove(client, 1, 1, 31)
+    assert [call.args[0] for call in client.uid.call_args_list] == (
+        ["search", "move"] if "MOVE" in caps else ["search", "store", "expunge"]
+    )
+    client.expunge.assert_not_called()
+    if "MOVE" in caps:
+        folder = client.create.call_args.args[0]
+        assert folder.startswith("processed-")
+        client.delete.assert_called_once_with(folder)
+        client.uid.assert_called_with("move", "31", folder)
+    else:
+        client.uid.assert_called_with("expunge", "31")
+print("PASS UID validity, scoped move, targeted expunge")

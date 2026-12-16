@@ -17,6 +17,12 @@
         </span>
       </div>
       <p class="text-sm text-(--ink) whitespace-pre-line leading-relaxed">{{ summary }}</p>
+      {% if !brief.is_empty() %}
+      <details class="my-4 rounded-xl border border-(--border) px-4">
+        <summary class="cursor-pointer py-4 font-semibold">Техническое задание</summary>
+        <div class="whitespace-pre-wrap break-words pb-5 leading-relaxed [overflow-wrap:anywhere]">{{ brief }}</div>
+      </details>
+      {% endif %}
     </header>
 
     {% if status == "open" %}

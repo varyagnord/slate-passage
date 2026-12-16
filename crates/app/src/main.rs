@@ -666,6 +666,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(services::promotion::run(worker_state.clone()));
     tokio::spawn(services::ai_growth::run(worker_state.clone()));
     tokio::spawn(services::forum_ai::run(worker_state.clone()));
+    tokio::spawn(routes::author_notifications::check_existing(worker_state.clone()));
     tokio::spawn(services::author_notifications::worker(worker_state.clone()));
     tokio::spawn(services::dm_bridge::email_worker(worker_state.clone()));
     tokio::spawn(services::autopublish::worker(worker_state.clone()));

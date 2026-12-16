@@ -66,6 +66,8 @@ pub struct AcceptBidForm {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct CreateTaskForm {
+    #[serde(default)]
+    pub brief: String,
     pub title: String,
     pub summary: String,
     pub category: String,
@@ -123,7 +125,7 @@ fn private_no_store(inner: impl IntoResponse) -> Response {
     resp.headers_mut()
         .insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
     resp.headers_mut()
-        .insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        .insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     resp
 }
 
@@ -368,6 +370,10 @@ pub async fn create_task(
 
     let title = form.title.trim();
     let summary = form.summary.trim();
+    let brief = form.brief.trim();
+    if brief.chars().count()>24000 || brief.chars().any(|c|c.is_control() && !c.is_whitespace()) {
+        return Err(AppError::BadRequest("Техническое задание должно содержать до 24 000 символов обычного текста.".into()));
+    }
     let title_len = title.chars().count();
     let summary_len = summary.chars().count();
     if !(8..=200).contains(&title_len) || !(20..=8000).contains(&summary_len) {
@@ -429,7 +435,7 @@ pub async fn create_task(
             (slug, buyer_id, title, summary, spec_markdown, category, oc_version, php_version,
              theme_name, budget_min_kopecks, budget_max_kopecks, deadline_days, settlement_mode,
              is_urgent, is_private_nda, is_friendly_repeat, boost_paid_kopecks, visible_to_all_at)
-         VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+         VALUES ($1, $2, $3, $4, $18, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
                  now() + make_interval(mins => $17))",
     )
     .bind(&slug)
@@ -449,6 +455,7 @@ pub async fn create_task(
     .bind(is_friendly)
     .bind(boost_paid)
     .bind(settings.pro_head_start_minutes)
+    .bind(brief)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -543,6 +550,7 @@ pub async fn task_detail(
         task_id: task_id.to_string(),
         slug,
         title: task.title,
+        brief: task.brief,
         summary: task.summary,
         buyer_photo:task.buyer_photo, buyer_name: task.buyer_name,
         category: task.category,

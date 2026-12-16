@@ -1,18 +1,13 @@
-{% extends "base.html" %}
+{% extends "admin_shell.html" %}
 {% block title %}Уведомления авторов (Telegram и MAX) — Мир OpenCart{% endblock %}
-{% block content %}
+{% block admin_content %}
 <div class="mx-auto max-w-6xl space-y-6">
   <header class="flex flex-wrap items-start justify-between gap-4 border-b border-(--border) pb-4">
     <div>
-      <h1 class="text-2xl font-bold tracking-tight text-(--ink)">Уведомления авторов: Telegram и MAX</h1>
-      <p class="mt-1 text-sm text-(--muted)">
-        Независимое включение и отключение каналов доставки для авторов модулей, настройка ботов и журнал отправки.
-      </p>
+      <h1 class="text-3xl font-bold tracking-tight">Каналы уведомлений</h1>
+      <p class="mt-2 text-sm text-(--muted)">Настройте доставку для площадки. Каждый пользователь подключает свой чат в личном кабинете.</p>
     </div>
-    <div class="flex flex-wrap gap-2">
-      <a class="secondary-button whitespace-nowrap shrink-0" href="/admin/chat#messengers">Чат сообщества</a>
-      <a class="secondary-button whitespace-nowrap shrink-0" href="/admin">← В админку</a>
-    </div>
+    <a class="primary-button" href="/seller/notifications">Мои уведомления →</a>
   </header>
 
   <div id="notify-status-banner" role="status" class="empty:hidden"></div>
@@ -37,25 +32,21 @@
           <h2 class="text-lg font-bold text-(--ink)">{{ ch.label }}</h2>
           <p class="mt-0.5 text-xs text-(--muted)">
             <span id="channel-state-{{ ch.provider }}">
-              {% if ch.enabled && ch.has_token %}
-                <strong class="text-emerald-700">Канал активен</strong>
-              {% else if ch.enabled %}
-                <strong class="text-amber-700">Включён · ожидает токен бота</strong>
-              {% else %}
-                <strong class="text-amber-700">Отключён администратором</strong>
-              {% endif %}
+              {% if !ch.has_token %}Ещё не подключён
+              {% else if !ch.enabled %}<strong class="text-amber-700">На паузе</strong>
+              {% else if !ch.last_error.is_empty() %}<strong class="text-amber-700">Требует проверки</strong>
+              {% else %}<strong class="text-emerald-700">Подключён · вебхук проверен</strong>{% endif %}
             </span>
-            ·
-            {% if ch.has_token %}Токен бота зашифрован{% else %}Токен бота не задан{% endif %}
           </p>
+          {% if ch.has_token %}<p class="break-all mt-1 text-sm">@{{ ch.bot_username }}</p>{% endif %}
         </div>
-
+        {% if ch.has_token && is_owner %}
         <form method="post" action="/admin/notifications/channels/{{ ch.provider }}/toggle"
-              hx-post="/admin/notifications/channels/{{ ch.provider }}/toggle" hx-swap="outerHTML" hx-disable="find button">
+              class="shrink-0">
           <input type="hidden" name="generation" value="{{ ch.generation }}">
           <input type="hidden" name="enabled" value="{% if ch.enabled %}0{% else %}1{% endif %}">
           {% if ch.enabled %}
-          <button type="submit" class="secondary-button whitespace-nowrap shrink-0">
+          <button type="submit" class="inline-flex min-h-11 items-center rounded-xl border border-(--border) px-4 font-semibold text-sm">
             Отключить {{ ch.label }}
           </button>
           {% else %}
@@ -63,13 +54,13 @@
             Включить {{ ch.label }}
           </button>
           {% endif %}
-        </form>
+        </form>{% endif %}
       </div>
 
-      <dl class="grid grid-cols-4 gap-3 text-center tabular-nums rounded-lg border border-(--border) bg-slate-50/70 p-3">
+      {% if ch.has_token %}<dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center tabular-nums rounded-lg border border-(--border) bg-slate-50/70 p-3">
         <div>
           <dd class="text-base font-bold text-(--ink)">{{ ch.linked_authors }}</dd>
-          <dt class="text-[11px] text-(--muted)">Авторов</dt>
+          <dt class="text-[11px] text-(--muted)">Чатов</dt>
         </div>
         <div>
           <dd class="text-base font-bold text-emerald-700">{{ ch.sent_24h }}</dd>
@@ -83,47 +74,26 @@
           <dd class="text-base font-bold {% if ch.failed_count > 0 %}text-red-700{% else %}text-(--ink){% endif %}">{{ ch.failed_count }}</dd>
           <dt class="text-[11px] text-(--muted)">Ошибок</dt>
         </div>
-      </dl>
+      </dl>{% endif %}
 
       {% if !ch.last_error.is_empty() %}
       <p class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-        Последняя ошибка: {{ ch.last_error }}
+        Статус проверки · {{ ch.last_error }}
       </p>
       {% endif %}
 
+      {% if is_owner %}
+      {% if ch.has_token %}<details><summary class="cursor-pointer py-3 font-semibold text-sm text-(--accent)">Проверить подключение или сменить токен</summary>{% endif %}
       <form method="post" action="/admin/notifications/channels/{{ ch.provider }}" class="space-y-3">
         <input type="hidden" name="generation" value="{{ ch.generation }}">
-        <label class="block text-sm font-medium text-(--ink)">
-          Имя бота ({{ ch.label }})
-          <input type="text" name="bot_username" value="{{ ch.bot_username }}" maxlength="80"
-                 placeholder="{% if ch.provider == "telegram" %}miropencart_notify_bot{% else %}miropencart_max_bot{% endif %}"
-                 class="field-input mt-1">
+        <label class="block text-sm font-semibold">Токен бота {{ ch.label }}
+          <input class="field-input mt-2 w-full" type="password" name="token" autocomplete="new-password" maxlength="512" {% if ch.has_token %}placeholder="Оставьте пустым для проверки"{% else %}required placeholder="Вставьте токен"{% endif %}>
         </label>
-        <label class="block text-sm font-medium text-(--ink)">
-          Токен бота {% if ch.has_token %}<span class="text-xs font-normal text-(--muted)">(оставьте пустым, чтобы сохранить текущий)</span>{% endif %}
-          <input type="password" name="token" value="" autocomplete="new-password" maxlength="512"
-                 placeholder="{% if ch.has_token %}•••••••••••••••••••• (сохранён){% else %}Вставьте токен бота{% endif %}"
-                 class="field-input mt-1">
-        </label>
-        <p class="text-xs text-(--muted)">
-          {% if ch.provider == "telegram" %}
-          API: <code class="font-mono">api.telegram.org</code> · Вебхук: <code class="font-mono">/webhooks/author-notify/telegram</code> (проверка <code class="font-mono">x-telegram-bot-api-secret-token</code>).
-          {% else %}
-          API: <code class="font-mono">platform-api2.max.ru</code> (заголовок <code class="font-mono">Authorization</code> + корневой сертификат Минцифры РФ) · Вебхук: <code class="font-mono">/webhooks/author-notify/max</code>.
-          {% endif %}
-        </p>
-        <div class="flex flex-wrap gap-2 pt-1">
-          <button type="submit" name="action" value="connect" class="primary-button whitespace-nowrap shrink-0"{% if !is_owner %} disabled{% endif %}>
-            Сохранить и подключить вебхук
-          </button>
-          <button type="submit" name="action" value="draft" class="secondary-button whitespace-nowrap shrink-0"{% if !is_owner %} disabled{% endif %}>
-            Сохранить без вебхука
-          </button>
-        </div>
-        {% if !is_owner %}
-        <p class="text-xs text-(--muted)">Изменение токена бота доступно владельцу площадки со свежей сессией.</p>
-        {% endif %}
+        <p class="text-sm text-(--muted)">Имя бота и подписка на события настраиваются автоматически.</p>
+        <button class="primary-button" type="submit">{% if ch.has_token %}Проверить и сохранить{% else %}Подключить {{ ch.label }}{% endif %}</button>
       </form>
+      {% if ch.has_token %}</details>{% endif %}
+      {% else %}<p class="text-sm text-(--muted)">Для настройки требуется повторный вход владельца.</p>{% endif %}
     </article>
     {% endfor %}
   </section>
@@ -131,22 +101,21 @@
   <section class="rounded-xl border border-(--border) bg-white p-5 space-y-4" aria-label="Двусторонний Email-мост для личных сообщений">
     <div class="flex flex-wrap items-start justify-between gap-3 border-b border-(--border) pb-3">
       <div>
-        <h2 class="text-lg font-bold text-(--ink)">Почта (Email): двусторонние ответы в ЛС</h2>
+        <h2 class="text-lg font-bold text-(--ink)">Электронная почта</h2>
         <p class="mt-0.5 text-xs text-(--muted)">
-          Авторы и покупатели получают уведомления о новых сообщениях на подтверждённый Email и могут отвечать прямо на письмо с <code class="font-mono">Reply-To: reply+&lt;token&gt;@…</code>.
+          Покупатели и авторы могут ответить на письмо прямо из своего почтового ящика.
         </p>
       </div>
       <div class="text-right text-xs">
-        {% if email_bridge.notify_enabled && email_bridge.reply_enabled %}
-          <strong class="text-emerald-700">Двусторонний Email-мост активен</strong>
+        {% if email_bridge.notify_enabled && email_bridge.reply_enabled && email_bridge.webhook_secret_configured %}
+          <strong class="text-emerald-700">Отправка и ответы включены</strong>
         {% else if email_bridge.notify_enabled %}
           <strong class="text-amber-700">Только отправка уведомлений (ответы отключены)</strong>
         {% else %}
           <strong class="text-amber-700">Отключён администратором</strong>
         {% endif %}
         <div class="mt-0.5 text-(--muted)">
-          Вебхук-секрет <code class="font-mono">DM_INBOUND_WEBHOOK_SECRET</code>:
-          {% if email_bridge.webhook_secret_configured %}задан{% else %}не настроен в окружении{% endif %}
+          {% if !email_bridge.webhook_secret_configured %}Для приёма ответов настройте ключ почтового шлюза.{% endif %}
         </div>
       </div>
     </div>
@@ -166,8 +135,8 @@
       </div>
     </dl>
 
-    <form method="post" action="/admin/notifications/email-bridge"
-          hx-post="/admin/notifications/email-bridge" hx-swap="none" hx-disable="find button" class="space-y-3">
+    {% if is_owner %}<details><summary class="cursor-pointer py-3 font-semibold">Настроить отправку и ответы</summary>
+    <form method="post" action="/admin/notifications/email-bridge" class="space-y-3">
       <div class="grid gap-3 sm:grid-cols-3">
         <label class="flex items-start gap-2.5 text-sm">
           <input type="checkbox" name="notify_enabled" value="1" class="mt-1"{% if email_bridge.notify_enabled %} checked{% endif %}>
@@ -196,13 +165,13 @@
 
       <div>
         <button type="submit" class="primary-button whitespace-nowrap shrink-0"{% if !is_owner %} disabled{% endif %}>
-          Сохранить настройки Email-моста
+          Сохранить настройки почты
         </button>
       </div>
       {% if !is_owner %}
       <p class="text-xs text-(--muted)">Управление почтовым шлюзом доступно владельцу площадки со свежей сессией.</p>
       {% endif %}
-    </form>
+    </form></details>{% endif %}
   </section>
 
   <section class="rounded-xl border border-(--border) bg-white p-5 space-y-3" aria-label="Журнал отправки уведомлений">

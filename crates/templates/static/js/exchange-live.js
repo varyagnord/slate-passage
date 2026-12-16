@@ -317,3 +317,26 @@
 
   window.addEventListener('pagehide', closeAll);
 })();
+
+document.addEventListener('change', async event => {
+  const input = event.target;
+  if (!input.matches('[data-brief-file]')) return;
+  const file = input.files[0];
+  if (!file) return;
+  const form = input.form;
+  const output = form.elements.brief;
+  const status = form.querySelector('[data-brief-status]');
+  input.value = '';
+  try {
+    if (!/\.(txt|md)$/i.test(file.name) || file.size > 96000) throw Error();
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()).trim();
+    if (!text || /[\x00-\x08\x0b-\x1f]/.test(text.replace(/\r/g, ''))) throw Error();
+    const combined = [output.value, text].filter(Boolean).join('\n\n');
+    if (combined.length > output.maxLength) throw Error();
+    output.value = combined;
+    status.textContent = 'Текст добавлен. Проверьте его перед публикацией.';
+    output.focus();
+  } catch {
+    status.textContent = 'Не удалось добавить текст. Проверьте формат, кодировку и лимит в 24 000 символов.';
+  }
+});

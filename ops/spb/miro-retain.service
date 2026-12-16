@@ -1,0 +1,7 @@
+[Unit]
+Description=Retain marketplace rollback images on SPB
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/miro-retain.py --apply
+Nice=15
+TimeoutStartSec=10min

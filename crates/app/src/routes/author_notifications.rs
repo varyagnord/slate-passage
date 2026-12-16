@@ -55,10 +55,12 @@ pub struct NoticeQuery {
     notice: String,
 }
 
-fn no_store_no_referrer(inner: impl IntoResponse) -> Response {
+fn private_page(inner: impl IntoResponse) -> Response {
     let mut resp = super::visitor::no_store(inner);
-    resp.headers_mut()
-        .insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    resp.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     resp
 }
 
@@ -80,7 +82,7 @@ pub async fn admin_index(
                 c.bot_username,
                 (c.token_cipher IS NOT NULL) AS has_token,
                 c.generation,
-                c.last_error,
+                CASE WHEN c.token_cipher IS NOT NULL AND c.verified_at IS NULL THEN coalesce(c.last_error,'Подключение ещё не проверено') ELSE c.last_error END,
                 CASE WHEN c.provider = 'telegram'
                   THEN (SELECT count(*) FROM author_notification_prefs WHERE telegram_chat_id IS NOT NULL)
                   ELSE (SELECT count(*) FROM author_notification_prefs WHERE max_chat_id IS NOT NULL)
@@ -89,7 +91,7 @@ pub async fn admin_index(
                 (SELECT count(*) FROM author_notify_outbox o WHERE o.provider = c.provider AND o.state = 'queued') AS queued_count,
                 (SELECT count(*) FROM author_notify_outbox o WHERE o.provider = c.provider AND o.state = 'failed' AND o.created_at >= now() - interval '7 days') AS failed_count
              FROM author_notify_channels c
-             ORDER BY CASE WHEN c.provider = 'telegram' THEN 0 ELSE 1 END",
+             ORDER BY (c.token_cipher IS NOT NULL) DESC, CASE WHEN c.provider = 'telegram' THEN 0 ELSE 1 END",
         )
         .fetch_all(&state.db)
         .await?;
@@ -157,9 +159,18 @@ pub async fn admin_index(
         failed_count: email_row.6,
     };
 
-    let outbox_rows: Vec<(Uuid, String, String, String, String, String, i32, String, Option<String>)> =
-        sqlx::query_as(
-            "SELECT
+    let outbox_rows: Vec<(
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i32,
+        String,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT
                 o.id,
                 o.provider,
                 coalesce(u.display_name, 'Автор') AS seller_name,
@@ -173,14 +184,24 @@ pub async fn admin_index(
              LEFT JOIN users u ON u.id = o.seller_id
              ORDER BY o.created_at DESC
              LIMIT 40",
-        )
-        .fetch_all(&state.db)
-        .await?;
+    )
+    .fetch_all(&state.db)
+    .await?;
 
     let outbox = outbox_rows
         .into_iter()
         .map(
-            |(id, provider, seller_name, event_kind, title, state, attempts, created_at, last_error)| {
+            |(
+                id,
+                provider,
+                seller_name,
+                event_kind,
+                title,
+                state,
+                attempts,
+                created_at,
+                last_error,
+            )| {
                 AdminNotifyOutboxRow {
                     id: id.to_string(),
                     provider,
@@ -219,12 +240,15 @@ pub struct AdminToggleForm {
 pub async fn admin_toggle(
     State(state): State<AppState>,
     Path(provider): Path<String>,
-    Extension(_actor): Extension<AdminSession>,
+    Extension(actor): Extension<AdminSession>,
     headers: HeaderMap,
     Form(form): Form<AdminToggleForm>,
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
     check_provider(&provider)?;
+    if actor.user_id != super::admin_access::OWNER || !actor.fresh {
+        return Err(AppError::Forbidden);
+    }
     let enable = matches!(form.enabled.as_str(), "1" | "true" | "on");
     let next_gen = Uuid::now_v7();
 
@@ -267,8 +291,16 @@ pub async fn admin_toggle(
             format!("Канал {label} отключён. Исходящая очередь приостановлена.")
         };
         let next_enabled_val = if enable { "0" } else { "1" };
-        let btn_class = if enable { "secondary-button whitespace-nowrap shrink-0" } else { "primary-button whitespace-nowrap shrink-0" };
-        let btn_text = if enable { format!("Отключить {label}") } else { format!("Включить {label}") };
+        let btn_class = if enable {
+            "secondary-button whitespace-nowrap shrink-0"
+        } else {
+            "primary-button whitespace-nowrap shrink-0"
+        };
+        let btn_text = if enable {
+            format!("Отключить {label}")
+        } else {
+            format!("Включить {label}")
+        };
         let form_html = format!(
             "<form method=\"post\" action=\"/admin/notifications/channels/{provider}/toggle\" hx-post=\"/admin/notifications/channels/{provider}/toggle\" hx-swap=\"outerHTML\" hx-disable=\"find button\"><input type=\"hidden\" name=\"generation\" value=\"{next_gen}\"><input type=\"hidden\" name=\"enabled\" value=\"{next_enabled_val}\"><button type=\"submit\" class=\"{btn_class}\">{btn_text}</button></form>"
         );
@@ -283,7 +315,10 @@ pub async fn admin_toggle(
         let mut resp = axum::response::Html(html).into_response();
         let trig = json!({ "miro:toast": { "message": msg, "tone": "success" } }).to_string();
         if let Ok(val) = HeaderValue::from_str(&trig) {
-            resp.headers_mut().insert(axum::http::header::HeaderName::from_static("hx-trigger"), val);
+            resp.headers_mut().insert(
+                axum::http::header::HeaderName::from_static("hx-trigger"),
+                val,
+            );
         }
         return Ok(resp);
     }
@@ -344,7 +379,10 @@ pub async fn admin_configure_email_bridge(
         let mut resp = axum::response::Html(html).into_response();
         let trig = json!({ "miro:toast": { "message": msg, "tone": "success" } }).to_string();
         if let Ok(val) = HeaderValue::from_str(&trig) {
-            resp.headers_mut().insert(axum::http::header::HeaderName::from_static("hx-trigger"), val);
+            resp.headers_mut().insert(
+                axum::http::header::HeaderName::from_static("hx-trigger"),
+                val,
+            );
         }
         return Ok(resp);
     }
@@ -354,9 +392,7 @@ pub async fn admin_configure_email_bridge(
 #[derive(Deserialize)]
 pub struct AdminConfigureForm {
     generation: Uuid,
-    bot_username: String,
     token: Option<String>,
-    action: String,
 }
 
 pub async fn admin_configure(
@@ -372,28 +408,105 @@ pub async fn admin_configure(
         return Err(AppError::Forbidden);
     }
 
-    let bot_username = form
-        .bot_username
-        .trim()
-        .trim_start_matches('@')
-        .to_owned();
-    if bot_username.len() > 80
-        || !bot_username
+    configure(&state, &provider, form).await?;
+    Ok(Redirect::to("/admin/notifications?notice=saved"))
+}
+
+async fn inspect_bot(
+    http: &reqwest::Client,
+    provider: &str,
+    token: &str,
+    url: &str,
+) -> Result<(String, bool), AppError> {
+    let get = |telegram: &str, max: &str| {
+        if provider == "telegram" {
+            http.get(format!("{TG_API}/bot{token}/{telegram}"))
+        } else {
+            http.get(format!("{MAX_API}/{max}"))
+                .header("Authorization", token)
+        }
+    };
+    async fn read(r: reqwest::RequestBuilder) -> Result<Value, AppError> {
+        r.send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| bad("Не удалось проверить бота. Проверьте токен и доступность API."))?
+            .json()
+            .await
+            .map_err(|_| bad("Не удалось прочитать данные бота."))
+    }
+    let me = read(get("getMe", "me")).await?;
+    let profile = if provider == "telegram" {
+        &me["result"]
+    } else {
+        &me
+    };
+    let name = profile["username"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches('@');
+    if name.is_empty()
+        || name.len() > 80
+        || !name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
     {
-        return Err(bad("Проверьте имя бота (допускаются латиница, цифры, _ и -)."));
+        return Err(bad("У бота нет публичного имени для подключения."));
     }
+    let hooks = read(get("getWebhookInfo", "subscriptions")).await?;
+    let found = if provider == "telegram" {
+        let target = hooks["result"]["url"]
+            .as_str()
+            .ok_or_else(|| bad("Не удалось проверить вебхук."))?;
+        if !target.is_empty() && target != url {
+            return Err(bad("Бот уже подключён к другому сайту."));
+        }
+        target == url
+    } else {
+        hooks["subscriptions"]
+            .as_array()
+            .ok_or_else(|| bad("Не удалось проверить подписки MAX."))?
+            .iter()
+            .any(|v| v["url"] == url)
+    };
+    Ok((name.into(), found))
+}
 
-    let old_cipher: Option<Vec<u8>> = sqlx::query_scalar(
-        "SELECT token_cipher FROM author_notify_channels WHERE provider = $1 AND generation = $2",
-    )
-    .bind(&provider)
-    .bind(form.generation)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or(AppError::EditConflict)?;
+// Check previously configured bots without rotating secrets or changing subscriptions.
+pub async fn check_existing(state: AppState) {
+    for provider in ["max", "telegram"] {
+        if let Err(_err) = verify_existing(&state, provider).await {
+            tracing::warn!(provider, "Messenger verification unavailable");
+        }
+    }
+}
 
+async fn verify_existing(state: &AppState, provider: &str) -> Result<(), AppError> {
+    let Some((cipher,generation))=sqlx::query_as::<_,(Vec<u8>,Uuid)>("SELECT token_cipher,generation FROM author_notify_channels WHERE provider=$1 AND token_cipher IS NOT NULL AND enabled AND webhook_hash<>''")
+    .bind(provider).fetch_optional(&state.db).await? else{return Ok(())};
+    let token = open_token(provider, &cipher)?;
+    let http = build_http_client(state, provider).await?;
+    let url = state
+        .config
+        .primary_origin
+        .join(&format!("/webhooks/author-notify/{provider}"))
+        .map_err(anyhow::Error::from)?;
+    if let (name, true) = inspect_bot(&http, provider, &token, url.as_str()).await? {
+        sqlx::query("UPDATE author_notify_channels SET bot_username=$3,verified_at=now(),last_error=NULL WHERE provider=$1 AND generation=$2").bind(provider).bind(generation).bind(name).execute(&state.db).await?;
+    } else {
+        sqlx::query("UPDATE author_notify_channels SET verified_at=NULL,last_error='Подписка отсутствует. Подключите бота повторно.' WHERE provider=$1 AND generation=$2").bind(provider).bind(generation).execute(&state.db).await?;
+    }
+    Ok(())
+}
+
+async fn configure(
+    state: &AppState,
+    provider: &str,
+    form: AdminConfigureForm,
+) -> Result<(), AppError> {
+    let mut tx = state.db.begin().await?;
+    let old_cipher: Option<Vec<u8>>=sqlx::query_scalar("SELECT token_cipher FROM author_notify_channels WHERE provider=$1 AND generation=$2 FOR UPDATE")
+    .bind(provider).bind(form.generation).fetch_optional(&mut *tx).await?.ok_or(AppError::EditConflict)?;
     let raw_token = form.token.as_deref().unwrap_or("").trim();
     let sealed = if raw_token.is_empty() {
         old_cipher
@@ -405,59 +518,30 @@ pub async fn admin_configure(
         {
             return Err(bad("Проверьте формат токена бота."));
         }
-        Some(seal_token(&provider, raw_token)?)
-    };
-
-    let connect = match form.action.as_str() {
-        "connect" => true,
-        "draft" => false,
-        _ => return Err(bad("Выберите действие.")),
+        Some(seal_token(provider, raw_token)?)
     };
 
     let next_gen = Uuid::now_v7();
     let webhook_secret = issue_token()?;
 
-    let changed = sqlx::query(
-        "UPDATE author_notify_channels
-         SET bot_username = $2,
-             token_cipher = $3,
-             webhook_hash = $4,
-             generation = $5,
-             last_error = NULL,
-             updated_at = now()
-         WHERE provider = $1 AND generation = $6",
-    )
-    .bind(&provider)
-    .bind(&bot_username)
-    .bind(&sealed)
-    .bind(sha256(webhook_secret.as_bytes()))
-    .bind(next_gen)
-    .bind(form.generation)
-    .execute(&state.db)
-    .await?
-    .rows_affected();
-
-    if changed != 1 {
-        return Err(AppError::EditConflict);
+    if state.config.primary_origin.scheme() != "https" {
+        return Err(bad("Для регистрации вебхука требуется HTTPS-адрес сайта."));
     }
+    let token = open_token(
+        provider,
+        sealed
+            .as_deref()
+            .ok_or_else(|| bad("Введите токен бота перед подключением вебхука."))?,
+    )?;
+    let http = build_http_client(state, provider).await?;
+    let webhook_url = state
+        .config
+        .primary_origin
+        .join(&format!("/webhooks/author-notify/{provider}"))
+        .map_err(anyhow::Error::from)?;
 
-    if connect {
-        if state.config.primary_origin.scheme() != "https" {
-            return Err(bad("Для регистрации вебхука требуется HTTPS-адрес сайта."));
-        }
-        let token = open_token(
-            &provider,
-            sealed
-                .as_deref()
-                .ok_or_else(|| bad("Введите токен бота перед подключением вебхука."))?,
-        )?;
-        let http = build_http_client(&state, &provider).await?;
-        let webhook_url = state
-            .config
-            .primary_origin
-            .join(&format!("/webhooks/author-notify/{provider}"))
-            .map_err(anyhow::Error::from)?;
-
+    let (bot_username, exists) = inspect_bot(&http, provider, &token, webhook_url.as_str()).await?;
+    if !exists || !raw_token.is_empty() {
         let result: Value = if provider == "telegram" {
             http.post(format!("{TG_API}/bot{token}/setWebhook"))
                 .json(&json!({
@@ -476,7 +560,7 @@ pub async fn admin_configure(
         }
         .send()
         .await
-        .map_err(|_| bad("Не удалось связаться с API мессенджера. Настройки сохранены."))?
+        .map_err(|_| bad("Не удалось связаться с API мессенджера."))?
         .json()
         .await
         .map_err(|_| bad("Мессенджер вернул некорректный ответ при регистрации вебхука."))?;
@@ -487,22 +571,45 @@ pub async fn admin_configure(
             result["success"] == true
         };
         if !ok {
-            let err_msg = result["description"]
-                .as_str()
-                .or(result["message"].as_str())
-                .unwrap_or("Вебхук отклонён мессенджером");
-            let _ = sqlx::query(
-                "UPDATE author_notify_channels SET last_error = $2 WHERE provider = $1",
-            )
-            .bind(&provider)
-            .bind(err_msg)
-            .execute(&state.db)
-            .await;
             return Err(bad("Мессенджер отклонил регистрацию вебхука."));
         }
+        if !inspect_bot(&http, provider, &token, webhook_url.as_str())
+            .await?
+            .1
+        {
+            return Err(bad("Подписка не подтверждена. Повторите подключение."));
+        }
+    } else {
+        sqlx::query("UPDATE author_notify_channels SET bot_username=$2,verified_at=now(),last_error=NULL WHERE provider=$1").bind(provider).bind(bot_username).execute(&mut *tx).await?;
+        tx.commit().await?;
+        return Ok(());
+    }
+    let changed = sqlx::query(
+        "UPDATE author_notify_channels
+         SET verified_at=now(), bot_username = $2,
+             token_cipher = $3,
+             webhook_hash = $4,
+             generation = $5,
+             last_error = NULL,
+             updated_at = now()
+         WHERE provider = $1 AND generation = $6",
+    )
+    .bind(provider)
+    .bind(&bot_username)
+    .bind(&sealed)
+    .bind(sha256(webhook_secret.as_bytes()))
+    .bind(next_gen)
+    .bind(form.generation)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    if changed != 1 {
+        return Err(AppError::EditConflict);
     }
 
-    Ok(Redirect::to("/admin/notifications?notice=saved"))
+    tx.commit().await?;
+    Ok(())
 }
 
 pub async fn admin_retry(
@@ -528,7 +635,9 @@ pub async fn admin_retry(
     .rows_affected();
 
     if rows != 1 {
-        return Err(bad("Повторная отправка невозможна: канал отключён или запись уже отправлена."));
+        return Err(bad(
+            "Повторная отправка невозможна: канал отключён или запись уже отправлена.",
+        ));
     }
     if headers.contains_key("hx-request") {
         let html = "<hx-partial hx-target=\"#notify-status-banner\" hx-swap=\"innerHTML\"><div class=\"rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-900\" role=\"status\">Повторная отправка поставлена в очередь.</div></hx-partial><span class=\"rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800\">queued</span>";
@@ -614,7 +723,7 @@ async fn render_seller_page(
     };
     let chan_fut = async {
         sqlx::query_as::<_, (String, bool, String, bool)>(
-            "SELECT provider, enabled, bot_username, (token_cipher IS NOT NULL)
+            "SELECT provider, enabled, bot_username, (token_cipher IS NOT NULL AND verified_at IS NOT NULL)
              FROM author_notify_channels
              ORDER BY CASE WHEN provider = 'telegram' THEN 0 ELSE 1 END",
         )
@@ -641,6 +750,9 @@ async fn render_seller_page(
     let mut pending_link_code = String::new();
 
     for (provider, admin_enabled, bot_username, bot_ready) in chan_rows {
+        if !admin_enabled || !bot_ready {
+            continue;
+        }
         let is_tg = provider == "telegram";
         let linked = if is_tg {
             prefs.telegram_chat_id.is_some()
@@ -666,7 +778,11 @@ async fn render_seller_page(
             admin_enabled,
             bot_ready,
             bot_username,
-            author_enabled: if is_tg { prefs.telegram_enabled } else { prefs.max_enabled },
+            author_enabled: if is_tg {
+                prefs.telegram_enabled
+            } else {
+                prefs.max_enabled
+            },
             linked,
             handle: if is_tg {
                 prefs.telegram_handle.clone()
@@ -710,32 +826,37 @@ async fn render_seller_page(
         )
         .collect();
 
-    Ok(no_store_no_referrer(HtmlTemplate(
-        SellerNotificationsTemplate {
-            lang,
-            channels,
-            telegram_enabled: prefs.telegram_enabled,
-            max_enabled: prefs.max_enabled,
-            notify_dm_email: prefs.notify_dm_email,
-            allow_tg_max_reply: prefs.allow_tg_max_reply,
-            email_bridge_enabled,
-            email_reply_enabled,
-            notify_sales: prefs.notify_sales,
-            notify_dm: prefs.notify_dm,
-            notify_reviews: prefs.notify_reviews,
-            notify_forum: prefs.notify_forum,
-            notify_payouts: prefs.notify_payouts,
-            notify_moderation: prefs.notify_moderation,
-            quiet_hours_enabled: prefs.quiet_hours_enabled,
-            quiet_start_hour: prefs.quiet_start_hour,
-            quiet_end_hour: prefs.quiet_end_hour,
-            pending_link_provider,
-            pending_link_url,
-            pending_link_code,
-            notice,
-            recent,
-        },
-    )))
+    Ok(private_page(HtmlTemplate(SellerNotificationsTemplate {
+        lang,
+        channels,
+        telegram_enabled: prefs.telegram_enabled,
+        max_enabled: prefs.max_enabled,
+        notify_dm_email: prefs.notify_dm_email,
+        allow_tg_max_reply: prefs.allow_tg_max_reply,
+        email_bridge_enabled,
+        email_reply_enabled,
+        notify_sales: prefs.notify_sales,
+        notify_dm: prefs.notify_dm,
+        notify_reviews: prefs.notify_reviews,
+        notify_forum: prefs.notify_forum,
+        notify_payouts: prefs.notify_payouts,
+        notify_moderation: prefs.notify_moderation,
+        quiet_hours_enabled: prefs.quiet_hours_enabled,
+        quiet_start_hour: prefs.quiet_start_hour,
+        quiet_end_hour: prefs.quiet_end_hour,
+        pending_link_provider,
+        pending_link_url,
+        pending_link_code,
+        notice,
+        recent,
+    })))
+}
+
+async fn notification_user(state: &AppState, headers: &HeaderMap) -> Result<Uuid, AppError> {
+    if let Some(admin) = super::auth::admin_session(state, headers).await? {
+        return Ok(admin.user_id);
+    }
+    super::media::seller_id(state, headers).await
 }
 
 pub async fn seller_index(
@@ -744,7 +865,7 @@ pub async fn seller_index(
     headers: HeaderMap,
     Query(q): Query<NoticeQuery>,
 ) -> Result<Response, AppError> {
-    let seller_id = super::media::seller_id(&state, &headers).await?;
+    let seller_id = notification_user(&state, &headers).await?;
     render_seller_page(&state, lang, seller_id, q.notice, None).await
 }
 
@@ -772,7 +893,7 @@ pub async fn seller_save_prefs(
     Form(form): Form<SellerPrefsForm>,
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
-    let seller_id = super::media::seller_id(&state, &headers).await?;
+    let seller_id = notification_user(&state, &headers).await?;
     let start_h = form.quiet_start_hour.unwrap_or(23).clamp(0, 23);
     let end_h = form.quiet_end_hour.unwrap_or(8).clamp(0, 23);
 
@@ -783,8 +904,8 @@ pub async fn seller_save_prefs(
             quiet_hours_enabled, quiet_start_hour, quiet_end_hour, updated_at
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now())
          ON CONFLICT (seller_id) DO UPDATE SET
-            telegram_enabled = EXCLUDED.telegram_enabled,
-            max_enabled = EXCLUDED.max_enabled,
+            telegram_enabled = CASE WHEN EXISTS(SELECT FROM author_notify_channels WHERE provider='telegram' AND enabled AND verified_at IS NOT NULL) THEN EXCLUDED.telegram_enabled ELSE author_notification_prefs.telegram_enabled END,
+            max_enabled = CASE WHEN EXISTS(SELECT FROM author_notify_channels WHERE provider='max' AND enabled AND verified_at IS NOT NULL) THEN EXCLUDED.max_enabled ELSE author_notification_prefs.max_enabled END,
             notify_dm_email = EXCLUDED.notify_dm_email,
             allow_tg_max_reply = EXCLUDED.allow_tg_max_reply,
             notify_sales = EXCLUDED.notify_sales,
@@ -820,14 +941,16 @@ pub async fn seller_save_prefs(
         let mut resp = axum::response::Html(html).into_response();
         resp.headers_mut().insert(
             axum::http::header::HeaderName::from_static("hx-trigger"),
-            HeaderValue::from_static(r#"{"miro:toast":{"message":"Настройки уведомлений сохранены","tone":"success"}}"#),
+            HeaderValue::from_static(
+                r#"{"miro:toast":{"message":"Настройки уведомлений сохранены","tone":"success"}}"#,
+            ),
         );
         return Ok(resp);
     }
     Ok(Redirect::to("/seller/notifications?notice=prefs_saved").into_response())
 }
 
-/// Renders the one-time deep-link code directly in the POST response body (no-store + no-referrer),
+/// Renders the one-time deep-link code directly in the POST response body (no-store + same-origin),
 /// keeping the secret out of browser URL history and server access logs.
 pub async fn seller_start_link(
     State(state): State<AppState>,
@@ -837,10 +960,10 @@ pub async fn seller_start_link(
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
     check_provider(&provider)?;
-    let seller_id = super::media::seller_id(&state, &headers).await?;
+    let seller_id = notification_user(&state, &headers).await?;
 
     let enabled: bool = sqlx::query_scalar(
-        "SELECT enabled AND token_cipher IS NOT NULL FROM author_notify_channels WHERE provider = $1",
+        "SELECT enabled AND token_cipher IS NOT NULL AND verified_at IS NOT NULL FROM author_notify_channels WHERE provider = $1",
     )
     .bind(&provider)
     .fetch_optional(&state.db)
@@ -851,6 +974,12 @@ pub async fn seller_start_link(
         return Ok(Redirect::to("/seller/notifications?notice=channel_disabled").into_response());
     }
 
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("notify:{provider}:{seller_id}"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM author_notify_link_codes WHERE seller_id=$1 AND provider=$2 AND consumed_at IS NULL").bind(seller_id).bind(&provider).execute(&mut *tx).await?;
     let raw_code = issue_token()?;
     let code_hash = sha256(raw_code.as_bytes());
     sqlx::query(
@@ -860,10 +989,18 @@ pub async fn seller_start_link(
     .bind(seller_id)
     .bind(&provider)
     .bind(&code_hash)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
 
-    render_seller_page(&state, lang, seller_id, String::new(), Some((provider, raw_code))).await
+    tx.commit().await?;
+    render_seller_page(
+        &state,
+        lang,
+        seller_id,
+        String::new(),
+        Some((provider, raw_code)),
+    )
+    .await
 }
 
 pub async fn seller_unlink(
@@ -873,8 +1010,14 @@ pub async fn seller_unlink(
 ) -> Result<Redirect, AppError> {
     require_same_origin(&state, &headers)?;
     check_provider(&provider)?;
-    let seller_id = super::media::seller_id(&state, &headers).await?;
+    let seller_id = notification_user(&state, &headers).await?;
 
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("notify:{provider}:{seller_id}"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM author_notify_link_codes WHERE seller_id=$1 AND provider=$2 AND consumed_at IS NULL").bind(seller_id).bind(&provider).execute(&mut *tx).await?;
     if provider == "telegram" {
         sqlx::query(
             "UPDATE author_notification_prefs
@@ -882,7 +1025,7 @@ pub async fn seller_unlink(
              WHERE seller_id = $1",
         )
         .bind(seller_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     } else {
         sqlx::query(
@@ -891,10 +1034,11 @@ pub async fn seller_unlink(
              WHERE seller_id = $1",
         )
         .bind(seller_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     }
 
+    tx.commit().await?;
     Ok(Redirect::to("/seller/notifications?notice=unlinked"))
 }
 
@@ -905,7 +1049,7 @@ pub async fn seller_test(
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
     check_provider(&provider)?;
-    let seller_id = super::media::seller_id(&state, &headers).await?;
+    let seller_id = notification_user(&state, &headers).await?;
     let queued = author_notifications::enqueue_test_ping(&state.db, seller_id, &provider).await?;
     let notice = if queued {
         "test_queued"
@@ -914,9 +1058,15 @@ pub async fn seller_test(
     };
     if headers.contains_key("hx-request") {
         let msg = if queued {
-            format!("Тестовое уведомление отправлено в {}.", provider_label(&provider))
+            format!(
+                "Тестовое уведомление отправлено в {}.",
+                provider_label(&provider)
+            )
         } else {
-            format!("Канал {} отключён или не привязан.", provider_label(&provider))
+            format!(
+                "Канал {} отключён или не привязан.",
+                provider_label(&provider)
+            )
         };
         let cls = if queued {
             "border-emerald-200 bg-emerald-50 text-emerald-900"
@@ -930,7 +1080,10 @@ pub async fn seller_test(
         let tone = if queued { "success" } else { "warn" };
         let trig = json!({ "miro:toast": { "message": msg, "tone": tone } }).to_string();
         if let Ok(val) = HeaderValue::from_str(&trig) {
-            resp.headers_mut().insert(axum::http::header::HeaderName::from_static("hx-trigger"), val);
+            resp.headers_mut().insert(
+                axum::http::header::HeaderName::from_static("hx-trigger"),
+                val,
+            );
         }
         return Ok(resp);
     }
@@ -941,7 +1094,10 @@ pub async fn seller_test(
 // WEBHOOK FOR DEEP-LINK BINDING + TWO-WAY DM REPLIES (/webhooks/author-notify/{provider})
 // ============================================================================
 
-fn extract_private_start(provider: &str, body: &Value) -> Option<(i64, Option<i64>, String, String)> {
+fn extract_private_start(
+    provider: &str,
+    body: &Value,
+) -> Option<(i64, Option<i64>, String, String)> {
     if provider == "telegram" {
         let msg = &body["message"];
         if msg["from"]["is_bot"] == true || msg["chat"]["type"].as_str() != Some("private") {
@@ -1015,7 +1171,12 @@ fn extract_private_reply(provider: &str, body: &Value) -> Option<(i64, String, S
         if text.is_empty() || text.starts_with('/') {
             return None;
         }
-        Some((chat_id, format!("tg:{chat_id}:{msg_id}"), reply_to_id.to_string(), text.to_owned()))
+        Some((
+            chat_id,
+            format!("tg:{chat_id}:{msg_id}"),
+            reply_to_id.to_string(),
+            text.to_owned(),
+        ))
     } else {
         if body["update_type"] != "message_created" {
             return None;
@@ -1032,7 +1193,10 @@ fn extract_private_reply(provider: &str, body: &Value) -> Option<(i64, String, S
         if link["type"].as_str() != Some("reply") {
             return None;
         }
-        let reply_to_mid = link["mid"].as_str().or_else(|| link["message"]["mid"].as_str())?.trim();
+        let reply_to_mid = link["mid"]
+            .as_str()
+            .or_else(|| link["message"]["mid"].as_str())?
+            .trim();
         if reply_to_mid.is_empty() {
             return None;
         }
@@ -1040,7 +1204,12 @@ fn extract_private_reply(provider: &str, body: &Value) -> Option<(i64, String, S
         if text.is_empty() || text.starts_with('/') {
             return None;
         }
-        Some((chat_id, format!("max:{chat_id}:{mid}"), reply_to_mid.to_owned(), text.to_owned()))
+        Some((
+            chat_id,
+            format!("max:{chat_id}:{mid}"),
+            reply_to_mid.to_owned(),
+            text.to_owned(),
+        ))
     }
 }
 
@@ -1113,7 +1282,9 @@ pub async fn webhook_receive(
     // 1. Interactive inline button clicks (MAX `message_callback` & Telegram `callback_query`)
     if let Some(cb) = crate::services::messenger_buttons::extract_callback(&provider, &body) {
         if let Some(ref token) = token_opt {
-            let _ = crate::services::messenger_buttons::handle_callback(&state, &provider, token, &cb).await;
+            let _ =
+                crate::services::messenger_buttons::handle_callback(&state, &provider, token, &cb)
+                    .await;
         }
         return Ok(StatusCode::OK);
     }
@@ -1139,10 +1310,14 @@ pub async fn webhook_receive(
     if let Some((chat_id, event_id, reply_mid, text)) = extract_private_reply(&provider, &body) {
         // Check if this reply belongs to an active interactive session (e.g. MAX AI editorial edit prompt)
         if let Ok(Some(session_feedback)) =
-            crate::services::messenger_buttons::try_handle_reply_session(&state, &provider, chat_id, &text).await
+            crate::services::messenger_buttons::try_handle_reply_session(
+                &state, &provider, chat_id, &text,
+            )
+            .await
         {
             if let Some(ref token) = token_opt {
-                let _ = send_direct_message(&state, &provider, token, chat_id, &session_feedback).await;
+                let _ =
+                    send_direct_message(&state, &provider, token, chat_id, &session_feedback).await;
             }
             return Ok(StatusCode::OK);
         }
@@ -1194,7 +1369,12 @@ pub async fn webhook_receive(
 
 #[derive(Deserialize)]
 pub struct InboundEmailWebhookBody {
-    #[serde(default, alias = "MessageID", alias = "message-id", alias = "Message-Id")]
+    #[serde(
+        default,
+        alias = "MessageID",
+        alias = "message-id",
+        alias = "Message-Id"
+    )]
     message_id: Option<String>,
     #[serde(alias = "To", alias = "OriginalRecipient", alias = "Delivered-To")]
     recipient: String,
@@ -1265,7 +1445,9 @@ pub async fn inbound_email_webhook(
                 "message_id": message_id
             })),
         )),
-        InboundEmailOutcome::Duplicate => Ok((StatusCode::OK, Json(json!({ "status": "duplicate" })))),
+        InboundEmailOutcome::Duplicate => {
+            Ok((StatusCode::OK, Json(json!({ "status": "duplicate" }))))
+        }
         InboundEmailOutcome::Rejected(reason) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "status": "rejected", "reason": reason })),

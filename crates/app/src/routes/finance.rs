@@ -708,9 +708,10 @@ async fn render(
 (SELECT coalesce(sum(coalesce(q.executor_net+q.buyer_refund,f.amount_kopecks)-coalesce((SELECT sum(l.amount) FROM exchange_agent_legs l JOIN exchange_agent_debits d ON d.leg_id=l.id WHERE l.deal_id=f.deal_id),0)),0)::bigint FROM exchange_funding f LEFT JOIN exchange_settlement_queue q USING(deal_id) WHERE f.channel='agent_transfer'),
 (SELECT count(*) FROM cp_expected e WHERE NOT EXISTS(SELECT FROM cp_lines l WHERE l.operation=e.operation)),
 (SELECT count(*) FROM cp_batches b JOIN payout_bank_postings m ON m.id=b.posting JOIN payout_bank_postings rev ON rev.bank=m.bank AND rev.source_digest=m.source_digest AND rev.reverses=m.operation)").fetch_one(&mut *tx).await?;
+    let projects=sqlx::query_as::<_,(String,String)>("SELECT site,since::text FROM cp_owned_projects ORDER BY site").fetch_all(&mut *tx).await?;
     let mail_status=inbox::status(&mut tx).await?;
     Ok(no_store(HtmlTemplate(Treasury {
-        mail_status,
+        mail_status,projects,
         lang,
         statements,
         forecasts,others,destination,revision,choices,automatic:bank.is_some(),health,warning,
@@ -827,4 +828,23 @@ async fn store_reports(tx:&mut sqlx::Transaction<'_,sqlx::Postgres>, rows:Vec<se
         .bind(&rows).fetch_one(&mut **tx).await?;
     if verified!=count{return Err(err())}
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+pub struct OwnProject {site:String, own:String}
+pub async fn enroll_project(State(s):State<AppState>,Extension(a):Extension<AdminSession>,
+    headers:HeaderMap,Form(f):Form<OwnProject>) -> Result<Redirect,AppError> {
+    require_same_origin(&s,&headers)?;
+    super::payouts::owner(a)?;
+    let mut tx=admin_access::management(&s,a).await?;
+    super::payouts::strong(&mut tx,a).await?;
+    let site=f.site.trim().to_lowercase();
+    if f.own!="yes" || !(2..=120).contains(&site.chars().count()) || site.contains("miropencart") || site.contains("миропенкарт") || site.chars().any(|c|!c.is_alphanumeric() && !" ._-".contains(c)){
+        return Err(bad("Проверьте название проекта. Разрешены только собственные продажи."));
+    }
+    let changed=sqlx::query("INSERT INTO cp_owned_projects(site,actor) SELECT $1,$2 WHERE NOT cp_own_site($1) ON CONFLICT DO NOTHING")
+        .bind(site).bind(a.user_id).execute(&mut *tx).await?;
+    if changed.rows_affected()!=1{return Err(bad("Этот проект уже подключён."));}
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/treasury#cp-reimbursements"))
 }

@@ -1052,7 +1052,7 @@ h1, h2, h3, h4 {
 .account-menu-logout:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 
 /* Contextual Workspace Switcher & Author Cabinet Sub-Navigation */
-.workspace-bar{display:grid;gap:.85rem}
+.workspace-bar{display:grid;grid-template-columns:minmax(0,1fr);gap:.85rem}
 .workspace-bar-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem}
 .workspace-switcher{
   display:inline-flex;flex-wrap:nowrap;align-items:center;gap:.2rem;
@@ -1108,7 +1108,7 @@ h1, h2, h3, h4 {
   .account-trigger-label{max-width:6.25rem;overflow:hidden;text-overflow:ellipsis}
 }
 
-@media (max-width:23rem) {
+@media (max-width:30rem) {
   .account-trigger-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .account-trigger{min-width:44px}
 }

@@ -1,13 +1,13 @@
 {% extends "base.html" %}
-{% block title %}Уведомления в Telegram и MAX — Кабинет автора — Мир OpenCart{% endblock %}
+{% block title %}Мои уведомления — Кабинет автора — Мир OpenCart{% endblock %}
 {% block content %}
 <section class="mx-auto max-w-5xl space-y-6">
   {% include "workspace_nav.html" %}
 
   <header class="border-b border-(--border) pb-4">
-    <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-(--ink)">Уведомления в Telegram и MAX</h1>
+    <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-(--ink)">Мои уведомления</h1>
     <p class="mt-1 text-sm text-(--muted)">
-      Мгновенные оповещения о продажах, вопросах покупателей в личке, отзывах и темах на форуме — с возможностью отвечать клиентам в ЛС прямо через Reply в Telegram, MAX или по Email.
+      Подключите чат один раз для всего аккаунта. Если вы также администратор, служебные уведомления придут в тот же чат.
     </p>
   </header>
 
@@ -30,18 +30,19 @@
       Одноразовая ссылка привязки {% if pending_link_provider == "telegram" %}Telegram{% else %}MAX{% endif %} (действует 15 минут):
     </p>
     <p class="text-sm text-blue-900">
-      Нажмите кнопку ниже и отправьте команду <code class="font-mono font-semibold">/start {{ pending_link_code }}</code> боту в личном чате — привязка завершится автоматически.
+      Откройте личный чат и нажмите «Начать». Если привязка не сработала, отправьте боту команду ниже. Не пересылайте её другим людям.
     </p>
     <div class="flex flex-wrap items-center gap-3 pt-1">
       <a href="{{ pending_link_url }}" target="_blank" rel="noopener noreferrer" class="primary-button whitespace-nowrap">
         Открыть бота {% if pending_link_provider == "telegram" %}Telegram{% else %}MAX{% endif %} →
       </a>
-      <code class="rounded border border-blue-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800">/start {{ pending_link_code }}</code>
-    </div>
+      <code class="rounded border border-blue-200 bg-white px-2.5 py-1.5 font-mono text-xs break-all text-slate-800">/start {{ pending_link_code }}</code>
+    </div><a class="inline-flex py-3 font-semibold" href="/seller/notifications">Проверить привязку →</a>
   </div>
   {% endif %}
 
-  <div class="grid gap-5 md:grid-cols-2">
+  <div class="grid gap-5{% if channels.len() > 1 %} md:grid-cols-2{% endif %}">
+    {% if channels.is_empty() %}<p class="text-sm text-(--muted)">Пока доступны только настройки почты.</p>{% endif %}
     {% for ch in channels %}
     <article class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
       <div class="flex items-start justify-between gap-3">
@@ -102,18 +103,18 @@
     </div>
 
     <div class="grid gap-3 sm:grid-cols-2">
-      <label class="flex items-start gap-2.5 text-sm">
-        <input type="checkbox" name="telegram_enabled" value="1" class="mt-1"{% if telegram_enabled %} checked{% endif %}>
-        <span><strong>Получать в Telegram</strong><span class="block text-xs text-(--muted)">Личный переключатель канала Telegram</span></span>
+      {% for ch in channels %}{% if ch.linked %}
+      <label class="flex items-center gap-3 text-sm min-h-11">
+        <input type="checkbox" name="{{ ch.provider }}_enabled" value="1" {% if (ch.provider=="max" && max_enabled) || (ch.provider=="telegram" && telegram_enabled) %}checked{% endif %}>
+        <strong>Получать в {{ ch.label }}</strong>
       </label>
-      <label class="flex items-start gap-2.5 text-sm">
-        <input type="checkbox" name="max_enabled" value="1" class="mt-1"{% if max_enabled %} checked{% endif %}>
-        <span><strong>Получать в MAX</strong><span class="block text-xs text-(--muted)">Личный переключатель канала MAX</span></span>
-      </label>
+      {% endif %}{% endfor %}
+      {% if !channels.is_empty() %}
       <label class="flex items-start gap-2.5 text-sm">
         <input type="checkbox" name="allow_tg_max_reply" value="1" class="mt-1"{% if allow_tg_max_reply %} checked{% endif %}>
-        <span><strong>Отвечать на ЛС из Telegram / MAX</strong><span class="block text-xs text-(--muted)">Сделайте Reply на сообщение бота — ответ сразу уйдёт покупателю на сайт</span></span>
+        <span><strong>Ответы через бота</strong><span class="block text-xs text-(--muted)">Ответьте на сообщение бота, чтобы отправить текст покупателю</span></span>
       </label>
+      {% endif %}
       <label class="flex items-start gap-2.5 text-sm">
         <input type="checkbox" name="notify_dm_email" value="1" class="mt-1"{% if notify_dm_email %} checked{% endif %}>
         <span>

@@ -97,6 +97,7 @@ def order_checks():
                       "http://127.0.0.1:8080/exchange/tasks/"+slug)
     customer=detail("task-demo")
     developer=detail("task-work")
+    assert "Техническое задание".encode() in developer
     assert b'bid-submit-form' not in customer and "Выбрать исполнителя".encode() in customer, customer[:100]
     assert b'bid-submit-form' in developer and "Предложить решение".encode() in developer, developer[:100]
     assert b'next=/exchange/tasks/task-work' in request(auth=False,endpoint="/exchange/tasks/task-work")
@@ -526,6 +527,26 @@ try:
     sql(f"""INSERT INTO admin_sessions(token_hash,user_id,expires_at,passkey_at,password_at)
          VALUES(decode('{digest}','hex'),'019af100-0000-7000-8000-000000000001',
          now()+interval '3 minutes',now(),now())""")
+    sql("UPDATE author_notify_channels SET bot_username='fixture_bot',token_cipher=decode('aa','hex'),verified_at=now() WHERE provider='max'")
+    admin_page=request(endpoint="/admin/notifications")
+    personal=request(endpoint="/seller/notifications")
+    assert b'staff-content' in admin_page and b'name="bot_username"' not in admin_page,admin_page[:100]
+    assert b'staff-content' in request(endpoint="/admin/forum")
+    assert b'/link/telegram' not in personal and b'/link/max' in personal,personal[:100]
+    assert b'referrer-policy: same-origin' in personal.lower()
+    link="/seller/notifications/link/max"
+    for src in ["null","https://example.invalid"]:
+        assert b" 403 " in request("link=1",src,endpoint=link).splitlines()[0]
+    for _ in range(2):
+        linked=request("link=1",endpoint=link)
+        assert b'https://max.ru/fixture_bot?start=' in linked and b'no-store' in linked,linked[:110]
+    assert sql("SELECT count(*) FROM author_notify_link_codes")==b'1'
+    assert b' 303 ' in request("unlink=1",endpoint="/seller/notifications/unlink/max").splitlines()[0]
+    assert sql("SELECT count(*) FROM author_notify_link_codes")==b'0'
+    sql("UPDATE author_notify_channels SET token_cipher=null,verified_at=null WHERE provider='max'")
+    assert b' 303 ' in request("site=demo.invalid&own=yes",endpoint="/admin/treasury/project").splitlines()[0]
+    assert sql("SELECT cp_owned_on('DEMO.invalid',since),cp_owned_on('demo.invalid',since-1),cp_owned_on('miropencart.ru',since) FROM cp_owned_projects")==b't|f|f'
+    assert b' 400 ' in request("site=miropencart.ru&own=yes",endpoint="/admin/treasury/project").splitlines()[0]
     fiscal_checks()
     newsroom_checks()
     provider_checks()

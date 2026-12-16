@@ -43,6 +43,17 @@
 <p>Уведомления владельца в MAX · {% if mail_status.5 %}подключены{% else %}<a class="admin-link" href="/admin/notifications">Настроить бота</a> и <a class="admin-link" href="/seller/notifications">привязать личный чат и уведомления о выплатах</a>{% endif %}</p>
 </div>
 <details><summary class="py-3 cursor-pointer font-semibold">Загрузить реестры вручную</summary>
+<p class="text-sm">После успешного импорта письма хранятся 7 дней. Ошибочные письма остаются для проверки. Данные сверки сохраняются.</p>
+<details class="rounded-xl border border-(--border) p-4">
+<summary class="cursor-pointer font-semibold">Проекты CloudPayments · добавить сайт</summary>
+<p class="my-3">Собственные продажи · opencarter, easytokens.ru, USB мост, Проект easychat24.ru. Мир OpenCart рассчитывается отдельно.</p>
+{% for (site,day) in projects %}<p>{{ site }} · с {{ day }}</p>{% endfor %}
+<p class="text-sm my-3">В CloudPayments включите отправку реестров возмещений CSV на cp-reports@miropencart.ru. Введите название из столбца «Сайт». Правило применяется с сегодняшней даты по Москве.</p>
+<form method="post" action="/admin/treasury/project" class="space-y-3">
+<label class="block">Сайт в реестре<input class="field-input w-full" required minlength="2" maxlength="120" name="site"></label>
+<label class="block"><input type="checkbox" name="own" value="yes" required> Подтверждаю, что все продажи собственные. В расчёт дохода войдёт вся сумма до комиссии.</label>
+<button class="primary-button">Добавить проект</button>
+</form></details>
 <form method="post" action="/admin/treasury/reports" enctype="multipart/form-data" class="space-y-2">
 <label class="block font-semibold">Реестры других сайтов<input required class="field-input block w-full" type="file" name="reports" accept=".csv" multiple></label>
 <p class="text-sm">CloudPayments → Отчёты → Возмещения. Загрузите до 31 CSV из строк таблицы. Повторный импорт тех же операций не увеличит доход.</p>

@@ -1,0 +1,7 @@
+[Unit]
+Description=Daily marketplace image retention
+[Timer]
+OnCalendar=*-*-* 04:40:00
+RandomizedDelaySec=15min
+[Install]
+WantedBy=timers.target
