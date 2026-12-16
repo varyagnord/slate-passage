@@ -11,6 +11,7 @@ import imaplib
 import ipaddress
 import json
 import re
+import resource
 import socket
 import ssl
 import sys
@@ -102,6 +103,8 @@ class Article(html.parser.HTMLParser):
         a=dict(attrs)
         if t in self.tags:
             self.skip+=1
+        if t=='time' and a.get('itemprop')=='datePublished' and a.get('datetime'):
+            self.published=a['datetime']
         if t=='title':
             self.inside=True
         if t=='meta' and (a.get('property')=='article:published_time' or a.get('itemprop')=='datePublished'):
@@ -139,7 +142,7 @@ def feed(url, rules):
                 continue
             published=next(node.findtext('{*}'+k) for k in ('published','pubDate','updated') if node.findtext('{*}'+k))
             yield dest,date(published),node.findtext('{*}title') or ''
-        except (ValueError,TypeError,StopIteration):
+        except (ValueError,TypeError,StopIteration,OverflowError):
             continue
 
 
@@ -204,7 +207,12 @@ def collect(cfg):
         try:
             url,raw=fetch(url,rules)
             page=Article()
-            page.feed(raw.decode('utf-8'))
+            markup=raw.decode('utf-8')
+            page.feed(markup)
+            if not page.published:
+                match=re.search(r'"datePublished"\s*:\s*"(\d{4}-\d{2}-\d{2})[T "]',markup)
+                if match:
+                    page.published=match.group(1)
             text=plain(page.text)
             d=date(page.published) if page.published else d
             title=plain([t] if t else page.title)
@@ -223,7 +231,6 @@ def collect(cfg):
 
 
 if __name__=='__main__':
-    import resource
     resource.setrlimit(resource.RLIMIT_AS,(512<<20,512<<20))
     resource.setrlimit(resource.RLIMIT_CPU,(10,12))
     json.dump(collect(json.load(sys.stdin)),sys.stdout)

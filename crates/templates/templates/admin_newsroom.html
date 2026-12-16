@@ -19,7 +19,7 @@
 {% for row in rows %}
 {% if loop.index == 4 %}<details><summary>Предыдущие запуски</summary>{% endif %}
 <div class="border-t py-3 space-y-2">
-<p><strong>{{ row.status }}</strong> · {{ row.time }} МСК · {{ row.note }}</p>
+<p><strong>{{ row.status }}</strong> · {{ row.time }} МСК{% if !row.note.is_empty() %} · {{ row.note }}{% endif %}</p>
 {% if !row.draft.is_empty() %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть в редакторе →</a>{% endif %}
 {% if !row.sources.is_empty() %}<details><summary>Источники ({{ row.sources.len() }})</summary>
 {% for s in row.sources %}<p class="py-2 break-words"><a class="admin-link" target="_blank" rel="noopener noreferrer" href="{{ s.0 }}">{{ s.1 }}</a> · {{ s.2 }}</p>{% endfor %}</details>{% endif %}
@@ -51,7 +51,7 @@
 </details>
 <details><summary class="font-bold">Поиск · {% if c.web %}EasyTokens {% endif %}{% if c.yandex %}Яндекс{% endif %}{% if !c.web && !c.yandex %}выключен{% endif %}</summary>
 <label class="block mt-3">Публичный запрос без персональных данных<textarea name="query" class="field-input">{{ c.query }}</textarea></label>
-<label class="block mt-3"><input type="checkbox" name="web" value="true" {% if c.web %}checked{% endif %}> Поиск EasyTokens</label>
+<label class="block mt-3"><input type="checkbox" name="web" value="true" {% if c.web %}checked{% endif %}> Поиск EasyTokens</label><p class="text-sm">Сначала ищем по публичному запросу, после отбора уточняем по заголовку первоисточника. До двух поисковых запросов на выпуск.</p>
 <label class="block mt-3"><input type="checkbox" name="yandex" value="true" {% if c.yandex %}checked{% endif %}> Yandex Search API · по тарифу сервиса</label>
 <label class="block mt-3">Идентификатор каталога<input class="field-input" name="folder" value="{{ c.folder }}"></label>
 <label class="block mt-3">Ключ поиска<input type="password" name="key" class="field-input" autocomplete="new-password" placeholder="{% if key %}Сохранён{% else %}Не задан{% endif %}"></label>

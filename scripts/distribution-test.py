@@ -3,6 +3,7 @@ from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 import base64
 import hashlib
+import json
 import secrets
 import subprocess
 import sys
@@ -50,6 +51,44 @@ def request(form=None, source=origin, auth=True, endpoint=None):
     if form:
         args.extend(["-d", form])
     return docker(*args, "http://127.0.0.1:8080" + endpoint if endpoint else path)
+
+
+def newsroom_checks():
+    endpoint = "/admin/newsroom"
+    page = request(endpoint=endpoint)
+    assert b" 200 " in page.splitlines()[0] and b"no-store" in page
+    assert b"newsroom@miropencart.ru" in page
+    def post(**fields):
+        return request(urlencode(fields), endpoint=endpoint).splitlines()[0]
+    assert b" 403 " in request("action=preview&revision=1","https://example.invalid",endpoint=endpoint).splitlines()[0]
+    assert b" 303 " in request("action=preview&revision=1",auth=False,endpoint=endpoint).splitlines()[0]
+    config=json.loads(sql("SELECT config FROM newsroom"))
+    form={k:v for k,v in config.items() if v is not False}
+    form.update(action="save",revision=1,senders="digest@example.org",mail="true")
+    assert b" 400 " in post(**form)
+    password=secrets.token_urlsafe(16)
+    assert b" 303 " in post(**form,password=password)
+    assert b" 409 " in post(**form,password=password)
+    assert password.encode() not in request(endpoint=endpoint)
+    assert sql("SELECT mail_secret IS NOT NULL AND NOT(config ? 'password') FROM newsroom")==b"t"
+    assert b" 400 " in post(**dict(form,revision=2,host="imap.yandex.ru"))
+    assert b" 400 " in post(**dict(form,revision=2,links="https://invalid.example/path"))
+    form.pop("mail")
+    assert b" 303 " in post(**dict(form,revision=2,forget_password="on"))
+    assert sql("SELECT mail_secret IS NULL FROM newsroom")==b"t"
+    before=sql("SELECT count(*) FROM ai_blog_drafts")
+    assert b" 303 " in post(action="preview",revision=3)
+    assert sql("SELECT count(*) FROM newsroom_runs WHERE mode='preview'")==b"1"
+    for _ in range(35):
+        if sql("SELECT status FROM newsroom_runs WHERE mode='preview'")==b'done':
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("offline collection did not finish")
+    assert sql("SELECT count(*) FROM ai_blog_drafts")==before
+    assert sql("WITH a AS (INSERT INTO newsroom_runs(owner_id,revision,mode,status) SELECT owner_id,revision,'daily','done' FROM newsroom ON CONFLICT DO NOTHING RETURNING id) SELECT count(*) FROM a")==b"1"
+    assert sql("WITH a AS (INSERT INTO newsroom_runs(owner_id,revision,mode,status) SELECT owner_id,revision,'daily','done' FROM newsroom ON CONFLICT DO NOTHING RETURNING id) SELECT count(*) FROM a")==b"0"
+    print("Newsroom permissions, encryption, revision checks and daily idempotence OK")
 
 
 def provider_checks():
@@ -259,13 +298,15 @@ try:
     ready(db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres")
     site = start("--network=container:" + db, "-e", "RELEASE_DIR=/app/releases",
                  "-e", "MEDIA_DIR=/tmp/public", "-e", "PRIMARY_ORIGIN=" + origin,
+                 "-e", "AI_SETTINGS_KEY="+secrets.token_urlsafe(32),
                  "-e", "AUTH_SETTINGS_KEY="+secrets.token_urlsafe(32),
                  "-e", "DATABASE_URL=postgres://postgres@127.0.0.1/postgres", sys.argv[1])
     ready(site, "curl", "-fs", "http://localhost:8080/readyz")
     assert b" 303 " in request(auth=False).splitlines()[0]
     sql(f"""INSERT INTO admin_sessions(token_hash,user_id,expires_at,passkey_at,password_at)
          VALUES(decode('{digest}','hex'),'019af100-0000-7000-8000-000000000001',
-         now()+interval '2 minutes',now(),now())""")
+         now()+interval '3 minutes',now(),now())""")
+    newsroom_checks()
     provider_checks()
     page = request()
     assert b"no-store" in page and page.count(b'id="item-') == 33

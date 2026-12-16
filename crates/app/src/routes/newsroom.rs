@@ -20,7 +20,7 @@ pub async fn desk(
     Extension(admin): Extension<AdminSession>,
 ) -> Result<impl IntoResponse, AppError> {
     let (revision,Json(c),password,key)=sqlx::query_as::<_,(i64,Json<NewsConfig>,bool,bool)>("SELECT revision, config, mail_secret IS NOT NULL,search_secret IS NOT NULL FROM newsroom").fetch_one(&state.db).await?;
-    let rows=sqlx::query_as::<_,(String,String,String,String,serde_json::Value)>("SELECT to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),CASE status WHEN 'failed' THEN 'Ошибка' WHEN 'running' THEN 'В работе' WHEN 'queued' THEN 'В очереди' WHEN 'done' THEN CASE WHEN mode='preview' THEN 'Обзор' WHEN draft_id IS NULL THEN 'Пропуск' ELSE 'Черновик' END END,note,CASE WHEN owner_id=$1 THEN coalesce(draft_id::text,'') ELSE '' END,sources FROM newsroom_runs ORDER BY created_at DESC LIMIT 20").bind(admin.user_id).fetch_all(&state.db).await?.into_iter().map(|(time,status,note,draft,items)| NewsRun{time,status,note,draft,sources:items.as_array().into_iter().flatten().map(|a|(a["url"].as_str().unwrap_or_default().into(),a["title"].as_str().unwrap_or_default().into(),format!("{} · {}",a["date"].as_str().unwrap_or_default(),a["channel"].as_str().unwrap_or_default()))).collect()}).collect();
+    let rows=sqlx::query_as::<_,(String,String,String,String,serde_json::Value)>("SELECT to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),CASE status WHEN 'failed' THEN 'Ошибка' WHEN 'running' THEN 'В работе' WHEN 'queued' THEN 'В очереди' WHEN 'done' THEN CASE WHEN mode='preview' THEN 'Обзор' WHEN draft_id IS NULL THEN 'Пропуск' ELSE 'Черновик' END END,note,CASE WHEN owner_id=$1 THEN coalesce(draft_id::text,'') ELSE '' END,sources FROM newsroom_runs ORDER BY created_at DESC LIMIT 20").bind(admin.user_id).fetch_all(&state.db).await?.into_iter().map(|(time,status,note,draft,items)| NewsRun{time,status,note,draft,sources:items.as_array().into_iter().flatten().map(|a|(a["url"].as_str().unwrap_or_default().into(),a["title"].as_str().unwrap_or_default().into(),format!("{}{} · {}",if a["selected"]==true {"Выбран · "}else{""},a["date"].as_str().unwrap_or_default(),a["channel"].as_str().unwrap_or_default()))).collect()}).collect();
     Ok(HtmlTemplate(NewsroomTemplate {
         lang,
         revision,
@@ -69,7 +69,7 @@ pub async fn save(
         return Err(AppError::Forbidden);
     }
     let mut tx = state.db.begin().await?;
-    let Some((has_mail,has_key))=sqlx::query_as::<_,(bool,bool)>("SELECT mail_secret IS NOT NULL,search_secret IS NOT NULL FROM newsroom WHERE revision=$1 FOR UPDATE").bind(f.revision).fetch_optional(&mut *tx).await? else{return Err(AppError::EditConflict)};
+    let Some((has_mail,has_key,old_host))=sqlx::query_as::<_,(bool,bool,String)>("SELECT mail_secret IS NOT NULL,search_secret IS NOT NULL,config->>'host' FROM newsroom WHERE revision=$1 FOR UPDATE").bind(f.revision).fetch_optional(&mut *tx).await? else{return Err(AppError::EditConflict)};
     let bad = || {
         AppError::BadRequest(
             "Проверьте адреса, ключи выбранных источников, период и правила редакции.".into(),
@@ -84,6 +84,9 @@ pub async fn save(
  let secret=|s:Option<String>|s.filter(|s|!s.is_empty()).map(|s|ai_provider::seal(&s).map_err(|_|bad())).transpose();
  let pass=secret(f.password)?;let key=secret(f.key)?;
  let fp=f.forget_password.is_some();let fk=f.forget_key.is_some();
+ if has_mail && c.host!=old_host && pass.is_none() && !fp {
+ return Err(AppError::BadRequest("При смене почтового сервера введите новый пароль или удалите сохранённый.".into()))
+ }
  if !(0..24).contains(&c.hour)||!(1..=90).contains(&c.days)||c.instructions.trim().is_empty()||c.instructions.len()>8000||c.rules.trim().is_empty()||c.rules.split_whitespace().count()>60||c.rules.split_whitespace().any(|r|!r.contains('.')||r.contains("://")||r.contains('*'))||c.feeds.split_whitespace().count()>10||c.links.split_whitespace().count()>15||c.feeds.split_whitespace().chain(c.links.split_whitespace()).any(|x|!x.starts_with("https://")||!c.rules.split_whitespace().any(|r|format!("{}/",&x[8..]).starts_with(&format!("{}/",r.trim_end_matches('/')))))||c.query.len()>500||((c.web||c.yandex)&&c.query.trim().is_empty())||!matches!(c.host.as_str(),"mail.master83.ru"|"imap.yandex.ru"|"imap.mail.ru")||c.mail&&(fp||(!has_mail&&pass.is_none())||!c.senders.contains('@'))||c.yandex&&(fk||(!has_key&&key.is_none())||c.folder.trim().is_empty()) {return Err(bad())}
  sqlx::query("UPDATE newsroom SET owner_id=$1,revision=revision+1,config=$2,mail_secret=CASE WHEN $3 THEN NULL ELSE coalesce($4,mail_secret) END, search_secret=CASE WHEN $5 THEN NULL ELSE coalesce($6,search_secret) END").bind(admin.user_id).bind(Json(c)).bind(fp).bind(pass).bind(fk).bind(key).execute(&mut *tx).await?;
  },
