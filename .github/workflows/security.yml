@@ -1,0 +1,19 @@
+name: Release security checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned checks
+        run: |
+          cargo +stable install --locked cargo-audit --version 0.22.1
+          cargo +stable install --locked cargo-deny --version 0.20.2
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: bash scripts/security-check.sh

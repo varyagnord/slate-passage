@@ -544,15 +544,61 @@ async fn provider_matches(
             .is_none_or(|id| id == order.buyer_id.to_string())
 }
 
-// Read-only evidence. Never submit another refund or post a receipt on a page view.
-async fn refund_progress(state:&AppState, order:&Order, id:&str, value:i64) -> Option<&'static str> {
-    let creds=super::cloud_checkout::payment_credentials(state,order.npd_kkt,order.is_test,order.terminal_public_id.as_deref())?;
-    let result=provider_call(state,&creds,"payments/get",json!({"TransactionId":id.parse::<u64>().ok()?}),None).await?;
+fn evidence<'a>(result:&'a Value,order:&Order,id:&str,value:i64)->Option<&'a Value>{
     let m=&result["Model"];
     if result["Success"]!=true || m["Type"]!=1 || m["TestMode"]!=order.is_test || m["Currency"]!="RUB"
         || transaction_value(&m["TransactionId"]).as_deref()!=Some(id)
         || transaction_value(&m["OriginalTransactionId"])?!=*order.transaction.as_ref()?
-        || m["InvoiceId"]!=order.id.to_string() || money(&m["Amount"])!=Some(value) { return None; }
+        || m["InvoiceId"]!=order.id.to_string() || money(&m["Amount"])!=Some(value) {return None}
+    Some(m)
+}
+
+fn completed(result:&Value,order:&Order,id:&str,value:i64)->Option<String>{
+    let m=evidence(result,order,id,value)?;
+    if m["Status"]!="Completed" {return None}
+    let stamp=m["ConfirmDateIso"].as_str()?;
+    let utc=if stamp.len()==19 {format!("{stamp}Z")} else {stamp.to_owned()};
+    super::npd::provider_time(Some(&utc))
+}
+
+// Lease one read-only lookup. No outbound call while holding an order lock.
+pub(super) async fn reconcile(state:&AppState)->Result<(),AppError>{
+    let job=sqlx::query_as::<_,(Uuid,Uuid,String,i64,i64)>("WITH candidate AS (
+        SELECT id FROM cloudpayments_refund_requests
+        WHERE status='sent' AND transaction_id IS NOT NULL AND created_at<now()-interval '2 minutes'
+        AND (next_check IS NULL OR next_check<=now())
+        ORDER BY next_check NULLS FIRST,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+        UPDATE cloudpayments_refund_requests r SET next_check=now()+CASE WHEN r.created_at<now()-interval '5 hours'
+          THEN interval '30 minutes' ELSE interval '3 minutes' END
+        FROM candidate c WHERE r.id=c.id RETURNING r.id,r.order_id,r.transaction_id,r.amount_kopecks,r.prior_refunded_kopecks")
+        .fetch_optional(&state.db).await?;
+    let Some((request,oid,id,value,prior))=job else{return Ok(())};
+    let order=sqlx::query_as::<_,Order>(ORDER).bind(oid).fetch_one(&state.db).await?;
+    let Some(creds)=super::cloud_checkout::payment_credentials(state,order.npd_kkt,order.is_test,order.terminal_public_id.as_deref()) else{return Ok(())};
+    let Ok(transaction)=id.parse::<u64>() else{return Ok(())};
+    let Ok(Some(result))=tokio::time::timeout(std::time::Duration::from_secs(8),
+        provider_call(state,&creds,"payments/get",json!({"TransactionId":transaction}),None)).await else{return Ok(())};
+    let Some(at)=completed(&result,&order,&id,value) else{return Ok(())};
+    let mut tx=state.db.begin().await?;
+    let locked=sqlx::query_as::<_,Order>(AssertSqlSafe(format!("{ORDER} FOR UPDATE OF o,p")))
+        .bind(oid).fetch_one(&mut *tx).await?;
+    if locked.terminal_public_id!=order.terminal_public_id || locked.npd_kkt!=order.npd_kkt
+        || locked.local_kkt!=order.local_kkt || locked.refunded_kopecks!=prior || locked.status!="paid"
+        || completed(&result,&locked,&id,value).is_none() {return Ok(())}
+    let eligible=sqlx::query_scalar::<_,Uuid>("SELECT id FROM cloudpayments_refund_requests WHERE id=$1
+        AND status='sent' AND order_id=$2 AND transaction_id=$3 AND amount_kopecks=$4 AND prior_refunded_kopecks=$5 FOR UPDATE")
+        .bind(request).bind(oid).bind(&id).bind(value).bind(prior).fetch_optional(&mut *tx).await?;
+    if eligible.is_some() && super::cloud_checkout::settle_verified(state,&mut tx,oid,&id,value,&at).await? {
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+// Read-only evidence. Never submit another refund or post a receipt on a page view.
+async fn refund_progress(state:&AppState, order:&Order, id:&str, value:i64) -> Option<&'static str> {
+    let creds=super::cloud_checkout::payment_credentials(state,order.npd_kkt,order.is_test,order.terminal_public_id.as_deref())?;
+    let result=provider_call(state,&creds,"payments/get",json!({"TransactionId":id.parse::<u64>().ok()?}),None).await?;
+    let m=evidence(&result,order,id,value)?;
     match m["Status"].as_str()? {
         "Authorized"=>Some("Возврат авторизован. Обработка из дневного оборота может занять до 5 часов. Если время вышло, обратитесь в CloudPayments."),
         "Completed"=>Some("Банк завершил возврат. Ожидаем уведомления магазина. Если статус не меняется, проверьте доставку Refund."),
@@ -610,6 +656,18 @@ mod tests {
         order.total_kopecks = 1001;
         assert!(order.pilot_block(owner).is_some());
         order.total_kopecks = 1000;
+        order.transaction=Some("555".into());
+        let reply=json!({"Success":true,"Model":{"InvoiceId":order.id,"Type":1,"TransactionId":123,
+            "OriginalTransactionId":555,"TestMode":false,"Currency":"RUB","Amount":10.0,
+            "Status":"Completed","ConfirmDateIso":"2020-01-02T03:04:05"}});
+        assert!(completed(&reply,&order,"123",1000).is_some());
+        for (field,bad) in [("Status",json!("Authorized")),("Type",json!(0)),("OriginalTransactionId",json!(444)),
+            ("InvoiceId",json!("other")),("TestMode",json!(true)),("Amount",json!(20)),("Currency",json!("USD")),
+            ("TransactionId",json!(222)),("ConfirmDateIso",Value::Null)] {
+            let mut other=reply.clone();
+            other["Model"][field]=bad;
+            assert!(completed(&other,&order,"123",1000).is_none());
+        }
         order.local_kkt = false;
         assert!(order.pilot_block(owner).is_some());
     }

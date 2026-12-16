@@ -89,14 +89,19 @@ def redeem(session, url, client, now):
                 redirect_uri=REDIRECT)
 
 
-def request(fields):
+def request(fields, *, rotate=False):
     ctx = ssl.create_default_context(cafile=str(SERVICES/'sber-ca.pem'))
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(str(SERVICES/'sber-business.pem'))
     conn = http.client.HTTPSConnection('fintech.sberbank.ru', 9443, context=ctx, timeout=15)
     try:
-        conn.request('POST', '/ic/sso/api/v2/oauth/token', urlencode(fields), {
-            'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded'})
+        # No proxy, redirects, request logging or automatic retries.
+        if rotate:
+            conn.request('POST', '/ic/sso/api/v1/change-client-secret?' + urlencode(fields),
+                         b'', {'Accept':'application/json','Content-Type':'application/json'})
+        else:
+            conn.request('POST', '/ic/sso/api/v2/oauth/token', urlencode(fields), {
+                'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded'})
         res = conn.getresponse()
         check(res.status == 200 and res.headers.get_content_type() == 'application/json')
         data = res.read(65537)
@@ -119,6 +124,44 @@ def validate(reply, nonce=None):
         _, body, _ = reply['id_token'].split('.')
         claims = json.loads(base64.b64decode(body+'='*(-len(body)%4), altchars=b'-_', validate=True))
         check(secrets.compare_digest(claims['nonce'], nonce))
+
+
+DAY = 86400
+
+
+def rotate_due(client, now):
+    current = PRIVATE/'client.secret'
+    pending = PRIVATE/'rotation.json'
+    private_file(current)
+    if pending.exists():
+        saved = read(pending)
+        check(saved['client'] == client)
+        if secrets.compare_digest(current.read_text().strip(), saved['candidate']):
+            pending.unlink()
+            return
+        raise ValueError('rotation needs reconciliation')
+    if now - current.stat().st_mtime < 25*DAY:
+        return
+    grant = read(PRIVATE/'grant.json')
+    check(grant['client'] == client and grant['scope'] == SCOPE and grant['expires'] > now+MARGIN)
+    check(re.fullmatch('[a-zA-Z0-9]{38}', grant['access_token']))
+    candidate = secrets.token_hex(32)
+    save(pending, json.dumps(dict(client=client, candidate=candidate, started=now)).encode())
+    result = request(dict(access_token=grant['access_token'], client_secret=current.read_text().strip(),
+                          new_client_secret=candidate), rotate=True)
+    days = result['clientSecretExpiration']
+    check(type(days) is int and days > 0)
+    save(current, candidate.encode())
+    pending.unlink()
+    check(days >= 30)
+
+
+def publish_health(now, cert_ok):
+    grant = read(PRIVATE/'grant.json')
+    report = dict(checked=now, token_until=grant['expires'], certificate_ok=cert_ok,
+                  secret_since=int((PRIVATE/'client.secret').stat().st_mtime),
+                  pending=(PRIVATE/'rotation.json').exists())
+    save(SERVICES/'sber-health.json', json.dumps(report).encode(), True)
 
 
 def run(command, client, now, callback=None):
@@ -153,11 +196,20 @@ def run(command, client, now, callback=None):
     private_file(secret_file)
     secret = secret_file.read_text().strip()
     check(re.fullmatch(r'[!-~]{8,256}', secret))
+    pending = PRIVATE/'rotation.json'
+    if pending.exists():
+        saved = read(pending)
+        check(saved['client'] == client and re.fullmatch('[0-9a-f]{64}', saved['candidate']))
+        secret = saved['candidate']
     reply = request(dict(fields, client_id=client, client_secret=secret))
     validate(reply, nonce)
     grant = dict(client=client, expires=now+reply['expires_in'], scope=SCOPE,
                  refresh_token=reply['refresh_token'], access_token=reply['access_token'])
     save(store, json.dumps(grant).encode())
+    if pending.exists():
+        # A successful OAuth response proves the bank accepted this candidate.
+        save(secret_file, secret.encode())
+        pending.unlink()
     save(access, grant['access_token'].encode(), True)
 
 
@@ -192,7 +244,15 @@ def main():
         url = getpass.getpass('Адрес возврата Сбера (ввод скрыт) ')
     with (PRIVATE/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(args.command, client, int(time.time()), url)
+        now = int(time.time())
+        if args.command == 'refresh':
+            try:
+                run('refresh', client, now)
+                rotate_due(client, now)
+            finally:
+                publish_health(now, cert.returncode == 0)
+        else:
+            run(args.command, client, now, url)
 
 
 if __name__ == '__main__':

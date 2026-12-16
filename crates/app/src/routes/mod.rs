@@ -104,6 +104,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/esignature/settings/consents", get(admin::agreements_consents))
         .route("/admin/brand", get(brand::editor).post(brand::save).layer(DefaultBodyLimit::max(16_384)))
         .route("/admin/treasury",get(finance::dashboard).post(finance::import).layer(DefaultBodyLimit::max(2*1024*1024)))
+        .route("/admin/treasury/destination",post(finance::change_destination))
         .route("/admin/treasury/compare",post(finance::compare).layer(DefaultBodyLimit::max(64*1024)))
         .route("/admin/treasury/refresh",post(finance::refresh))
         .route("/admin/treasury/register",get(finance::register))

@@ -151,8 +151,50 @@ UPDATE seller_pay_requests r SET next_attempt=now()+interval '10 minutes' FROM d
     }
     Ok(())
 }
+#[derive(Deserialize)]
+struct BankHealth {
+    checked:i64, token_until:i64, certificate_ok:bool, secret_since:i64, pending:bool,
+}
+
+async fn bank_health()->(&'static str,bool) {
+    if std::env::var("PAYOUT_SBER_STATEMENT_TOKEN_FILE").as_deref()!=Ok("/run/miro-services/sber-read.token"){
+        return ("",false);
+    }
+    let now=time::OffsetDateTime::now_utc().unix_timestamp();
+    let Ok(data)=tokio::fs::read("/run/miro-services/sber-health.json").await else{
+        return ("Сбер · нет отчёта службы обновления доступа.",true)
+    };
+    let Ok(h)=serde_json::from_slice::<BankHealth>(&data) else{return ("Сбер · проверьте отчёт службы доступа.",true)};
+    if h.pending {return ("Сбер · требуется сверка смены секрета. Повторный выпуск остановлен.",true)}
+    if !h.certificate_ok {return ("Сбер · проверьте и продлите сертификат подключения.",true)}
+    if h.checked<now-1200 || h.checked>now+60 || h.token_until<=now || h.secret_since<now-30*86400 {
+        return ("Сбер · проверьте срок доступа к выпискам и службу обновления.",true)
+    }
+    ("Сбер · доступ к выпискам действует. Автообновление включено.",false)
+}
+
+async fn alerts(s:&AppState)->Result<(),AppError>{
+    let (title,issue)=bank_health().await;
+    if issue {
+        sqlx::query("INSERT INTO payout_owner_notices(dedup,title,target)
+            VALUES('sber-health:'||(now() AT TIME ZONE 'Europe/Moscow')::date::text,$1,'/admin/treasury')
+            ON CONFLICT DO NOTHING").bind(title).execute(&s.db).await?;
+    }
+    sqlx::query("INSERT INTO payout_owner_notices(dedup,title,target)
+        SELECT 'refund-delay:'||r.id,'Возврат ожидает подтверждения более пяти часов. Сверьте операцию.',
+        '/admin/payments/refunds?order='||r.order_id
+        FROM cloudpayments_refund_requests r WHERE r.status='sent' AND r.created_at<now()-interval '5 hours'
+        AND NOT EXISTS(SELECT FROM payout_owner_notices WHERE dedup='refund-delay:'||r.id)
+        ON CONFLICT DO NOTHING").execute(&s.db).await?;
+    Ok(())
+}
+
 pub async fn worker(s: AppState) {
     loop {
+        if alerts(&s).await.is_err() { tracing::warn!("Treasury notification deferred"); }
+        if super::cloud_refunds::reconcile(&s).await.is_err() {
+            tracing::warn!("Refund status reconciliation deferred");
+        }
         if cycle(&s).await.is_err() {
             tracing::warn!("Payout queue requires review");
         }
@@ -241,6 +283,68 @@ fn match_sber(accounts:&str,pin:&str) -> Result<(String,String),AppError> {
     }).ok_or_else(||bad("Счёт возмещений CloudPayments не совпадает с настройками выписки Сбера."))
 }
 
+#[derive(Deserialize)]
+pub struct Destination {
+    revision: i64,
+    choice: String,
+    verified: String,
+}
+
+struct Route {
+    bank: String,
+    digest: String,
+    label: String,
+}
+
+fn registered() -> Vec<Route> {
+    let mut routes = Vec::new();
+    for (bank, title) in [("sber","Сбер"),("tochka","Точка"),("tbank","Т-Банк")] {
+        let config = format!("PAYOUT_{}_STATEMENT_ACCOUNTS",bank.to_ascii_uppercase());
+        for entry in std::env::var(config).unwrap_or_default().split(',').take(16) {
+            let Some((bik,n)) = entry.trim().split_once(':') else {continue};
+            let Ok(digest) = payout_treasury::account_digest(bik,n) else {continue};
+            routes.push(Route{bank:bank.into(),digest,label:format!("{title} · •••• {}",&n[16..])});
+        }
+    }
+    routes
+}
+
+pub(super) async fn selected(db:&mut sqlx::PgConnection) -> Result<(i64,Option<(String,String)>),AppError> {
+    if let Some((rev,b,d))=sqlx::query_as::<_,(i64,String,String)>("SELECT revision,bank,digest FROM cp_destinations ORDER BY revision DESC LIMIT 1").fetch_optional(&mut *db).await? {
+        return Ok((rev,Some((b,d))));
+    }
+    Ok((0,reimbursement_account()?.map(|(d,_)|("sber".into(),d))))
+}
+
+async fn destination(db:&mut sqlx::PgConnection) -> Result<(i64,Option<Route>),AppError> {
+    let (rev,choice)=selected(db).await?;
+    let Some((b,d))=choice else {return Ok((rev,None))};
+    Ok((rev,Some(registered().into_iter().find(|r|r.bank==b && r.digest==d)
+        .ok_or_else(||bad("Выбранный счёт отсутствует в настройках выписок."))?)))
+}
+
+const RECENT:&str="SELECT EXISTS(SELECT FROM payout_bank_statements WHERE bank=$1 AND source_digest=$2
+ AND bank_api AND beneficiary='' AND as_of BETWEEN now()-interval '36 hours' AND now()+interval '1 minute')";
+
+pub async fn change_destination(State(s):State<AppState>,Extension(a):Extension<AdminSession>,
+    headers:HeaderMap,Form(f):Form<Destination>) -> Result<Redirect,AppError> {
+    require_same_origin(&s,&headers)?;
+    let mut tx=admin_access::management(&s,a).await?;
+    super::payouts::strong(&mut tx,a).await?;
+    sqlx::query("LOCK TABLE cp_destinations IN EXCLUSIVE MODE").execute(&mut *tx).await?;
+    let (rev,old)=selected(&mut tx).await?;
+    let err=||bad("Проверьте счёт, подтверждение и свежесть выписки. Обновите страницу.");
+    let route=registered().into_iter().find(|r|format!("{}/{}",r.bank,r.digest)==f.choice).ok_or_else(err)?;
+    if rev!=f.revision || f.verified!="yes" || old.as_ref().is_some_and(|(b,d)|*b==route.bank && *d==route.digest)
+        || !sqlx::query_scalar::<_,bool>(RECENT).bind(&route.bank).bind(&route.digest).fetch_one(&mut *tx).await? {
+        return Err(err());
+    }
+    sqlx::query("INSERT INTO cp_destinations(revision,bank,digest,actor) VALUES($1,$2,$3,$4)")
+        .bind(rev+1).bind(route.bank).bind(route.digest).bind(a.user_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/treasury#cp-reimbursements"))
+}
+
 pub async fn import(
     State(s): State<AppState>,
     Extension(a): Extension<AdminSession>,
@@ -257,8 +361,7 @@ pub async fn import(
         match v.name() {
             Some("payer") if payer.is_none() => payer = Some(v.text().await.map_err(|_| err())?),
             Some("posting") if posting.is_none() => {
-                posting =
-                    Some(Uuid::parse_str(&v.text().await.map_err(|_| err())?).map_err(|_| err())?)
+                posting = Some(v.text().await.map_err(|_| err())?)
             }
             Some("csv") if csv.is_none() => {
                 csv = Some(
@@ -272,13 +375,31 @@ pub async fn import(
     let (batch, date, rows) = parse(&csv.ok_or_else(err)?)?;
     let count = rows.as_array().ok_or_else(err)?.len();
     let mut tx = admin_access::management(&s, a).await?;
-    let source = reimbursement_account()?.map(|(digest,_)|digest);
+    sqlx::query("LOCK TABLE cp_destinations IN SHARE MODE").execute(&mut *tx).await?;
+    let (_,route)=destination(&mut tx).await?;
+    let source=route.as_ref().map(|r|r.digest.as_str());
+    let bank=route.as_ref().map(|r|r.bank.as_str());
+    let payer=payer.ok_or_else(err)?;
+    let raw=posting.ok_or_else(err)?;
+    let posting=if raw=="auto" {
+        let net=rows.as_array().ok_or_else(err)?.iter().try_fold(0i64,|sum,v|sum.checked_add(v["net"].as_i64()?)).ok_or_else(err)?;
+        let candidates=sqlx::query_scalar::<_,Uuid>("SELECT m.id FROM payout_bank_postings m
+            JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api AND st.bank=m.bank AND st.source_digest=m.source_digest
+            WHERE m.bank=$1 AND m.source_digest=$2 AND st.beneficiary='' AND m.beneficiary='' AND m.amount=$3 AND m.currency='RUB'
+              AND m.counterparty_inn=$4 AND m.direction='credit' AND m.reverses IS NULL AND m.document IS NULL
+              AND m.booked_at >= $5::text::date::timestamp AT TIME ZONE 'Europe/Moscow'
+              AND m.booked_at < ($5::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow' LIMIT 2")
+            .bind(bank).bind(source).bind(net).bind(&payer).bind(&date).fetch_all(&mut *tx).await?;
+        let [id]=candidates.as_slice() else { return Err(bad("Нет единственного совпадения. Сверьте выписку и выберите поступление вручную.")) };
+        *id
+    } else { Uuid::parse_str(&raw).map_err(|_|err())? };
     let added=sqlx::query("INSERT INTO cp_batches(batch,settled,posting,imported_by)
 SELECT $1,$2::text::date,m.id,$4 FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api
-WHERE m.id=$3 AND ($6::text IS NULL OR (m.bank='sber' AND m.source_digest=$6 AND st.bank=m.bank AND st.source_digest=m.source_digest AND st.beneficiary=''))
+WHERE m.id=$3 AND m.currency='RUB' AND NOT EXISTS(SELECT FROM exchange_agent_matches WHERE posting_id=m.id)
+AND ($6::text IS NULL OR (m.bank=$7 AND m.source_digest=$6 AND st.bank=m.bank AND st.source_digest=m.source_digest AND st.beneficiary=''))
 AND m.counterparty_inn=$5 AND $5 ~ '^[0-9]{10}$' AND m.direction='credit' AND m.beneficiary='' AND m.document IS NULL AND m.reverses IS NULL
 AND (m.booked_at AT TIME ZONE 'Europe/Moscow')::date=$2::text::date AND NOT EXISTS(SELECT FROM payout_bank_postings x WHERE x.bank=m.bank AND x.source_digest=m.source_digest AND x.reverses=m.operation)
-ON CONFLICT DO NOTHING").bind(&batch).bind(&date).bind(posting.ok_or_else(err)?).bind(a.user_id).bind(payer.ok_or_else(err)?).bind(source).execute(&mut *tx).await.map_err(|_|err())?;
+ON CONFLICT DO NOTHING").bind(&batch).bind(&date).bind(posting).bind(a.user_id).bind(payer).bind(source).bind(bank).execute(&mut *tx).await.map_err(|_|err())?;
     if added.rows_affected() != 1 {
         return Err(err());
     }
@@ -489,21 +610,27 @@ async fn render(
 .into_iter().map(|(id,u,o,n,t,c,d)|(id.to_string(),u,o.to_string(),amount(n),label(&t),match c.as_str(){"weekly"=>"за неделю","monthly"=>"за месяц",_=>"по заявке"},d)).collect();
     let refresh=sqlx::query_scalar::<_,String>("SELECT to_char(requested_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS') FROM treasury_refresh").fetch_optional(&mut *tx).await?.unwrap_or_default();
     let statements=sqlx::query_as::<_,(String,String,i64,bool)>("SELECT DISTINCT ON (bank,source_digest) (CASE bank WHEN 'tbank' THEN 'Т-Банк' WHEN 'tochka' THEN 'Точка' WHEN 'sber' THEN 'Сбер' ELSE bank END)||' · '||left(source_digest,6),to_char(as_of AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS'),closing,as_of>now()-interval '30 minutes' AND NOT EXISTS(SELECT FROM treasury_refresh WHERE requested_at>as_of) FROM payout_bank_statements WHERE beneficiary='' AND bank_api ORDER BY bank,source_digest,as_of DESC").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,n,f)|(b,d,amount(n),f)).collect();
-    let (source, destination) = match reimbursement_account() {
-        Ok(Some((digest,last))) => {
-            let recent = sqlx::query_scalar::<_,String>("SELECT to_char(as_of AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')
-                FROM payout_bank_statements WHERE bank='sber' AND source_digest=$1 AND bank_api AND beneficiary=''
-                ORDER BY as_of DESC LIMIT 1").bind(&digest).fetch_optional(&mut *tx).await?;
-            let connection = match recent {
-                Some(at)=>format!("Последняя выписка по API от {at} МСК."),
-                None=>"Выписок по API пока нет. Проверьте подключение Сбера.".into()
-            };
-            (Some(digest),format!("Сбер · •••• {last}. {connection}"))
+    let mut choices=Vec::new();
+    let (revision,active)=selected(&mut tx).await?;
+    let (health,warning)=bank_health().await;
+    for r in registered() {
+        if active.as_ref().is_some_and(|(b,d)|*b==r.bank && *d==r.digest) {continue}
+        if sqlx::query_scalar::<_,bool>(RECENT).bind(&r.bank).bind(&r.digest).fetch_one(&mut *tx).await? {
+            choices.push((format!("{}/{}",r.bank,r.digest),r.label));
         }
-        Ok(None)=>(None,"Счёт возмещений не закреплён. Проверьте банк поступления.".into()),
-        Err(_)=>(Some(String::new()),"Сверка приостановлена. Проверьте счёт возмещений Сбера.".into()),
+    }
+    let (bank,source,destination)=match destination(&mut tx).await {
+        Ok((_,Some(r)))=>{
+            let recent=sqlx::query_scalar::<_,String>("SELECT to_char(as_of AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')
+                FROM payout_bank_statements WHERE bank=$1 AND source_digest=$2 AND bank_api AND beneficiary=''
+                ORDER BY as_of DESC LIMIT 1").bind(&r.bank).bind(&r.digest).fetch_optional(&mut *tx).await?;
+            let at=recent.map(|at|format!("Выписка от {at} МСК.")).unwrap_or_else(||"Ожидаем выписку по API.".into());
+            (Some(r.bank),Some(r.digest),format!("{}. {at}",r.label))
+        }
+        Ok((_,None))=>(None,None,"Счёт не закреплён. Выберите его для автоподбора поступления.".into()),
+        Err(_)=>(Some(String::new()),Some(String::new()),"Сверка приостановлена. Проверьте подключение счёта.".into()),
     };
-    let credits=sqlx::query_as::<_,(Uuid,String,String,i64,String)>("SELECT m.id,CASE WHEN m.bank='sber' THEN 'Сбер' ELSE m.bank END,to_char(m.booked_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),m.amount,right(m.operation,10) FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api WHERE ($1::text IS NULL OR (m.bank='sber' AND m.source_digest=$1 AND st.bank=m.bank AND st.source_digest=m.source_digest AND st.beneficiary='')) AND m.beneficiary='' AND m.direction='credit' AND m.reverses IS NULL AND m.document IS NULL AND NOT EXISTS(SELECT FROM cp_batches WHERE posting=m.id) AND NOT EXISTS(SELECT FROM exchange_agent_matches WHERE posting_id=m.id) ORDER BY m.booked_at DESC LIMIT 300").bind(source).fetch_all(&mut *tx).await?.into_iter().map(|(i,b,d,n,r)|(i.to_string(),b,d,amount(n),r)).collect();
+    let credits=sqlx::query_as::<_,(Uuid,String,String,i64,String)>("SELECT m.id,CASE WHEN m.bank='sber' THEN 'Сбер' ELSE m.bank END,to_char(m.booked_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),m.amount,right(m.operation,10) FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api WHERE ($1::text IS NULL OR (m.bank=$2 AND m.source_digest=$1 AND st.bank=m.bank AND st.source_digest=m.source_digest AND st.beneficiary='')) AND m.beneficiary='' AND m.direction='credit' AND m.reverses IS NULL AND m.document IS NULL AND NOT EXISTS(SELECT FROM cp_batches WHERE posting=m.id) AND NOT EXISTS(SELECT FROM exchange_agent_matches WHERE posting_id=m.id) ORDER BY m.booked_at DESC LIMIT 300").bind(source).bind(&bank).fetch_all(&mut *tx).await?.into_iter().map(|(i,b,d,n,r)|(i.to_string(),b,d,amount(n),r)).collect();
     let batches=sqlx::query_as::<_,(String,String,i64,i64,i64,i64,Option<i64>,Option<i64>,bool,String)>("SELECT batch,settled::text,lines,gross,acquiring,net,income,principal,reviewed AND NOT reversed, CASE WHEN reversed THEN 'Зачисление отменено банком' WHEN cross_period THEN 'Проверьте месяц признания дохода' WHEN mixed THEN 'Несколько моделей расчётов' ELSE '' END FROM treasury_checks ORDER BY reversed DESC,reviewed,settled DESC,batch LIMIT 100").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,l,g,f,n,i,p,r,warning)|(b,d,l,amount(g),amount(f),amount(n),i.map(amount).unwrap_or_default(),p.map(amount).unwrap_or_default(),r,warning)).collect();
     let (liability,exchange,unmatched,alarms):(i64,i64,i64,i64)=sqlx::query_as("SELECT
 (SELECT coalesce(sum(greatest(0,v.remaining-coalesce(t.sent,0))),0)::bigint FROM payout_sale_balances v LEFT JOIN payout_item_totals t USING(item_id)),
@@ -513,7 +640,7 @@ async fn render(
     Ok(no_store(HtmlTemplate(Treasury {
         lang,
         statements,
-        destination,
+        destination,revision,choices,automatic:bank.is_some(),health,warning,
         refresh,
         pending,
         batches,

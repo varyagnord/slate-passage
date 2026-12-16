@@ -74,7 +74,7 @@ if (!empty($upd['update_available'])) {
 Пример запроса `POST /api/v1/license/verify`:
 ```json
 {
-  "license_key": "MOC-7F9A-4B12-90E1-33C4",
+  "license_key": "<license-key>",
   "module_slug": "seo-pro-oc4",
   "domain": "https://www.shop.ru/",
   "oc_version": "4.1.0.0",

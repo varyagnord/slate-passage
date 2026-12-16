@@ -94,8 +94,9 @@ def order_checks():
     assert "https://cash-ntt.kontur.ru/?fnSerialNumber=0000000000000000&fiscalDocumentNumber=987&fiscalSignature=1000000000" in html.unescape(paid.decode())
     # Equal proceeds in another bank or on another Sber account must not match.
     assert sql(f"SELECT sum(gross) FROM cp_expected WHERE sale='{order}'")==b'1000'
+    alternate=hashlib.sha256(("bank-account-v1/044030653/"+second).encode()).hexdigest()
     postings=[]
-    for bank,source in (("tbank","a"*64),("sber","b"*64),("sber",pin)):
+    for bank,source in (("tbank",alternate),("sber","b"*64),("sber",pin)):
         sql(f"""WITH s AS (INSERT INTO payout_bank_statements(bank,source_digest,beneficiary,reference,as_of,closing,digest,actor,bank_api)
             VALUES('{bank}','{source}','','fixture',now(),970,'fixture','019af100-0000-7000-8000-000000000001',true) RETURNING *)
             INSERT INTO payout_bank_postings(statement_id,bank,source_digest,beneficiary,operation,booked_at,direction,currency,amount,counterparty_digest,counterparty_inn)
@@ -106,12 +107,22 @@ def order_checks():
     day=sql("select (now() at time zone 'Europe/Moscow')::date").decode()
     data="batch_id,settled_on,transaction_id,order_id,kind,gross_kopecks,fee_kopecks,net_kopecks\n"
     data+=f"sample,{day},775551,{order},payment,1000,30,970"
-    for posting,status in zip(postings+[postings[-1]],(400,400,303,400)):
+    for posting,status in zip(postings[:2]+["auto",postings[-1]],(400,400,303,400)):
         r=docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-H","Origin: "+origin,
             "-b","__Host-miropencart-admin="+token,"-F","payer=1234567890","-F","posting="+posting,
             "--form-string","csv="+data,"http://127.0.0.1:8080/admin/treasury")
         assert str(status).encode() in r.splitlines()[0], r[:100]
     assert sql("SELECT net FROM cp_summary WHERE batch='sample'")==b'970'
+    route="/admin/treasury/destination"
+    change=f"revision=0&verified=yes&choice=tbank/{alternate}"
+    assert b" 403 " in request(change,"https://example.invalid",endpoint=route).splitlines()[0]
+    assert b" 400 " in request(change.replace(alternate,"c"*64),endpoint=route).splitlines()[0]
+    assert b" 303 " in request(change,endpoint=route).splitlines()[0]
+    assert b" 400 " in request(f"revision=0&verified=yes&choice=sber/{pin}",endpoint=route).splitlines()[0]
+    page=request(endpoint="/admin/treasury")
+    assert postings[0].encode() in page and second.encode() not in page
+    assert sql("SELECT posting FROM cp_batches WHERE batch='sample'").decode()==postings[-1]
+    print("PASS change of validated bank, CSRF, stale revision, original batch preserved")
     print("PASS Sber pinned account, foreign bank, forged posting, replay and live restricted order")
     endpoint="/admin/payments/refunds?order="+order
     receipt = {"Items":[{"price":10,"quantity":1,"amount":10}],"amounts":{"electronic":10}}
@@ -443,9 +454,12 @@ try:
     ready(db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres")
     account=next("40702810"+str(i)+"00000000001" for i in range(10)
                  if sum(int(d)*[7,1,3][j%3] for j,d in enumerate("65340702810"+str(i)+"00000000001"))%10==0)
+    second=next("40702810"+str(i)+"00000000002" for i in range(10)
+                 if sum(int(d)*[7,1,3][j%3] for j,d in enumerate("65340702810"+str(i)+"00000000002"))%10==0)
     pin=hashlib.sha256(("bank-account-v1/044030653/"+account).encode()).hexdigest()
     site = start("--network=container:" + db, "-e", "RELEASE_DIR=/app/releases",
                  "-e", "MEDIA_DIR=/tmp/public", "-e", "PRIMARY_ORIGIN=" + origin,
+                 "-e", "PAYOUT_TBANK_STATEMENT_ACCOUNTS=044030653:"+second,
                  "-e", "PAYOUT_SBER_STATEMENT_ACCOUNTS=044030653:"+account,
                  "-e", "CLOUDPAYMENTS_SBER_ACCOUNT_DIGEST="+pin,
                  "-e", "CLOUDPAYMENTS_PUBLIC_ID=isolated", "-e", "CLOUDPAYMENTS_API_SECRET=isolated",

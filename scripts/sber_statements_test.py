@@ -100,6 +100,43 @@ class Statements(unittest.TestCase):
         self.assertEqual(self.file.read_bytes(), b'A'*32)
         self.assertEqual(before, grant.read_bytes())
 
+    def test_rotate_only_due_and_no_replay(self):
+        now=2000000000
+        current=bank.PRIVATE/'client.secret'
+        grant=dict(self.pair,client='foo',scope=bank.SCOPE,expires=now+3600,access_token='A'*38)
+        bank.save(bank.PRIVATE/'grant.json',json.dumps(grant).encode())
+        os.utime(current,(now,now))
+        with patch.object(bank,'request',return_value={'clientSecretExpiration':40}) as remote:
+            bank.rotate_due('foo',now)
+            remote.assert_not_called()
+            os.utime(current,(now-26*bank.DAY,)*2)
+            bank.rotate_due('foo',now)
+            remote.assert_called_once()
+            self.assertTrue(remote.call_args.kwargs['rotate'])
+            self.assertEqual(current.read_text(),remote.call_args.args[0]['new_client_secret'])
+        self.assertFalse((bank.PRIVATE/'rotation.json').exists())
+        bank.publish_health(now,True)
+        status=json.loads((bank.SERVICES/'sber-health.json').read_text())
+        self.assertEqual(set(status),{'checked','certificate_ok','pending','secret_since','token_until'})
+
+    def test_uncertain_rotation_verified_with_grant(self):
+        now=2000000000
+        current=bank.PRIVATE/'client.secret'
+        grant=dict(self.pair,client='foo',scope=bank.SCOPE,expires=now+3600,access_token='A'*38)
+        bank.save(bank.PRIVATE/'grant.json',json.dumps(grant).encode())
+        os.utime(current,(now-26*bank.DAY,)*2)
+        with patch.object(bank,'request',side_effect=TimeoutError) as remote:
+            with self.assertRaises(TimeoutError): bank.rotate_due('foo',now)
+            with self.assertRaises(ValueError): bank.rotate_due('foo',now)
+            remote.assert_called_once()
+        candidate=bank.read(bank.PRIVATE/'rotation.json')['candidate']
+        self.assertNotEqual(candidate,current.read_text())
+        with patch.object(bank,'request',return_value=self.pair) as remote:
+            bank.run('refresh','foo',now+3000)
+            self.assertEqual(remote.call_args.args[0]['client_secret'],candidate)
+        self.assertEqual(current.read_text(),candidate)
+        self.assertFalse((bank.PRIVATE/'rotation.json').exists())
+
     def test_private_secret(self):
         f = bank.PRIVATE/'client.secret'
         f.chmod(0o644)

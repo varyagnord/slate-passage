@@ -546,10 +546,10 @@ async fn synchronize(
         .transpose()?
         .unwrap_or(yesterday);
     let live = day == today;
-    let pinned = match super::finance::reimbursement_account() {
-        Ok(Some((digest,_))) => Some(digest),
-        Ok(None) => None,
-        Err(_) => Some(String::new()), // Disable the accelerated path on configuration errors.
+    let (pinned_bank,pinned) = match super::finance::selected(&mut *s.db.acquire().await?).await {
+        Ok((_,Some((bank,digest)))) => (Some(bank),Some(digest)),
+        Ok((_,None)) => (None,None),
+        Err(_) => (None,Some(String::new())), // Disable the accelerated path on configuration errors.
     };
     if day>today || (live && !sqlx::query_scalar::<_,bool>(
         "SELECT NOT EXISTS(SELECT FROM payout_bank_statements s WHERE s.bank=$1 AND s.source_digest=$2
@@ -564,9 +564,9 @@ async fn synchronize(
           OR EXISTS(SELECT FROM settlement_bindings b JOIN settlement_profiles p USING(revision)
           JOIN orders o ON o.id=b.entity JOIN cloudpayments_orders c ON c.order_id=o.id
           WHERE b.scope='market' AND NOT c.is_test AND o.paid_at>now()-interval '7 days'
-          AND (($3::text IS NOT NULL AND $1='sber' AND $2=$3) OR ($3 IS NULL AND b.bank=$1 AND encode(sha256(convert_to('bank-account-v1/'||(p.accounts->b.bank->>'bik')||'/'||(p.accounts->b.bank->>'account'),'UTF8')),'hex')=$2))
+          AND (($3::text IS NOT NULL AND $1=$4 AND $2=$3) OR ($3 IS NULL AND b.bank=$1 AND encode(sha256(convert_to('bank-account-v1/'||(p.accounts->b.bank->>'bik')||'/'||(p.accounts->b.bank->>'account'),'UTF8')),'hex')=$2))
           AND NOT EXISTS(SELECT FROM cp_lines l WHERE l.sale=o.id AND l.gross>0))")
-          .bind(account.bank).bind(&account.digest).bind(pinned).fetch_one(&s.db).await?) {
+          .bind(account.bank).bind(&account.digest).bind(pinned).bind(pinned_bank).fetch_one(&s.db).await?) {
         return Ok(false);
     }
     let claimed: Option<(Option<String>,)> = sqlx::query_as(

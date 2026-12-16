@@ -1415,6 +1415,24 @@ pub async fn webhook(
     Ok(response)
 }
 
+async fn lock_notification_order(tx:&mut Transaction<'_,Postgres>,invoice:Option<Uuid>,original:Option<&str>)
+    ->Result<Option<NotificationOrder>,AppError>{
+    let order: Option<NotificationOrder> = sqlx::query_as(
+        "SELECT o.id,o.buyer_id,o.total_kopecks,o.status,o.external_payment_id,p.is_test,
+                p.checked_transaction_id,p.refunded_kopecks,p.promo_id,p.terminal_public_id,p.fiscal_source,p.fiscal_source='npd_kkt' AS npd_kkt
+         FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id WHERE o.provider='cloudpayments'
+           AND (o.id=$1 OR ($1 IS NULL AND $2::text IS NOT NULL AND o.external_payment_id=$2))
+         FOR UPDATE OF o,p"
+    ).bind(invoice).bind(original).fetch_optional(&mut **tx).await?;
+    Ok(order)
+}
+
+pub(super) async fn settle_verified(state:&AppState,tx:&mut Transaction<'_,Postgres>,oid:Uuid,
+    id:&str,value:i64,at:&str)->Result<bool,AppError>{
+    let Some(order)=lock_notification_order(tx,Some(oid),None).await? else{return Ok(false)};
+    Ok(refund(state,tx,order,id,value,Some(at)).await?==0)
+}
+
 async fn handle_webhook(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
@@ -1433,13 +1451,7 @@ async fn handle_webhook(
         .payment_transaction_id
         .as_deref()
         .filter(|id| transaction_id(id));
-    let order: Option<NotificationOrder> = sqlx::query_as(
-        "SELECT o.id,o.buyer_id,o.total_kopecks,o.status,o.external_payment_id,p.is_test,
-                p.checked_transaction_id,p.refunded_kopecks,p.promo_id,p.terminal_public_id,p.fiscal_source,p.fiscal_source='npd_kkt' AS npd_kkt
-         FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id WHERE o.provider='cloudpayments'
-           AND (o.id=$1 OR ($1 IS NULL AND $2::text IS NOT NULL AND o.external_payment_id=$2))
-         FOR UPDATE OF o,p"
-    ).bind(notice.invoice_id).bind(if event=="refund" {original} else {None}).fetch_optional(&mut **tx).await?;
+    let order=lock_notification_order(tx,notice.invoice_id,if event=="refund" {original} else {None}).await?;
     let Some(order) = order else {
         return Ok(10);
     };
