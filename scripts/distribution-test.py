@@ -385,6 +385,18 @@ def blog_checks():
     assert b"ftypavif" in call(location,code=200)
     assert b"ftypavif" not in request(auth=False,endpoint=location)
     assert json.loads(call(art,code=200))["phase"]=="ready"
+    uploaded=docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-H","Origin: "+origin,
+        "-b","__Host-miropencart-admin="+token,"-H","Content-Type: application/octet-stream",
+        "--data-binary","@/tmp/cover-test.avif","http://127.0.0.1:8080/admin/media/upload")
+    assert b" 201 " in uploaded[:60], uploaded[:110]
+    selected=json.loads(uploaded.split(b"\r\n\r\n",1)[1])["url"]
+    assert selected.endswith(".avif")
+    change=dict(draft_id=art_id,slug="private-art",title="Test",excerpt="Private test",
+                source_lang="ru",content="Private article",cover=selected)
+    call(desk+"/drafts/edit",change)
+    assert selected.encode() in call(desk+"?draft="+art_id,code=200)
+    call(desk+"/drafts/edit",dict(change,cover="https://invalid.example/cover.avif"),400)
+    assert sql(f"SELECT cover_url FROM ai_blog_drafts WHERE id='{art_id}' AND status='ready'")==selected.encode()
     sql(f"DELETE FROM ai_blog_drafts WHERE id='{art_id}';DELETE FROM blog_art_worker")
     print("PASS editorial queue, origin, lease, private preview, retry and worker isolation")
     plan = desk+"/plan"

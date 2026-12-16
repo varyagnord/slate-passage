@@ -7,5 +7,5 @@ TimeoutStartSec=200
 ExecStart=/usr/local/sbin/miro-art-dispatch
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=/home/varyagnord/miro-art/jobs
+ReadWritePaths=/home/varyagnord/miro-art/jobs /home/varyagnord/miro-art/results
 UMask=0077
