@@ -3,6 +3,7 @@ from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 import base64
 import hashlib
+import re
 import json
 import secrets
 import subprocess
@@ -543,6 +544,33 @@ try:
     assert sql("SELECT count(*) FROM author_notify_link_codes")==b'1'
     assert b' 303 ' in request("unlink=1",endpoint="/seller/notifications/unlink/max").splitlines()[0]
     assert sql("SELECT count(*) FROM author_notify_link_codes")==b'0'
+    # Committed webhook wakes the waiting tab. No external API or real token.
+    secret=secrets.token_urlsafe(32)
+    hook_digest=hashlib.sha256(secret.encode()).hexdigest()
+    sql(f"UPDATE author_notify_channels SET webhook_hash='{hook_digest}' WHERE provider='max'")
+    waiting=request("link=1",endpoint=link)
+    code=re.search(rb'fixture_bot[?]start=([a-zA-Z0-9_-]+)',waiting)[1].decode()
+    attempt=re.search(rb'data-attempt="([0-9a-f-]{36})"',waiting)[1].decode()
+    watch="/seller/notifications/status/"+attempt
+    assert code not in watch and b'notification-link.js' in waiting
+    assert b" 200 " not in request(auth=False,endpoint=watch).splitlines()[0]
+    with ThreadPoolExecutor(1) as pool:
+        future=pool.submit(request,endpoint=watch)
+        time.sleep(0.5)
+        assert not future.done()
+        payload=json.dumps(dict(update_type="bot_started",chat_id=40005,user=dict(user_id=40005,name="Fixture"),payload=code))
+        answer=docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-H","Content-Type: application/json",
+            "-H","X-Max-Bot-Api-Secret: "+secret,"-d",payload,"http://127.0.0.1:8080/webhooks/author-notify/max")
+        assert b" 200 " in answer.splitlines()[0]
+        updated=future.result(timeout=6)
+    for result in [updated,request(endpoint=watch)]:
+        assert b' 200 ' in result.splitlines()[0] and b'private, no-store' in result.lower()
+        assert b'data-channel-option="max"' in result and b'/unlink/max' in result and code.encode() not in result
+    assert b' 303 ' in request("notify_sales=1",endpoint="/seller/notifications/prefs").splitlines()[0]
+    assert sql("SELECT max_enabled FROM author_notification_prefs WHERE max_chat_id=40005")==b't'
+    assert b' 303 ' in request("unlink=1",endpoint="/seller/notifications/unlink/max").splitlines()[0]
+    assert b' 410 ' in request(endpoint=watch).splitlines()[0]
+    print("PASS MAX webhook wake-up, stale tab, session, missed event and unlink")
     sql("UPDATE author_notify_channels SET token_cipher=null,verified_at=null WHERE provider='max'")
     assert b' 303 ' in request("site=demo.invalid&own=yes",endpoint="/admin/treasury/project").splitlines()[0]
     assert sql("SELECT cp_owned_on('DEMO.invalid',since),cp_owned_on('demo.invalid',since-1),cp_owned_on('miropencart.ru',since) FROM cp_owned_projects")==b't|f|f'

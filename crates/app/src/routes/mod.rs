@@ -519,6 +519,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/seller/modules/{id}/statistics",get(activity::module))
         .route("/seller/messages", get(messages::seller_inbox))
         .route("/seller/notifications", get(author_notifications::seller_index))
+        .route("/seller/notifications/status/{attempt}", get(author_notifications::link_status))
         .route("/seller/notifications/prefs", post(author_notifications::seller_save_prefs).layer(DefaultBodyLimit::max(4096)))
         .route("/seller/notifications/link/{provider}", post(author_notifications::seller_start_link).layer(DefaultBodyLimit::max(1024)))
         .route("/seller/notifications/unlink/{provider}", post(author_notifications::seller_unlink).layer(DefaultBodyLimit::max(1024)))

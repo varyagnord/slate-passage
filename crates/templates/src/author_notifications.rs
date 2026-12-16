@@ -94,6 +94,7 @@ pub struct SellerNotificationsTemplate {
     pub quiet_hours_enabled: bool,
     pub quiet_start_hour: i16,
     pub quiet_end_hour: i16,
+    pub pending_link_id: String,
     pub pending_link_provider: String,
     pub pending_link_url: String,
     pub pending_link_code: String,

@@ -660,7 +660,7 @@ async fn render_seller_page(
     lang: String,
     seller_id: Uuid,
     notice: String,
-    pending_link: Option<(String, String)>,
+    pending_link: Option<(String, String, Uuid)>,
 ) -> Result<Response, AppError> {
     sqlx::query(
         "INSERT INTO author_notification_prefs (seller_id) VALUES ($1) ON CONFLICT (seller_id) DO NOTHING",
@@ -759,7 +759,7 @@ async fn render_seller_page(
         } else {
             prefs.max_chat_id.is_some()
         };
-        if let Some((ref p_prov, ref p_code)) = pending_link
+        if let Some((ref p_prov, ref p_code, _)) = pending_link
             && p_prov == &provider
             && admin_enabled
             && bot_ready
@@ -844,6 +844,9 @@ async fn render_seller_page(
         quiet_hours_enabled: prefs.quiet_hours_enabled,
         quiet_start_hour: prefs.quiet_start_hour,
         quiet_end_hour: prefs.quiet_end_hour,
+        pending_link_id: pending_link
+            .map(|(_, _, id)| id.to_string())
+            .unwrap_or_default(),
         pending_link_provider,
         pending_link_url,
         pending_link_code,
@@ -872,6 +875,8 @@ pub async fn seller_index(
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct SellerPrefsForm {
+    telegram_present: Option<String>,
+    max_present: Option<String>,
     telegram_enabled: Option<String>,
     max_enabled: Option<String>,
     notify_dm_email: Option<String>,
@@ -904,8 +909,8 @@ pub async fn seller_save_prefs(
             quiet_hours_enabled, quiet_start_hour, quiet_end_hour, updated_at
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now())
          ON CONFLICT (seller_id) DO UPDATE SET
-            telegram_enabled = CASE WHEN EXISTS(SELECT FROM author_notify_channels WHERE provider='telegram' AND enabled AND verified_at IS NOT NULL) THEN EXCLUDED.telegram_enabled ELSE author_notification_prefs.telegram_enabled END,
-            max_enabled = CASE WHEN EXISTS(SELECT FROM author_notify_channels WHERE provider='max' AND enabled AND verified_at IS NOT NULL) THEN EXCLUDED.max_enabled ELSE author_notification_prefs.max_enabled END,
+            telegram_enabled = CASE WHEN $15 AND EXISTS(SELECT FROM author_notify_channels WHERE provider='telegram' AND enabled AND verified_at IS NOT NULL) THEN EXCLUDED.telegram_enabled ELSE author_notification_prefs.telegram_enabled END,
+            max_enabled = CASE WHEN $16 AND EXISTS(SELECT FROM author_notify_channels WHERE provider='max' AND enabled AND verified_at IS NOT NULL) THEN EXCLUDED.max_enabled ELSE author_notification_prefs.max_enabled END,
             notify_dm_email = EXCLUDED.notify_dm_email,
             allow_tg_max_reply = EXCLUDED.allow_tg_max_reply,
             notify_sales = EXCLUDED.notify_sales,
@@ -933,6 +938,8 @@ pub async fn seller_save_prefs(
     .bind(form.quiet_hours_enabled.is_some())
     .bind(start_h)
     .bind(end_h)
+    .bind(form.telegram_present.is_some() || form.telegram_enabled.is_some())
+    .bind(form.max_present.is_some() || form.max_enabled.is_some())
     .execute(&state.db)
     .await?;
 
@@ -982,14 +989,14 @@ pub async fn seller_start_link(
     sqlx::query("DELETE FROM author_notify_link_codes WHERE seller_id=$1 AND provider=$2 AND consumed_at IS NULL").bind(seller_id).bind(&provider).execute(&mut *tx).await?;
     let raw_code = issue_token()?;
     let code_hash = sha256(raw_code.as_bytes());
-    sqlx::query(
+    let attempt: Uuid = sqlx::query_scalar(
         "INSERT INTO author_notify_link_codes (seller_id, provider, code_hash, expires_at)
-         VALUES ($1, $2, $3, now() + interval '15 minutes')",
+         VALUES ($1, $2, $3, now() + interval '15 minutes') RETURNING id",
     )
     .bind(seller_id)
     .bind(&provider)
     .bind(&code_hash)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
 
     tx.commit().await?;
@@ -998,9 +1005,58 @@ pub async fn seller_start_link(
         lang,
         seller_id,
         String::new(),
-        Some((provider, raw_code)),
+        Some((provider, raw_code, attempt)),
     )
     .await
+}
+
+// A wake-up is only a hint. Authorize and read committed state on each check.
+// No database connection is held while a browser waits.
+static LINK_EVENTS: std::sync::LazyLock<tokio::sync::broadcast::Sender<Uuid>> =
+    std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(128).0);
+
+pub async fn link_status(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(attempt): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let mut events = LINK_EVENTS.subscribe();
+    let user = notification_user(&state, &headers).await?;
+    for pass in 0..2 {
+        let status=sqlx::query_scalar::<_,i64>(
+            "SELECT CASE WHEN l.consumed_at IS NOT NULL THEN
+              CASE WHEN l.consumed_at = CASE WHEN l.provider='max' THEN p.max_linked_at ELSE p.telegram_linked_at END
+                THEN -1 ELSE 0 END
+              ELSE ceil(extract(epoch FROM l.expires_at-now()))::bigint END
+             FROM author_notify_link_codes l
+             JOIN author_notify_channels c ON c.provider=l.provider AND c.enabled AND c.verified_at IS NOT NULL
+             LEFT JOIN author_notification_prefs p ON p.seller_id=l.seller_id
+             WHERE l.id=$1 AND l.seller_id=$2 AND (l.consumed_at IS NOT NULL OR l.expires_at>now())")
+            .bind(attempt).bind(user).fetch_optional(&state.db).await?;
+        match status {
+            Some(-1) => return render_seller_page(&state, lang, user, String::new(), None).await,
+            Some(seconds) if seconds > 0 => {
+                if pass == 1 {
+                    break;
+                }
+                let wait = std::time::Duration::from_secs(seconds.min(20) as u64);
+                let _ = tokio::time::timeout(wait, async {
+                    while let Ok(changed) = events.recv().await {
+                        if changed == user {
+                            break;
+                        }
+                    }
+                })
+                .await;
+                if notification_user(&state, &headers).await? != user {
+                    return Err(AppError::Forbidden);
+                }
+            }
+            _ => return Ok(private_page(StatusCode::GONE)),
+        }
+    }
+    Ok(private_page(StatusCode::NO_CONTENT))
 }
 
 pub async fn seller_unlink(
@@ -1290,9 +1346,10 @@ pub async fn webhook_receive(
     }
 
     if let Some((chat_id, user_id, handle, code)) = extract_private_start(&provider, &body)
-        && let Ok(Some(_seller_id)) =
+        && let Ok(Some(linked_user)) =
             consume_link_code(&state.db, &provider, &code, chat_id, user_id, &handle).await
     {
+        let _ = LINK_EVENTS.send(linked_user);
         if let Some(ref token) = token_opt {
             let label = provider_label(&provider);
             let _ = send_direct_message(

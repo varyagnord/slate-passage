@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Мои уведомления — Кабинет автора — Мир OpenCart{% endblock %}
+{% block head_scripts %}{% if !pending_link_code.is_empty() %}<script defer src="{{ "/static/js/notification-link.js"|asset }}"></script>{% endif %}{% endblock %}
 {% block content %}
 <section class="mx-auto max-w-5xl space-y-6">
   {% include "workspace_nav.html" %}
@@ -25,26 +26,25 @@
   {% endif %}
 
   {% if !pending_link_code.is_empty() %}
-  <div class="rounded-xl border border-blue-200 bg-blue-50/70 p-4 space-y-2">
-    <p class="text-sm font-semibold text-blue-950">
-      Одноразовая ссылка привязки {% if pending_link_provider == "telegram" %}Telegram{% else %}MAX{% endif %} (действует 15 минут):
-    </p>
-    <p class="text-sm text-blue-900">
-      Откройте личный чат и нажмите «Начать». Если привязка не сработала, отправьте боту команду ниже. Не пересылайте её другим людям.
-    </p>
-    <div class="flex flex-wrap items-center gap-3 pt-1">
-      <a href="{{ pending_link_url }}" target="_blank" rel="noopener noreferrer" class="primary-button whitespace-nowrap">
-        Открыть бота {% if pending_link_provider == "telegram" %}Telegram{% else %}MAX{% endif %} →
-      </a>
-      <code class="rounded border border-blue-200 bg-white px-2.5 py-1.5 font-mono text-xs break-all text-slate-800">/start {{ pending_link_code }}</code>
-    </div><a class="inline-flex py-3 font-semibold" href="/seller/notifications">Проверить привязку →</a>
+  <div id="link-wait" aria-live="polite" data-attempt="{{ pending_link_id }}" data-channel="{{ pending_link_provider }}" class="rounded-xl border border-blue-200 bg-blue-50/70 p-5 space-y-3">
+    <h2 class="text-lg font-bold text-blue-950">Подключение {% if pending_link_provider == "telegram" %}Telegram{% else %}MAX{% endif %}</h2>
+    <p class="text-sm">Откройте личный чат и нажмите «Начать». Ссылка действует 15 минут.</p>
+    <a href="{{ pending_link_url }}" target="_blank" rel="noopener noreferrer" class="primary-button">Открыть бота ↗</a>
+    <p id="link-progress" class="text-sm font-semibold text-blue-900" role="status"></p>
+    <details><summary class="cursor-pointer py-3 text-sm">Бот не отвечает?</summary>
+      <p class="text-sm">Отправьте команду в личный чат с ботом. Не пересылайте её другим людям.</p>
+      <code class="block py-3 text-sm break-all">/start {{ pending_link_code }}</code>
+      <a class="inline-flex py-3 font-semibold" href="/seller/notifications">Проверить привязку вручную →</a>
+    </details>
+    <noscript><a href="/seller/notifications">Проверить привязку →</a></noscript>
   </div>
   {% endif %}
 
-  <div class="grid gap-5{% if channels.len() > 1 %} md:grid-cols-2{% endif %}">
+  <div id="linked-channels" class="grid gap-5{% if channels.len() > 1 %} md:grid-cols-2{% endif %}">
     {% if channels.is_empty() %}<p class="text-sm text-(--muted)">Пока доступны только настройки почты.</p>{% endif %}
     {% for ch in channels %}
-    <article class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
+    {% if ch.provider != pending_link_provider %}
+    <article data-channel-card="{{ ch.provider }}" class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
       <div class="flex items-start justify-between gap-3">
         <div>
           <h2 class="text-lg font-bold text-(--ink)">{{ ch.label }}</h2>
@@ -91,7 +91,7 @@
         {% endif %}
       </div>
       {% endif %}
-    </article>
+    </article>{% endif %}
     {% endfor %}
   </div>
 
@@ -102,9 +102,10 @@
       <p class="mt-0.5 text-xs text-(--muted)">Уведомления отправляются только по активным и подключённым каналам.</p>
     </div>
 
-    <div class="grid gap-3 sm:grid-cols-2">
+    <div id="link-preferences" class="grid gap-3 sm:grid-cols-2">
       {% for ch in channels %}{% if ch.linked %}
-      <label class="flex items-center gap-3 text-sm min-h-11">
+      <label data-channel-option="{{ ch.provider }}" class="flex items-center gap-3 text-sm min-h-11">
+        <input type="hidden" name="{{ ch.provider }}_present" value="1">
         <input type="checkbox" name="{{ ch.provider }}_enabled" value="1" {% if (ch.provider=="max" && max_enabled) || (ch.provider=="telegram" && telegram_enabled) %}checked{% endif %}>
         <strong>Получать в {{ ch.label }}</strong>
       </label>
