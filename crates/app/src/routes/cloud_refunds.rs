@@ -22,6 +22,12 @@ use crate::{
     state::AppState,
 };
 
+fn financial(value: i64) -> String {
+    if value == 0 { return "0 ₽".into(); }
+    if value < 0 { return format!("−{},{:02} ₽", value.unsigned_abs()/100, value.unsigned_abs()%100) }
+    Kopecks(value).to_string()
+}
+
 const ORDER: &str = "
     SELECT o.id,o.buyer_id,m.title,o.status,o.total_kopecks,p.refunded_kopecks,
            p.is_test,p.smoke,p.terminal_public_id,o.external_payment_id AS transaction,
@@ -73,8 +79,8 @@ impl Order {
         Ok((
             format!(
                 "Списано у автора {} · у площадки {}",
-                Kopecks(seller),
-                Kopecks(platform)
+                financial(seller),
+                financial(platform)
             ),
             items == 1
                 && seller >= 0
@@ -149,6 +155,7 @@ pub async fn editor(
         None
     };
     let mut template = AdminCloudRefundTemplate {
+        tracking: false, gateway: String::new(), ofd: String::new(),
         lang,
         order_id: String::new(),
         title: String::new(),
@@ -185,7 +192,7 @@ pub async fn editor(
             template.reason =
                 Some("Остановлено до сверки позиций заказа и проводок с возвратами банка.");
         }
-        template.title = order.title;
+        template.title = order.title.clone();
         template.is_test = order.is_test;
         template.receipt = if order.npd_kkt {
             "Чек НПД и корректировку дохода проверьте отдельно".into()
@@ -200,41 +207,73 @@ pub async fn editor(
                 }
                 _ => format!(
                     "Нужна сверка. Чеки возврата подтверждены на {}",
-                    Kopecks(confirmed)
+                    financial(confirmed)
                 ),
             }
         };
-        let operations: Vec<(i64,String,String,String,String)> = sqlx::query_as(
+        let operations: Vec<(i64,String,String,String,String,Option<String>)> = sqlx::query_as(
             "SELECT r.amount_kopecks,r.status,to_char(r.created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),
-              coalesce(u.display_name,'—'),coalesce(r.operator_reason,'—')
+              coalesce(u.display_name,'—'),coalesce(r.operator_reason,'—'),r.transaction_id
               FROM cloudpayments_refund_requests r LEFT JOIN users u ON u.id=r.actor_id WHERE r.order_id=$1
              ORDER BY r.created_at DESC LIMIT 20",
         ).bind(order.id).fetch_all(&state.db).await?;
-        if template.reason.is_none()
-            && operations
-                .iter()
-                .any(|(_, status, ..)| matches!(status.as_str(), "sending" | "sent" | "review"))
+        if let Some((value,status,_,_,_,reference)) = operations.iter()
+            .find(|(_,status,..)| matches!(status.as_str(),"sending"|"sent"|"review"))
         {
-            template.reason =
-                Some("Есть незавершённый запрос. Сверьте его состояние в CloudPayments.");
+            template.reason.get_or_insert("Возврат уже запрошен. Повторная отправка заблокирована.");
+            template.tracking = status != "review";
+            if order.refunded_kopecks == 0 && !order.npd_kkt {
+                template.receipt = "Чек возврата ожидает подтверждения операции. Повторно оформлять возврат не нужно.".into();
+            }
+            if let Some(id) = reference.as_deref().filter(|v| transaction_id(v)) {
+                let info = tokio::time::timeout(std::time::Duration::from_secs(3),
+                    refund_progress(&state,&order,id,*value)).await.ok().flatten()
+                    .unwrap_or("Статус банка пока не удалось сверить. Дождитесь уведомления.");
+                template.gateway = format!("CloudPayments · № {id} · {info}");
+            }
         }
+        if order.local_kkt && order.refunded_kopecks > 0 {
+            let (total,received,printed,unsent,docs,jobs):(i64,i64,i64,i64,String,i64) = sqlx::query_as(
+                "SELECT coalesce(sum(j.amount),0)::bigint, count(j.ofd_at),count(j.proof),
+                  count(*) FILTER(WHERE j.delivery='site' AND j.emailed IS NULL),
+                  coalesce(string_agg('№ '||r.document_number,', ' ORDER BY j.created_at),''),count(*)
+                 FROM mspos_jobs j LEFT JOIN cloudkassir_receipts r ON r.order_id=j.order_id
+                   AND r.kind=j.kind AND r.source='mspos' AND r.refund_transaction_id=substr(j.operation,7)
+                 WHERE j.order_id=$1 AND j.kind='IncomeReturn'")
+                .bind(order.id).fetch_one(&state.db).await?;
+
+            template.ofd = if total != order.refunded_kopecks {
+                "Сумма заданий кассы расходится с возвратами. Требуется сверка.".into()
+            } else if printed < jobs || printed == 0 {
+                template.tracking=true;
+                "MSPOS-K · Ожидаем формирования чека возврата.".into()
+            } else if received < printed {
+                template.tracking=true;
+                "Чек сформирован. Ждём подтверждения ОФД.".into()
+            } else if unsent > 0 {
+                template.tracking=true;
+                format!("ОФД подтвердил чек возврата {docs}. Письмо ожидает отправки.")
+            } else { format!("ОФД подтвердил возврат · ФД {docs}") };
+        }
+        if template.tracking { template.reason.get_or_insert("Дождитесь завершения предыдущей операции."); }
         if template.reason.is_none() && !admin.fresh {
             template.reason = Some("Для отправки возврата необходим свежий вход с Passkey.");
         }
         template.operations = operations
             .into_iter()
-            .map(|(amount, status, when, actor, note)| {
+            .map(|(amount, status, when, actor, note, reference)| {
                 (
                     Kopecks(amount),
                     match status.as_str() {
                         "confirmed" => "Подтверждён",
                         "rejected" => "Отклонён",
-                        "sent" => "Ожидает подтверждения CloudPayments",
+                        "sent" => "Запрос принят, ждём уведомления CloudPayments",
+                        "sending" => "Запрос отправляется",
                         _ => "Требуется сверка в CloudPayments",
                     },
                     when,
                     actor,
-                    note,
+                    reference.filter(|id|transaction_id(id)).map_or_else(||note.clone(),|id|format!("{note} · № {id}")),
                 )
             })
             .collect();
@@ -503,6 +542,23 @@ async fn provider_matches(
         && model["AccountId"]
             .as_str()
             .is_none_or(|id| id == order.buyer_id.to_string())
+}
+
+// Read-only evidence. Never submit another refund or post a receipt on a page view.
+async fn refund_progress(state:&AppState, order:&Order, id:&str, value:i64) -> Option<&'static str> {
+    let creds=super::cloud_checkout::payment_credentials(state,order.npd_kkt,order.is_test,order.terminal_public_id.as_deref())?;
+    let result=provider_call(state,&creds,"payments/get",json!({"TransactionId":id.parse::<u64>().ok()?}),None).await?;
+    let m=&result["Model"];
+    if result["Success"]!=true || m["Type"]!=1 || m["TestMode"]!=order.is_test || m["Currency"]!="RUB"
+        || transaction_value(&m["TransactionId"]).as_deref()!=Some(id)
+        || transaction_value(&m["OriginalTransactionId"])?!=*order.transaction.as_ref()?
+        || m["InvoiceId"]!=order.id.to_string() || money(&m["Amount"])!=Some(value) { return None; }
+    match m["Status"].as_str()? {
+        "Authorized"=>Some("Возврат авторизован. Обработка из дневного оборота может занять до 5 часов. Если время вышло, обратитесь в CloudPayments."),
+        "Completed"=>Some("Банк завершил возврат. Ожидаем уведомления магазина. Если статус не меняется, проверьте доставку Refund."),
+        "Declined"|"Cancelled"=>Some("Банк не завершил операцию. Требуется ручная сверка."),
+        _=>None,
+    }
 }
 
 async fn provider_call(

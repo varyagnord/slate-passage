@@ -1,9 +1,18 @@
 {% extends "admin_shell.html" %}
 {% block title %}Возврат CloudPayments — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/refund-status.js"|asset }}"></script>{% endblock %}
 {% block admin_content %}
 <a class="admin-link" href="/admin/payments">← Эквайринг и чеки</a>
 <h1 class="mt-2 text-3xl font-bold tracking-tight">Возврат CloudPayments</h1>
-<section class="surface mt-5 space-y-4">
+<section id="refund-status" class="surface mt-5 space-y-4" data-order="{{ order_id }}" data-tracking="{{ tracking }}">
+  {% if !order_id.is_empty() %}
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <strong role="status">{% if tracking %}Проверяем возврат · обновление каждые 15 секунд{% else %}Состояние заказа{% endif %}</strong>
+    <a class="admin-link" href="?order={{ order_id }}">Обновить статус ↻</a>
+  </div>
+  {% if !gateway.is_empty() %}<p class="rounded-xl border p-4 font-semibold">{{ gateway }}</p>{% endif %}
+  {% if !ofd.is_empty() %}<p class="rounded-xl border p-4 font-semibold">{{ ofd }}</p>{% endif %}
+  {% endif %}
   <form method="get" action="/admin/payments/refunds" class="flex flex-wrap items-end gap-3">
     <label class="block text-sm">Номер заказа
       <input class="field-input mt-1 min-w-64" name="order" value="{{ order_id }}" required maxlength="36" autocomplete="off">
@@ -13,7 +22,7 @@
   {% if order_id.is_empty() %}
   <h2 class="font-semibold">Последние оплаты · Москва</h2>
   {% for (id,when,paid,returned,test) in recent %}
-  <a class="block border-b py-3 text-sm break-all" href="?order={{ id }}"><span class="admin-link">{{ id }}</span> {% if test %}· Тест{% endif %}<br>{{ when }} · оплачено {{ paid }} · возвращено {{ returned }}</a>
+  <a class="block border-b py-3 text-sm break-all" href="?order={{ id }}"><span class="admin-link">{{ id }}</span> {% if test %}· Тест{% endif %}<br>{{ when }} · оплачено {{ paid }} · возвращено {% if returned.0 == 0 %}0 ₽{% else %}{{ returned }}{% endif %}</a>
   {% endfor %}
   {% else %}
   <a class="admin-link" href="/admin/payments/refunds">← Последние оплаты</a>
@@ -21,8 +30,8 @@
   {% if is_test %}<p class="text-sm text-(--muted)">Тестовый заказ</p>{% endif %}
   <dl class="grid gap-3 text-sm sm:grid-cols-3">
     <div><dt>Оплачено</dt><dd class="font-semibold">{{ paid }}</dd></div>
-    <div><dt>Возвращено</dt><dd class="font-semibold">{{ refunded }}</dd></div>
-    <div><dt>Остаток к возврату</dt><dd class="font-semibold">{{ remaining }}</dd></div>
+    <div><dt>Возвращено</dt><dd class="font-semibold">{% if refunded.0 == 0 %}0 ₽{% else %}{{ refunded }}{% endif %}</dd></div>
+    <div><dt>{% if tracking %}Остаток по учёту{% else %}Остаток к возврату{% endif %}</dt><dd class="font-semibold">{% if remaining.0 == 0 %}0 ₽{% else %}{{ remaining }}{% endif %}</dd></div>
   </dl>
   <p class="text-sm">{{ accounting }}</p>
   <p role="status">{{ receipt }}</p>

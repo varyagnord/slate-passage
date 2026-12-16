@@ -986,6 +986,9 @@ pub struct AdminPaymentsTemplate {
 #[derive(Template)]
 #[template(path = "admin_cloud_refund.html")]
 pub struct AdminCloudRefundTemplate {
+    pub tracking: bool,
+    pub gateway: String,
+    pub ofd: String,
     pub lang: String,
     pub order_id: String,
     pub title: String,

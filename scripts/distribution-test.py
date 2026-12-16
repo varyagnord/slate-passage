@@ -87,6 +87,32 @@ def order_checks():
     sql(f"UPDATE orders SET status='paid',paid_at=now(),external_payment_id='775551',fiscal_receipt_status='submitted' WHERE id='{order}'")
     get("paid","?payment=fail",True)
     get("paid","?payment=fail")
+    endpoint="/admin/payments/refunds?order="+order
+    receipt = {"Items":[{"price":10,"quantity":1,"amount":10}],"amounts":{"electronic":10}}
+    payload = json.dumps({"cloudpayments":{"customerReceipt":receipt}})
+    sql(f"""UPDATE orders SET fiscal_receipt_payload='{payload}' WHERE id='{order}';
+    INSERT INTO cloudpayments_refund_requests(id,order_id,actor_id,amount_kopecks,prior_refunded_kopecks,status,transaction_id)
+    VALUES(gen_random_uuid(),'{order}','019af100-0000-7000-8000-000000000001',1000,0,'sent','775552');""")
+    pending=request(endpoint=endpoint)
+    assert b'data-tracking="true"' in pending and '0 ₽'.encode() in pending and 'Бесплатно'.encode() not in pending, pending[:150]
+    assert b'name="request_id"' not in pending
+    import hmac
+    body=urlencode(dict(InvoiceId=order, PaymentTransactionId="775551",TransactionId="775552",
+                        Amount="10.00", OperationType="Refund", DateTime="2026-12-16 16:00:00"))
+    signature=base64.b64encode(hmac.digest(b"isolated",body.encode(),"sha256")).decode()
+    for _ in range(2):
+        result=docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-H","Content-HMAC: "+signature,
+                      "-d",body,"http://127.0.0.1:8080/webhooks/cloudpayments/refund")
+        assert b'"code":0' in result, result[-250:]
+    assert sql(f"SELECT count(*) FROM mspos_jobs WHERE order_id='{order}' AND kind='IncomeReturn'")==b'1'
+    assert sql(f"SELECT status FROM cloudpayments_refund_requests WHERE order_id='{order}'")==b'confirmed'
+    assert sql(f"SELECT count(*) FROM ledger_entries WHERE order_id='{order}' AND entry_type='refund_debit'")==b'1'
+    assert 'Ожидаем формирования чека'.encode() in request(endpoint=endpoint)
+    sql(f"UPDATE mspos_jobs SET claimed_at=now(), proof='{{}}' WHERE order_id='{order}'")
+    assert 'Ждём подтверждения ОФД'.encode() in request(endpoint=endpoint)
+    sql(f"UPDATE mspos_jobs SET ofd_at=now(),delivery='ofd' WHERE order_id='{order}'")
+    assert b'data-tracking="false"' in request(endpoint=endpoint)
+    print("PASS refund status, duplicate Refund webhook, single ledger entry and MSPOS job")
     sql(f"UPDATE orders SET status='refunded',fiscal_receipt_status='refund_confirmed' WHERE id='{order}'")
     get("refunded","?payment=success")
     print("PASS authenticated order, untrusted redirects, fragment and terminal states")
@@ -406,7 +432,6 @@ try:
          VALUES(decode('{digest}','hex'),'019af100-0000-7000-8000-000000000001',
          now()+interval '3 minutes',now(),now())""")
     fiscal_checks()
-    order_checks()
     newsroom_checks()
     provider_checks()
     page = request()
@@ -429,6 +454,7 @@ try:
     print("Distribution plan OK")
     blog_checks()
     channel_checks()
+    order_checks()
 finally:
     for container in reversed(containers):
         subprocess.run(["docker", "rm", "-fv", container], check=True, stdout=subprocess.DEVNULL)
