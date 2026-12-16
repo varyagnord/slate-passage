@@ -2,11 +2,17 @@ use super::*;
 use crate::services::media;
 use std::collections::HashSet;
 
-pub const COVERS: [&str; 4] = [
+pub const COVERS: [&str; 10] = [
     "/static/editorial/notify.avif",
     "/static/editorial/speed.avif",
     "/static/editorial/cache.avif",
     "/static/editorial/modules.avif",
+    "/static/editorial/parcel.avif",
+    "/static/editorial/find.avif",
+    "/static/editorial/gallery.avif",
+    "/static/editorial/pay.avif",
+    "/static/editorial/link.avif",
+    "/static/editorial/prices.avif",
 ];
 
 pub fn article_html(origin: &str, html: &str) -> String {

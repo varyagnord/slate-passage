@@ -77,7 +77,7 @@
   function showCover(){
     const path=cover.value.trim();
     img.hidden=true;
-    if (!/^\/(media\/images\/[a-f0-9-]{36}|static\/editorial\/(notify|speed|cache|modules))\.avif$/.test(path)){
+    if (!/^\/(media\/images\/[a-f0-9-]{36}|static\/editorial\/(notify|speed|cache|modules|parcel|find|gallery|pay|link|prices))\.avif$/.test(path)){
       img.removeAttribute('src');
       status.textContent=path?'Проверьте путь к AVIF в медиатеке.':'Для Дзена добавьте обложку AVIF шириной от 700 px.';
       return;

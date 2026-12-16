@@ -1,0 +1,20 @@
+const {chromium}=require('playwright'),{execFileSync:run}=require('child_process');
+const ink='#152445',blue='#3361f6',cream='#fffcf4',gold='#ffc837',coral='#ff724e',green='#38c9a0'
+const group=(x,y,r,s)=>'<g transform="translate('+x+' '+y+') rotate('+r+')">'+s+'</g>'
+const path=(d,c='none')=>'<path d="'+d+'" fill="'+c+'"/>'
+const circle=(x,y,r,c)=>'<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+c+'"/>'
+const box=(x,y,w,h,c,r=14)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+c+'"/>'
+const star=(x,y,z)=>group(x,y,0,'<g transform="scale('+z+')">'+path('M0 -32 Q3 -3 29 0 Q3 3 0 32 Q-3 3 -29 0 Q-3 -3 0 -32',cream)+'</g>')
+const panel=(x,y,w,h,r,c)=>group(x,y,r,box(8,12,w,h,ink,20)+box(0,0,w,h,c,20))
+const check=(x,y)=>group(x,y,-6,circle(5,6,56,ink)+circle(0,0,56,green)+path('M-28 1L-9 20L30 -21'))
+const lens=(x,y)=>group(x,y,-10,path('M51 53L121 124Q147 145 158 120L78 29Z',gold)+circle(0,0,92,blue)+circle(0,0,70,cream)+path('M-43 -17Q-36 -45 -6 -46'))
+const parcel=group(156,119,-4,box(0,0,235,150,blue)+path('M94 0V60L120 46L141 60V0',gold)+box(20,99,67,30,cream,4))+group(387,135,-4,path('M0 0H82L146 77V135H0Z',gold)+path('M24 19H74L117 69H24Z',cream))+[250,459].map(x=>circle(x,278,41,ink)+circle(x,278,20,cream)).join('')+path('M95 176H122 M86 204H130 M109 232H124')+check(491,111)
+const find=group(172,100,-6,box(10,12,298,228,ink,22)+box(0,0,298,228,cream,22)+box(23,23,241,50,gold)+path('M45 48H159')+box(25,94,83,103,green)+path('M141 110H231M141 144H199M141 177H222'))+lens(398,175)
+const gallery=group(158,115,-12,box(7,11,308,231,ink)+box(0,0,308,231,gold))+group(247,65,8,box(7,11,308,231,ink)+box(0,0,308,231,cream)+box(19,19,270,192,blue)+circle(214,74,32,gold)+path('M19 157L96 78L229 211H19Z',green)+path('M95 211L200 127L289 202V211Z',gold))+check(510,290)
+const pay=group(136,150,-11,box(8,10,290,182,ink,23)+box(0,0,290,182,blue,23)+box(0,38,290,31,ink,1)+box(28,92,55,42,gold,6)+path('M27 150H95 M116 150H166'))+group(376,48,9,path('M0 0H167V262L142 245L119 262L95 245L72 262L48 245L21 262L0 245Z',cream)+path('M26 48H134M26 78H99M26 137H66M94 137H133 M26 172H138'))+check(466,282)
+const link=group(345,205,-34,box(-183,-63,162,126,blue,60)+box(-146,-26,86,52,cream,25)+box(24,-63,162,126,gold,60)+box(60,-26,88,52,cream,25)+box(-91,-19,185,38,green,19)+path('M0 -70V-109 M-35 -74L-55 -99M35 -74L55 -99 M0 70V109M-35 74L-55 99 M35 74L55 99'))+check(508,265)
+const prices=group(143,104,-6,box(9,13,306,235,ink)+box(0,0,306,235,cream)+box(0,0,306,48,blue,9)+path('M104 48V235M212 48V235 M0 111H306 M0 170H306')+circle(48,81,12,green)+circle(48,140,12,green)+circle(48,199,12,coral))+group(405,75,27,path('M0 60L85 0L175 60V228Q175 242 159 242H16Q0 242 0 228Z',gold)+circle(85,55,16,cream)+path('M35 135H140M35 168H119'))+check(510,297)
+const scenes=[['parcel','#ffdfa8',parcel],['find','#cbdfff',find],['gallery','#caefdf',gallery],['pay','#ffe8b5',pay],['link','#d6e8ff',link],['prices','#c9efe3',prices]]
+;(async()=>{let b=await chromium.launch({executablePath:'/usr/bin/chromium-browser'}),p=await b.newPage({viewport:{width:1440,height:810}});for(let [name,bg,art] of scenes){
+let svg='<svg width="1440" height="810" viewBox="0 0 720 405" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="grid" width="21" height="21" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1.1" fill="'+ink+'" opacity=".22"/></pattern></defs><rect width="720" height="405" fill="'+bg+'"/><rect width="720" height="405" fill="url(#grid)"/><g stroke="'+ink+'" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">'+star(106,98,.87)+star(616,291,.83)+star(593,65,.53)+circle(136,324,9,coral)+circle(635,185,7,cream)+art+'</g></svg>'
+await p.setContent('<style>body{margin:0}</style>'+svg);let png=await p.screenshot();run('ffmpeg',['-loglevel','error','-y','-i','pipe:0','-c:v','libaom-av1','-still-picture','1','-cpu-used','6','-crf','19','-pix_fmt','yuv420p','crates/templates/static/editorial/'+name+'.avif'],{input:png})}await b.close()})()
