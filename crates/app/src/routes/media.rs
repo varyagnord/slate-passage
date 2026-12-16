@@ -51,6 +51,8 @@ pub async fn editor(
 pub struct Upload {
     #[serde(default)]
     photo: bool,
+    #[serde(default)]
+    diagram: bool,
 }
 
 async fn upload_for(
@@ -59,7 +61,11 @@ async fn upload_for(
     bytes: Bytes,
     options: Upload,
 ) -> Result<impl IntoResponse + use<>, AppError> {
-    let result = media::import(state, Some(user), &bytes, options.photo).await;
+    let result = if options.diagram {
+        media::import_diagram(state, user, &bytes).await
+    } else {
+        media::import(state, Some(user), &bytes, options.photo).await
+    };
     Ok(visitor::no_store(match result {
         Ok(image) => (StatusCode::CREATED, Json(image)).into_response(),
         Err(error) => {
@@ -127,7 +133,7 @@ pub async fn upload_seller(
 ) -> Result<impl IntoResponse, AppError> {
     require_same_origin(&state, &headers)?;
     let user = seller_id(&state, &headers).await?;
-    upload_for(&state, user, bytes, options).await
+    upload_for(&state, user, bytes, Upload {diagram:false,..options}).await
 }
 
 #[derive(Deserialize)]

@@ -1737,3 +1737,18 @@ pub struct SupportStages {
     pub lang:String,
     pub stages:Vec<(String,String,i32,String,Kopecks,String,bool)>,
 }
+
+#[derive(Template)]
+#[template(path = "editorial_plan.html")]
+pub struct EditorialPlanTemplate {
+    pub today: String,
+    pub tasks: Vec<(String,String,String,i64,String,String,bool)>,
+    pub ideas: Vec<(String,String,i64)>,
+    pub stats: Vec<(String,String,i64,i64,i64,bool)>,
+    pub matches: Vec<(String,String,String)>,
+    pub checked: String,
+    pub message: String,
+    pub status: String,
+    pub drafts: bool,
+    pub vector: bool,
+}

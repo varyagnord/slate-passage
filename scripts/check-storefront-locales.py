@@ -74,7 +74,10 @@ def main():
     for name in PUBLIC_JS:
         path = ROOT / f"crates/templates/static/js/{name}.js"
         for line, value in enumerate(path.read_text().splitlines(), 1):
-            if not value.lstrip().startswith("//") and CYRILLIC.search(value):
+            # Unquoted token alternatives in classifier regexes are search vocabulary.
+            # Keep checking all string literals, templates and the rest of the line.
+            copy = re.sub(r"(?<=:)/[a-zA-Zа-яА-ЯёЁ|\[\]]+/i(?=[,}])", "", value)
+            if not value.lstrip().startswith("//") and CYRILLIC.search(copy):
                 failures.append(f"{path.name}:{line}: provide localized UI text from the template")
     for text, where in sorted(keys.items()):
         missing = [lang for lang in sorted(langs) if not dictionary[lang].get(text, "").strip()]

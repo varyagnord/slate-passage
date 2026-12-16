@@ -1,0 +1,72 @@
+{% extends "admin_shell.html" %}
+{% block title %}Редакционный календарь — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="space-y-5">
+  <a class="admin-link" href="/admin/blog">← Редактор статей</a>
+  <h1 class="text-3xl font-bold tracking-tight">Редакционный календарь</h1>
+  <nav class="flex flex-wrap gap-4"><a class="admin-link" href="#week">План · {{ tasks.len() }}</a><a class="admin-link" href="#ideas">Спрос читателей</a><a class="admin-link" href="#results">Результаты статей</a></nav>
+  <section class="surface space-y-3">
+    <h2 class="text-xl font-bold">О чём пишем?</h2>
+    <form method="post" action="/admin/blog/plan" class="space-y-3">
+      <label class="block">Тема статьи<textarea name="topic" required minlength="4" maxlength="300" rows="2" class="field-input w-full" placeholder="Например, как найти заказ после оплаты">{{ checked }}</textarea></label>
+      <div class="flex flex-wrap gap-3 items-end">
+        <label>Дата выпуска · МСК<input class="field-input block" type="date" name="due" required value="{{ today }}"></label>
+        <button class="primary-button" name="action" value="add">В план</button>
+        <button class="admin-link" name="action" value="check">Найти похожие статьи</button>
+      </div>
+    </form>
+    <p class="text-sm text-slate-600">Выпуск вручную. {% if vector %}Для поиска по смыслу тема передаётся модели эмбеддингов. Исключите персональные данные.{% else %}Включён поиск по словам.{% endif %}</p>
+    {% if !message.is_empty() %}<p role="status">{{ message }}</p>{% endif %}
+    {% for (slug,title,score) in matches %}<a class="admin-link block" href="/blog/{{ slug }}">{{ title }} · {{ score }} из 100</a>{% endfor %}
+  </section>
+  <section class="surface space-y-4" id="week">
+    <h2 class="text-xl font-bold">Ближайшие выпуски</h2>
+    {% if tasks.is_empty() %}<p>Пока нет запланированных статей. Добавьте тему выше или выберите вопрос читателей.</p>{% endif %}
+    {% for (id,day,title,ver,draft,state,late) in tasks %}
+    <div class="border-t pt-4 space-y-2">
+      <p class="text-sm {% if late %}text-amber-800{% endif %}">{% if late %}Срок прошёл · {% endif %}{{ day }}</p>
+      <h3 class="font-bold break-words">{{ title }}</h3>
+      {% if state.as_str()=="ready" %}<a class="admin-link" href="/admin/blog?draft={{ draft }}">Проверить черновик →</a>
+      {% else if state.as_str()=="queued" %}<p>Черновик готовится</p>
+      {% else if drafts %}
+      <form method="post" action="/admin/blog/drafts"><input type="hidden" name="topic" value="{{ title }}"><input type="hidden" name="plan" value="{{ id }}"><input type="hidden" name="source_lang" value="ru"><input type="hidden" name="module" value="">
+        <button class="admin-link">{% if state.as_str()=="failed" %}Повторить генерацию{% else %}Подготовить черновик ИИ{% endif %}</button></form>
+      {% endif %}
+      <form method="post" action="/admin/blog/plan" class="flex flex-wrap gap-3 items-center">
+        <input type="hidden" name="id" value="{{ id }}"><input type="hidden" name="revision" value="{{ ver }}">
+        <input type="date" name="due" required value="{{ day }}" aria-label="Дата выпуска {{ title }}" class="field-input">
+        <button class="admin-link" name="action" value="move">Перенести</button>
+        <button class="admin-link" name="action" value="archive">Убрать из плана</button>
+      </form>
+    </div>
+    {% endfor %}
+    {% if !drafts %}<p>Генерация черновиков отключена в <a class="admin-link" href="/admin/ai">настройках ИИ</a>. Для ручного выпуска откройте редактор и после публикации уберите тему из плана.</p>{% endif %}
+  </section>
+  <section class="surface space-y-4" id="ideas">
+    <h2 class="text-xl font-bold">Спрос читателей</h2>
+    <p class="text-sm">На форуме смотрим просмотры вопросов без ответа. Для поиска и поддержки нужны минимум три события по теме за 30 дней. Заголовок вопроса можно уточнить перед добавлением.</p>
+    {% if ideas.is_empty() %}<p>Подходящих вопросов пока нет.</p>{% endif %}
+    {% for (source,title,hits) in ideas %}
+    <form method="post" action="/admin/blog/plan" class="border-t pt-3 space-y-2">
+      <label class="block text-sm">{{ source }} · {{ hits }} {% if source.as_str()=="Форум" %}просм.{% else %}событ.{% endif %}
+      <input class="field-input w-full" name="topic" value="{{ title }}" maxlength="300" minlength="4" required></label>
+      <div class="flex flex-wrap gap-3 items-center"><input type="date" class="field-input" name="due" required aria-label="Дата статьи" value="{{ today }}"><button class="admin-link" name="action" value="add">В план</button></div>
+    </form>
+    {% endfor %}
+  </section>
+  <section class="surface space-y-4" id="results">
+    <h2 class="text-xl font-bold">Результаты статей за 30 дней</h2>
+    <p class="text-sm">События с согласием на аналитику. Показ конца текста не гарантирует прочтение. Переход учитывается при первом нажатии на ссылку модуля за просмотр.</p>
+    {% if vector %}
+    <form method="post" action="/admin/blog/plan">
+      <button class="admin-link" name="action" value="sync">Обновить индекс по смыслу</button>
+      <p class="text-sm">До 32 новых или изменённых статей за запуск. {% if status=="failed" %}Ошибка. Проверьте шлюз и лимиты.{% else if status=="queued" || status=="running" %}Идёт обработка. Обновите страницу позднее.{% else if status=="done" %}Последний запуск завершён.{% endif %}</p>
+    </form>
+    {% endif %}
+    {% for (slug,title,views,ends,clicks,indexed) in stats %}
+      <div class="border-t pt-3"><a class="admin-link" href="/blog/{{ slug }}">{{ title }}</a>
+      <p class="text-sm">{{ views }} просмотров · {{ ends }} до конца · {{ clicks }} к модулям{% if vector %} · {% if indexed %}В индексе{% else %}Ожидает индексации{% endif %}{% endif %}</p></div>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

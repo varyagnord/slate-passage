@@ -64,6 +64,43 @@ def blog_checks():
     desk = "/admin/blog"
     assert b'id="rules"' in call(desk, code=200)
     assert b'blog-desk.js' in call(desk, code=200)
+    plan = desk+"/plan"
+    assert b" 303 " in request(auth=False,endpoint=plan).splitlines()[0]
+    assert b"no-store" in request(endpoint=plan)
+    add = dict(action="add",topic="Check cache <button>",due="2027-01-29")
+    assert b" 403 " in request(urlencode(add),"https://example.invalid",endpoint=plan).splitlines()[0]
+    call(plan,dict(add,due="2027-02-29"),400)
+    call(plan,add)
+    call(plan,add,409)
+    rendered = call(plan,code=200)
+    assert b"Check cache" in rendered and b"Check cache <button>" not in rendered
+    key = sql("SELECT id FROM editorial_plan").decode()
+    change = dict(action="move",id=key,revision=1,due="2027-02-02")
+    call(plan,change)
+    call(plan,change,409)
+    call(plan,dict(action="archive",id=key,revision=2))
+    assert b"Check cache" not in call(plan,code=200)
+    assert b"opencart-cache-checklist" in call(plan,dict(action="check",topic="OpenCart"),200)
+    sample=secrets.token_urlsafe(32)
+    def signal(subject,code=204):
+        reply=docker("exec",site,"curl","-sS","-i","-H","Host: miropencart.ru","-H","Origin: "+origin,
+                     "-b","miro_analytics="+sample,"--json",'{"kind":"search","subject":"'+subject+'"}',
+                     "http://localhost:8080/api/v1/editorial/signal")
+        assert int(reply.split()[1])==code,reply[:90]
+    signal("personal-query",400)
+    signal("cache")
+    assert sql("select count(*) from editorial_daily")==b"0"
+    sql(f"INSERT INTO promotion_visitors(token_hash,policy_version,expires_at) VALUES(decode('{hashlib.sha256(sample.encode()).hexdigest()}','hex'),'analytics-1',now()+interval '10 minutes')")
+    for _ in range(3):
+        signal("cache")
+    sql("UPDATE promotion_visitors SET revoked_at=now()")
+    signal("cache")
+    assert sql("select hits from editorial_daily where subject='cache'")==b"3"
+    assert "устаревшей страницы".encode() in call(plan,code=200)
+    sql("CREATE EXTENSION IF NOT EXISTS vector")
+    sql("INSERT INTO editorial_vectors SELECT id,'demo',md5(body),ARRAY[1,2]::real[] FROM editorial_sources")
+    assert sql("select count(*) from editorial_vectors v join editorial_sources s on s.id=v.object_id and md5(s.body)=v.fingerprint where (v.embedding::vector <=> ARRAY[1,2]::real[]::vector)<0.001")==b"4"
+    print("Editorial calendar, consent, demand, pgvector and stale updates OK")
     rule = dict(instructions="REVIEW_CONTENT", revision=0)
     assert b" 403 " in request(urlencode(rule), "https://example.invalid", endpoint=desk+"/rules").splitlines()[0]
     call(desk+"/rules", rule)

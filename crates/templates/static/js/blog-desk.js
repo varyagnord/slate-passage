@@ -4,6 +4,76 @@
   if (location.hash==='#rules' && document.querySelector('#rules')) document.querySelector('#rules').open=true;
   const $=id=>document.getElementById(id);
   const text=$('post-text'), cover=$('cover'), img=$('blog-cover'), status=$('cover-info');
+  const canvas=$('flow-preview'), steps=$('flow-steps'), note=$('flow-note'), insert=$('flow-add');
+  $('art-panel').hidden=false;
+  function brief(){
+    const scene=$('art-scene').value.trim()||$('post-excerpt').value.trim()||'Уточните действие главного героя';
+    const story=$('post-title').value+' '+scene;
+    const developer=/код|php|разработ|ocmod|отлад|шаблон/i.test(story);
+    const example=/чек|фискал|54-фз|эдо/i.test(story)?14:/вход|авторизац|oauth/i.test(story)?16:/документац|инструкц/i.test(story)?17:15;
+    $('art-brief').value=[
+      'Мир OpenCart · обложка 1440 × 810. Тема — '+$('post-title').value.trim(),
+      'Один главный сюжет — '+scene,
+      'Эталон стиля — 02-approved-articles-cobalt-amber.jpg. Сохранить характер линий и палитру. Создать самостоятельную композицию.',
+      'Тёплая редакционная векторная иллюстрация. Светлый фон, тёмный контур, кобальтовый синий и янтарный, зелёный для результата. Один герой или предмет, одна ясная деталь. Оставить поля 10%.',
+      'Визуальные ориентиры из брендбука — персонаж '+(developer?'09, разработчик':'10, владелец магазина')+', пример композиции '+example+'. Не копировать посторонние детали примера.',
+      'Без надписей, цифр, логотипов, выдуманных экранов и персональных данных. Проверить читаемость в миниатюре.'
+    ].join('\n');
+  }
+  ['art-scene','post-title','post-excerpt'].forEach(id=>$(id).addEventListener('input',brief));
+  $('art-panel').addEventListener('toggle',brief);
+  brief();
+  let pending=false;
+  function draw(){
+    const rows=steps.value.split('\n').map(s=>s.trim()).filter(Boolean);
+    const valid=rows.length>=2 && rows.length<=5 && rows.every(s=>Array.from(s).length<=40);
+    canvas.hidden=!valid;
+    insert.disabled=!valid || pending;
+    note.textContent=valid?'Проверьте последовательность и подписи.':'Нужно от двух до пяти строк, до 40 знаков в каждой.';
+    if (!valid) return;
+    canvas.width=1440; canvas.height=rows.length*196+64;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#fffbf2';ctx.fillRect(0,0,1440,canvas.height);
+    rows.forEach((s,i)=>{
+      const y=130+i*196;
+      ctx.fillStyle=i===rows.length-1?'#dcfce7':'#e0ebff';
+      ctx.lineWidth=5;ctx.strokeStyle='#17233d';
+      ctx.beginPath();ctx.roundRect(44,y-72,1352,144,36);ctx.fill();ctx.stroke();
+      ctx.fillStyle='#ffba36';ctx.beginPath();ctx.arc(136,y,46,0,2*Math.PI);ctx.fill();ctx.stroke();
+      ctx.fillStyle='#17233d';ctx.font='bold 54px sans-serif';ctx.textBaseline='middle';
+      ctx.textAlign='center';ctx.fillText(String(i+1),136,y+2);
+      ctx.textAlign='left';ctx.font='bold 50px sans-serif';ctx.fillText(s,220,y+2,1120);
+      if(i) {ctx.beginPath();ctx.moveTo(701,y-108);ctx.lineTo(720,y-88);ctx.lineTo(739,y-108);ctx.stroke();}
+    });
+    return rows.join(' → ');
+  }
+  steps.addEventListener('input',draw);
+  $('flow-auto').onclick=()=>{
+    steps.value=Array.from(text.value.matchAll(/^##\s+(.+)$/gm),m=>m[1]).slice(0,5).join('\n');
+    draw();
+  };
+  insert.onclick=async()=>{
+    if(pending)return;
+    const label=draw();
+    if(!label)return;
+    const at=text.selectionEnd;
+    const original=text.value;
+    if (original.length+label.length+150>text.maxLength){note.textContent='Сократите текст перед вставкой.';return}
+    note.textContent='Сохраняем схему и проверяем качество…';pending=true;insert.disabled=true;steps.disabled=true;$('flow-auto').disabled=true;
+    try{
+      const data=await new Promise(resolve=>canvas.toBlob(resolve));
+      if(!data)throw Error();
+      const res=await fetch('/admin/media/upload?diagram=true',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:data});
+      const media=await res.json();
+      if(!res.ok || !/^\/media\/images\/[0-9a-f-]{36}\.avif$/.test(media.url))throw Error();
+      const markup='\n\n!['+label.replace(/([\\\[\]])/g,'\\$1')+']('+media.url+')\n\n';
+      if(text.value!==original){note.textContent='Текст изменился. Вставьте вручную '+markup;return;}
+      text.setRangeText(markup,at,at,'end');
+      text.dispatchEvent(new Event('input',{bubbles:true}));
+      note.textContent='Схема вставлена в статью. Проверьте предпросмотр.';
+    }catch{note.textContent='Не удалось сохранить схему. Проверьте сеанс и соединение.';}
+    finally{pending=false;steps.disabled=false;$('flow-auto').disabled=false;insert.disabled=false;}
+  };
   function showCover(){
     const path=cover.value.trim();
     img.hidden=true;

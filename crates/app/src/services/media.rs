@@ -799,7 +799,7 @@ pub async fn import(
     photo: bool,
 ) -> anyhow::Result<StoredImage> {
     let _slot = timeout(Duration::from_secs(120), state.media_jobs.acquire()).await??;
-    convert(state, user, bytes, photo).await
+    convert(state, user, bytes, photo, false).await
 }
 
 async fn consider(
@@ -818,18 +818,27 @@ async fn consider(
     Ok(())
 }
 
+pub async fn import_diagram(state: &AppState, user: Uuid, bytes: &[u8]) -> anyhow::Result<StoredImage> {
+    let _slot = timeout(Duration::from_secs(120), state.media_jobs.acquire()).await??;
+    convert(state, Some(user), bytes, false, true).await
+}
+
 async fn convert(
     state: &AppState,
     user: Option<Uuid>,
     bytes: &[u8],
     photo: bool,
+    diagram: bool,
 ) -> anyhow::Result<StoredImage> {
     ensure!(
         !bytes.is_empty() && bytes.len() <= MAX_INPUT,
         "Файл должен быть не больше 20 МиБ"
     );
     let format = Format::from_bytes(bytes)?;
-    let digest = Sha256::digest(bytes);
+    let digest = if diagram {
+        ensure!(format == Format::Png, "Для схемы нужен кадр холста");
+        Sha256::new().chain_update(b"blog-diagram-v1").chain_update(bytes).finalize()
+    } else { Sha256::digest(bytes) };
     let mut transaction = state.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(i64::from_be_bytes(digest[..8].try_into()?))
@@ -848,7 +857,24 @@ async fn convert(
     let threshold = if photo && metadata.delays.len() == 1 { 85.0 } else { 90.0 };
     let original_extension = format.web_extension();
     let mut best = (if original_extension.is_some() { bytes.len() } else { usize::MAX }, None);
-    if format != Format::Avif || metadata.delays.len() != 1 {
+    if diagram {
+        ensure!(metadata.delays.len()==1 && metadata.width==1440
+            && matches!(metadata.height,456|652|848|1044), "Проверьте размер схемы");
+        let target = root.0.join("diagram.avif");
+        let mut cmd = program("avifenc");
+        cmd.args(["--jobs","2","--speed","6","--qcolor","78","--qalpha","100","--yuv","444"])
+            .arg(frame(&root.0,0)).arg(&target);
+        process(cmd).await?;
+        let mut score = verified(&root.0, &target, &metadata, threshold).await?;
+        if score.is_none() {
+            let mut cmd = program("avifenc");
+            cmd.args(["--jobs","2","--speed","6","--lossless","--cicp","1/13/0"])
+                .arg(frame(&root.0,0)).arg(&target);
+            process(cmd).await?;
+            score = verified(&root.0, &target, &metadata, threshold).await?;
+        }
+        best.1 = Some((target,score.context("Схема не прошла проверку качества")?));
+    } else if format != Format::Avif || metadata.delays.len() != 1 {
         let chromas: &[&str] = if threshold == 85.0 { &["420", "444"] } else { &["444"] };
         for &chroma in chromas {
             for quality in [55, 65, 75, 85, 95] {
@@ -1016,7 +1042,7 @@ pub async fn run_imports(state: AppState, incoming: PathBuf) {
                     .take((MAX_INPUT + 1) as u64)
                     .read_to_end(&mut bytes)
                     .await?;
-                convert(&state, None, &bytes, false).await
+                convert(&state, None, &bytes, false, false).await
             }
             .await;
             match result {

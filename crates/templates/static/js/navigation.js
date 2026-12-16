@@ -182,6 +182,55 @@ whenActivated(() => {
     return '';
   };
 
+  // Only an allow-listed subject leaves the browser. Do not send query text or the referrer.
+  const editorialSignal = (kind,subject) => {
+    if (!privacyAllowed || readCookieChoice() !== 'yes') return;
+    fetch('/api/v1/editorial/signal',{method:'POST',keepalive:true,referrerPolicy:'no-referrer',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,subject})}).catch(()=>{});
+  };
+  if (privacyAllowed) {
+    document.addEventListener('submit', event=>{
+      if (event.defaultPrevented || readCookieChoice() !== 'yes') return;
+      const field=event.target.querySelector('input[type="search"][name="q"]');
+      if (!field) return;
+      const rules={payment:/оплат|плат[её]ж|эквайр|сбп|payment/i,cache:/кеш|кэш|cache/i,
+        delivery:/достав|shipping/i,login:/авторизац|вход|login/i,notification:/уведомлен|notification/i,
+        image:/avif|изображен|webp/i,php:/php/i,seo:/индексац|seo/i,install:/установ|install/i};
+      const found=Object.keys(rules).find(key=>rules[key].test(field.value));
+      if(found) editorialSignal('search',found);
+    });
+  }
+  let viewed=false;
+  function trackArticle(){
+    if (viewed || !privacyAllowed || readCookieChoice()!=='yes') return;
+    const slug=location.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?blog\/([a-z0-9-]+)\/?$/i)?.[1];
+    const article=document.querySelector('article .article-prose');
+    if (!slug || !article) return;
+    viewed=true;
+    editorialSignal('view',slug);
+    let clicked=false;
+    document.addEventListener('click',e=>{
+      const a=e.target.closest?.('a[href]');
+      if (!clicked && a && (article.contains(a)||a.closest('#blog-related-modules')) && a.origin===location.origin && /\/module\/[a-z0-9-]+\/?$/i.test(a.pathname)){
+        clicked=true;
+        editorialSignal('module',slug);
+      }
+    });
+    if ('IntersectionObserver' in window && article.lastElementChild) {
+      const observer=new IntersectionObserver(entries=>{
+        if(entries.some(entry=>entry.isIntersecting)){
+          observer.disconnect();
+          editorialSignal('end',slug);
+        }
+      },{rootMargin:'0px 0px -5% 0px'});
+      const end=document.createElement('span');
+      end.setAttribute('aria-hidden','true');
+      end.className='block h-px';
+      article.append(end);
+      observer.observe(end);
+    }
+  }
+  trackArticle();
   const collectAttribution = () => {
     let saved = {};
     try {
@@ -314,7 +363,7 @@ whenActivated(() => {
               },
               body: params.toString(),
             });
-            if (res.ok && value !== 'no') scheduleAnalytics(true);
+            if (res.ok && value !== 'no') { trackArticle(); scheduleAnalytics(true); }
           } catch {
             // Fall back to regular form submission if fetch failed.
             bar.hidden = false;

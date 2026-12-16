@@ -16,6 +16,7 @@ pub mod docs_ai;
 pub mod docs_markup;
 
 pub mod blog_drafts;
+pub mod editorial;
 
 pub mod media_quality;
 

@@ -242,6 +242,7 @@ async fn process_next_job(state: &AppState) -> anyhow::Result<bool> {
         "translate_dm" => handle_dm_translation(state, job_id, &payload).await,
         "ai_blog_draft" => super::blog_drafts::generate(state, job_id, &payload).await,
         "index_catalog" => super::catalog_ai::index(state, job_id).await,
+        "editorial_index" => super::editorial::index(state,job_id).await,
         "archive_comparisons" => super::archive_comparison::refresh(state,job_id).await,
         "index_docs" => super::docs_ai::index(state,job_id,&payload).await,
         _ => Ok(()),

@@ -400,6 +400,7 @@ pub async fn editor(
 
 #[derive(Deserialize)]
 pub struct StartDraft {
+    plan: Option<Uuid>,
     topic: String,
     source_lang: String,
     module: String,
@@ -449,6 +450,11 @@ pub async fn start_draft(
     .bind(form.source_lang)
     .fetch_one(&mut *tx)
     .await?;
+    if let Some(plan)=form.plan {
+        let linked=sqlx::query("UPDATE editorial_plan p SET draft_id=$1,revision=revision+1 WHERE id=$2 AND author_id=$3 AND topic=$4 AND NOT archived AND post_id IS NULL AND (draft_id IS NULL OR EXISTS(SELECT FROM ai_blog_drafts d WHERE d.id=p.draft_id AND d.status='failed'))")
+            .bind(id).bind(plan).bind(admin.user_id).bind(topic).execute(&mut *tx).await?;
+        if linked.rows_affected()!=1 {return Err(AppError::EditConflict);}
+    }
     sqlx::query("INSERT INTO background_jobs(job_type,payload) VALUES ('ai_blog_draft',$1)")
         .bind(serde_json::json!({"draft":id,"module":form.module}))
         .execute(&mut *tx)
@@ -636,6 +642,7 @@ pub async fn edit_post(
     ).bind(id).bind(&lang).bind(form.title.trim()).bind(form.excerpt.trim()).bind(html).bind(form.content)
         .execute(&mut *tx).await?;
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
+    crate::services::editorial::enqueue(&mut tx).await?;
     if translate {
         ai_service::enqueue_blog_translations(&mut tx, id, &lang).await?;
     }
@@ -741,7 +748,12 @@ pub async fn publish_post(
     .bind(form.content)
     .execute(&mut *tx)
     .await?;
+    if let Some(draft)=form.draft_id {
+        sqlx::query("UPDATE editorial_plan SET post_id=$1,revision=revision+1 WHERE draft_id=$2 AND author_id=$3")
+            .bind(id).bind(draft).bind(admin.user_id).execute(&mut *tx).await?;
+    }
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
+    crate::services::editorial::enqueue(&mut tx).await?;
     if crate::services::ai_provider::configured_translation(&state).await? {
         ai_service::enqueue_blog_translations(&mut tx, id, &form.source_lang).await?;
     }

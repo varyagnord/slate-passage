@@ -25,6 +25,7 @@ pub mod ai;
 pub mod auth;
 mod admin_access;
 pub mod blog;
+mod editorial;
 mod brand;
 pub mod catalog;
 pub mod exchange;
@@ -276,6 +277,7 @@ pub fn main_router(state: AppState) -> Router {
                 .post(blog::publish_post)
                 .layer(DefaultBodyLimit::max(262_144)),
         )
+        .route("/admin/blog/plan", get(editorial::desk).post(editorial::update).layer(DefaultBodyLimit::max(8192)))
         .route("/admin/blog/rules", post(blog::save_rules).layer(DefaultBodyLimit::max(80_000)))
         .route("/admin/blog/drafts", post(blog::start_draft))
         .route("/admin/blog/drafts/edit", post(blog::save_draft))
@@ -306,6 +308,7 @@ pub fn main_router(state: AppState) -> Router {
 
     let public_pages = Router::new()
         .route("/api/v1/promotion/config", get(promotion::config))
+        .route("/api/v1/editorial/signal", post(editorial::signal).layer(DefaultBodyLimit::max(1024)))
         .route("/api/v1/promotion/choice", post(promotion::choice).layer(DefaultBodyLimit::max(2048)))
         .route("/api/v1/promotion/attribution", post(promotion::capture).layer(DefaultBodyLimit::max(2048)))
         .route("/", get(catalog::home))
