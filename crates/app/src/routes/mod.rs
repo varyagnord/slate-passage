@@ -1,3 +1,4 @@
+pub(crate) mod sales;
 pub(crate) mod mspos;
 pub(crate) mod npd;
 pub(crate) mod staff_email;
@@ -273,6 +274,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/payments/settlement",get(settlement::editor).post(settlement::save).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/payments/acquiring/test",post(bank_trials::check))
         .route("/admin/payments/display",post(payments::display).layer(DefaultBodyLimit::max(1024)))
+        .route("/admin/payments/sales",post(sales::change).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/payments/fiscal",post(mspos::change).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/payments/acquiring",post(payments::acquiring))
         .route("/admin/payments/support",get(subscriptions::stages).post(subscriptions::attest).layer(DefaultBodyLimit::max(4096)))

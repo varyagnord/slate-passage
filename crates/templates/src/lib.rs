@@ -914,6 +914,7 @@ pub struct AdminBlogTemplate {
 #[derive(Template)]
 #[template(path = "checkout.html")]
 pub struct CheckoutTemplate {
+    pub single_card:bool,
     pub card: bool,
     pub company_card: bool,
     pub bank: bool,
@@ -954,6 +955,10 @@ pub struct CheckoutResultTemplate {
 #[derive(Template)]
 #[template(path = "admin_payments.html")]
 pub struct AdminPaymentsTemplate {
+    pub sales:(i64,String,bool,bool,bool),
+    pub sales_log:Vec<(i64,String,String,bool,bool,bool)>,
+    pub catalog:Vec<(String,String)>,
+    pub direct:bool,pub agent:bool,pub npd_ready:bool,pub sales_edit:bool,
     pub display:(i64,bool),
     pub trials:Vec<(String,String,String,String)>,
     pub acquiring: Vec<(String,bool,bool,i16)>,

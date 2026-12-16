@@ -52,6 +52,49 @@ async fn cloud_cards_enabled(conn: impl sqlx::PgExecutor<'_>) -> sqlx::Result<bo
 }
 
 async fn public_card(state: &AppState, product: &Product) -> Result<bool, AppError> {
+    if state.config.cloudpayments_mode!="test" && !super::sales::load(state,&state.db,false).await?.permits(false,product.direct_seller,false){return Ok(false)}
+    eligible(state,product).await
+}
+
+fn valid_item(title:&str)->bool{
+ !title.trim().is_empty() && format!("Право использования модуля «{title}»").chars().count()<=128
+ && title.chars().all(|c|matches!(c,' '..='~'|'А'..='я'|'ё'|'Ё'|'№'|'–'|'—'))
+}
+
+fn valid_contact(email:&str)->bool{
+ let Some((user,domain))=email.split_once('@') else{return false};
+ let Some((host,zone))=domain.rsplit_once('.') else{return false};
+ email.len()<=64 && !user.is_empty() && !host.is_empty() && zone.len()>=2
+ && user.bytes().all(|c|c.is_ascii_alphanumeric() || b"._%+-".contains(&c))
+ && host.bytes().all(|c|c.is_ascii_alphanumeric() || b".-".contains(&c))
+ && zone.bytes().all(|c|c.is_ascii_alphabetic())
+}
+
+pub(super) async fn catalog_status(state:&AppState)->Result<(Vec<(String,String)>,bool,bool),AppError>{
+ let query=format!("{PRODUCT_SQL} WHERE status='published' AND NOT is_free AND NOT is_demo AND price_kopecks>0 ORDER BY title,id LIMIT 101");
+ let products:Vec<Product>=sqlx::query_as(sqlx::AssertSqlSafe(query)).fetch_all(&state.db).await?;
+ let mut rows=Vec::new();
+ let (mut direct,mut agent)=(false,false);
+ let overflow=products.len()>100;
+ for p in products.into_iter().take(100){
+ let mut issues=Vec::new();
+ if p.activation_sku.as_deref()==Some("batch_edit_sapsan") && p.current_version=="2.2.0" {issues.push("Нужна проверка совместимости установщика")}
+ if !p.checkout_ready {issues.push("Нет допуска к продаже")}
+ if p.seller_npd {issues.push("Отдельный терминал НПД")}
+ if !activation_ready(state,&p,false){issues.push(if p.activation_sku.is_some(){"Не подключён сервис выдачи ключей"}else{"Не задан код лицензии"})}
+ if issues.is_empty(){
+ if !eligible(state,&p).await? {issues.push("Проверьте кассу, условия продажи и договор")}
+ else if !super::downloads::verify_current_release(state,p.id).await?{issues.push("Не прошла проверка архива")}
+ else {direct|=p.direct_seller;agent|=!p.direct_seller;issues.push("Готов к продаже")}
+ }
+ let name=if let Some(sku)=p.activation_sku{format!("{} · {} · {}",p.title,p.current_version,sku)}else{p.title};
+ rows.push((name,issues.join(" · ")));
+ }
+ if overflow{rows.push(("Показаны первые 100 модулей".into(),"Проверьте полный каталог перед открытием".into()));return Ok((rows,false,false))}
+ Ok((rows,direct,agent))
+}
+
+async fn eligible(state:&AppState,product:&Product)->Result<bool,AppError>{
     if !product.direct_seller && state.config.cloudpayments_mode!="test"
         && crate::services::payouts::route(&state.db,product.seller_id,false).await?.mode=="nominal" {
         return Ok(false);
@@ -62,7 +105,7 @@ async fn public_card(state: &AppState, product: &Product) -> Result<bool, AppErr
     if state.config.cloudpayments_mode == "test" {
         return Ok(state.config.cloudpayments_test_buyer.is_none() && state.config.primary_origin.scheme()!="https");
     }
-    if state.config.cloudpayments_live_scope!="public" { return Ok(false); }
+
     if !product.direct_seller && (std::env::var("PAYOUT_AGENT_RECONCILIATION").as_deref()!=Ok("1")
         || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM cp_expected e JOIN orders o ON o.id=e.sale
             LEFT JOIN cp_lines l ON l.operation=e.operation LEFT JOIN cp_tax_reviews t ON t.batch=l.batch
@@ -71,12 +114,21 @@ async fn public_card(state: &AppState, product: &Product) -> Result<bool, AppErr
             ON rev.bank=m.bank AND rev.source_digest=m.source_digest AND rev.reverses=m.operation)").fetch_one(&state.db).await?) {
         return Ok(false);
     }
+    if product.activation_sku.as_deref()==Some("batch_edit_sapsan") && product.current_version=="2.2.0" {return Ok(false)}
     if !product.checkout_ready || !activation_ready(state, product, false) {
         return Ok(false);
     }
-    match state.config.cloudpayments_fiscal_mode.as_str() {
+    let selected:String=sqlx::query_scalar("SELECT mode FROM mspos_control").fetch_one(&state.db).await?;
+    let route=if selected=="configured"{state.config.cloudpayments_fiscal_mode.as_str()}else{&selected};
+    match route {
+        "mspos" => {
+            let cfg=elba::load_fiscal_config(&state.db).await?;
+            Ok(product.direct_seller && valid_item(&product.title.replace('‑',"-")) && product.price_kopecks<=100000000
+               && cfg.direct_vat_code.is_none() && cfg.kkt_taxation_system==1 && super::mspos::allowed(state)
+               && super::sales::catalog(state,&state.db).await?)
+        },
         "cloud_checks" => Ok(product.direct_full_payment()
-            && state.config.cloudpayments_live_scope == "public"
+
             && live_receipt_seen(state).await?),
         "cloud_kassir_own_kkt" => Ok(secret_ready(&state.config.cloudkassir_api_secret)
             && (product.direct_seller || crate::services::esignature::seller_agreement(&state.db, product.seller_id, false).await?.is_some())),
@@ -113,6 +165,7 @@ pub fn available(state: &AppState) -> bool {
 
 #[derive(sqlx::FromRow)]
 struct Product {
+    current_version:String,
     id: Uuid,
     seller_id: Uuid,
     category_id: Uuid,
@@ -153,13 +206,7 @@ impl Product {
     }
 }
 
-async fn get_product(
-    conn: impl sqlx::PgExecutor<'_>,
-    slug: &str,
-    lock: bool,
-    allow_draft: bool,
-) -> Result<Product, AppError> {
-    let source = "SELECT id,seller_id,category_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
+const PRODUCT_SQL:&str = "SELECT current_version,id,seller_id,category_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
         coalesce(domain_policy, CASE WHEN protection_type <> 'none' THEN 'main_and_test' ELSE 'none' END) AS domain_policy,
         licensing_mode='builtin_ed25519' AS builtin_license, allow_subdomains,
         (licensing_mode='builtin_ed25519' AND activation_sku IS NULL AND (allow_deferred_domains OR domain_policy='optional_after_purchase')) AS allow_deferred_domains,
@@ -181,8 +228,14 @@ async fn get_product(
               AND coalesce(sp.inn, u.seller_inn) = cfg.inn
               AND NOT coalesce(f.is_agent_sale, false)
         ) AS direct_seller
-        FROM modules
-        WHERE slug=$1 AND (status='published' OR ($2 AND status='draft')) AND NOT is_free AND NOT is_demo AND price_kopecks>0";
+        FROM modules";
+async fn get_product(
+    conn: impl sqlx::PgExecutor<'_>,
+    slug: &str,
+    lock: bool,
+    allow_draft: bool,
+) -> Result<Product, AppError> {
+    let source = format!("{PRODUCT_SQL}         WHERE slug=$1 AND (status='published' OR ($2 AND status='draft')) AND NOT is_free AND NOT is_demo AND price_kopecks>0");
     let query = if lock {
         format!("{source} AND (download_source <> 'local_archive' OR EXISTS (
             SELECT FROM module_releases r WHERE r.module_id=modules.id AND r.version=modules.current_version
@@ -207,9 +260,10 @@ async fn business(state:&AppState, product:&Product)->Result<Option<(elba::Setti
 }
 
 fn activation_ready(state:&AppState, product:&Product, test:bool)->bool {
-    test || product.protection_type=="none" || (
-        product.activation_sku.as_deref().is_some_and(|sku|crate::services::marketplace_activation::can_deliver(state,sku))
-    )
+    test || match product.activation_sku.as_deref(){
+        Some(sku)=>crate::services::marketplace_activation::can_deliver(state,sku),
+        None=>product.protection_type=="none"
+    }
 }
 
 pub(crate) async fn accepts_purchase(state:&AppState, slug:&str)->Result<bool,AppError>{
@@ -230,9 +284,10 @@ pub async fn checkout(
     let Some(buyer) = customer::current(&state, &headers).await? else {
         return Ok(visitor::no_store(Redirect::to(&format!("/auth/login?next=/checkout/{slug}"))));
     };
-    let allow_draft = smoke_target(&state, &slug, &buyer);
+    let policy=super::sales::load(&state,&state.db,false).await?;
+    let allow_draft = policy.scope=="smoke" && smoke_target(&state, &slug, &buyer);
     let product = get_product(&state.db, &slug, false, allow_draft).await?;
-    let smoke = closed_test_card(&state,&product,&slug,&buyer);
+    let smoke = policy.scope=="smoke" && closed_test_card(&state,&product,&slug,&buyer);
     if smoke {
         if let Some(order) = smoke_order(&state.db, &state).await? {
             return Ok(visitor::no_store(Redirect::to(&format!("/account/orders/{order}"))));
@@ -241,7 +296,7 @@ pub async fn checkout(
     let npd = product.seller_npd;
     let pilot = if npd { super::npd::pilot(&state.db,product.id).await? } else { None };
     let card = if npd {
-        pilot.as_ref().is_some_and(|p| p.card(buyer.id)) && super::npd::card_ready(&state) && cloud_cards_enabled(&state.db).await?
+        policy.npd && pilot.as_ref().is_some_and(|p| p.card(buyer.id)) && super::npd::card_ready(&state) && cloud_cards_enabled(&state.db).await?
     } else if smoke || private_sandbox_card(&state,buyer.id) {
         cloud_cards_enabled(&state.db).await?
     } else { public_card(&state,&product).await? };
@@ -250,7 +305,8 @@ pub async fn checkout(
     } else { business(&state,&product).await? };
     let bank = company.as_ref().is_some_and(|(settings,billing)|settings.can_invoice()
         && (!npd || !settings.test && billing.sale_legal_model=="agent"));
-    let company_card = !npd && card && company_cards_allowed(&state) &&
+    let single_card=card && !npd && state.config.cloudpayments_mode=="live" && sqlx::query_scalar::<_,bool>("SELECT mode='mspos' FROM mspos_control").fetch_one(&state.db).await?;
+    let company_card = !single_card && !npd && card && company_cards_allowed(&state) &&
         company.as_ref().is_some_and(|(settings,_)|settings.test==(state.config.cloudpayments_mode=="test"));
     if !card && !bank {
         return Ok(visitor::no_store((StatusCode::SERVICE_UNAVAILABLE, "Оформление заказа сейчас недоступно.")));
@@ -267,6 +323,7 @@ pub async fn checkout(
         lang,
         slug,
         title: product.title.clone(),
+        single_card,
         unit_price: Kopecks(if smoke { CLOSED_TEST_PRICE } else { price }),
         discounts: discounts
             .into_iter()
@@ -279,7 +336,7 @@ pub async fn checkout(
         demo: false,
         test: if card {!npd && state.config.cloudpayments_mode == "test"} else {company.is_some_and(|(s,_)|s.test)},
         needs_domain: product.requires_domains(),
-        needs_test_domain: product.supports_test_domains(),
+        needs_test_domain: product.supports_test_domains() && product.activation_sku.as_ref().is_none_or(|sku|state.config.activation_issuers.get(sku).is_some_and(|issuer| issuer.test_domains)),
         allow_deferred_domains: product.allow_deferred_domains,
         verified_email: buyer.email_verified && buyer.email.is_some(),
         receipt_email: buyer.email.unwrap_or_default(),
@@ -326,8 +383,9 @@ pub async fn submit(
     let is_bank = method=="bill";
     let card_test=state.config.cloudpayments_mode=="test";
     let mut tx = state.db.begin().await?;
-    let product = get_product(&mut *tx, &slug, true, smoke_target(&state,&slug,&buyer)).await?;
-    let smoke = closed_test_card(&state,&product,&slug,&buyer);
+    let policy=super::sales::load(&state,&mut *tx,true).await?;
+    let product = get_product(&mut *tx, &slug, true, policy.scope=="smoke" && smoke_target(&state,&slug,&buyer)).await?;
+    let smoke = policy.scope=="smoke" && closed_test_card(&state,&product,&slug,&buyer);
     if smoke {
         if form.displayed_kopecks != Some(CLOSED_TEST_PRICE) {
             return Err(AppError::BadRequest("Цена изменилась. Обновите страницу и проверьте сумму.".into()));
@@ -364,6 +422,7 @@ pub async fn submit(
         FROM seller_profiles WHERE user_id=$1 FOR UPDATE").bind(product.seller_id)
         .fetch_optional(&mut *tx).await?.unwrap_or(false);
     let test=if is_bank {company.as_ref().is_some_and(|(_,s,_)|s.test)} else {!npd && card_test};
+    if !is_bank && !test && !policy.permits(smoke,product.direct_seller,npd){return Err(not_available())}
     let buyer_kind = if company.is_some() { "b2b_entity" } else { "b2c_individual" };
     let pilot = if npd {
         let p=super::npd::pilot(&mut *tx,product.id).await?.ok_or_else(not_available)?;
@@ -412,6 +471,9 @@ pub async fn submit(
             ("deferred", 0, form.quantity)
         } else {
             let main = ordered_domains(&form.domains, form.quantity)?;
+            if !form.test_domains.trim().is_empty() && product.activation_sku.as_ref().is_some_and(|sku|!state.config.activation_issuers.get(sku).is_some_and(|issuer|issuer.test_domains)){
+                return Err(AppError::BadRequest("Для этой лицензии доступен только основной домен.".into()));
+            }
             let development = if product.supports_test_domains() && !form.test_domains.trim().is_empty() {
                 if form.test_domains.lines().count() > main.len() {
                     return Err(AppError::BadRequest("Укажите по одному тестовому домену на строку".into()));
@@ -568,9 +630,12 @@ pub async fn submit(
         super::mspos::mode(&mut tx,&state).await?
     } else if npd {"npd_kkt".to_owned()} else {state.config.cloudpayments_fiscal_mode.clone()};
     let local_kkt=source=="mspos";
-    if local_kkt && (!smoke || sale_legal_model!="direct_platform" || !product.direct_full_payment()
-        || quote.total!=CLOSED_TEST_PRICE || applied_vat_code.is_some() || fiscal_cfg.kkt_taxation_system!=1
-        || product.title!="Визитка магазина в Schema.org" || email.len()>64 || !email.is_ascii()) {
+    if local_kkt && (sale_legal_model!="direct_platform" || !product.direct_seller || method!="card" || form.quantity!=1
+        || applied_vat_code.is_some() || fiscal_cfg.kkt_taxation_system!=1 || !valid_contact(email)
+        || !valid_item(&product.title.replace('‑',"-")) || !(1..=100000000).contains(&quote.total)
+        || smoke && (!product.direct_full_payment() || product.title!="Визитка магазина в Schema.org" || quote.total!=CLOSED_TEST_PRICE)
+        || !smoke && (form.displayed_kopecks!=Some(quote.total) || !super::sales::catalog(&state,&mut *tx).await?
+            || !super::downloads::verify_current_release(&state,product.id).await?)) {
         return Err(not_available());
     }
     let fiscal = if is_bank {json!({})} else {receipt(
@@ -705,7 +770,7 @@ async fn receipt(
     let config_error =
         || AppError::Classified(StatusCode::BAD_REQUEST,"Приём платежей для этого продавца ещё не настроен","payments_unconfigured");
     let mut item = json!({
-        "label": format!("Право использования модуля «{}»", product.title).chars().take(128).collect::<String>(),
+        "label": format!("Право использования модуля «{}»", product.title.replace('‑',"-")).chars().take(128).collect::<String>(),
         "price": decimal(unit),
         "quantity": quantity,
         "amount": decimal(total),
@@ -719,7 +784,7 @@ async fn receipt(
         if let Some(fields)=item.as_object_mut() {fields.remove("measurementUnit");}
     }
     if use_cloud_checks {
-        if !test && !product.direct_full_payment() {
+        if !test && !product.direct_full_payment() && !(source=="mspos" && product.direct_seller && sale_legal_model=="direct_platform") {
             return Err(config_error());
         }
     } else if sale_legal_model == "agent" {
@@ -1204,9 +1269,9 @@ pub async fn pay_link(
     let Some((public,secret))=payment_credentials(&state,invoice.npd_kkt,invoice.is_test,invoice.terminal_public_id.as_deref()) else {
         return Ok(visitor::no_store(Redirect::to(&path)));
     };
-    if !invoice.is_test && !invoice.npd_kkt {
+    if !invoice.is_test {
         let mut tx=state.db.begin().await?;
-        if super::mspos::mode(&mut tx,&state).await?!=invoice.fiscal_source {return Err(AppError::Forbidden)}
+        if !super::sales::permits_order(&state,&mut tx,id).await? || !invoice.npd_kkt && super::mspos::mode(&mut tx,&state).await?!=invoice.fiscal_source {return Err(AppError::Forbidden)}
         tx.commit().await?;
     }
     if !invoice.payable || invoice.npd_kkt && !super::npd::card_ready(&state) || invoice.smoke && !smoke_target(&state,&invoice.slug,&buyer) {
@@ -1501,6 +1566,7 @@ async fn handle_webhook(
         return Ok(13);
     }
     if event == "check" {
+        if !order.is_test && !super::sales::permits_order(state,tx,order.id).await? {return Ok(13)}
         if !order.is_test && !order.npd_kkt && super::mspos::mode(tx,state).await
             .map_or(true,|mode| mode!=order.fiscal_source) {return Ok(13)}
         if order.status != "pending" {
@@ -1777,6 +1843,12 @@ mod tests {
         assert_eq!(result_view("pending",false,false,None,false),"ready");
     }
 
+    #[test]
+    fn catalog_input(){
+        assert!(valid_item("Т-Банк Эквайринг") && valid_contact("user+b@shop.ru"));
+        assert!(!valid_item(" test\n") && !valid_item(&"а".repeat(110)));
+        assert!(!valid_contact("user@.@a.com") && !valid_contact("test@локальный.рф"));
+    }
     #[test]
     fn mspos_order_is_acquiring_only() {
         let mut order = Invoice {

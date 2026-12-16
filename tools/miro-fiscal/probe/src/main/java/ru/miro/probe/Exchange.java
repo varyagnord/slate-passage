@@ -48,7 +48,7 @@ final class Exchange {
         }finally{conn.disconnect();}
     }
     boolean heartbeat(String fn,String rn,boolean open,int queue,boolean owned,boolean ready,boolean uncertain,int zone)throws Exception{
-        return Boolean.TRUE.equals(post(new JSONObject().put("action","heartbeat").put("registration",rn)
+        return Boolean.TRUE.equals(post(new JSONObject().put("action","heartbeat").put("catalog",true).put("registration",rn)
             .put("storage",fn).put("shift_open",open).put("ofd_queue",queue).put("zone",zone)
             .put("register_reserved",owned).put("ready",ready).put("unresolved",uncertain)).get("ready"));
     }

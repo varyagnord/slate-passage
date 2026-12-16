@@ -3,7 +3,7 @@ package ru.miro.probe;
 import java.math.BigDecimal;
 import java.util.regex.Pattern;
 
-/** Direct licence pilot. Server must allocate one permanent fiscal source before payment. */
+/** Direct licence sales. Server must allocate one permanent fiscal source before payment. */
 final class ReceiptEngine {
     interface Port extends Shift.Core {
         void invoke(String method, Object... args) throws Exception;
@@ -23,8 +23,9 @@ final class ReceiptEngine {
         final long amount;
         Job(String source,String id,boolean refund,long amount,String title,String email){
             if(!"mspos".equals(source) || !id.matches("[a-zA-Z0-9_:-]{1,96}") ||
-                amount<=0 || amount>2000 || (!refund && amount!=1000 && amount!=2000) ||
-                !"Право использования модуля «Визитка магазина в Schema.org»".equals(title) ||
+                amount<=0 || amount>100000000 || title.length()>128 ||
+                !title.matches("Право использования модуля «[ -~А-Яа-яЁё№–—]+»") ||
+                title.substring(title.indexOf('«')+1,title.length()-1).trim().isEmpty() ||
                 email.length()>64 || !CONTACT.matcher(email).matches()) throw new IllegalArgumentException();
             this.operation=id;
             this.refund=refund;

@@ -258,6 +258,18 @@ def fiscal_checks():
     assert "Оплаты включены · закрытая проверка".encode() in active
     assert b'value="pause"' in active and "Приостановить новые оплаты".encode() in active
     assert "✓ Выбрано".encode() in active
+    sales="/admin/payments/sales"
+    assert sales.encode() in active
+    off="revision=0&scope=off"
+    assert b" 403 " in request(off,"https://invalid.example",endpoint=sales).splitlines()[0]
+    for invalid in ("inherit","unknown","public&own=on","public&authors=on","public"):
+        assert b" 400 " in request("revision=0&scope="+invalid,endpoint=sales).splitlines()[0]
+    assert b" 303 " in request(off,endpoint=sales).splitlines()[0]
+    assert "выключен владельцем".encode() in panel()
+    assert b" 400 " in request(off,endpoint=sales).splitlines()[0]
+    assert b" 303 " in request("revision=1&scope=smoke&own=on",endpoint=sales).splitlines()[0]
+    assert "закрытая проверка".encode() in panel()
+    assert sql("SELECT count(*) FROM card_sales_history")==b"2"
     sql("UPDATE acquiring_routes SET cards=false WHERE provider='cloudpayments'")
     assert "Оплата картой отключена".encode() in panel()
     sql("UPDATE acquiring_routes SET cards=true WHERE provider='cloudpayments'")
@@ -565,8 +577,68 @@ def channel_checks():
     print("Queue, VK, MAX, Dzen, rollback and reconciliation OK")
 
 
-if not __debug__ or len(sys.argv) != 2:
-    sys.exit("Run python3 scripts/distribution-test.py LOCAL_APP_IMAGE")
+def public_checkout_checks():
+    from uuid import uuid4
+    oid=str(uuid4())
+    buyer=str(uuid4())
+    module=sql("SELECT id FROM modules WHERE slug='tbank-acquiring'").decode()
+    assert module, "missing catalog seed"
+    docker("exec","-u","0",site,"sh","-ec","mkdir -p /app/releases; printf sample >/app/releases/demo.zip")
+    checksum=hashlib.sha256(b"sample").hexdigest()
+    sql(f"""UPDATE mspos_control SET mode='mspos',catalog=true,terminal='isolated',alive_until=now()+interval '60 seconds';
+        UPDATE acquiring_routes SET cards=true WHERE provider='cloudpayments';
+        INSERT INTO users(id,username,display_name,ref_code,email,email_verified_at)
+        VALUES('{buyer}','catalog_user','Покупатель','catalog-fixture','catalog@example.invalid',now());
+        INSERT INTO customer_sessions VALUES(decode('{digest}','hex'),'{buyer}',now()+interval '10 minutes',now()+interval '1 day');
+        UPDATE modules SET checkout_ready=true,current_version='71.0.0',price_kopecks=90000,status='published',activation_sku='tbank_acquiring' WHERE id='{module}';
+        INSERT INTO module_releases(module_id,version,storage_key,file_size_bytes,sha256_hex,security_scan_status) VALUES('{module}','71.0.0','demo.zip',6,'{checksum}','clean');
+        INSERT INTO orders (id,buyer_id,total_kopecks,provider,status,fiscal_receipt_status)
+        VALUES('{oid}','{buyer}',1000,'cloudpayments','pending','pending_payment');
+        INSERT INTO cloudpayments_orders(order_id,smoke,is_test,email,terminal_public_id,fiscal_source)
+        VALUES('{oid}',false,false,'catalog@example.invalid','isolated','mspos');
+        INSERT INTO mspos_jobs(order_id,operation,kind,amount,body,claimed_at,terminal,proof,ofd_at)
+        SELECT '{oid}',op,kind,1000,'{{}}',now(),'isolated','{{}}',now() FROM (VALUES ('sale','Income'),('cloud:100','IncomeReturn')) AS x(op,kind);""")
+    result=request("revision=2&scope=public&own=on",endpoint="/admin/payments/sales")
+    assert b" 303 " in result.splitlines()[0],result[:210]
+    args=["exec",site,"curl","-siS","-H","Host: miropencart.ru","-H","Origin: "+origin,"-b","__Host-miropencart-customer="+token]
+    url="http://127.0.0.1:8080/checkout/tbank-acquiring"
+    page=docker(*args,url)
+    assert b" 200 " in page.splitlines()[0],page[:300]
+    price=int(re.search(rb'name="displayed_kopecks" value="([0-9]+)"',page)[1])
+    rid=re.search(rb'name="request_id" value="([^"]+)"',page)[1].decode()
+    def buy(price):
+        return docker(*args,"-d",urlencode(dict(request_id=rid,quantity=1,domains="shop.example",payment_method="card",displayed_kopecks=price)),url)
+    assert b" 303 " not in buy(1).splitlines()[0]
+    resp=buy(price)
+    assert b" 303 " in resp.splitlines()[0],resp[:390]
+    assert sql(f"SELECT count(*) FROM cloudpayments_orders p JOIN orders o ON o.id=p.order_id WHERE p.order_id='{rid}' AND p.fiscal_source='mspos' AND NOT p.smoke AND NOT p.is_test AND o.total_kopecks={price}")==b"1"
+    import hmac
+    def notify(event):
+        details=dict(InvoiceId=rid,AccountId=buyer,TransactionId="81355",Currency="RUB",Amount=f"{price//100}.{price%100:02d}",TestMode="0",Status="Completed",DateTime="2026-12-16 16:00:00",OperationType="Payment")
+        if event=="refund":
+            details.update(TransactionId="81356",PaymentTransactionId="81355",OperationType="Refund")
+        body=urlencode(details)
+        mac=base64.b64encode(hmac.digest(b"isolated",body.encode(),"sha256")).decode()
+        data=docker("exec",site,"curl","-sS","-H","Host: miropencart.ru","-H","Content-HMAC: "+mac,
+            "-d",body,"http://127.0.0.1:8080/webhooks/cloudpayments/"+event)
+        assert json.loads(data)["code"]==0,(event,data[:100])
+    notify("check")
+    notify("pay")
+    notify("pay")
+    def events():
+        return sql(f"SELECT string_agg(a.kind,',' ORDER BY a.kind) FROM marketplace_activation_events a JOIN order_items i ON i.id=a.item_id WHERE i.order_id='{rid}' AND a.domain='shop.example'")
+    assert events()==b"grant"
+    assert b" 303 " in request("revision=3&scope=off",endpoint="/admin/payments/sales").splitlines()[0]
+    assert b" 200 " not in docker(*args,url).splitlines()[0]
+    notify("refund")
+    notify("refund")
+    assert events()==b"grant,revoke"
+    assert sql(f"SELECT count(*) FROM mspos_jobs WHERE order_id='{rid}'")==b"2"
+    print("PASS catalog, MSPOS-K, real scope isolated order, stale price and stop")
+
+
+if not __debug__ or len(sys.argv) not in (2,3) or len(sys.argv)==3 and sys.argv[2]!="--catalog":
+    sys.exit("Run python3 scripts/distribution-test.py LOCAL_APP_IMAGE [--catalog]")
 try:
     db = start("--network=none", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
                "pgvector/pgvector:0.8.7-pg19-bookworm")
@@ -582,6 +654,9 @@ try:
                  "-e", "PAYOUT_SBER_STATEMENT_ACCOUNTS=044030653:"+account,
                  "-e", "CLOUDPAYMENTS_SBER_ACCOUNT_DIGEST="+pin,
                  "-e", "CLOUDPAYMENTS_PUBLIC_ID=isolated", "-e", "CLOUDPAYMENTS_API_SECRET=isolated",
+                 *(["-e","STRIZH_MARKETPLACE_URL=https://example.invalid/fixture",
+                    "-e","STRIZH_MARKETPLACE_KEY="+secrets.token_hex(32),
+                    "-e","STRIZH_MARKETPLACE_CATALOG=1"] if len(sys.argv)==3 else []),
                  "-e", "CLOUDPAYMENTS_MODE=live", "-e", "CLOUDPAYMENTS_FISCAL_MODE=cloud_checks",
                  "-e", "CLOUDPAYMENTS_SMOKE_EMAIL=buyer@example.invalid",
                  "-e", "CLOUDPAYMENTS_LIVE_SCOPE=smoke", "-e", "CLOUDPAYMENTS_SMOKE_MODULE=store-contact-schema",
@@ -596,6 +671,10 @@ try:
     sql(f"""INSERT INTO admin_sessions(token_hash,user_id,expires_at,passkey_at,password_at)
          VALUES(decode('{digest}','hex'),'019af100-0000-7000-8000-000000000001',
          now()+interval '3 minutes',now(),now())""")
+    if len(sys.argv)==3:
+        fiscal_checks()
+        public_checkout_checks()
+        sys.exit(0)
     sql("UPDATE author_notify_channels SET bot_username='fixture_bot',token_cipher=decode('aa','hex'),verified_at=now() WHERE provider='max'")
     admin_page=request(endpoint="/admin/notifications")
     personal=request(endpoint="/seller/notifications")

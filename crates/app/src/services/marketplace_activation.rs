@@ -51,7 +51,10 @@ pub fn issuers() -> anyhow::Result<BTreeMap<String, Issuer>> {
             test_domains: false,
         };
         if issuer.valid() {
-            issuers.entry("tbank_acquiring".into()).or_insert(issuer);
+            let skus: &[&str] = if std::env::var("STRIZH_MARKETPLACE_CATALOG").as_deref()==Ok("1") {
+                &["tbank_acquiring","index_now","indexing_google_api","batch_edit_sapsan","social_login"]
+            } else { &["tbank_acquiring"] };
+            for sku in skus { issuers.entry((*sku).into()).or_insert_with(||issuer.clone()); }
         }
     }
     anyhow::ensure!(

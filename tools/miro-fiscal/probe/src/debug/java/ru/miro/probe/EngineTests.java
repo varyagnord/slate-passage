@@ -47,7 +47,18 @@ final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
         String email="test@example.invalid";
         new ReceiptEngine.Job("mspos","sale20",false,2000,title,email);
         new ReceiptEngine.Job("mspos","refund20",true,2000,title,email);
-        for (long bad:new long[]{0,999,1001,1999,2001}) {
+        String label="Право использования модуля «Т-Банк Эквайринг»";
+        for(boolean refund:new boolean[]{false,true}){
+            EngineTests catalog=new EngineTests();
+            catalog.opened=true;
+            catalog.expected="900.00";
+            check(catalog.tick(0,new ReceiptEngine.Job("mspos","catalog",refund,90000,label,email),false)==ACCEPT);
+        }
+        for(String bad:new String[]{"",label+" x","Право использования модуля « »",label.replace("Банк","\n")}){
+            try{new ReceiptEngine.Job("mspos","bad",false,90000,bad,email);throw new AssertionError();}
+            catch(IllegalArgumentException expected){}
+        }
+        for (long bad:new long[]{0,-1,100000001}) {
             try{new ReceiptEngine.Job("mspos","bad",false,bad,title,email);throw new AssertionError();}
             catch(IllegalArgumentException expected){}
         }

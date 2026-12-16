@@ -31,7 +31,7 @@ fn financial(value: i64) -> String {
 const ORDER: &str = "
     SELECT o.id,o.buyer_id,m.title,o.status,o.total_kopecks,p.refunded_kopecks,
            p.is_test,p.smoke,p.terminal_public_id,o.external_payment_id AS transaction,
-           (m.slug='store-contact-schema' AND i.sale_legal_model='direct_platform' AND i.qty=1
+           ((NOT p.smoke OR m.slug='store-contact-schema') AND i.sale_legal_model='direct_platform' AND i.qty=1
              AND EXISTS (SELECT FROM mspos_jobs j JOIN cloudkassir_receipts r ON r.order_id=j.order_id
                AND r.source='mspos' AND r.kind='Income' AND r.amount_kopecks=j.amount AND r.confirmed_at IS NOT NULL
                WHERE j.order_id=o.id AND j.operation='sale' AND j.kind='Income' AND j.amount=o.total_kopecks

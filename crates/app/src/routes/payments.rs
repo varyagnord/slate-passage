@@ -92,6 +92,7 @@ pub async fn checkout(
     let request_id = Uuid::new_v4();
 
     Ok(visitor::no_store(HtmlTemplate(CheckoutTemplate {
+        single_card:false,
         lang,
         slug,
         title: module.title,
@@ -251,17 +252,14 @@ pub async fn result(
 }
 
 pub async fn settings(
+    Extension(actor):Extension<super::auth::AdminSession>,
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Query(query): Query<DashboardQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let available = super::cloud_checkout::available(&state);
     let cloud_checks = super::cloud_checkout::cloud_checks(&state);
-    let need_live_receipt = available
-        && state.config.cloudpayments_mode != "test"
-        && cloud_checks
-        && state.config.cloudpayments_live_scope != "smoke";
-
+    let policy=super::sales::load(&state,&state.db,false).await?;
     let orders_fut = async {
         sqlx::query_as::<_, DemoOrder>(
             "SELECT id, module_title, quantity, unit_price_kopecks,
@@ -282,13 +280,6 @@ pub async fn settings(
         .fetch_one(&state.db)
         .await
         .map_err(AppError::from)
-    };
-    let live_receipt_fut = async {
-        if need_live_receipt {
-            super::cloud_checkout::live_receipt_seen(&state).await.map_err(AppError::from)
-        } else {
-            Ok(true)
-        }
     };
     let last_receipts_fut = async {
         sqlx::query_as::<_, (Option<String>, Option<String>)>(
@@ -355,7 +346,6 @@ pub async fn settings(
     let (
         orders,
         (cloud_orders, pending_receipts),
-        live_receipt_seen,
         (last_notice, last_receipt),
         pending_orders,
         routes,
@@ -366,7 +356,6 @@ pub async fn settings(
     ) = tokio::try_join!(
         orders_fut,
         cloud_stats_fut,
-        live_receipt_fut,
         last_receipts_fut,
         pending_orders_fut,
         routes_fut,
@@ -401,8 +390,10 @@ pub async fn settings(
     let pinned = std::env::var("MSPOS_ONLY_TERMINAL").as_deref()
         == Ok(state.config.cloudpayments_public_id.as_str());
     let active = if control.0 == "configured" && pinned { "configured" } else { selected.as_str() };
+    let (catalog,direct,agent)=super::cloud_checkout::catalog_status(&state).await?;
+    let sales_log=sqlx::query_as::<_,(i64,String,String,bool,bool,bool)>("SELECT revision,to_char(changed_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),scope,own,authors,npd FROM card_sales_history ORDER BY revision DESC LIMIT 10").fetch_all(&state.db).await?;
     let stopped = "Новые оплаты недоступны";
-    let (payment_status, cloud_issue, accepting) = if control.0 == "pause" {
+    let (payment_status, cloud_issue, accepting) = if policy.scope=="off" && state.config.cloudpayments_mode=="live"{(stopped,"Приём карт на основном терминале выключен владельцем.",false)} else if control.0 == "pause" {
         ("Приём оплат приостановлен", "Чтобы возобновить приём оплат, выберите доступную кассу ниже.", false)
     } else if !available {
         (stopped, "Терминал CloudPayments не настроен.", false)
@@ -413,7 +404,7 @@ pub async fn settings(
     } else if !super::mspos::ready(&state, active, control.2) {
         (stopped, if active=="mspos" {"MSPOS-K не подтвердила готовность. После восстановления связи обновите статус."}
             else {"Проверьте настройки выбранной кассы и терминала."}, false)
-    } else if state.config.cloudpayments_live_scope == "smoke" {
+    } else if policy.scope == "smoke" {
         if !cloud_checks || state.config.cloudpayments_smoke_module.is_empty()
             || (state.config.cloudpayments_smoke_buyer.is_none() && state.config.cloudpayments_smoke_email.is_empty()) {
             (stopped, "Для закрытой покупки нужны настройки модуля, покупателя и терминала.", false)
@@ -422,7 +413,7 @@ pub async fn settings(
         } else {
             ("Оплаты включены · закрытая проверка", "Только одна покупка за 20 ₽ для выбранного покупателя. Публичные продажи отключены.", true)
         }
-    } else if state.config.cloudpayments_live_scope != "public" || (cloud_checks && !live_receipt_seen) {
+    } else if policy.scope != "public" || !(direct && policy.own || agent && policy.authors) {
         (stopped, "Публичные продажи пока не допущены.", false)
     } else {
         ("Оплаты включены", "Покупатели могут оплатить модули, допущенные к продаже.", true)
@@ -432,6 +423,9 @@ pub async fn settings(
     let display=sqlx::query_as::<_,(i64,bool)>("SELECT revision,embedded FROM cp_checkout_display ORDER BY revision DESC LIMIT 1")
         .fetch_optional(&state.db).await?.unwrap_or_default();
     Ok(HtmlTemplate(AdminPaymentsTemplate {
+        sales:(policy.revision,policy.scope,policy.own,policy.authors,policy.npd),
+        sales_log,catalog,direct,agent,npd_ready:super::npd::card_ready(&state),
+        sales_edit:actor.fresh && actor.user_id==super::admin_access::OWNER,
         display,
         trials,
         route_revision,
