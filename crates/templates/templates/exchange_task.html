@@ -17,10 +17,20 @@
         </span>
       </div>
       <p class="text-sm text-(--ink) whitespace-pre-line leading-relaxed">{{ summary }}</p>
-      {% if !brief.is_empty() %}
+      {% if !brief.is_empty() || !pages.is_empty() %}
       <details class="my-4 rounded-xl border border-(--border) px-4">
         <summary class="cursor-pointer py-4 font-semibold">Техническое задание</summary>
         <div class="whitespace-pre-wrap break-words pb-5 leading-relaxed [overflow-wrap:anywhere]">{{ brief }}</div>
+        {% if !pages.is_empty() %}
+        <div class="grid gap-4 pb-5 sm:grid-cols-2">
+        {% for n in pages %}
+          <a class="block rounded-xl border border-(--border) p-3 text-sm font-semibold text-blue-700" href="/exchange/tasks/{{ slug }}/preview/{{ n }}" target="_blank" rel="noopener noreferrer">
+            <img class="w-full rounded-lg object-contain max-h-80 mb-3" loading="lazy" src="/exchange/tasks/{{ slug }}/preview/{{ n }}" alt="Иллюстрация к заданию, страница {{ n }}">
+            Страница {{ n }} · Увеличить ↗
+          </a>
+        {% endfor %}
+        </div>
+        {% endif %}
       </details>
       {% endif %}
     </header>

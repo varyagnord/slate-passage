@@ -1,0 +1,12 @@
+[Unit]
+Description=Offline editorial batch %i
+After=network-online.target
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/miro-art-window %i
+ExecStopPost=/usr/local/sbin/miro-art-window restore
+RuntimeMaxSec=360
+TimeoutStopSec=480
+MemoryMax=19G
+MemorySwapMax=0
+UMask=0077

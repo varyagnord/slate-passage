@@ -16,8 +16,10 @@
     "@jsquash/avif": "2.1.1",
     "@tailwindcss/cli": "4.3.5",
     "esbuild": "0.28.2",
+    "fflate": "0.8.4",
     "highlight.js": "11.12.0",
     "konva": "10.13.0",
+    "pdfjs-dist": "6.5.438",
     "tailwindcss": "4.3.5"
   }
 }

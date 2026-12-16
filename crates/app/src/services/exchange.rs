@@ -160,6 +160,7 @@ pub struct TopExecutorGraphRow {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ExchangeTaskDetailRecord {
     pub brief: String,
+    pub page_count: i64,
     pub id: Uuid,
     pub buyer_id: Uuid,
     pub buyer_photo:String,
@@ -318,7 +319,7 @@ pub async fn load_task_for_route(
             move || async move {
                 let row = sqlx::query_as::<_, ExchangeTaskDetailRecord>(
                     "SELECT t.id, t.buyer_id, coalesce(u.photo_id::text,'') AS buyer_photo, coalesce(u.display_name, 'Заказчик') AS buyer_name,
-                            t.title, t.summary, coalesce(nullif(t.spec_markdown,t.summary),'') AS brief, t.category, t.oc_version, t.php_version, t.theme_name,
+                            t.title, t.summary, coalesce(nullif(t.spec_markdown,t.summary),'') AS brief, (SELECT count(*) FROM exchange_brief_pages bp WHERE bp.task_id=t.id) AS page_count, t.category, t.oc_version, t.php_version, t.theme_name,
                             t.budget_min_kopecks, t.budget_max_kopecks, t.deadline_days, t.settlement_mode,
                             t.is_urgent, t.is_private_nda, t.is_friendly_repeat, t.status,
                             to_char(t.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created_at_label
@@ -339,7 +340,7 @@ pub async fn load_task_for_route(
     // Private NDA specs bypass shared L1 cache so closed tenders never sit in global memory.
     let nda_task = sqlx::query_as::<_, ExchangeTaskDetailRecord>(
         "SELECT t.id, t.buyer_id, coalesce(u.photo_id::text,'') AS buyer_photo, coalesce(u.display_name, 'Заказчик') AS buyer_name,
-                t.title, t.summary, coalesce(nullif(t.spec_markdown,t.summary),'') AS brief, t.category, t.oc_version, t.php_version, t.theme_name,
+                t.title, t.summary, coalesce(nullif(t.spec_markdown,t.summary),'') AS brief, (SELECT count(*) FROM exchange_brief_pages bp WHERE bp.task_id=t.id) AS page_count, t.category, t.oc_version, t.php_version, t.theme_name,
                 t.budget_min_kopecks, t.budget_max_kopecks, t.deadline_days, t.settlement_mode,
                 t.is_urgent, t.is_private_nda, t.is_friendly_repeat, t.status,
                 to_char(t.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created_at_label

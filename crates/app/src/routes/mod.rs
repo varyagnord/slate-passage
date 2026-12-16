@@ -30,6 +30,7 @@ mod editorial;
 mod brand;
 pub mod catalog;
 pub mod exchange;
+mod exchange_brief;
 mod agent_transfer;
 mod settlement;
 pub(crate) mod finance;
@@ -416,7 +417,8 @@ pub fn main_router(state: AppState) -> Router {
         .route("/exchange/ws/feed", get(exchange::ws_exchange_feed))
         .route("/exchange/ws/tasks/{slug}", get(exchange::ws_exchange_task))
         .route("/exchange/ws/deals/{id}", get(exchange::ws_exchange_deal))
-        .route("/exchange/tasks", post(exchange::create_task).layer(DefaultBodyLimit::max(32_768)))
+        .route("/exchange/tasks", post(exchange::create_task).layer(DefaultBodyLimit::max(5*1024*1024)))
+        .route("/exchange/tasks/{slug}/preview/{position}", get(exchange_brief::preview))
         .route("/exchange/tasks/{slug}/bids", post(exchange::post_bid).layer(DefaultBodyLimit::max(16_384)))
         .route("/exchange/tasks/{slug}/accept", post(exchange::accept_bid).layer(DefaultBodyLimit::max(4096)))
         .route("/exchange/deals/{id}", get(exchange::deal_room))

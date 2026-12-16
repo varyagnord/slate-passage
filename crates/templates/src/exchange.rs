@@ -76,6 +76,7 @@ pub struct ExchangeBidView {
 #[template(path = "exchange_task.html")]
 pub struct ExchangeTaskDetailTemplate {
     pub brief: String,
+    pub pages: Vec<i64>,
     pub lang: String,
     pub task_id: String,
     pub slug: String,

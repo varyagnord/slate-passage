@@ -96,6 +96,29 @@ def order_checks():
     def detail(slug):
         return docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-b","__Host-miropencart-customer="+token,
                       "http://127.0.0.1:8080/exchange/tasks/"+slug)
+    # Real conversion and access checks, confined to this disposable database.
+    jpeg="_9j_4AAQSkZJRgABAQAAAQABAAD_2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD_2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD_wAARCAAgADADAREAAhEBAxEB_8QAFQABAQAAAAAAAAAAAAAAAAAAAAn_xAAUEAEAAAAAAAAAAAAAAAAAAAAA_8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYJ_8QAFBEBAAAAAAAAAAAAAAAAAAAAAP_aAAwDAQACEQMRAD8Anu1TQ4AAAAAAAAAAAAAAAAAAAAAAD__Z"
+    def publish_page(page):
+        return docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-H","Origin: "+origin,
+            "-b","__Host-miropencart-customer="+token,"--data",urlencode(dict(title="Добавить схему",
+            summary="Настроить фильтр по наличию товаров",budget_min_rub=500,budget_max_rub=1500,
+            deadline_days=3,settlement_mode="agent_transfer",illustrations=json.dumps([page]))),
+            "http://127.0.0.1:8080/exchange/tasks")
+    assert b" 400 " in publish_page("invalid")[:50]
+    created=publish_page(jpeg)
+    match=re.search(rb"/exchange/tasks/(task-[a-f0-9]{10})",created)
+    assert match,created[:120]
+    demo=match.group(1).decode()
+    assert b'/preview/1' in detail(demo)
+    page=detail(demo+"/preview/1")
+    assert b'image/avif' in page and b'ftypavif' in page
+    assert b' 404 ' in detail(demo+"/preview/2")[:50]
+    sql(f"UPDATE exchange_tasks SET status='in_deal' WHERE slug='{demo}'")
+    assert b'image/avif' in detail(demo+"/preview/1")
+    assert b' 404 ' in request(auth=False,endpoint="/exchange/tasks/"+demo+"/preview/1")[:50]
+    sql(f"UPDATE exchange_tasks SET is_private_nda=true WHERE slug='{demo}'")
+    assert b' 404 ' in detail(demo+"/preview/1")[:50]
+    sql(f"DELETE FROM exchange_tasks WHERE slug='{demo}'")
     customer=detail("task-demo")
     developer=detail("task-work")
     assert "Техническое задание".encode() in developer

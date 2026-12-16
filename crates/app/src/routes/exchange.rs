@@ -68,6 +68,7 @@ pub struct AcceptBidForm {
 pub struct CreateTaskForm {
     #[serde(default)]
     pub brief: String,
+    pub illustrations: String,
     pub title: String,
     pub summary: String,
     pub category: String,
@@ -392,6 +393,7 @@ pub async fn create_task(
     if checked(&form.is_urgent) || checked(&form.is_private_nda) || checked(&form.is_friendly_repeat) {
         return Err(AppError::BadRequest("Продвижение и специальные тарифы пока недоступны.".into()));
     }
+    let pages = super::exchange_brief::prepare(&form.illustrations).await?;
     let mut tx = state.db.begin().await?;
     let settings = exchange::lock_intake(&mut tx).await?;
     if form.settlement_mode=="b2b_elba_nominal" && !settings.allow_b2b_nominal_escrow {
@@ -430,13 +432,13 @@ pub async fn create_task(
         form.oc_version.trim()
     };
 
-    sqlx::query(
+    let task_id: Uuid = sqlx::query_scalar(
         "INSERT INTO exchange_tasks
             (slug, buyer_id, title, summary, spec_markdown, category, oc_version, php_version,
              theme_name, budget_min_kopecks, budget_max_kopecks, deadline_days, settlement_mode,
              is_urgent, is_private_nda, is_friendly_repeat, boost_paid_kopecks, visible_to_all_at)
          VALUES ($1, $2, $3, $4, $18, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                 now() + make_interval(mins => $17))",
+                 now() + make_interval(mins => $17)) RETURNING id",
     )
     .bind(&slug)
     .bind(user.id)
@@ -456,8 +458,13 @@ pub async fn create_task(
     .bind(boost_paid)
     .bind(settings.pro_head_start_minutes)
     .bind(brief)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
+    if !pages.is_empty() {
+        sqlx::query("INSERT INTO exchange_brief_pages(task_id,position,image)
+            SELECT $1,n::smallint,img FROM unnest($2::bytea[]) WITH ORDINALITY AS p(img,n)")
+            .bind(task_id).bind(pages).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
 
     state.cache.bump_exchange();
@@ -545,12 +552,21 @@ pub async fn task_detail(
     };
 
     let is_buyer = viewer.as_ref().is_some_and(|u| u.id == task.buyer_id);
+    let allowed_pages = if task.page_count == 0 || task.is_private_nda {
+        false
+    } else if task.status == "open" || is_buyer {
+        true
+    } else if let Some(user) = &viewer && matches!(task.status.as_str(), "in_deal" | "completed") {
+        sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM exchange_deals WHERE task_id=$1 AND executor_id=$2)")
+            .bind(task_id).bind(user.id).fetch_one(&state.db).await?
+    } else { false };
     let tpl = ExchangeTaskDetailTemplate {
         lang,
         task_id: task_id.to_string(),
         slug,
         title: task.title,
         brief: task.brief,
+        pages: if allowed_pages { (1..=task.page_count).collect() } else { Vec::new() },
         summary: task.summary,
         buyer_photo:task.buyer_photo, buyer_name: task.buyer_name,
         category: task.category,

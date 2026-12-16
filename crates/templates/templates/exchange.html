@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Биржа Мир OpenCart — задачи и разработчики{% endblock %}
-{% block head_scripts %}<script defer src="{{ "/static/js/exchange-live.js"|asset }}"></script>{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/exchange-live.js"|asset }}"></script><script type="module" src="{{ "/static/image-editor/exchange-brief.js"|asset }}"></script>{% endblock %}
 {% block content %}
 <div class="mx-auto max-w-6xl space-y-6">
   <header class="space-y-4">
@@ -145,18 +145,22 @@
           <textarea name="summary" rows="4" required minlength="20" maxlength="8000" class="field-input w-full" placeholder="Опишите сборку OpenCart, шаблон и желаемый результат..."
                     {% if suggest %}hx-post="{{ ""|locale_prefix }}/api/v1/exchange/ai-brief"
                     hx-trigger="input changed delay:850ms"
-                    hx-include="#exchange-create-form" hx-params="not brief"
+                    hx-include="#exchange-create-form" hx-params="not brief,illustrations"
                     hx-target="#exchange-ai-brief-panel"
                     hx-swap="innerHTML"{% endif %}></textarea>
           <small>Описание увидят другие пользователи. Уберите пароли, контакты и данные покупателей.</small>
         </label>
         <details class="rounded-xl border border-(--border) px-4 py-2">
           <summary class="cursor-pointer py-3 font-semibold">Добавить техническое задание</summary>
-          <p class="text-sm text-(--muted)">Текст увидят все, кому доступна задача. Уберите пароли, ключи и данные клиентов. Файл останется на вашем устройстве.</p>
-          <label class="block py-3 text-sm">Вставить текст из файла TXT или MD · UTF-8 до 96 КБ
-            <input type="file" accept=".txt,.md" data-brief-file class="block w-full py-2">
-          </label>
-          <p role="status" data-brief-status></p>
+          <p class="text-sm text-(--muted)">Текст и страницы будут видны в задаче. Уберите пароли, ключи и данные клиентов. Оригиналы останутся у вас.</p>
+          <div class="my-4 rounded-xl border border-dashed border-(--border) p-4 space-y-3">
+            <label class="inline-flex cursor-pointer items-center rounded-xl bg-blue-50 px-4 py-3 font-semibold text-blue-800 focus-within:ring-2">Добавить файлы
+              <input type="file" multiple accept=".txt,.md,.docx,.pdf,.png,.jpg,.jpeg,.avif,.webp" data-brief-file data-pdf="{{ "/static/image-editor/pdf.js"|asset }}" data-worker="{{ "/static/image-editor/pdf.worker.js"|asset }}" class="sr-only" aria-describedby="brief-help">
+            </label>
+            <p class="text-sm text-(--muted)" id="brief-help">TXT, MD и DOCX добавят текст для правки. Для таблиц и схем сохраните документ в PDF. PDF, PNG, JPEG, AVIF и WebP — до 8 страниц суммарно, до 12 МБ на файл. Для текста — 24 000 символов.</p>
+            <p role="status" class="[overflow-wrap:anywhere]" data-brief-status></p>
+            <div class="grid gap-3 sm:grid-cols-2" data-brief-gallery></div>
+          </div>
           <label class="block">Текст задания<textarea name="brief" rows="8" maxlength="24000" class="field-input w-full" placeholder="Что есть сейчас, ожидаемый результат, ограничения и критерии приёмки"></textarea></label>
         </details>
         {% if suggest %}
@@ -164,7 +168,7 @@
           <button type="button"
                   class="secondary-button text-xs"
                   hx-post="{{ ""|locale_prefix }}/api/v1/exchange/ai-brief"
-                  hx-include="#exchange-create-form" hx-params="not brief"
+                  hx-include="#exchange-create-form" hx-params="not brief,illustrations"
                   hx-target="#exchange-ai-brief-panel"
                   hx-swap="innerHTML">Подобрать готовые модули</button>
         </div>
