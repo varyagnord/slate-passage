@@ -35,3 +35,28 @@ class RelayTests(unittest.TestCase):
 
     def test_no_redirect(self):
         self.assertIsNone(relay.NoRedirect().redirect_request(None,None,None,None,None,None))
+
+    def test_z_selection_before_claim_and_pinned_on_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'jobs').mkdir()
+            (root/'bin').mkdir()
+            (root/'bin/models.lock.json').write_text('[{"profile":"z","revision":"r1"}]')
+            ready=root/'models/z/r1/.ready'
+            ready.parent.mkdir(parents=True)
+            pending=root/'jobs/pending.json'
+            rows=[[str(uuid.uuid4()),str(uuid.uuid4()),'A blue shop']]
+            with patch.object(relay,'home',root),patch.object(relay,'pending',pending),patch.object(
+                relay,'post',return_value=rows) as send,patch.dict(relay.os.environ,MIRO_ART_PROFILE='z'),patch('builtins.print'):
+                ready.write_text('r2')
+                with self.assertRaises(RuntimeError):
+                    relay.tick()
+                send.assert_not_called()
+                ready.write_text('r1')
+                relay.tick()
+                key=json.loads(pending.read_bytes())['key']
+                relay.os.environ['MIRO_ART_PROFILE']='flux'
+                relay.tick()
+                self.assertEqual(send.call_count,1)
+                self.assertEqual(json.loads((root/'jobs'/(key+'.json')).read_bytes()),
+                                 dict(profile='z',briefs=['A blue shop']))

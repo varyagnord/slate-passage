@@ -1,5 +1,6 @@
 """One private queue on Red. Only draft scenes and opaque leases cross the link."""
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -61,6 +62,14 @@ def tick():
         return
     if Path('/run/miro-art-window').exists():
         return
+    profile=os.environ.get("MIRO_ART_PROFILE","flux")
+    if profile not in ("flux","z"):
+        raise ValueError("Invalid editorial model")
+    if profile=="z":
+        plans=json.loads((home/"bin/models.lock.json").read_bytes())
+        revision=next(p["revision"] for p in plans if p["profile"]=="z")
+        if (home/"models/z"/revision/".ready").read_text().strip()!=revision:
+            raise RuntimeError("Z-Image not verified")
     rows=post('claim')
     if not rows:
         plans=json.loads((home/'bin/models.lock.json').read_bytes())
@@ -70,7 +79,7 @@ def tick():
             print('compare')
         return
     key=uuid.uuid4().hex
-    store(home/'jobs'/(key+'.json'),[r[2] for r in rows])
+    store(home/'jobs'/(key+'.json'),dict(profile=profile,briefs=[r[2] for r in rows]))
     store(pending,dict(start=time.time(),key=key,tickets=[r[:2] for r in rows]))
     print(key)
 

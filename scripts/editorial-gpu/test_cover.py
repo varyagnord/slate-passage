@@ -26,3 +26,39 @@ class CoverTests(unittest.TestCase):
                 batch(home,key)
             with self.assertRaises(ValueError):
                 batch(home,"../jobs/"+key)
+
+    def test_profile_is_metadata_and_never_part_of_prompt(self):
+        from cover import job
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home/"jobs").mkdir()
+            key = "b"*32
+            path = home/"jobs"/(key+".json")
+            briefs = ["a small shop"]*6
+            for profile in ["flux", "z"]:
+                path.write_text(json.dumps(dict(profile=profile,briefs=briefs)))
+                self.assertEqual(job(home,key),(key,profile,briefs))
+            for invalid in [dict(profile="../z",briefs=briefs),dict(profile="edit",briefs=briefs),
+                            dict(profile="z",briefs=briefs,steps=500),dict(profile="flux",briefs=[])]:
+                path.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    job(home,key)
+
+    def test_summary_excludes_incomplete_and_separates_load(self):
+        from summarize import summarize
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ValueError):
+                summarize(root)
+            (root/".complete").touch()
+            (root/"load.json").write_text(json.dumps(dict(profile="z",seconds=4,
+                stages_s={"imports_and_cuda":1},peak_allocated_mib=13)))
+            for i, seconds in enumerate([3, 1]):
+                (root/f"timing-{i}.json").write_text(json.dumps(dict(profile="z",width=1280,
+                    height=720,seconds=seconds,stream_ms={"transformer":[350,300]},
+                    validate_avif_ms=100,allocated_mib=12,reserved_mib=15,bytes=100)))
+            report=summarize(root)
+            self.assertEqual(report["measured_stages_s"],9.2)
+            self.assertEqual(report["warm_mean_s"],1)
+            self.assertEqual(report["peak_allocated_mib"],13)
+            self.assertEqual(report["stream_mean_ms"]["transformer"],650)
