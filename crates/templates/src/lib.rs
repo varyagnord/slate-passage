@@ -848,6 +848,8 @@ pub struct ThreadMessage {
 }
 
 pub struct BlogListItem {
+    pub cover: String,
+    pub minutes:i32,
     pub slug: String,
     pub title: String,
     pub excerpt: String,
@@ -864,6 +866,10 @@ pub struct BlogTemplate {
 #[derive(Template)]
 #[template(path = "blog_article.html")]
 pub struct BlogArticleTemplate {
+    pub cover: String,
+    pub cover_absolute: String,
+    pub minutes:i32,
+    pub next: Vec<(String,String)>,
     pub lang: String,
     pub article_lang: String,
     pub title: String,
@@ -879,6 +885,13 @@ pub struct BlogArticleTemplate {
 #[derive(Template)]
 #[template(path = "admin_blog.html")]
 pub struct AdminBlogTemplate {
+    pub owner: bool,
+    pub rules: String,
+    pub rules_revision: i64,
+    pub rules_history: Vec<(i64,String,String)>,
+    pub default_rules: &'static str,
+    pub cover: String,
+    pub dzen: bool,
     pub lang: String,
     pub ai_enabled: bool,
     pub module_options: Vec<(String, String)>,

@@ -4,6 +4,34 @@
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">{% if post_id.is_empty() %}Новая статья{% else %}Редактировать статью{% endif %}</h1>
 {% include "brand_guide.html" %}
 <a class="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-blue-700 hover:underline" href="/blog">Открыть блог →</a>
+<script defer src="{{ "/static/js/blog-desk.js"|asset }}"></script>
+{% if owner %}
+<details class="surface mt-4" id="rules">
+  <summary class="cursor-pointer font-semibold">Правила ИИ-редактора · версия {{ rules_revision }}</summary>
+  <p class="my-3 text-sm">Применяются к новым черновикам и правкам фрагментов блога. Уже поставленные задачи сохраняют свою версию. Формат ответа, ограничения данных и ручная публикация задаются приложением. Не вводите секреты и личные данные.</p>
+  <form method="post" action="/admin/blog/rules" class="space-y-3">
+    <input type="hidden" name="revision" value="{{ rules_revision }}">
+    <label class="block">Системные правила<textarea class="field-input w-full mt-2" rows="14" maxlength="6000" required name="instructions">{{ rules }}</textarea></label>
+    <button class="primary-button">Сохранить новую версию</button>
+  </form>
+  <details class="mt-3"><summary class="cursor-pointer">Встроенные правила</summary>
+    <form method="post" action="/admin/blog/rules">
+      <input type="hidden" name="revision" value="{{ rules_revision }}">
+      <textarea class="field-input my-2" aria-label="Встроенные правила" name="instructions" rows="6" readonly>{{ default_rules }}</textarea>
+      <button class="btn">Применить встроенные правила</button>
+    </form>
+  </details>
+  {% for (v,body,date) in rules_history %}{% if !loop.first %}
+  <details class="mt-3"><summary class="cursor-pointer">Версия {{ v }} · {{ date }} МСК</summary>
+    <form method="post" action="/admin/blog/rules">
+      <input type="hidden" name="revision" value="{{ rules_revision }}">
+      <textarea class="field-input my-2" name="instructions" aria-label="Архив правил" rows="6" readonly>{{ body }}</textarea>
+      <button class="btn">Вернуть как новую версию</button>
+    </form>
+  </details>
+  {% endif %}{% endfor %}
+</details>
+{% endif %}
 <script defer src="{{ "/static/js/writing-editor.js"|asset }}"></script>
 {% if !posts.is_empty() %}
 <details class="surface mt-4">
@@ -44,7 +72,7 @@
 {% let media_action = "/admin/media/upload" %}
 {% let media_insert = "post-text" %}
 {% include "media_uploader.html" %}
-<form method="post" action="{% if post_id.is_empty() %}/admin/blog{% else %}/admin/blog/posts/{{ post_id }}{% endif %}" class="surface mt-4 max-w-3xl space-y-4" data-writing-editor data-preview="/admin/blog/preview" {% if assistant_enabled %}data-assistant="/admin/blog/assist"{% endif %}>
+<form method="post" action="{% if post_id.is_empty() %}/admin/blog{% else %}/admin/blog/posts/{{ post_id }}{% endif %}" class="surface mt-4 max-w-3xl space-y-4" data-writing-editor data-slug="{{ post_slug }}" data-preview="/admin/blog/preview" {% if assistant_enabled %}data-assistant="/admin/blog/assist"{% endif %}>
   {% if !draft_id.is_empty() %}<input type="hidden" name="draft_id" value="{{ draft_id }}">{% endif %}
   <div>
     <label for="post-title" class="mb-1 block text-sm font-medium">Заголовок</label>
@@ -71,8 +99,22 @@
     <label for="post-excerpt" class="mb-1 block text-sm font-medium">Анонс</label>
     <textarea id="post-excerpt" name="excerpt" maxlength="350" rows="2" required class="field-input">{{ draft_excerpt }}</textarea>
   </div>
+  <div class="space-y-2">
+    <label class="block text-sm font-medium" for="cover">Обложка AVIF</label>
+    <input class="field-input" type="text" name="cover" id="cover" value="{{ cover }}" placeholder="/media/images/…avif">
+    <button type="button" class="admin-link" id="use-cover" hidden>Взять последнее загруженное изображение</button>
+    <img id="blog-cover" class="rounded-xl w-full max-w-sm" alt="Предпросмотр обложки" hidden>
+    <p class="text-sm text-(--muted)" id="cover-info" role="status">Для Дзена используйте оригинал шириной от 700 px. Рекомендуем 1440 × 810.</p>
+  </div>
   <div>
     <label for="post-text" class="mb-1 block text-sm font-medium">Текст статьи (Markdown)</label>
+    <div id="md-tools" class="flex flex-wrap gap-2 my-2" hidden>
+      <button type="button" class="btn" data-wrap="## ">Заголовок</button>
+      <button type="button" class="btn" data-wrap="**">Жирный</button>
+      <button type="button" class="btn" data-wrap="- ">Список</button>
+      <button type="button" class="btn" data-wrap="> ">Цитата</button>
+      <button type="button" class="btn" data-wrap="`">Код</button>
+    </div>
     <textarea id="post-text" name="content" data-writing-input spellcheck="true" maxlength="20000" rows="12" required class="field-input">{{ draft_content }}</textarea>
   </div>
   {% if !module_options.is_empty() %}
@@ -91,6 +133,21 @@
     <p role="status" data-preview-status></p>
     <div class="article-prose prose max-w-none" data-preview-content></div>
   </div>
+  <section class="space-y-3 border-t border-(--border) pt-4">
+    <h2 class="font-bold text-lg">Перед публикацией</h2>
+    <p id="article-metrics" class="text-sm text-(--muted)"></p>
+    <p>Проверьте факты и версии, ссылки, права на изображения и отсутствие данных покупателей.</p>
+    <label class="flex gap-2 items-start"><input type="checkbox" class="mt-1" name="dzen" value="1"{% if dzen %} checked{% endif %}>Включить статью в RSS Дзена как черновик</label>
+    <p class="text-sm">Лента доступна читателям. Выбор запрашивает черновик в Студии, без гарантии импорта AVIF. Снятие отметки исключает материал из RSS, но не удаляет его из Дзена.</p>
+    <button type="button" class="btn" id="channel-preview" hidden>Проверить Дзен и анонсы</button>
+    <div id="channel-view" hidden>
+      <p role="status" id="channel-status"></p>
+      <h3 class="font-semibold mt-3">Дзен · HTML из RSS</h3><div id="dzen-sample" class="article-prose prose max-w-none"></div>
+      <h3 class="font-semibold mt-3">Анонсы для ручного размещения</h3>
+      <label class="block">VK<textarea id="vk-sample" class="field-input w-full" readonly rows="4"></textarea></label>
+      <label class="block">MAX<textarea id="max-sample" class="field-input w-full" readonly rows="4"></textarea></label>
+    </div>
+  </section>
   <button class="primary-button">{% if post_id.is_empty() %}Опубликовать{% else %}Сохранить изменения{% endif %}</button>
   {% if !draft_id.is_empty() %}<button class="admin-link" formnovalidate formaction="/admin/blog/drafts/edit">Сохранить черновик</button>{% endif %}
 </form>

@@ -312,7 +312,7 @@ pub async fn editor(
             publish_tg: true,
             publish_max: true,
             publish_vk: false,
-            publish_dzen_rss: true,
+            publish_dzen_rss: false,
             dzen_category: "Технологии".into(),
             ..NewsItem::default()
         },
@@ -398,6 +398,9 @@ pub async fn save(
         .collect();
 
     let html = super::media::clean_editor_html(&markdown(&form.content));
+    if publish_dzen_rss && form.action=="publish" {
+        crate::services::autopublish::dzen::check_media(&state,&cover_url,&html,true).await?;
+    }
     let graph = if form.action == "publish" && (publish_tg || publish_max || publish_vk) {
         Some(crate::services::autopublish::load_graph_cached(&state).await?)
     } else { None };

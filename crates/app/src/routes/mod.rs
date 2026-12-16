@@ -276,6 +276,7 @@ pub fn main_router(state: AppState) -> Router {
                 .post(blog::publish_post)
                 .layer(DefaultBodyLimit::max(262_144)),
         )
+        .route("/admin/blog/rules", post(blog::save_rules).layer(DefaultBodyLimit::max(80_000)))
         .route("/admin/blog/drafts", post(blog::start_draft))
         .route("/admin/blog/drafts/edit", post(blog::save_draft))
         .route("/admin/blog/posts/{id}", post(blog::edit_post).layer(DefaultBodyLimit::max(262_144)))

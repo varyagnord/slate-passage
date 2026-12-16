@@ -52,6 +52,53 @@ def request(form=None, source=origin, auth=True, endpoint=None):
     return docker(*args, "http://127.0.0.1:8080" + endpoint if endpoint else path)
 
 
+def blog_checks():
+    def call(endpoint, data=None, code=303):
+        res = request(urlencode(data) if data else None, endpoint=endpoint)
+        assert res.split()[1] == str(code).encode(), (endpoint, res[:90])
+        return res.split(b"\r\n\r\n", 1)[1]
+
+    def feed():
+        return ET.fromstring(call("/news/dzen.xml", code=200)).findall("./channel/item")
+
+    desk = "/admin/blog"
+    assert b'id="rules"' in call(desk, code=200)
+    assert b'blog-desk.js' in call(desk, code=200)
+    rule = dict(instructions="REVIEW_CONTENT", revision=0)
+    assert b" 403 " in request(urlencode(rule), "https://example.invalid", endpoint=desk+"/rules").splitlines()[0]
+    call(desk+"/rules", rule)
+    call(desk+"/rules", rule, 409)
+    call(desk+"/rules", dict(rule,revision=1,instructions=" "),400)
+    assert b"REVIEW_CONTENT" in call(desk,code=200)
+    assert b"REVIEW_CONTENT" not in call("/blog",code=200)
+    assert sql("SELECT count(*) FROM blog_posts WHERE cover_url LIKE '/static/editorial/%.avif'") == b"4"
+    assert not feed()
+    article = dict(title="A & B", source_lang="ru", slug="draft-check", excerpt="Blog test",
+                   cover="/static/editorial/cache.avif", dzen="1",
+                   content="## Heading\n\n**Emphasis** [Link](/blog)\n\n" + "Example. " * 44)
+    call(desk, dict(article,cover="https://example.invalid/unsafe.avif"), 400)
+    call(desk, dict(article,content="short"),400)
+    call(desk, article)
+    key,rev = sql("SELECT id,(extract(epoch FROM updated_at)*1000000)::bigint FROM blog_posts WHERE slug='draft-check'").decode().split("|")
+    item, = feed()
+    assert item.findtext("link")==origin+"/blog/draft-check"
+    assert item.findtext("guid")=="urn:uuid:"+key
+    assert item.findall("category")[0].text=="native-draft"
+    assert "format-article" in [c.text for c in item.findall("category")]
+    enclosure=item.find("enclosure").attrib
+    assert enclosure["type"]=="image/avif" and enclosure["url"]==origin+article["cover"]
+    assert int(enclosure["length"])==len(call(article["cover"],code=200))
+    body=item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded")
+    assert body.count(enclosure["url"])==1 and "<b>Emphasis</b>" in body and origin+"/blog" in body
+    assert b'name="dzen" value="1" checked' in call(desk+"?post="+key,code=200)
+    article.pop("dzen")
+    call(desk+"/posts/"+key,dict(article,revision=rev))
+    call(desk+"/posts/"+key,dict(article,revision=rev),409)
+    assert not feed()
+    assert sql("SELECT count(*) FROM autopublish_outbox") == b"0"
+    print("Blog, rules, revisions, AVIF metadata and draft-only RSS OK")
+
+
 def channel_checks():
     def call(endpoint, data=None, code=303):
         res = request(urlencode(data) if data else None, endpoint=endpoint)
@@ -171,6 +218,7 @@ try:
     assert sql("SELECT max(revision) FROM distribution_progress WHERE item='vk'") == b"2"
     assert sql("SELECT count(*) FROM mspos_jobs") == b"0"
     print("Distribution plan OK")
+    blog_checks()
     channel_checks()
 finally:
     for container in reversed(containers):

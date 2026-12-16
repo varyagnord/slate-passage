@@ -162,7 +162,10 @@ pub async fn blog(
     if input.operation == Operation::Complete {
         provider.settings.output_tokens = 110;
     }
-    let cost = input.text.len() as i64
+    let (_, rules) = crate::services::blog_drafts::current_rules(&state.db).await?;
+    let (operation, user) = input.prompt(None);
+    let system = format!("{rules}\nОбязательная операция над фрагментом. {operation}");
+    let cost = system.len() as i64 + input.text.len() as i64
         + input.before.len() as i64
         + i64::from(provider.settings.output_tokens)
         + 300;
@@ -180,7 +183,7 @@ pub async fn blog(
             "Лимит ИИ исчерпан. Можно продолжить вручную.".into(),
         ));
     }
-    let (system, user) = input.prompt(None);
+
     let response = provider
         .complete(&format!("blog-writing:{}", Uuid::now_v7()), &system, &user)
         .await

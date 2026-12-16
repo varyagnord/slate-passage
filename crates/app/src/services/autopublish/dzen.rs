@@ -1,0 +1,192 @@
+use super::*;
+use crate::services::media;
+use std::collections::HashSet;
+
+pub const COVERS: [&str; 4] = [
+    "/static/editorial/notify.avif",
+    "/static/editorial/speed.avif",
+    "/static/editorial/cache.avif",
+    "/static/editorial/modules.avif",
+];
+
+pub fn article_html(origin: &str, html: &str) -> String {
+    let origin = origin.to_owned();
+    let mut clean = ammonia::Builder::default();
+    clean
+        .tags(
+            [
+                "p",
+                "a",
+                "b",
+                "i",
+                "s",
+                "u",
+                "h1",
+                "h2",
+                "h3",
+                "h4",
+                "blockquote",
+                "ul",
+                "ol",
+                "li",
+                "figure",
+                "figcaption",
+                "img",
+                "strong",
+                "em",
+                "del",
+                "pre",
+                "code",
+                "br",
+                "tr",
+                "td",
+                "th",
+                "table",
+                "tbody",
+                "thead",
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .link_rel(None)
+        .attribute_filter(move |tag, attr, value| match (tag, attr) {
+            ("img", "src")
+                if COVERS.contains(&value)
+                    || media::image_location(value).is_some()
+                    || (value.starts_with("/static/products/")
+                        && value.ends_with(".avif")
+                        && !value.contains("..")
+                        && !value.contains('\\')) =>
+            {
+                Some(format!("{origin}{value}").into())
+            }
+            ("img", "alt") => Some(value.into()),
+            ("a", "href")
+                if value.starts_with('/') && !value.starts_with("//") && !value.contains('\\') =>
+            {
+                Some(format!("{origin}{value}").into())
+            }
+            ("a", "href") if value.starts_with("https://") || value.starts_with('#') => {
+                Some(value.into())
+            }
+            _ => None,
+        });
+    let mut text = clean.clean(html).to_string();
+    for (old, new) in [
+        ("strong", "b"),
+        ("em", "i"),
+        ("del", "s"),
+        ("pre", "blockquote"),
+        ("tr", "p"),
+    ] {
+        text = text
+            .replace(&format!("<{old}>"), &format!("<{new}>"))
+            .replace(&format!("</{old}>"), &format!("</{new}>"));
+    }
+    for tag in ["table", "thead", "tbody", "code", "th", "td"] {
+        text = text.replace(&format!("<{tag}>"), "").replace(
+            &format!("</{tag}>"),
+            if matches!(tag, "td" | "th") {
+                " · "
+            } else {
+                ""
+            },
+        );
+    }
+    text.replace(" · </p>", "</p>").replace("<br>", " ")
+}
+
+pub fn with_cover(origin: &str, body: &str, cover: &str, title: &str) -> String {
+    let text = article_html(origin, body);
+    if cover.is_empty() || text.contains(&format!("src=\"{}\"", xml_escape(cover))) {
+        return text;
+    }
+    format!(
+        "<figure><img src=\"{}\" alt=\"{}\"></figure>{text}",
+        xml_escape(cover),
+        xml_escape(title)
+    )
+}
+
+// Validate the actual local AVIF objects in one query. No arbitrary URL fetches.
+pub async fn check_media(
+    state: &AppState,
+    cover: &str,
+    body: &str,
+    strict: bool,
+) -> Result<(), AppError> {
+    let mut ids = HashSet::new();
+    let images = body.split("<img ").skip(1).map(|s| {
+        s.split_once('>')
+            .map(|v| v.0)
+            .unwrap_or_default()
+            .split_once("src=\"")
+            .and_then(|v| v.1.split_once('"'))
+            .map(|v| v.0)
+            .unwrap_or_default()
+    });
+    for path in std::iter::once(cover)
+        .filter(|s| !s.is_empty())
+        .chain(images.filter(|_| strict))
+    {
+        if COVERS.contains(&path) {
+            continue;
+        }
+        let Some((id, "avif")) = media::image_location(path) else {
+            return Err(AppError::BadRequest(
+                "Выберите AVIF из медиатеки. Для Дзена проверьте также изображения в тексте."
+                    .into(),
+            ));
+        };
+        ids.insert(id);
+    }
+    if !ids.is_empty() {
+        let ids = ids.into_iter().collect::<Vec<_>>();
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM media_images WHERE id=ANY($1) AND extension='avif' AND width>=$2 AND frame_count=1")
+            .bind(&ids).bind(if strict{700_i32}else{1}).fetch_one(&state.db).await?;
+        if count != ids.len() as i64 {
+            return Err(AppError::BadRequest(
+                "Нужны статические изображения из медиатеки. Для Дзена ширина каждого от 700 px."
+                    .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn original_avif_and_absolute_links() {
+        let origin = "https://example.org";
+        let cover = format!("{origin}{}", COVERS[0]);
+        let text = with_cover(
+            origin,
+            &format!(
+                r#"<img src="{}"><strong>text</strong><a href="/blog">news</a><script>alert()</script>"#,
+                COVERS[0]
+            ),
+            &cover,
+            "Title",
+        );
+        assert_eq!(text.matches(".avif").count(), 1);
+        assert!(
+            text.contains(&cover)
+                && text.contains("<b>text</b>")
+                && text.contains("https://example.org/blog")
+        );
+        assert!(!text.contains("script"));
+        assert!(!with_cover(origin, "<p>Text</p>", "", "").contains("<img"));
+    }
+}
+
+pub async fn cover_bytes(state:&AppState,path:&str)->Option<u64> {
+    let file=if COVERS.contains(&path){
+        state.config.static_dir.join(path.strip_prefix("/static/")?)
+    } else {
+        media::image_location(path)?;
+        state.config.media_dir.join(path.strip_prefix("/media/")?)
+    };
+    tokio::fs::metadata(file).await.ok().filter(|v|v.is_file() && v.len()>0).map(|v|v.len())
+}

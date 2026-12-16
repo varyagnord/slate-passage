@@ -31,13 +31,14 @@ pub async fn index(
     let lang_q = lang.clone();
     let cached = state
         .cache
-        .get_or_load::<Vec<(String, String, String, String)>, _, _>(
+        .get_or_load::<Vec<(String, String, String, String, String,i32)>, _, _>(
             key,
             |rows| (rows.len() * 256 + 128) as u32,
             move || async move {
-                let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+                let rows: Vec<(String, String, String, String, String,i32)> = sqlx::query_as(
                     "SELECT p.slug, coalesce(t_req.title, t_src.title), coalesce(t_req.summary, t_src.excerpt),
-                            to_char(p.published_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY')
+                            to_char(p.published_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY'),coalesce(p.cover_url,''),
+                            greatest(1,(char_length(coalesce(t_req.body_html,t_src.content_html))+1199)/1200)
                      FROM blog_posts p
                      JOIN blog_post_translations t_src ON t_src.post_id = p.id AND t_src.lang = p.source_lang
                      LEFT JOIN public_locale_ready t_req ON NOT t_req.on_docs AND t_req.path='/blog/'||p.slug AND t_req.lang=$1
@@ -54,7 +55,8 @@ pub async fn index(
     let posts = cached
         .iter()
         .cloned()
-        .map(|(slug, title, excerpt, published)| BlogListItem {
+        .map(|(slug, title, excerpt, published,cover,minutes)| BlogListItem {
+            cover, minutes,
             slug,
             title,
             excerpt,
@@ -66,6 +68,7 @@ pub async fn index(
 
 #[derive(Clone, sqlx::FromRow)]
 struct Article {
+    cover: String,
     post_id: Uuid,
     article_lang: String,
     title: String,
@@ -94,6 +97,8 @@ struct LinkedModuleRow {
 
 #[derive(Clone)]
 struct CachedBlogArticle {
+    cover: String,
+    next: Vec<(String,String)>,
     article_lang: String,
     title: String,
     excerpt: String,
@@ -132,7 +137,7 @@ pub async fn detail(
             },
             move || async move {
                 let article: Option<Article> = sqlx::query_as(
-                    "SELECT p.id AS post_id,
+                    "SELECT p.id AS post_id,coalesce(p.cover_url,'') AS cover,
                             coalesce(t_req.lang,t_src.lang) AS article_lang,
                             coalesce(t_req.title,t_src.title) AS title,
                             coalesce(t_req.summary,t_src.excerpt) AS excerpt,
@@ -184,6 +189,14 @@ pub async fn detail(
                         miropencart_templates::locale::path(&lang_q, &format!("/authors/{}", article.author_slug))
                     ));
                 }
+                let next=sqlx::query_as::<_,(String,String)>(
+                    "SELECT p.slug,coalesce(l.title,t.title) FROM blog_posts p
+                     JOIN blog_post_translations t ON t.post_id=p.id AND t.lang=p.source_lang
+                     LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path='/blog/'||p.slug AND l.lang=$2
+                     WHERE p.id<>$1 AND p.is_published AND p.published_at<=now()
+                       AND ($2='ru' OR p.source_lang=$2 OR l.lang IS NOT NULL)
+                     ORDER BY p.published_at DESC,p.slug LIMIT 3"
+                ).bind(article.post_id).bind(&lang_q).fetch_all(&db).await?;
                 let blog_posting_json = serde_json::json!({
                     "@context": "https://schema.org",
                     "@type": "BlogPosting",
@@ -206,12 +219,13 @@ pub async fn detail(
                             "height": 512
                         }
                     },
-                    "image": format!("{origin}/static/brand-logo-512.png")
+                    "image": format!("{origin}{}", if article.cover.is_empty(){"/static/brand-logo-512.png"}else{&article.cover})
                 })
                 .to_string()
                 .replace('<', "\\u003c");
 
                 Ok(Some(CachedBlogArticle {
+                    next,cover:article.cover,
                     article_lang: article.article_lang,
                     title: article.title,
                     excerpt: article.excerpt,
@@ -247,6 +261,8 @@ pub async fn detail(
         .collect();
 
     Ok(HtmlTemplate(BlogArticleTemplate {
+        cover_absolute: if article.cover.is_empty(){String::new()}else{format!("{}{}",state.config.primary_origin.as_str().trim_end_matches('/'),article.cover)},
+        cover:article.cover, minutes:((article.content.chars().count()+1199)/1200).max(1) as i32, next:article.next,
         lang,
         article_lang: article.article_lang,
         title: article.title,
@@ -272,7 +288,9 @@ pub async fn editor(
     Extension(admin): Extension<AdminSession>,
     Query(query): Query<DraftQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    let (drafts, settings, posts, module_options) = tokio::try_join!(
+    let owner = admin.user_id == super::admin_access::OWNER;
+    let (drafts, settings, posts, module_options, history) = tokio::try_join!(
+
         async {
             sqlx::query_as::<_, (Uuid, String, String)>(
                 "SELECT id,topic,status FROM ai_blog_drafts
@@ -302,8 +320,17 @@ pub async fn editor(
             .await
             .map_err(AppError::from)
         },
+        async {
+            if !owner {return Ok(Vec::new());}
+            sqlx::query_as::<_,(i64,String,String)>("SELECT revision, instructions, to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI') FROM blog_prompt_versions ORDER BY revision DESC LIMIT 6")
+                .fetch_all(&state.db).await.map_err(AppError::from)
+        },
     )?;
+    let default_rules=crate::services::blog_drafts::DEFAULT_RULES;
     let mut view = AdminBlogTemplate {
+        owner, default_rules, rules_revision:history.first().map_or(0,|r|r.0),
+        rules:history.first().map_or_else(||default_rules.to_owned(),|r|r.1.clone()),
+        rules_history:history,cover:String::new(), dzen:false,
         lang,
         ai_enabled: settings.drafts,
         assistant_enabled: settings.writing,
@@ -326,9 +353,9 @@ pub async fn editor(
     if let Some(id) = query.post {
         let (post_opt, selected) = tokio::try_join!(
             async {
-                sqlx::query_as::<_, (String, String, String, String, String, String)>(
+                sqlx::query_as::<_, (String, String, String, String, String, String, String,bool)>(
                     "SELECT p.slug,(extract(epoch FROM p.updated_at)*1000000)::bigint::text,
-                            p.source_lang,t.title,t.excerpt,coalesce(t.content_source,t.content_html)
+                            p.source_lang,t.title,t.excerpt,coalesce(t.content_source,t.content_html),coalesce(p.cover_url,''),p.dzen_draft
                      FROM blog_posts p JOIN blog_post_translations t
                      ON t.post_id=p.id AND t.lang=p.source_lang WHERE p.id=$1 AND p.is_published",
                 )
@@ -348,8 +375,9 @@ pub async fn editor(
                 .map_err(AppError::from)
             },
         )?;
-        let (slug, revision, lang, title, excerpt, body) = post_opt.ok_or(AppError::NotFound)?;
+        let (slug, revision, lang, title, excerpt, body,cover,dzen) = post_opt.ok_or(AppError::NotFound)?;
         view.post_id = id.to_string();
+        view.cover=cover; view.dzen=dzen;
         view.post_slug = slug;
         view.post_revision = revision;
         view.draft_lang = lang;
@@ -367,7 +395,7 @@ pub async fn editor(
         view.draft_excerpt = body.0.excerpt;
         view.draft_content = body.0.content;
     }
-    Ok(HtmlTemplate(view))
+    Ok(super::visitor::no_store(HtmlTemplate(view)))
 }
 
 #[derive(Deserialize)]
@@ -380,8 +408,10 @@ pub struct StartDraft {
 pub async fn start_draft(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminSession>,
+    headers: HeaderMap,
     Form(form): Form<StartDraft>,
 ) -> Result<Redirect, AppError> {
+    super::auth::require_same_origin(&state,&headers)?;
     if !crate::services::ai_provider::settings(&state).await?.drafts {
         return Err(AppError::NotFound);
     }
@@ -412,7 +442,7 @@ pub async fn start_draft(
         ));
     }
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO ai_blog_drafts (author_id,topic,source_lang) VALUES ($1,$2,$3) RETURNING id",
+        "INSERT INTO ai_blog_drafts (author_id,topic,source_lang,prompt_version) VALUES ($1,$2,$3,(SELECT max(revision) FROM blog_prompt_versions)) RETURNING id",
     )
     .bind(admin.user_id)
     .bind(topic)
@@ -430,8 +460,10 @@ pub async fn start_draft(
 pub async fn save_draft(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminSession>,
+    headers:HeaderMap,
     Form(form): Form<PublishBlogForm>,
 ) -> Result<Redirect, AppError> {
+    super::auth::require_same_origin(&state,&headers)?;
     let draft = form.draft_id.ok_or(AppError::NotFound)?;
     let content = crate::services::blog_drafts::DraftContent {
         title: form.title,
@@ -495,6 +527,8 @@ fn article_fields(title: &str, excerpt: &str, content: &str) -> Result<String, A
 }
 
 struct ParsedBlogForm {
+    cover: String,
+    dzen: bool,
     draft_id: Option<Uuid>,
     slug: String,
     source_lang: String,
@@ -506,6 +540,8 @@ struct ParsedBlogForm {
 }
 
 fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
+    let mut cover=String::new();
+    let mut dzen=false;
     let mut draft_id = None;
     let mut slug = String::new();
     let mut source_lang = String::new();
@@ -524,6 +560,8 @@ fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
             "revision" if !v.is_empty() => {
                 revision = Some(v.parse::<i64>().map_err(|_| AppError::BadRequest("Некорректная ревизия".into()))?);
             }
+            "cover" => cover=v.trim().to_owned(),
+            "dzen" => dzen=v=="1",
             "title" => title = v.into_owned(),
             "excerpt" => excerpt = v.into_owned(),
             "content" => content = v.into_owned(),
@@ -537,6 +575,7 @@ fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
         }
     }
     Ok(ParsedBlogForm {
+        cover,dzen,
         draft_id,
         slug,
         source_lang,
@@ -583,13 +622,14 @@ pub async fn edit_post(
     let form = parse_blog_form(&raw)?;
     let revision = form.revision.ok_or_else(|| AppError::BadRequest("Отсутствует ревизия статьи".into()))?;
     let html = article_fields(&form.title, &form.excerpt, &form.content)?;
+    validate_export(&state,&form,&html).await?;
     let translate = ai_provider::configured_translation(&state).await?;
     let mut tx = state.db.begin().await?;
     let (slug, lang): (String, String) = sqlx::query_as(
-        "UPDATE blog_posts SET updated_at=clock_timestamp()
+        "UPDATE blog_posts SET updated_at=clock_timestamp(),cover_url=nullif($3,''),dzen_draft=$4
          WHERE id=$1 AND is_published AND (extract(epoch FROM updated_at)*1000000)::bigint=$2
          RETURNING slug,source_lang"
-    ).bind(id).bind(revision).fetch_optional(&mut *tx).await?.ok_or(AppError::EditConflict)?;
+    ).bind(id).bind(revision).bind(&form.cover).bind(form.dzen).fetch_optional(&mut *tx).await?.ok_or(AppError::EditConflict)?;
     sqlx::query(
         "UPDATE blog_post_translations SET title=$3,excerpt=$4,content_html=$5,content_source=$6,updated_at=now()
          WHERE post_id=$1 AND lang=$2"
@@ -605,7 +645,9 @@ pub async fn edit_post(
 }
 
 #[derive(Deserialize)]
-pub struct PreviewBody { text: String }
+#[serde(default)]
+#[derive(Default)]
+pub struct PreviewBody { text: String, title:String, excerpt:String, cover:String, slug:String, channels:bool }
 
 pub async fn preview(
     State(state): State<AppState>,
@@ -616,14 +658,32 @@ pub async fn preview(
     if body.text.len() > 60_000 {
         return Err(AppError::BadRequest("Текст слишком длинный для предпросмотра.".into()));
     }
-    Ok(super::visitor::no_store(Json(serde_json::json!({"html":render_body(&body.text)}))))
+    use crate::services::autopublish::{dzen, append_utm, render_post_body};
+    let html=render_body(&body.text);
+    if !body.channels {return Ok(super::visitor::no_store(Json(serde_json::json!({"html":html}))));}
+    let origin=state.config.primary_origin.as_str().trim_end_matches('/');
+    let slug_valid=!body.slug.is_empty() && body.slug.len()<=96 && body.slug.split('-').all(|s|!s.is_empty() && s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()));
+    let url=if slug_valid{format!("{origin}/blog/{}",body.slug)}else{format!("{origin}/blog")};
+    let announce=|name:&str|render_post_body(name,"{{title}}\n\n{{excerpt}}",&body.title,&body.excerpt,&append_utm(&url,name,name,"blog"),&[]);
+    let valid=dzen::check_media(&state,&body.cover,&html,true).await;
+    let cover=if valid.is_ok() && !body.cover.is_empty(){format!("{origin}{}",body.cover)}else{String::new()};
+    let notice=if !slug_valid {"Проверьте адрес статьи. Сейчас в анонсах ссылка на блог."}
+        else if cover.is_empty() {"Нужны обложка и корректные AVIF из медиатеки шириной от 700 px."}
+        else if body.text.trim().chars().count()<300 {"Меньше 300 символов. Дополните материал для пробного импорта."}
+        else {"Предпросмотр. Ничего не отправлено. Приём AVIF подтверждается только в Студии Дзена."};
+    Ok(super::visitor::no_store(Json(serde_json::json!({
+        "notice":notice,"dzen":dzen::with_cover(origin,&html,&cover,&body.title),
+        "vk":announce("vk"),"max":announce("max")
+    }))))
 }
 
 pub async fn publish_post(
     State(state): State<AppState>,
+    headers:HeaderMap,
     Extension(admin): Extension<AdminSession>,
     raw: String,
 ) -> Result<Redirect, AppError> {
+    super::auth::require_same_origin(&state,&headers)?;
     let form = parse_blog_form(&raw)?;
     let slug = form.slug.trim();
     if slug.is_empty()
@@ -647,6 +707,7 @@ pub async fn publish_post(
         ));
     }
     let html = article_fields(title, excerpt, &form.content)?;
+    validate_export(&state,&form,&html).await?;
 
     let mut tx = state.db.begin().await?;
     if let Some(draft) = form.draft_id {
@@ -657,12 +718,14 @@ pub async fn publish_post(
         }
     }
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO blog_posts (author_id, slug, source_lang) VALUES ($1,$2,$3)
+        "INSERT INTO blog_posts (author_id, slug, source_lang,cover_url,dzen_draft) VALUES ($1,$2,$3,nullif($4,''),$5)
          ON CONFLICT (slug) DO NOTHING RETURNING id",
     )
     .bind(admin.user_id)
     .bind(slug)
     .bind(&form.source_lang)
+    .bind(&form.cover)
+    .bind(form.dzen)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::BadRequest("Такой адрес статьи уже используется".into()))?;
@@ -685,4 +748,39 @@ pub async fn publish_post(
     tx.commit().await?;
     state.cache.bump_content();
     Ok(Redirect::to(&format!("/blog/{slug}")))
+}
+
+#[derive(Deserialize)]
+pub struct RulesForm {
+    revision: i64,
+    instructions: String,
+}
+
+pub async fn save_rules(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(form): Form<RulesForm>,
+) -> Result<Redirect, AppError> {
+    super::auth::require_same_origin(&state, &headers)?;
+    if admin.user_id != super::admin_access::OWNER {
+        return Err(AppError::Forbidden);
+    }
+    let instructions = form.instructions.trim();
+    if !(0..i64::MAX).contains(&form.revision) || !(1..=6000).contains(&instructions.chars().count()) {
+        return Err(AppError::BadRequest("Правила должны содержать от 1 до 6000 символов.".into()));
+    }
+    let saved = sqlx::query("INSERT INTO blog_prompt_versions(revision,instructions,actor)
+        SELECT $1::bigint+1,$2,$3 WHERE $1=coalesce((SELECT max(revision) FROM blog_prompt_versions),0)
+        ON CONFLICT DO NOTHING")
+        .bind(form.revision).bind(instructions).bind(admin.user_id).execute(&state.db).await?;
+    if saved.rows_affected()!=1 {return Err(AppError::EditConflict);}
+    Ok(Redirect::to("/admin/blog#rules"))
+}
+
+async fn validate_export(state:&AppState,form:&ParsedBlogForm,html:&str)->Result<(),AppError>{
+    if form.dzen && (form.cover.is_empty() || form.content.trim().chars().count()<300){
+        return Err(AppError::BadRequest("Для пробного импорта в Дзен добавьте обложку AVIF и текст от 300 символов либо снимите отметку Дзена.".into()));
+    }
+    crate::services::autopublish::dzen::check_media(state,&form.cover,html,form.dzen).await
 }

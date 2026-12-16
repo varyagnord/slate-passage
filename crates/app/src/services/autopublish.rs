@@ -649,19 +649,23 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
                     excerpt: String,
                     content_html: String,
                     cover_url: String,
-                    dzen_category: String,
-                    tags: Vec<String>,
+                    section: String,
+                    guid: String,
                     pub_rfc2822: String,
                 }
                 let rows: Vec<DzenNewsRow> = sqlx::query_as(
-                    "SELECT slug, title, excerpt, content_html, cover_url, dzen_category, tags,
-                            to_char(published_at AT TIME ZONE 'UTC', 'Dy, DD Mon YYYY HH24:MI:SS \"GMT\"') AS pub_rfc2822
-                     FROM site_news
-                     WHERE published_at IS NOT NULL
-                       AND published_at <= now()
-                       AND publish_dzen_rss
-                     ORDER BY published_at DESC, id DESC
-                     LIMIT 50",
+                    "SELECT slug,title,excerpt,content_html,cover_url,section,guid,
+                           to_char(published_at AT TIME ZONE 'UTC', 'Dy, DD Mon YYYY HH24:MI:SS \"GMT\"') AS pub_rfc2822
+                     FROM (
+                       (SELECT id,slug,title,excerpt,content_html,cover_url,published_at,'news' AS section,'' AS guid
+                        FROM site_news WHERE published_at<=now() AND publish_dzen_rss
+                        ORDER BY published_at DESC,id DESC LIMIT 50)
+                       UNION ALL
+                       (SELECT p.id,p.slug,t.title,t.excerpt,t.content_html,coalesce(p.cover_url,''),p.published_at,'blog','urn:uuid:'||p.id::text
+                        FROM blog_posts p JOIN blog_post_translations t ON t.post_id=p.id AND t.lang=p.source_lang
+                        WHERE p.is_published AND p.dzen_draft AND p.published_at<=now()
+                        ORDER BY p.published_at DESC,p.id DESC LIMIT 50)
+                     ) feed ORDER BY published_at DESC,id DESC LIMIT 50",
                 )
                 .fetch_all(&state.db)
                 .await?;
@@ -688,54 +692,19 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
                 let count = rows.len();
                 for item in rows {
                     use std::fmt::Write;
-                    let canonical = format!("{origin}/news/{}", item.slug);
-                    let clean_html = ammonia::clean(&item.content_html);
-                    let full_cover = validate_cover_for_origin(state, &item.cover_url)
-                        .unwrap_or_else(|| format!("{origin}/static/brand-logo-512.png"));
-                    let enclosure_type = image_mime_for_url(&full_cover);
-
-                    let _ = write!(
-                        xml,
-                        "<item>\n\
-                         <title>{}</title>\n\
-                         <link>{}</link>\n\
-                         <pdalink>{}</pdalink>\n\
-                         <guid isPermaLink=\"true\">{}</guid>\n\
-                         <pubDate>{}</pubDate>\n\
-                         <media:rating scheme=\"urn:simple\">nonadult</media:rating>\n\
-                         <dc:creator>Мир OpenCart</dc:creator>\n\
-                         <author>Мир OpenCart</author>\n\
-                         <category>{}</category>\n",
-                        xml_escape(&item.title),
-                        xml_escape(&canonical),
-                        xml_escape(&canonical),
-                        xml_escape(&canonical),
-                        xml_escape(&item.pub_rfc2822),
-                        xml_escape(if item.dzen_category.trim().is_empty() {
-                            "Технологии"
-                        } else {
-                            &item.dzen_category
-                        }),
-                    );
-                    for tag in item.tags.iter().take(6) {
-                        let clean_tag = tag.trim();
-                        if !clean_tag.is_empty() {
-                            let _ = write!(xml, "<category>{}</category>\n", xml_escape(clean_tag));
-                        }
+                    let canonical = format!("{origin}/{}/{}",item.section,item.slug);
+                    let cover = validate_cover_for_origin(state,&item.cover_url).unwrap_or_default();
+                    let text = dzen::with_cover(origin,&item.content_html,&cover,&item.title);
+                    let link=xml_escape(&canonical);
+                    let guid=if item.guid.is_empty(){format!("<guid isPermaLink=\"true\">{link}</guid>")}
+                        else{format!("<guid isPermaLink=\"false\">{}</guid>",xml_escape(&item.guid))};
+                    let _=write!(xml,"<item><title>{}</title><link>{link}</link><pdalink>{link}</pdalink>{guid}<pubDate>{}</pubDate>
+                        <category>native-draft</category><category>format-article</category>
+                        <dc:creator>Мир OpenCart</dc:creator>",xml_escape(&item.title),xml_escape(&item.pub_rfc2822));
+                    if let Some(size)=dzen::cover_bytes(state,&item.cover_url).await {
+                        let _=write!(xml,"<enclosure url=\"{}\" type=\"{}\" length=\"{size}\"/>",xml_escape(&cover), image_mime_for_url(&cover));
                     }
-                    let _ = write!(
-                        xml,
-                        "<enclosure url=\"{}\" type=\"{}\" length=\"0\"/>\n\
-                         <description><![CDATA[{}]]></description>\n\
-                         <content:encoded><![CDATA[<figure><img src=\"{}\" alt=\"{}\"></figure>{}]]></content:encoded>\n\
-                         </item>\n",
-                        xml_escape(&full_cover),
-                        enclosure_type,
-                        cdata_safe(&item.excerpt),
-                        xml_escape(&full_cover),
-                        xml_escape(&item.title),
-                        cdata_safe(&clean_html),
-                    );
+                    let _=writeln!(xml,"<description><![CDATA[{}]]></description><content:encoded><![CDATA[{}]]></content:encoded></item>",cdata_safe(&item.excerpt),cdata_safe(&text));
                 }
                 xml.push_str("</channel>\n</rss>");
                 Ok(CachedDzenFeed {
@@ -747,6 +716,7 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
         .await
 }
 
+pub mod dzen;
 mod transport;
 use transport::{Failure,deliver_one};
 
