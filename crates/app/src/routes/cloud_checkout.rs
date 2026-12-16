@@ -52,8 +52,25 @@ async fn cloud_cards_enabled(conn: impl sqlx::PgExecutor<'_>) -> sqlx::Result<bo
 }
 
 async fn public_card(state: &AppState, product: &Product) -> Result<bool, AppError> {
-    if state.config.cloudpayments_mode!="test" && !super::sales::load(state,&state.db,false).await?.permits(false,product.direct_seller,false){return Ok(false)}
+    if state.config.cloudpayments_mode!="test" {
+        let p=super::sales::load(state,&state.db,false).await?;
+        if !p.permits(false,product.direct_seller,false) || !product.direct_seller && !p.seller_enabled(product.category.as_deref()){return Ok(false)}
+    }
     eligible(state,product).await
+}
+
+async fn local_supplier(db: impl sqlx::PgExecutor<'_>,seller:Uuid)->sqlx::Result<Option<(String,String,String)>>{
+    let row:Option<(String,String,String)>=sqlx::query_as("SELECT sp.legal_name,sp.inn,u.seller_phone FROM seller_profiles sp
+       JOIN users u ON u.id=sp.user_id JOIN marketplace_seller_fiscal f ON f.seller_id=u.id AND f.is_agent_sale
+       WHERE sp.user_id=$1 AND sp.tax_regime='usn_no_vat' AND sp.legal_type IN ('ip','ooo')
+       AND sp.verified_at IS NOT NULL AND sp.payout_state='ready' AND sp.selling_state='active'
+       AND f.vat_code IS NULL AND u.seller_phone IS NOT NULL AND sp.legal_name IS NOT NULL
+       AND NOT EXISTS(SELECT FROM seller_tax_schedules WHERE seller_id=$1 AND valid_during @> now() AND vat_code IS NOT NULL)")
+       .bind(seller).fetch_optional(db).await?;
+    Ok(row.filter(|(name,inn,phone)| !name.trim().is_empty() && name.chars().count()<=96
+       && name.chars().all(|c|matches!(c,' '..='~'|'А'..='я'|'ё'|'Ё'|'№'|'«'|'»'|'–'|'—'))
+       && crate::services::commission::validate_inn_checksum(inn).is_ok() && inn!="2900000310"
+       && phone.len()==12 && phone.starts_with("+7") && phone[2..].bytes().all(|b|b.is_ascii_digit())))
 }
 
 fn valid_item(title:&str)->bool{
@@ -70,28 +87,29 @@ fn valid_contact(email:&str)->bool{
  && zone.bytes().all(|c|c.is_ascii_alphabetic())
 }
 
-pub(super) async fn catalog_status(state:&AppState)->Result<(Vec<(String,String)>,bool,bool),AppError>{
+pub(super) async fn catalog_status(state:&AppState)->Result<(Vec<(String,String)>,bool,bool,bool),AppError>{
  let query=format!("{PRODUCT_SQL} WHERE status='published' AND NOT is_free AND NOT is_demo AND price_kopecks>0 ORDER BY title,id LIMIT 101");
  let products:Vec<Product>=sqlx::query_as(sqlx::AssertSqlSafe(query)).fetch_all(&state.db).await?;
  let mut rows=Vec::new();
- let (mut direct,mut agent)=(false,false);
+ let (mut direct,mut ip,mut ooo)=(false,false,false);
  let overflow=products.len()>100;
  for p in products.into_iter().take(100){
  let mut issues=Vec::new();
  if p.activation_sku.as_deref()==Some("batch_edit_sapsan") && p.current_version=="2.2.0" {issues.push("Нужна проверка совместимости установщика")}
  if !p.checkout_ready {issues.push("Нет допуска к продаже")}
+ if !p.direct_seller && !p.seller_npd && p.category.is_none(){issues.push("Проверьте статус, реквизиты, агентскую схему и выплаты автора")}
  if p.seller_npd {issues.push("Отдельный терминал НПД")}
  if !activation_ready(state,&p,false){issues.push(if p.activation_sku.is_some(){"Не подключён сервис выдачи ключей"}else{"Не задан код лицензии"})}
  if issues.is_empty(){
  if !eligible(state,&p).await? {issues.push("Проверьте кассу, условия продажи и договор")}
  else if !super::downloads::verify_current_release(state,p.id).await?{issues.push("Не прошла проверка архива")}
- else {direct|=p.direct_seller;agent|=!p.direct_seller;issues.push("Готов к продаже")}
+ else {direct|=p.direct_seller;ip|=!p.direct_seller && p.category.as_deref()==Some("ip");ooo|=!p.direct_seller && p.category.as_deref()==Some("ooo");issues.push("Готов к продаже")}
  }
  let name=if let Some(sku)=p.activation_sku{format!("{} · {} · {}",p.title,p.current_version,sku)}else{p.title};
  rows.push((name,issues.join(" · ")));
  }
- if overflow{rows.push(("Показаны первые 100 модулей".into(),"Проверьте полный каталог перед открытием".into()));return Ok((rows,false,false))}
- Ok((rows,direct,agent))
+ if overflow{rows.push(("Показаны первые 100 модулей".into(),"Проверьте полный каталог перед открытием".into()));return Ok((rows,false,false,false))}
+ Ok((rows,direct,ip,ooo))
 }
 
 async fn eligible(state:&AppState,product:&Product)->Result<bool,AppError>{
@@ -106,14 +124,8 @@ async fn eligible(state:&AppState,product:&Product)->Result<bool,AppError>{
         return Ok(state.config.cloudpayments_test_buyer.is_none() && state.config.primary_origin.scheme()!="https");
     }
 
-    if !product.direct_seller && (std::env::var("PAYOUT_AGENT_RECONCILIATION").as_deref()!=Ok("1")
-        || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM cp_expected e JOIN orders o ON o.id=e.sale
-            LEFT JOIN cp_lines l ON l.operation=e.operation LEFT JOIN cp_tax_reviews t ON t.batch=l.batch
-            WHERE t.batch IS NULL AND o.paid_at<now()-interval '7 days')
-            OR EXISTS(SELECT FROM cp_batches b JOIN payout_bank_postings m ON m.id=b.posting JOIN payout_bank_postings rev
-            ON rev.bank=m.bank AND rev.source_digest=m.source_digest AND rev.reverses=m.operation)").fetch_one(&state.db).await?) {
-        return Ok(false);
-    }
+    if !product.direct_seller && (product.category.is_none() || !super::sales::reconciliation(&state.db).await?
+        || crate::services::esignature::seller_agreement(&state.db,product.seller_id,false).await?.is_none()) {return Ok(false);}
     if product.activation_sku.as_deref()==Some("batch_edit_sapsan") && product.current_version=="2.2.0" {return Ok(false)}
     if !product.checkout_ready || !activation_ready(state, product, false) {
         return Ok(false);
@@ -123,8 +135,11 @@ async fn eligible(state:&AppState,product:&Product)->Result<bool,AppError>{
     match route {
         "mspos" => {
             let cfg=elba::load_fiscal_config(&state.db).await?;
-            Ok(product.direct_seller && valid_item(&product.title.replace('‑',"-")) && product.price_kopecks<=100000000
-               && cfg.direct_vat_code.is_none() && cfg.kkt_taxation_system==1 && super::mspos::allowed(state)
+            let seller_ok=if product.direct_seller {cfg.direct_vat_code.is_none()} else {
+                super::sales::agent_device(&state.db).await? && local_supplier(&state.db,product.seller_id).await?.is_some()
+            };
+            Ok(seller_ok && valid_item(&product.title.replace('‑',"-")) && product.price_kopecks<=100000000
+               && cfg.kkt_taxation_system==1 && super::mspos::allowed(state)
                && super::sales::catalog(state,&state.db).await?)
         },
         "cloud_checks" => Ok(product.direct_full_payment()
@@ -182,6 +197,7 @@ struct Product {
     collect_test_domains: bool,
     direct_seller: bool,
     seller_npd: bool,
+    category: Option<String>,
     staff_fee_bps: Option<i16>,
     custom_commission_bps: Option<i16>,
 }
@@ -216,6 +232,12 @@ const PRODUCT_SQL:&str = "SELECT current_version,id,seller_id,category_id,title,
         modules.custom_commission_bps,
         EXISTS(SELECT FROM seller_profiles sp WHERE sp.user_id=modules.seller_id
           AND (sp.tax_regime='npd' OR sp.legal_type='self_employed_npd')) AS seller_npd,
+        (SELECT sp.legal_type FROM seller_profiles sp JOIN users u ON u.id=sp.user_id
+         JOIN marketplace_seller_fiscal f ON f.seller_id=sp.user_id
+         WHERE sp.user_id=modules.seller_id AND sp.legal_type IN ('ip','ooo') AND sp.tax_regime NOT IN ('npd','none')
+         AND sp.verified_at IS NOT NULL AND sp.payout_state='ready' AND f.is_agent_sale
+         AND sp.selling_state IN ('active','grace_period') AND length(trim(sp.legal_name))>0
+         AND length(trim(u.seller_phone))>0) AS category,
         EXISTS(
             SELECT 1
             FROM users u
@@ -630,7 +652,9 @@ pub async fn submit(
         super::mspos::mode(&mut tx,&state).await?
     } else if npd {"npd_kkt".to_owned()} else {state.config.cloudpayments_fiscal_mode.clone()};
     let local_kkt=source=="mspos";
-    if local_kkt && (sale_legal_model!="direct_platform" || !product.direct_seller || method!="card" || form.quantity!=1
+    if local_kkt && !product.direct_seller && (sale_legal_model!="agent" || !policy.seller_enabled(product.category.as_deref())
+        || !super::sales::agent_device(&mut *tx).await? || !super::sales::reconciliation(&mut *tx).await?) {return Err(not_available());}
+    if local_kkt && (product.direct_seller && sale_legal_model!="direct_platform" || method!="card" || form.quantity!=1
         || applied_vat_code.is_some() || fiscal_cfg.kkt_taxation_system!=1 || !valid_contact(email)
         || !valid_item(&product.title.replace('‑',"-")) || !(1..=100000000).contains(&quote.total)
         || smoke && (!product.direct_full_payment() || product.title!="Визитка магазина в Schema.org" || quote.total!=CLOSED_TEST_PRICE)
@@ -783,7 +807,11 @@ async fn receipt(
         item["unitCode"]=json!(0);
         if let Some(fields)=item.as_object_mut() {fields.remove("measurementUnit");}
     }
-    if use_cloud_checks {
+    if source=="mspos" && sale_legal_model=="agent" {
+        let (name,inn,phone)=local_supplier(&mut **tx,product.seller_id).await?.ok_or_else(config_error)?;
+        item["AgentSign"]=json!(64);
+        item["PurveyorData"]=json!({"Name":name,"Inn":inn,"Phone":phone});
+    } else if use_cloud_checks {
         if !test && !product.direct_full_payment() && !(source=="mspos" && product.direct_seller && sale_legal_model=="direct_platform") {
             return Err(config_error());
         }

@@ -48,13 +48,21 @@ final class DriverTests extends IFiscalCore.Default {
     public void CloseDay(String v,IExceptionCallback cb){check(day==1 && name.equals(v));type=5;day=0;document++;}
     public void SetTaxationUsing(int v,IExceptionCallback cb){check(v==2);}
     public void ForcePrintForm(boolean v,IExceptionCallback cb){check(!v);prints++;}
-    public void OpenRec(int v,IExceptionCallback cb){check(day==1 && v==(document==119?3:1));emails=lines=method=0;type=0;}
+    public void OpenRec(int v,IExceptionCallback cb){check(day==1 && v==(document==(agent?120:119)?3:1));emails=lines=method=0;type=0;}
+    boolean agent;
+    public void SetSTLVTagAttribute(int tag,int[] tags,String[] values,IExceptionCallback cb){
+        check(agent && lines==0 && tag==1224 && tags.length==2 && tags[0]==1171 && tags[1]==1225
+            && values.length==2 && values[0].equals("+70000000000") && values[1].equals("ООО Тест"));
+        method++;
+    }
     public void SetTagAttribute(int t,String v,IExceptionCallback cb){
         check(type==0);
         if(t==1125)check(v.equals("1"));
         else if(t==1187)check(v.equals("miropencart.ru"));
         else if(t==1212)check(v.equals("9"));
         else if(t==1214)check(v.equals("4"));
+        else if(agent && t==1222)check(v.equals("64"));
+        else if(agent && t==1226)check(v.equals("7707083893"));
         else throw new AssertionError();
         method++;
     }
@@ -63,7 +71,7 @@ final class DriverTests extends IFiscalCore.Default {
     }
     public void SendClientAddress(String email,IExceptionCallback cb){check(email.equals("test@example.invalid"));emails++;}
     public String GetRecTotal(IExceptionCallback cb){return "10.00";}
-    public void CloseRec(IExceptionCallback cb){check(type==0 && emails==1 && prints==1 && lines==1 && method==4);prints=0;type=3;document++;}
+    public void CloseRec(IExceptionCallback cb){check(type==0 && emails==1 && prints==1 && lines==1 && method==(agent?7:4));prints=0;type=3;document++;}
     static void run(android.content.Context ctx)throws Exception{
         TimeZone before=TimeZone.getDefault();
         TimeZone.setDefault(TimeZone.getTimeZone("Europe/Moscow"));
@@ -82,13 +90,37 @@ final class DriverTests extends IFiscalCore.Default {
             fake.confirmed=true;
             check(!driver.confirmed(119,7));
             check(driver.confirmed(119,119*31));
+            check(!ReceiptEngine.Supplier.valid("7707083894"));
+            check(!ReceiptEngine.Supplier.valid("2900000310"));
+            fake.agent=true;
+            org.json.JSONObject vendor=new org.json.JSONObject().put("Name","ООО Тест").put("Phone","+70000000000").put("Inn","7707083893");
+            org.json.JSONObject item=new org.json.JSONObject().put("AgentSign",64).put("PurveyorData",vendor)
+                .put("label","Право использования модуля «Визитка магазина в Schema.org»")
+                .put("price",10).put("quantity",1).put("amount",10).put("vat",org.json.JSONObject.NULL)
+                .put("method",4).put("object",9).put("measurementUnit","шт");
+            org.json.JSONObject receipt=new org.json.JSONObject().put("Items",new org.json.JSONArray().put(item))
+                .put("email","test@example.invalid").put("taxationSystem",1).put("isBso",false)
+                .put("calculationPlace","miropencart.ru").put("russiaTimeZone",2).put("isInternetPayment",true)
+                .put("amounts",new org.json.JSONObject().put("electronic",10));
+            org.json.JSONObject jobData=new org.json.JSONObject().put("source","mspos").put("amount",1000).put("receipt",receipt);
+            for(boolean refund:new boolean[]{false,true}){
+                jobData.put("kind",refund?"IncomeReturn":"Income").put("id",refund?"refund":"agent");
+                item.put("AgentSign",6);
+                try{ Exchange.decode(jobData);throw new AssertionError(); }catch(IllegalArgumentException expected){}
+                item.put("AgentSign",64);
+                vendor.put("Inn","500100732259");
+                check(Exchange.decode(jobData).supplier.inn.equals("500100732259"));
+                vendor.put("Inn","7707083893");
+                ReceiptEngine.Job a=Exchange.decode(jobData);
+                check(SharedTerminal.cycle(driver,j,fn,0,a,false)==ACCEPT);
+            }
             check(SharedTerminal.cycle(driver,j,fn,Shift.ROTATE,null,false)==CLOSE);
-            check(fake.document==120);
+            check(fake.document==122);
             ManualReturn handoff=new ManualReturn();
-            fake.day=1;fake.type=2;fake.document=121;
+            fake.day=1;fake.type=2;fake.document=123;
             check(!handoff.resume(driver,j,fn,0));
             check(!handoff.resume(driver,j,fn,60000));
-            fake.day=0;fake.type=5;fake.document=122;fake.confirmed=false;
+            fake.day=0;fake.type=5;fake.document=124;fake.confirmed=false;
             check(!handoff.resume(driver,j,fn,70000));
             check(!handoff.resume(driver,j,fn,100000));
             fake.confirmed=true;
@@ -98,12 +130,12 @@ final class DriverTests extends IFiscalCore.Default {
             check(!handoff.resume(driver,j,fn,150000));
             check(!handoff.resume(driver,j,fn,179999));
             check(handoff.resume(driver,j,fn,180000));
-            check(new ShiftLease(j).owns(fn,122,false));
-            check(fake.document==122 && fake.day==0);
-            fake.document=123;fake.type=3;
+            check(new ShiftLease(j).owns(fn,124,false));
+            check(fake.document==124 && fake.day==0);
+            fake.document=125;fake.type=3;
             check(!handoff.resume(driver,j,fn,200000));
             check(!handoff.resume(driver,j,fn,250000));
-            check(new ShiftLease(j).owns(fn,122,false));
+            check(new ShiftLease(j).owns(fn,124,false));
         }finally{TimeZone.setDefault(before);ctx.deleteDatabase(db);}
     }
 }

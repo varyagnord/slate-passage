@@ -169,6 +169,8 @@ pub enum Device {
     Heartbeat {
         #[serde(default)]
         catalog: bool,
+        #[serde(default)]
+        agent_sdk: bool,
         ready: bool,
         register_reserved: bool,
         unresolved: bool,
@@ -233,7 +235,7 @@ pub async fn exchange(
     let mut tx = s.db.begin().await?;
     let result = match req {
         Device::Heartbeat {
-            catalog,
+            catalog,agent_sdk,
             ready,
             register_reserved,
             unresolved,
@@ -254,9 +256,9 @@ pub async fn exchange(
                 && ["MSPOS_FN", "MSPOS_RN"]
                     .iter()
                     .all(|n| std::env::var(n).is_ok_and(|v| number(&v)));
-            sqlx::query("UPDATE mspos_control SET catalog=$5,last_contact=now(),shift_open=$1,ofd_queue=$2,terminal=$3,
+            sqlx::query("UPDATE mspos_control SET agent_sdk=$6,catalog=$5,last_contact=now(),shift_open=$1,ofd_queue=$2,terminal=$3,
                 alive_until=CASE WHEN $4 AND NOT EXISTS(SELECT FROM mspos_jobs WHERE claimed_at IS NOT NULL AND proof IS NULL) THEN now()+interval '60 seconds' END")
-                .bind(shift_open).bind(ofd_queue).bind(terminal).bind(ready).bind(catalog).execute(&mut *tx).await?;
+                .bind(shift_open).bind(ofd_queue).bind(terminal).bind(ready).bind(catalog).bind(agent_sdk).execute(&mut *tx).await?;
             json!({"ready":ready})
         }
         Device::Pull => {

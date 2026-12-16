@@ -955,8 +955,10 @@ pub struct CheckoutResultTemplate {
 #[derive(Template)]
 #[template(path = "admin_payments.html")]
 pub struct AdminPaymentsTemplate {
-    pub sales:(i64,String,bool,bool,bool),
-    pub sales_log:Vec<(i64,String,String,bool,bool,bool)>,
+    pub sales:(i64,String,bool,bool,bool,bool),
+    pub author_categories:[(&'static str,&'static str,bool,bool,i64);2],pub reconciled:bool,pub agent_device:bool,pub local_agent:bool,
+    pub profiles_npd:i64,
+    pub sales_log:Vec<(i64,String,String,bool,bool,bool,bool)>,
     pub catalog:Vec<(String,String)>,
     pub direct:bool,pub agent:bool,pub npd_ready:bool,pub sales_edit:bool,
     pub display:(i64,bool),

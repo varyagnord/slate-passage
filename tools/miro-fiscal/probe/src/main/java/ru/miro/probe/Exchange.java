@@ -48,7 +48,7 @@ final class Exchange {
         }finally{conn.disconnect();}
     }
     boolean heartbeat(String fn,String rn,boolean open,int queue,boolean owned,boolean ready,boolean uncertain,int zone)throws Exception{
-        return Boolean.TRUE.equals(post(new JSONObject().put("action","heartbeat").put("catalog",true).put("registration",rn)
+        return Boolean.TRUE.equals(post(new JSONObject().put("action","heartbeat").put("catalog",true).put("agent_sdk",true).put("registration",rn)
             .put("storage",fn).put("shift_open",open).put("ofd_queue",queue).put("zone",zone)
             .put("register_reserved",owned).put("ready",ready).put("unresolved",uncertain)).get("ready"));
     }
@@ -62,7 +62,15 @@ final class Exchange {
         JSONObject r=data.getJSONObject("receipt");
         require(r.getJSONArray("Items").length()==1 && r.length()==8 && r.getJSONObject("amounts").length()==1);
         JSONObject item=r.getJSONArray("Items").getJSONObject(0);
-        require(item.length()==8 && item.get("vat")==JSONObject.NULL && "шт".equals(item.get("measurementUnit"))
+        ReceiptEngine.Supplier supplier=null;
+        if(item.has("AgentSign")){
+            require(Integer.valueOf(64).equals(item.get("AgentSign")));
+            JSONObject org=item.getJSONObject("PurveyorData");
+            require(org.length()==3 && org.get("Name") instanceof String &&
+                org.get("Inn") instanceof String && org.get("Phone") instanceof String);
+            supplier=new ReceiptEngine.Supplier(org.getString("Name"),org.getString("Inn"),org.getString("Phone"));
+        }
+        require(item.length()==(supplier==null?8:10) && item.get("vat")==JSONObject.NULL && "шт".equals(item.get("measurementUnit"))
             && Integer.valueOf(1).equals(item.get("quantity")) && Integer.valueOf(4).equals(item.get("method"))
             && Integer.valueOf(9).equals(item.get("object")) && Integer.valueOf(1).equals(r.get("taxationSystem"))
             && "miropencart.ru".equals(r.get("calculationPlace")) && Integer.valueOf(2).equals(r.get("russiaTimeZone"))
@@ -74,7 +82,7 @@ final class Exchange {
         String kind=data.getString("kind");
         require(kind.equals("Income") || kind.equals("IncomeReturn"));
         return new ReceiptEngine.Job(data.getString("source"),data.getString("id"),kind.equals("IncomeReturn"),
-            amount,item.getString("label"),r.getString("email"));
+            amount,item.getString("label"),r.getString("email"),supplier);
     }
     void confirm(String id,JSONObject proof,boolean ofd)throws Exception{
         JSONObject response=post(new JSONObject().put("action","confirm").put("id",id).put("proof",proof).put("ofd",ofd));

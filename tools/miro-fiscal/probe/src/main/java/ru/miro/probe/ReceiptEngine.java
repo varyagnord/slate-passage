@@ -3,7 +3,7 @@ package ru.miro.probe;
 import java.math.BigDecimal;
 import java.util.regex.Pattern;
 
-/** Direct licence sales. Server must allocate one permanent fiscal source before payment. */
+/** Single licence sales. Server must allocate one permanent fiscal source before payment. */
 final class ReceiptEngine {
     interface Port extends Shift.Core {
         void invoke(String method, Object... args) throws Exception;
@@ -17,11 +17,37 @@ final class ReceiptEngine {
         boolean unresolved();
     }
     static final Pattern CONTACT=Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}");
+    static final class Supplier {
+        final String name,inn,phone;
+        Supplier(String name,String inn,String phone){
+            if(name.trim().isEmpty() || !name.matches("[ -~А-Яа-яЁё№«»–—]{1,96}") ||
+               !phone.matches("[+]7[0-9]{10}") || !valid(inn)) throw new IllegalArgumentException();
+            this.name=name;this.inn=inn;this.phone=phone;
+        }
+        static boolean valid(String inn){
+            if(inn.length()==12)return Dashboard.validInn(inn);
+            if(!inn.matches("[0-9]{10}") || "2900000310".equals(inn) || inn.matches("0+"))return false;
+            int[] weight={2,4,10,3,5,9,4,6,8};
+            int sum=0;
+            for(int i=0;i<9;i++)sum+=weight[i]*(inn.charAt(i)-'0');
+            return sum%11%10==inn.charAt(9)-'0';
+        }
+        void apply(Port driver)throws Exception{
+            driver.invoke("SetTagAttribute",1222,"64");
+            driver.invoke("SetTagAttribute",1226,inn);
+            driver.invoke("SetSTLVTagAttribute",1224,new int[]{1171,1225},new String[]{phone,name});
+        }
+    }
     static final class Job {
+        final Supplier supplier;
         final String operation,email,title;
         final boolean refund;
         final long amount;
         Job(String source,String id,boolean refund,long amount,String title,String email){
+            this(source,id,refund,amount,title,email,null);
+        }
+        Job(String source,String id,boolean refund,long amount,String title,String email,Supplier supplier){
+            this.supplier=supplier;
             if(!"mspos".equals(source) || !id.matches("[a-zA-Z0-9_:-]{1,96}") ||
                 amount<=0 || amount>100000000 || title.length()>128 ||
                 !title.matches("Право использования модуля «[ -~А-Яа-яЁё№–—]+»") ||
@@ -63,6 +89,7 @@ final class ReceiptEngine {
         driver.invoke("SetItemTaxes",5);
         driver.invoke("SetTagAttribute",1212,"9");
         driver.invoke("SetTagAttribute",1214,"4");
+        if(job.supplier!=null)job.supplier.apply(driver);
         driver.invoke("PrintRecItem","1",rub,job.title,"");
         driver.invoke("SendClientAddress",job.email);
         driver.invoke("PrintRecTotal");
