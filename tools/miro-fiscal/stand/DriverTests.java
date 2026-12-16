@@ -34,7 +34,15 @@ final class DriverTests extends IFiscalCore.Default {
         f.setTimeZone(TimeZone.getTimeZone("UTC"));return f.format(new java.util.Date(System.currentTimeMillis()-1000));
     }
     public String GetDayOpenDateTime(IExceptionCallback cb){return timestamp();}
-    public String FDI_GetDate(){return timestamp();}
+    private String archiveDate;
+    public String FDI_GetDate(){
+        if(archiveDate==null){
+            java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:'00.000Z'",java.util.Locale.US);
+            f.setTimeZone(TimeZone.getTimeZone("Europe/Moscow"));
+            archiveDate=f.format(new java.util.Date());
+        }
+        return archiveDate;
+    }
     public int GetDayState(IExceptionCallback cb){return day;}
     public void OpenDay(String v,IExceptionCallback cb){check(day==0 && name.equals(v));type=2;day=1;document++;}
     public void CloseDay(String v,IExceptionCallback cb){check(day==1 && name.equals(v));type=5;day=0;document++;}

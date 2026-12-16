@@ -12,6 +12,8 @@ final class WireTests{
         TimeZone old=TimeZone.getDefault();
         TimeZone.setDefault(TimeZone.getTimeZone("Europe/Moscow"));
         try(LocalJournal j=new LocalJournal(ctx,db)){
+            DriverTests.check(Controller.fiscalStamp("2026-12-16T18:33:00.000Z").equals("2026-12-16T18:33:00+03:00"));
+            DriverTests.check(Controller.fiscalStamp("2026-12-31T23:59:00.000Z").equals("2026-12-31T23:59:00+03:00"));
             DriverTests fake=new DriverTests();
             String fn=fake.FNGetNumber(null),rn=fake.GetRegNum(null);
             Driver driver=new Driver(fake,"Тестовый кассир","000000000000",fn,rn);
@@ -27,6 +29,21 @@ final class WireTests{
             try(Controller restarted=new Controller(ctx,driver,api,fn,rn,j)){
                 fake.confirmed=true;
                 String retry=j.get("task");
+                JSONObject legacy=new JSONObject(retry);
+                legacy.remove("clock");
+                java.text.SimpleDateFormat oldClock=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'+03:00'",java.util.Locale.US);
+                oldClock.setTimeZone(TimeZone.getTimeZone("Europe/Moscow"));
+                java.text.SimpleDateFormat utc=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",java.util.Locale.US);
+                utc.setTimeZone(TimeZone.getTimeZone("UTC"));
+                JSONObject proof=legacy.getJSONObject("proof");
+                proof.put("timestamp",oldClock.format(utc.parse(fake.FDI_GetDate())));
+                long sign=proof.getLong("fp");
+                proof.put("fp",sign+1);
+                j.put("task",legacy.toString());
+                try{restarted.tick();throw new AssertionError("invalid signature accepted");}
+                catch(IllegalStateException expected){DriverTests.check(fake.document==119);}
+                proof.put("fp",sign);
+                j.put("task",legacy.toString());
                 restarted.tick();
                 DriverTests.check(j.get("task")==null);
                 j.put("task",retry);

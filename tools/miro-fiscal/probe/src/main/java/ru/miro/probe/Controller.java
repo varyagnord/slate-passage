@@ -26,6 +26,34 @@ final class Controller implements AutoCloseable {
         if(!parser.format(d).equals(value))throw new IllegalArgumentException();
         return d;
     }
+    // FiscalCore 1.39.195 uses UTC for GetDayOpenDateTime, but returns
+    // fiscal archive wall time with a literal Z for FDI_GetDate (zone 2).
+    static String fiscalStamp(String raw)throws Exception{
+        utc(raw); // Strict shape and calendar validation only. Keep the FN clock fields.
+        return raw.substring(0,19)+"+03:00";
+    }
+    private void reportSaved(String id,JSONObject task)throws Exception{
+        JSONObject proof=task.getJSONObject("proof");
+        if(!task.has("clock")){
+            // 0.9 stored a second Moscow offset. Re-read the same signed document.
+            // Never reopen a receipt, replace its identifiers, or use the retry time.
+            long[] saved=journal.proof(id);
+            if(saved==null || saved[0]!=proof.getInt("fd") || saved[1]!=proof.getLong("fp")
+                    || !fn.equals(proof.getString("fn")) || !rn.equals(proof.getString("registration"))
+                    || driver.zone()!=2 || !driver.idle())throw new IllegalStateException();
+            String raw=driver.issued((int)saved[0],saved[1]);
+            SimpleDateFormat legacy=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'+03:00'",Locale.US);
+            legacy.setTimeZone(TimeZone.getTimeZone("Europe/Moscow"));
+            String stamp=fiscalStamp(raw);
+            String prior=proof.getString("timestamp");
+            if(!prior.equals(stamp) && !prior.equals(legacy.format(utc(raw))))throw new IllegalStateException();
+            proof.put("timestamp",stamp);
+            task.put("clock","fn-msk");
+            journal.put("task",task.toString());
+        }
+        if(!"fn-msk".equals(task.getString("clock")))throw new IllegalStateException();
+        report(id,proof);
+    }
     private long age()throws Exception{
         return driver.open()?System.currentTimeMillis()-utc(driver.opening()).getTime():0;
     }
@@ -51,7 +79,7 @@ final class Controller implements AutoCloseable {
             JSONObject task=new JSONObject(raw);
             String id=task.getString("id");
             if(task.has("proof")){
-                report(id,task.getJSONObject("proof"));
+                reportSaved(id,task);
                 return;
             }
         }
@@ -77,12 +105,11 @@ final class Controller implements AutoCloseable {
             evidence=journal.proof(job.operation);
         }
         if(evidence==null)throw new IllegalStateException();
-        SimpleDateFormat fmt=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'+03:00'",Locale.US);
-        fmt.setTimeZone(TimeZone.getTimeZone("Europe/Moscow"));
+        if(driver.zone()!=2)throw new IllegalStateException();
         JSONObject proof=new JSONObject().put("fn",fn).put("registration",rn).put("amount",job.amount)
             .put("fd",evidence[0]).put("fp",evidence[1]).put("kind",job.refund?"IncomeReturn":"Income")
-            .put("timestamp",fmt.format(utc(driver.issued((int)evidence[0],evidence[1]))));
-        journal.put("task",new JSONObject().put("id",job.operation).put("proof",proof).toString());
+            .put("timestamp",fiscalStamp(driver.issued((int)evidence[0],evidence[1])));
+        journal.put("task",new JSONObject().put("id",job.operation).put("proof",proof).put("clock","fn-msk").toString());
         report(job.operation,proof);
     }
     interface Status {void update(boolean healthy);}
