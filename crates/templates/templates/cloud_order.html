@@ -45,9 +45,10 @@
       <div class="grid gap-2">{% for file in files %}<a class="primary-button min-h-12" href="{{ file.href }}">{{ "Скачать"|tr }} {{ file.label }} · {{ file.version }}</a>{% endfor %}</div>
     {% endif %}
     {% if can_pay %}
-      <form method="post" action="/account/orders/{{ id }}" data-order-pay>
+      <form method="post" action="/account/orders/{{ id }}" data-order-pay{% if embedded %} data-widget{% endif %}>
         <button type="submit" class="primary-button min-h-12 w-full">{{ "Перейти к оплате"|tr }} →</button>
-        <p data-window-note hidden class="mt-2 text-center text-sm text-(--muted)">{{ "Оплата откроется в отдельном окне. Статус заказа обновится автоматически."|tr }}</p>
+        <p class="mt-2 text-center text-sm text-(--muted)" role="status" data-payment-note>{% if embedded %}{{ "Введите реквизиты в защищённой форме CloudPayments."|tr }}{% else %}{{ "CloudPayments откроется в этой вкладке. После оплаты вернитесь к заказу."|tr }}{% endif %}</p>
+        {% if embedded %}<button type="submit" name="hosted" value="1" class="admin-link min-h-11 w-full">{{ "Открыть страницу CloudPayments"|tr }}</button>{% endif %}
       </form>
     {% else if view=="failed" %}
       <a class="primary-button w-full" href="{{ ""|locale_prefix }}/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }} →</a>

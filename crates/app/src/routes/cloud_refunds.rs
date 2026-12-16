@@ -411,7 +411,7 @@ pub async fn submit(
     Ok(redirect)
 }
 
-fn money(value: &Value) -> Option<i64> {
+pub(super) fn money(value: &Value) -> Option<i64> {
     value
         .as_str()
         .map_or_else(|| amount(&value.to_string()), amount)
@@ -493,7 +493,7 @@ pub(super) fn refund_snapshot(
     Ok(result)
 }
 
-fn transaction_value(value: &Value) -> Option<String> {
+pub(super) fn transaction_value(value: &Value) -> Option<String> {
     value
         .as_u64()
         .map(|id| id.to_string())
@@ -607,7 +607,7 @@ async fn refund_progress(state:&AppState, order:&Order, id:&str, value:i64) -> O
     }
 }
 
-async fn provider_call(
+pub(super) async fn provider_call(
     state: &AppState,
     creds: &(String, String),
     path: &str,

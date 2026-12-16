@@ -3,6 +3,21 @@
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Эквайринг и чеки</h1>
 <a class="admin-link inline-flex min-h-11 items-center" href="/admin/payments/settlement">Расчёты всей платформы →</a>
+<section id="payment-display" class="surface mt-5 space-y-3">
+<h2 class="text-lg font-bold">Как открывается оплата</h2>
+<p>Сейчас для новых заказов · <strong>{% if display.1 %}Виджет на сайте для MSPOS-K{% else %}Страница CloudPayments в этой вкладке{% endif %}</strong></p>
+<form action="/admin/payments/display" method="post" class="space-y-4">
+<input type="hidden" name="revision" value="{{ display.0 }}">
+<fieldset class="grid gap-3 md:grid-cols-2"><legend class="sr-only">Способ перехода к оплате</legend>
+<label class="flex cursor-pointer items-start gap-3 rounded-xl border p-4 has-checked:border-blue-600 has-checked:bg-blue-50">
+<input class="mt-1 size-5" type="radio" name="display" value="hosted" {% if !display.1 %}checked{% endif %}>
+<span><strong>В этой вкладке · рекомендуем</strong><span class="block text-sm mt-1">Защищённая страница CloudPayments. Работает без всплывающих окон и скриптов виджета.</span></span></label>
+<label class="flex cursor-pointer items-start gap-3 rounded-xl border p-4 has-checked:border-blue-600 has-checked:bg-blue-50">
+<input class="mt-1 size-5" type="radio" name="display" value="widget" {% if display.1 %}checked{% endif %}>
+<span><strong>Виджет на сайте</strong><span class="block text-sm mt-1">Для собственной кассы. Реквизиты вводятся в форме CloudPayments. Для облачных чеков и НПД сохраняется переход на шлюз.</span></span></label></fieldset>
+<button class="primary-button min-h-11">Сохранить способ открытия</button>
+<p class="text-sm">Касса и условия уже созданных заказов сохраняются. Результат подтверждает сервер.</p>
+</form></section>
 <section class="surface mt-5 space-y-3" id="mspos">
 <div class="flex flex-wrap items-center justify-between gap-2">
   <h2 class="text-lg font-bold">Приём оплат и фискализация · CloudPayments</h2>

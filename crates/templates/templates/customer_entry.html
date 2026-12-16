@@ -64,6 +64,7 @@
   <a class="admin-link mt-3" href="{{ ""|locale_prefix }}/auth/email-login">{{ "Запросить новую ссылку"|tr }}</a>
   {% else if mode == "register" %}
   <h1 class="text-2xl font-bold tracking-tight">{{ "Создать аккаунт"|tr }}</h1>
+  <p class="mt-2 text-sm text-(--muted)">{{ "Российский номер телефона не нужен. Укажите доступную вам почту."|tr }}</p>
   <form method="post" action="/auth/register" class="mt-5 space-y-4">
     <label class="block text-sm font-medium">{{ "Имя"|tr }}
       <input class="field-input mt-1.5" name="display_name" autocomplete="name" maxlength="80" required />

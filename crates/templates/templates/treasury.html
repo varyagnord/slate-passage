@@ -1,9 +1,11 @@
 {% extends "admin_shell.html" %}
 {% block title %}Казначейство · Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/elba-review.js"|asset }}"></script>{% endblock %}
 {% block admin_content %}
 <div class="space-y-5">
 <a href="/admin/payouts" class="admin-link">← Банки и выплаты</a>
 <h1 class="text-3xl font-bold">Казначейство</h1>
+<a class="admin-link inline-flex min-h-11 items-center" href="#cp-reimbursements">Сверить поступления с Эльбой ↓</a>
 <div class="grid gap-3 md:grid-cols-3">
 <section class="surface"><h2>К перечислению за модули</h2><strong class="text-2xl tabular-nums">{{ liability }}</strong><p>Включая холд и резерв</p></section>
 <section class="surface"><h2>Обязательства биржи</h2><strong class="text-2xl tabular-nums">{{ exchange }}</strong><p>Агентские переводы</p></section>
@@ -33,12 +35,35 @@
 <button class="primary-button">Сохранить для сверки</button></form></details>
 {% endif %}
 <p class="text-sm">В Эльбе выберите поступление на этот счёт. Банк выплат авторам настраивается отдельно. Если счета различаются, автоматическая выплата по агентской продаже останется заблокированной до сверки источника средств.</p>
+<form method="post" action="/admin/treasury/reports" enctype="multipart/form-data" class="space-y-2">
+<label class="block font-semibold">Реестры других сайтов<input required class="field-input block w-full" type="file" name="reports" accept=".csv" multiple></label>
+<p class="text-sm">CloudPayments → Отчёты → Возмещения. Загрузите до 31 CSV из строк таблицы. Повторный импорт тех же операций не увеличит доход.</p>
+<button class="primary-button min-h-11">Сверить реестры с выпиской</button>
+</form>
+{% for (day,gateway,n,gross,fee,net,income,posting,sites) in forecasts %}
+<article class="rounded-xl border p-4 space-y-3">
+<div class="flex flex-wrap justify-between gap-2"><h3 class="font-bold">{{ day }} · {{ gateway }}</h3>
+{% if !posting.is_empty() %}<strong class="text-emerald-800">Найдено в выписке</strong>{% else %}<span>Нет однозначного совпадения</span>{% endif %}</div>
+<p class="text-sm break-words">{{ sites }} · операций {{ n }}</p>
+<div class="grid gap-3 md:grid-cols-3">
+<div>Оборот<br><strong>{{ gross }}</strong></div><div>Удержано с НДС<br><strong>{{ fee }}</strong></div>
+<div>К зачислению<br><strong>{{ net }}</strong></div></div>
+{% if !posting.is_empty() && !income.is_empty() %}
+<p>Проверьте в выписке назначение и отправителя — АО «ТБанк». Сверьте все сайты, возвраты и дату поступления.</p>
+<form action="/admin/treasury" method="post" enctype="multipart/form-data">
+<input type="hidden" name="posting" value="{{ posting }}"><input type="hidden" name="payer" value="7710140679">
+<button class="primary-button min-h-11">Подтвердить состав поступления и рассчитать УСН</button></form>
+{% else %}<p class="text-sm">Пока не меняйте Эльбу. Проверьте выписку, состав сайтов и даты. Удержания за отклонённые попытки учитываются отдельно от выручки.</p>{% endif %}
+</article>{% endfor %}
+{% if !others.is_empty() %}<details><summary>Другие сайты в общих переводах</summary>
+{% for (b,s,n,m) in others %}<p>{{ b }} · {{ s }} · {{ n }} из {{ m }}</p>{% endfor %}</details>{% endif %}
 <p>Сопоставьте одно зачисление с одним реестром. Проверьте отправителя в банке. Совпадения суммы недостаточно.</p>
 {% if !credits.is_empty() %}
 <form method="post" action="/admin/treasury" enctype="multipart/form-data" class="grid gap-3">
 <label>Поступление по API банка<select required name="posting" class="field-input w-full">{% if automatic %}<option value="auto">Найти по ИНН, дате и сумме реестра</option>{% else %}<option value="">Выберите операцию</option>{% endif %}{% for (id,b,d,n,r) in credits %}<option value="{{ id }}">{{ d }} · {{ b }} · {{ n }} · № …{{ r }}</option>{% endfor %}</select></label>
 <label>ИНН отправителя из документа о возмещении<input class="field-input w-full" required name="payer" pattern="[0-9]{10}" inputmode="numeric"></label>
-<label>Нормализованный CSV из cloudpayments_register.py<input required name="csv" type="file" accept=".csv" class="field-input w-full"></label>
+<label>Реестр CloudPayments · CSV<input name="csv" type="file" accept=".csv" class="field-input w-full"></label>
+<p class="text-sm">Для одного сайта выберите конкретное зачисление и укажите ИНН. Если проверенные операции API за эту дату точно совпадут, файл не нужен. Для общего перевода приложите CSV из строки «Возмещения» в отчётах CloudPayments. Поиск по сумме доступен с файлом.</p>
 <button class="primary-button">Проверить и сохранить реестр</button></form>
 {% else %}<p>Нет подходящих поступлений для сопоставления.</p>{% endif %}
 <a class="admin-link" href="/admin/treasury/export">Скачать детализацию для бухгалтера · CSV</a>
@@ -56,8 +81,23 @@
 <p>Продажи за вычетом возвратов {{ g }} · Эквайринг {{ f }} · В банке {{ n }}</p>
 {% if !warning.is_empty() %}<p role="alert">{{ warning }}</p>{% endif %}
 {% if warning == "Зачисление отменено банком" %}<p>Сверка приостановлена.</p>{% else if i.is_empty() %}<p>Требуется разбор правовой модели. Подтверждение недоступно.</p>
-{% else %}<p>Авторам {{ p }} · Расчёт дохода <strong>{{ i }}</strong></p>
-{% if *ok %}<p>Сумма подтверждена владельцем</p>{% else %}<form action="/admin/treasury/review" method="post" class="grid gap-2"><input name="batch" type="hidden" value="{{ b }}"><label>Фактический доход в КУДиР, копейки<input class="field-input" type="number" step="1" name="income" required></label><label><input type="checkbox" name="verified" value="yes" required> Проверены договор, реестр, возвраты и КУДиР</label><button class="primary-button">Сопоставить суммы</button></form>{% endif %}{% endif %}</article>
+{% else %}
+<div data-elba="{{ i }}" class="rounded-xl bg-blue-50 p-4 space-y-3">
+<p>Авторам и исполнителям · {{ p }}</p>
+<p>Эльба → Деньги → Поступление {{ n }} за {{ d }}</p>
+<p>Учитывать в доходах УСН · <strong class="text-xl select-all">{{ i }}</strong></p>
+{% if *ok %}<p>Сумма подтверждена владельцем</p>
+{% else %}
+<button type="button" class="admin-link min-h-11" data-copy-income>Скопировать сумму</button>
+<label class="block">Сколько сейчас учтено в Эльбе, ₽<input class="field-input block w-full" data-elba-value inputmode="decimal" placeholder="Например, 600,00"></label>
+<output class="block font-semibold" aria-live="polite"></output>
+<p class="text-sm">Меняйте только сумму налогового дохода существующего поступления. Не создавайте второе поступление по чеку ОФД. Если Эльба отдельно учла комиссию, сначала сверьте суммарный доход по операции.</p>
+<details><summary class="cursor-pointer font-semibold">Подтвердить после сверки</summary>
+<form action="/admin/treasury/review" method="post" class="grid gap-3 mt-3"><input name="batch" type="hidden" value="{{ b }}">
+<label>Итоговый доход в КУДиР, ₽<input class="field-input w-full" inputmode="decimal" name="rubles" required></label>
+<label><input type="checkbox" name="verified" value="yes" required> Проверены договор, реестр, возвраты и КУДиР</label>
+<button class="primary-button">Подтвердить сверку</button></form></details>
+{% endif %}</div>{% endif %}</article>
 {% endfor %}</section>
 <section id="simulation" class="surface space-y-3"><h2 class="text-xl font-bold">Овернайт и депозиты · расчёт без перевода</h2>
 <p>Калькулятор не определяет свободный остаток и не отслеживает депозит. Введите только собственные средства после вычета всех обязательств. Доход до налога без капитализации за фактические дни, база 365.</p>

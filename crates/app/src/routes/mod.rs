@@ -40,6 +40,7 @@ pub mod chat;
 pub mod chat_bridge;
 pub(crate) mod cloud_checkout;
 mod cloud_refunds;
+mod cp_credits;
 pub(crate) mod customer;
 mod email_access;
 pub mod docs_portal;
@@ -104,6 +105,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/esignature/settings/consents", get(admin::agreements_consents))
         .route("/admin/brand", get(brand::editor).post(brand::save).layer(DefaultBodyLimit::max(16_384)))
         .route("/admin/treasury",get(finance::dashboard).post(finance::import).layer(DefaultBodyLimit::max(2*1024*1024)))
+        .route("/admin/treasury/reports",post(finance::receive_reports).layer(DefaultBodyLimit::max(8*1024*1024)))
         .route("/admin/treasury/destination",post(finance::change_destination))
         .route("/admin/treasury/compare",post(finance::compare).layer(DefaultBodyLimit::max(64*1024)))
         .route("/admin/treasury/refresh",post(finance::refresh))
@@ -267,6 +269,7 @@ pub fn main_router(state: AppState) -> Router {
         )
         .route("/admin/payments/settlement",get(settlement::editor).post(settlement::save).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/payments/acquiring/test",post(bank_trials::check))
+        .route("/admin/payments/display",post(payments::display).layer(DefaultBodyLimit::max(1024)))
         .route("/admin/payments/fiscal",post(mspos::change).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/payments/acquiring",post(payments::acquiring))
         .route("/admin/payments/support",get(subscriptions::stages).post(subscriptions::attest).layer(DefaultBodyLimit::max(4096)))

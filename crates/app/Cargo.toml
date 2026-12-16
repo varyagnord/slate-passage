@@ -54,3 +54,4 @@ moka.workspace = true
 bytes.workspace = true
 http-body-util.workspace = true
 tokio-tungstenite.workspace = true
+csv = "1.4.0"

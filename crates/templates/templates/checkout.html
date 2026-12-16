@@ -81,6 +81,11 @@
       </fieldset>
       <script src="{{ "/static/js/checkout-company.js"|asset }}" defer></script>
       {% endif %}
+      {% if card %}<details class="rounded-xl border p-4 text-sm">
+        <summary class="cursor-pointer font-semibold">{{ "Как можно оплатить заказ?"|tr }}</summary>
+        <p class="mt-3">{{ "Оплата в рублях через CloudPayments. На странице оплаты выберите банковскую карту или другой доступный способ, например T-Pay."|tr }}</p>
+        <p class="mt-2">{{ "Карта иностранного банка? Возможность оплаты зависит от страны, банка и настроек терминала. Если деньги списаны, дождитесь подтверждения в заказе и не платите повторно."|tr }}</p>
+      </details>{% endif %}
       {% if card && !receipt_email.is_empty() %}<p class="text-sm break-words text-(--muted)">{{ "Электронный чек при оплате картой придёт на"|tr }} <strong>{{ receipt_email }}</strong>.</p>{% endif %}
       <button class="primary-button">{% if demo %}{{ "Оформить тестовый заказ"|tr }}{% else %}{{ "Рассчитать и проверить заказ"|tr }}{% endif %}</button>
     </form>

@@ -622,7 +622,8 @@ pub async fn submit(
     if !is_bank {
         let terminal=if npd { super::npd::acquiring(&state).ok_or_else(not_available)?.0 }
             else { state.config.cloudpayments_public_id.clone() };
-        sqlx::query("INSERT INTO cloudpayments_orders(order_id,is_test,email,promo_id,fiscal_source,terminal_public_id,smoke) VALUES ($1,$2,$3,$4,$5,$6,$7)")
+        sqlx::query("INSERT INTO cloudpayments_orders(order_id,is_test,email,promo_id,fiscal_source,terminal_public_id,smoke,embedded)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$5='mspos' AND coalesce((SELECT embedded FROM cp_checkout_display ORDER BY revision DESC LIMIT 1),false))")
             .bind(form.request_id).bind(test).bind(email).bind(quote.promo)
             .bind(&source).bind(terminal).bind(smoke).execute(&mut *tx).await?;
     }
@@ -750,6 +751,7 @@ async fn receipt(
 
 #[derive(sqlx::FromRow)]
 struct OrderView {
+    embedded:bool,
     checked: bool,
     ordered: String,
     module_id: Uuid,
@@ -807,7 +809,7 @@ pub async fn order(
         .await?
         .ok_or(AppError::Unauthorized)?;
     let row: OrderView = sqlx::query_as(
-        "SELECT p.checked_at IS NOT NULL AS checked,
+        "SELECT coalesce(p.embedded AND p.payment_url IS NULL,false) AS embedded,p.checked_at IS NOT NULL AS checked,
                 to_char(coalesce(o.paid_at,o.created_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY · HH24:MI') AS ordered,
                 m.id AS module_id,m.title,m.slug,o.status,o.provider,(coalesce(p.expires_at,b.expires_at)<=clock_timestamp()) AS expires,coalesce(p.is_test,b.is_test,true) AS is_test,
                 o.total_kopecks AS total,i.unit_price_kopecks AS unit,i.qty,i.bound_domains AS domains,
@@ -990,7 +992,7 @@ pub async fn order(
             module_id: row.module_id.to_string(),
             title: row.title,
             status,
-            can_pay,
+            can_pay, embedded:row.embedded,
             is_test: row.is_test,
             paid,
             live_poll,
@@ -1021,7 +1023,7 @@ pub async fn order(
         module_id: row.module_id.to_string(),
         title: row.title,
         status,
-        can_pay,
+        can_pay, embedded:row.embedded,
         is_test: row.is_test,
         paid,
         live_poll,
@@ -1129,6 +1131,7 @@ async fn serve_order_ws(
 
 #[derive(sqlx::FromRow)]
 struct Invoice {
+    embedded:bool,
     fiscal_source:String,
     amount: i64,
     title: String,
@@ -1170,6 +1173,16 @@ fn order_payload(invoice: &Invoice, id: Uuid, buyer: Uuid, base: &str, path: &st
     payload
 }
 
+fn widget_intent(invoice:&Invoice,id:Uuid,buyer:Uuid,public:&str)->Option<Value>{
+    if !invoice.embedded || invoice.fiscal_source!="mspos" || !invoice.payable || invoice.npd_kkt
+        || invoice.payment_url.is_some() || invoice.amount<=0 {return None}
+    Some(json!({"publicTerminalId":public,"paymentSchema":"Single","currency":"RUB",
+        "amount":decimal(invoice.amount),"description":invoice.title,"externalId":id,
+        "userInfo":{"accountId":buyer},"skin":"modern","autoClose":2,
+        "appearance":{"colors":{"primaryButtonColor":"#2449df","primaryHoverButtonColor":"#173bb6",
+            "primaryButtonTextColor":"#ffffff","primaryButtonHoverTextColor":"#ffffff"}}}))
+}
+
 pub async fn pay_link(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -1180,8 +1193,8 @@ pub async fn pay_link(
         .await?
         .ok_or(AppError::Unauthorized)?;
     let invoice: Invoice = sqlx::query_as(
-        "SELECT o.total_kopecks AS amount,m.title,p.email,o.fiscal_receipt_payload AS fiscal,
-                p.payment_url,p.is_test,(o.status='pending' AND p.expires_at>clock_timestamp()) AS payable,
+        "SELECT p.embedded,o.total_kopecks AS amount,m.title,p.email,o.fiscal_receipt_payload AS fiscal,
+                p.payment_url,p.is_test,(o.status='pending' AND p.checked_transaction_id IS NULL AND p.expires_at>clock_timestamp()) AS payable,
                 p.terminal_public_id,p.smoke,p.fiscal_source,p.fiscal_source='npd_kkt' AS npd_kkt,m.slug
          FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
          JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
@@ -1198,6 +1211,10 @@ pub async fn pay_link(
     }
     if !invoice.payable || invoice.npd_kkt && !super::npd::card_ready(&state) || invoice.smoke && !smoke_target(&state,&invoice.slug,&buyer) {
         return Ok(visitor::no_store(Redirect::to(&path)));
+    }
+    if headers.contains_key("x-miro-widget") {
+        let intent=widget_intent(&invoice,id,buyer.id,&public).ok_or(AppError::Forbidden)?;
+        return Ok(visitor::no_store(Json(intent)));
     }
     if let Some(url) = invoice
         .payment_url
@@ -1763,6 +1780,7 @@ mod tests {
     #[test]
     fn mspos_order_is_acquiring_only() {
         let mut order = Invoice {
+            embedded:true,
             fiscal_source:"mspos".into(), amount: 1000, title: "Модуль".into(), email: "private@example.org".into(),
             fiscal: json!({"cloudpayments":{"customerReceipt":{"Items":["private"]}}}),
             payment_url: None, is_test: false, payable: true, terminal_public_id: None,
@@ -1773,6 +1791,11 @@ mod tests {
         assert_eq!(body.as_object().unwrap().len(), 10);
         assert_eq!(body["Amount"], json!(10.0));
         assert_eq!(body["SendEmail"], false);
+        let widget=widget_intent(&order,Uuid::nil(),Uuid::nil(),"test").unwrap();
+        assert_eq!(widget["amount"],10.0);
+        assert!(widget.get("receipt").is_none() && !widget.to_string().contains("private"));
+        order.embedded=false;
+        assert!(widget_intent(&order,Uuid::nil(),Uuid::nil(),"test").is_none());
         assert_eq!(body["SuccessRedirectUrl"],"https://example.org/order?payment=success");
         assert_eq!(body["FailRedirectUrl"],"https://example.org/order?payment=fail");
         assert!(body.get("JsonData").is_none() && body.get("Email").is_none());

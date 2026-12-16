@@ -78,7 +78,10 @@ def order_checks():
         assert (b"data-order-pay" in page)==(state in ("ready","unavailable"))
         return page
     assert b'data-order-state' not in request(endpoint=path,auth=False)
-    get("ready")
+    assert b'data-widget' not in get("ready")
+    sql(f"UPDATE cloudpayments_orders SET embedded=true WHERE order_id='{order}'")
+    assert b'data-widget' in get("ready")
+    sql(f"UPDATE cloudpayments_orders SET embedded=false WHERE order_id='{order}'")
     get("checking","?payment=success")
     get("checking","?payment=fail",True)
     get("unavailable","?payment=unavailable")
@@ -113,6 +116,23 @@ def order_checks():
             "--form-string","csv="+data,"http://127.0.0.1:8080/admin/treasury")
         assert str(status).encode() in r.splitlines()[0], r[:100]
     assert sql("SELECT net FROM cp_summary WHERE batch='sample'")==b'970'
+    sql(f"""INSERT INTO payout_bank_postings(statement_id,bank,source_digest,beneficiary,operation,booked_at,direction,currency,amount,counterparty_digest,counterparty_inn)
+        SELECT id,bank,source_digest,'','other',now(),'credit','RUB',57145,'fixture','7710140679'
+        FROM payout_bank_statements WHERE source_digest='{pin}'""")
+    other=sql(f"SELECT id FROM payout_bank_postings WHERE source_digest='{pin}' AND operation='other'").decode()
+    report="Номер;Сайт;# заказа;Тип;Сумма операции;Валюта;Сумма комиссии;Сумма возмещения;Валюта возмещения;Дата возмещения;Статус;Сумма НДС (сверху) к сумме комиссии;Банк\n"
+    report+="775552;opencarter;other;Оплата;600,00;RUB;23,40;571,45;RUB;"+".".join(day.split("-")[::-1])+";Завершена;5,15;TBank"
+    def send(suffix,*fields):
+        return docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-H","Origin: "+origin,
+            "-b","__Host-miropencart-admin="+token,*fields,"http://127.0.0.1:8080/admin/treasury"+suffix).splitlines()[0]
+    for _ in range(2):
+        assert b' 303 ' in send("/reports","--form-string","reports="+report)
+    assert b'opencarter' in request(endpoint="/admin/treasury")
+    assert b' 303 ' in send("","-F","payer=7710140679","-F","posting="+other)
+    assert sql(f"SELECT income FROM cp_summary WHERE batch='api-{other}'")==b'60000'
+    for value,code in (("571,45",400),("600,00",303),("600,00",400)):
+        fields=urlencode({"rubles":value,"batch":"api-"+other,"verified":"yes"})
+        assert str(code).encode() in request(fields,endpoint="/admin/treasury/review").splitlines()[0]
     route="/admin/treasury/destination"
     change=f"revision=0&verified=yes&choice=tbank/{alternate}"
     assert b" 403 " in request(change,"https://example.invalid",endpoint=route).splitlines()[0]
@@ -167,6 +187,12 @@ def fiscal_checks():
         assert all(m in page for m in [b"MSPOS-K", b"CloudKassir", "Cloud-Чеки".encode()])
         return page
     panel()
+    display="/admin/payments/display"
+    mode="revision=0&display=widget"
+    assert b' 403 ' in request(mode,"https://invalid.example",endpoint=display).splitlines()[0]
+    assert b' 303 ' in request(mode,endpoint=display).splitlines()[0]
+    assert b' 400 ' in request(mode,endpoint=display).splitlines()[0]
+    assert b' 303 ' in request("revision=1&display=hosted",endpoint=display).splitlines()[0]
     change(0, "pause", 403, source="https://invalid.example")
     change(0, "pause")
     change(0, "cloud_checks", 400)

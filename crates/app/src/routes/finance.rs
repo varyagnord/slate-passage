@@ -189,8 +189,16 @@ async fn alerts(s:&AppState)->Result<(),AppError>{
     Ok(())
 }
 
+pub async fn credit_worker(s:AppState){
+    loop {
+        if super::cp_credits::collect(&s).await.is_err(){tracing::warn!("Settlement evidence refresh delayed");}
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+}
+
 pub async fn worker(s: AppState) {
     loop {
+
         if alerts(&s).await.is_err() { tracing::warn!("Treasury notification deferred"); }
         if super::cloud_refunds::reconcile(&s).await.is_err() {
             tracing::warn!("Refund status reconciliation deferred");
@@ -372,17 +380,38 @@ pub async fn import(
             _ => return Err(err()),
         }
     }
-    let (batch, date, rows) = parse(&csv.ok_or_else(err)?)?;
-    let count = rows.as_array().ok_or_else(err)?.len();
+    let csv=csv.unwrap_or_default();
+    let raw=posting.ok_or_else(err)?;
+    let payer=payer.ok_or_else(err)?;
     let mut tx = admin_access::management(&s, a).await?;
+    let (batch,date,rows,other)=if csv.trim().is_empty(){
+        let id=Uuid::parse_str(&raw).map_err(|_|err())?;
+        // Never net multiple gateways or infer foreign sales from the difference.
+        let (day,rows,other)=sqlx::query_as::<_,(String,serde_json::Value,serde_json::Value)>("SELECT e.payday::text,
+            coalesce(jsonb_agg(jsonb_build_object('op',e.operation,'sale',e.sale,'gross',e.gross,'fee',e.fee,'net',e.net)) FILTER (WHERE e.sale IS NOT NULL),'[]'),
+            coalesce(jsonb_agg(jsonb_build_object('op',e.operation,'site',e.site,'gross',e.gross,'fee',e.fee,'net',e.net)) FILTER (WHERE e.sale IS NULL),'[]')
+            FROM cp_advice_lines e JOIN payout_bank_postings m ON m.id=$1 AND (m.booked_at AT TIME ZONE 'Europe/Moscow')::date=e.payday
+            GROUP BY e.payday,m.amount HAVING count(*)<=10000 AND count(DISTINCT gateway)=1 AND sum(e.net)=m.amount
+            AND count(DISTINCT e.operation::text)=count(*) AND bool_and(e.income IS NOT NULL)
+            AND NOT EXISTS(SELECT FROM cp_credit_evidence u WHERE u.net IS NULL AND NOT EXISTS(SELECT FROM cp_lines WHERE operation=u.operation))")
+            .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(err)?;
+        (format!("api-{id}"),day,rows,other)
+    }else if csv.trim_start_matches('\u{feff}').starts_with("Номер;"){
+        super::cp_credits::report(&csv).ok_or_else(err)?
+    }else{
+        let (b,d,rows)=parse(&csv)?;
+        (b,d,rows,serde_json::json!([]))
+    };
+    let foreign=other.as_array().ok_or_else(err)?;
+    let foreign_net=foreign.iter().try_fold(0i64,|sum,v|sum.checked_add(v["net"].as_i64()?)).ok_or_else(err)?;
+    let count = rows.as_array().ok_or_else(err)?.len();
     sqlx::query("LOCK TABLE cp_destinations IN SHARE MODE").execute(&mut *tx).await?;
     let (_,route)=destination(&mut tx).await?;
     let source=route.as_ref().map(|r|r.digest.as_str());
     let bank=route.as_ref().map(|r|r.bank.as_str());
-    let payer=payer.ok_or_else(err)?;
-    let raw=posting.ok_or_else(err)?;
+
     let posting=if raw=="auto" {
-        let net=rows.as_array().ok_or_else(err)?.iter().try_fold(0i64,|sum,v|sum.checked_add(v["net"].as_i64()?)).ok_or_else(err)?;
+        let net=rows.as_array().ok_or_else(err)?.iter().try_fold(foreign_net,|sum,v|sum.checked_add(v["net"].as_i64()?)).ok_or_else(err)?;
         let candidates=sqlx::query_scalar::<_,Uuid>("SELECT m.id FROM payout_bank_postings m
             JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api AND st.bank=m.bank AND st.source_digest=m.source_digest
             WHERE m.bank=$1 AND m.source_digest=$2 AND st.beneficiary='' AND m.beneficiary='' AND m.amount=$3 AND m.currency='RUB'
@@ -403,9 +432,21 @@ ON CONFLICT DO NOTHING").bind(&batch).bind(&date).bind(posting).bind(a.user_id).
     if added.rows_affected() != 1 {
         return Err(err());
     }
+    if !foreign.is_empty(){
+        let added=sqlx::query("INSERT INTO cp_other_sites(operation,batch,site,gross,fee,net)
+          SELECT x.op,$1,x.site,x.gross,x.fee,x.net FROM jsonb_to_recordset($2) x(op text,site text,gross bigint,fee bigint,net bigint)
+          WHERE NOT EXISTS(SELECT FROM cp_expected e WHERE e.operation=x.op)
+          AND NOT EXISTS(SELECT FROM cp_lines l WHERE l.operation=x.op)
+          AND NOT EXISTS(SELECT FROM cp_site_evidence e WHERE e.operation=x.op AND (e.site<>x.site OR e.gross<>x.gross OR e.net<>x.net)) ON CONFLICT DO NOTHING")
+          .bind(&batch).bind(&other).execute(&mut *tx).await?;
+        if added.rows_affected()!=foreign.len() as u64{return Err(err())}
+    }
     let n=sqlx::query("INSERT INTO cp_lines(operation,batch,sale,gross,acquiring,net,model,income,principal)
 SELECT x.op,$1,x.sale,x.gross,x.fee,x.net,e.model,e.income,x.gross-e.income FROM jsonb_to_recordset($2) x(op text,sale uuid,gross bigint,fee bigint,net bigint)
-JOIN cp_expected e ON e.operation=x.op AND e.sale=x.sale AND e.gross=x.gross ON CONFLICT DO NOTHING")
+JOIN cp_expected e ON e.operation=x.op AND e.sale=x.sale AND e.gross=x.gross
+WHERE NOT EXISTS(SELECT FROM cp_other_sites o WHERE o.operation=x.op)
+AND NOT EXISTS(SELECT FROM cp_credit_evidence c WHERE c.operation=x.op AND c.net IS NOT NULL AND (c.fee<>x.fee OR c.net<>x.net))
+ON CONFLICT DO NOTHING")
 .bind(&batch).bind(&rows).execute(&mut *tx).await?;
     if n.rows_affected()!=count as u64||!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM cp_summary c JOIN payout_bank_postings m ON m.id=c.posting AND c.net=m.amount WHERE c.batch=$1)").bind(&batch).fetch_one(&mut *tx).await?{return Err(err())}
     tx.commit().await?;
@@ -414,7 +455,8 @@ JOIN cp_expected e ON e.operation=x.op AND e.sale=x.sale AND e.gross=x.gross ON 
 #[derive(Deserialize)]
 pub struct Review {
     batch: String,
-    income: i64,
+    income: Option<i64>,
+    rubles: Option<String>,
     verified: Option<String>,
 }
 pub async fn review(
@@ -425,7 +467,13 @@ pub async fn review(
 ) -> Result<Redirect, AppError> {
     require_same_origin(&s, &headers)?;
     let mut tx = admin_access::management(&s, a).await?;
-    if f.verified.as_deref()!=Some("yes")||sqlx::query("INSERT INTO cp_tax_reviews(batch,reviewer,income) SELECT batch,$2,income FROM treasury_checks WHERE batch=$1 AND NOT reversed AND income=$3 ON CONFLICT DO NOTHING").bind(&f.batch).bind(a.user_id).bind(f.income).execute(&mut *tx).await?.rows_affected()!=1{return Err(bad("Сумма дохода не совпала или реестр уже проверен."))}
+    let actual=match (f.rubles,f.income) {
+        (Some(input),None)=>{let raw=input.trim();let n=nonnegative_rubles(raw.strip_prefix('-').unwrap_or(raw)).ok_or_else(||bad("Укажите сумму в рублях."))?;
+            if raw.starts_with('-'){-n}else{n}},
+        (None,Some(old))=>old,
+        _=>return Err(bad("Укажите одну сумму.")),
+    };
+    if f.verified.as_deref()!=Some("yes")||sqlx::query("INSERT INTO cp_tax_reviews(batch,reviewer,income) SELECT batch,$2,income FROM treasury_checks WHERE batch=$1 AND NOT reversed AND income=$3 ON CONFLICT DO NOTHING").bind(&f.batch).bind(a.user_id).bind(actual).execute(&mut *tx).await?.rows_affected()!=1{return Err(bad("Сумма дохода не совпала или реестр уже проверен."))}
     tx.commit().await?;
     Ok(Redirect::to(HOME))
 }
@@ -465,7 +513,7 @@ pub async fn compare(
     }
     for (id, sum) in seen {
         let result=sqlx::query("INSERT INTO cp_tax_reviews(batch,reviewer,income)
-        SELECT batch,$2,income FROM treasury_checks WHERE batch=$1 AND income=$3 AND NOT reversed AND NOT mixed AND NOT cross_period ON CONFLICT DO NOTHING")
+        SELECT batch,$2,income FROM treasury_checks WHERE batch=$1 AND income=$3 AND NOT reversed AND NOT mixed AND NOT cross_period AND NOT EXISTS(SELECT FROM cp_other_sites WHERE batch=$1) ON CONFLICT DO NOTHING")
         .bind(id).bind(a.user_id).bind(sum).execute(&mut *tx).await?;
         if result.rows_affected() != 1 {
             return Err(error());
@@ -504,8 +552,8 @@ pub async fn register(
         replace((acquiring::numeric/100)::numeric(22,2)::text,'.',','),
         replace((net::numeric/100)::numeric(22,2)::text,'.',','),
         coalesce(replace((principal::numeric/100)::numeric(22,2)::text,'.',','),''),
-        CASE WHEN NOT reversed THEN coalesce(replace((income::numeric/100)::numeric(22,2)::text,'.',','),'') ELSE '' END,
-        CASE WHEN reversed THEN 'Отмена банком' WHEN income IS NULL THEN 'Квалификация договора' WHEN cross_period THEN 'Проверить период' WHEN mixed THEN 'Смешанное поступление' ELSE 'Обычная сверка' END,
+        CASE WHEN NOT reversed AND NOT EXISTS(SELECT FROM cp_other_sites x WHERE x.batch=treasury_checks.batch) THEN coalesce(replace((income::numeric/100)::numeric(22,2)::text,'.',','),'') ELSE '' END,
+        CASE WHEN reversed THEN 'Отмена банком' WHEN EXISTS(SELECT FROM cp_other_sites x WHERE x.batch=treasury_checks.batch) THEN 'Сверить состав сайтов' WHEN income IS NULL THEN 'Квалификация договора' WHEN cross_period THEN 'Проверить период' WHEN mixed THEN 'Смешанное поступление' ELSE 'Обычная сверка' END,
         CASE WHEN reviewed AND NOT reversed THEN 'Да' ELSE 'Нет' END)
         FROM treasury_checks ORDER BY settled,batch LIMIT 50001").fetch_all(&mut *tx).await?;
     if rows.len() > 50000 {
@@ -630,8 +678,29 @@ async fn render(
         Ok((_,None))=>(None,None,"Счёт не закреплён. Выберите его для автоподбора поступления.".into()),
         Err(_)=>(Some(String::new()),Some(String::new()),"Сверка приостановлена. Проверьте подключение счёта.".into()),
     };
-    let credits=sqlx::query_as::<_,(Uuid,String,String,i64,String)>("SELECT m.id,CASE WHEN m.bank='sber' THEN 'Сбер' ELSE m.bank END,to_char(m.booked_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),m.amount,right(m.operation,10) FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api WHERE ($1::text IS NULL OR (m.bank=$2 AND m.source_digest=$1 AND st.bank=m.bank AND st.source_digest=m.source_digest AND st.beneficiary='')) AND m.beneficiary='' AND m.direction='credit' AND m.reverses IS NULL AND m.document IS NULL AND NOT EXISTS(SELECT FROM cp_batches WHERE posting=m.id) AND NOT EXISTS(SELECT FROM exchange_agent_matches WHERE posting_id=m.id) ORDER BY m.booked_at DESC LIMIT 300").bind(source).bind(&bank).fetch_all(&mut *tx).await?.into_iter().map(|(i,b,d,n,r)|(i.to_string(),b,d,amount(n),r)).collect();
-    let batches=sqlx::query_as::<_,(String,String,i64,i64,i64,i64,Option<i64>,Option<i64>,bool,String)>("SELECT batch,settled::text,lines,gross,acquiring,net,income,principal,reviewed AND NOT reversed, CASE WHEN reversed THEN 'Зачисление отменено банком' WHEN cross_period THEN 'Проверьте месяц признания дохода' WHEN mixed THEN 'Несколько моделей расчётов' ELSE '' END FROM treasury_checks ORDER BY reversed DESC,reviewed,settled DESC,batch LIMIT 100").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,l,g,f,n,i,p,r,warning)|(b,d,l,amount(g),amount(f),amount(n),i.map(amount).unwrap_or_default(),p.map(amount).unwrap_or_default(),r,warning)).collect();
+    let credits=sqlx::query_as::<_,(Uuid,String,String,i64,String)>("SELECT m.id,CASE WHEN m.bank='sber' THEN 'Сбер' ELSE m.bank END,to_char(m.booked_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),m.amount,right(m.operation,10) FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api WHERE ($1::text IS NULL OR (m.bank=$2 AND m.source_digest=$1 AND st.bank=m.bank AND st.source_digest=m.source_digest AND st.beneficiary='')) AND m.beneficiary='' AND m.direction='credit' AND m.reverses IS NULL AND m.document IS NULL AND NOT EXISTS(SELECT FROM cp_batches WHERE posting=m.id) AND NOT EXISTS(SELECT FROM exchange_agent_matches WHERE posting_id=m.id) ORDER BY m.booked_at DESC LIMIT 300").bind(&source).bind(&bank).fetch_all(&mut *tx).await?.into_iter().map(|(i,b,d,n,r)|(i.to_string(),b,d,amount(n),r)).collect();
+    let forecasts=sqlx::query_as::<_,(String,String,i64,i64,i64,i64,Option<i64>,Option<Uuid>,String)>(
+        "WITH totals AS (SELECT payday,gateway,count(*) n,sum(gross)::bigint gross,sum(fee)::bigint fee,
+        sum(net)::bigint net,CASE WHEN count(income)=count(*) THEN sum(income)::bigint END income,
+        string_agg(DISTINCT site,', ' ORDER BY site) sites FROM cp_advice_lines
+        GROUP BY payday,gateway ORDER BY payday DESC LIMIT 50)
+        SELECT payday::text,gateway,n,gross,fee,net,income,a.id,sites FROM totals t
+        LEFT JOIN LATERAL (SELECT (array_agg(c.id))[1] id FROM (SELECT m.id FROM payout_bank_postings m
+          JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api AND st.bank=m.bank AND st.source_digest=m.source_digest AND st.beneficiary=''
+          WHERE m.bank=$1 AND m.source_digest=$2 AND m.beneficiary='' AND m.direction='credit' AND m.currency='RUB'
+          AND m.amount=t.net AND m.counterparty_inn='7710140679' AND t.gateway='tbank' AND m.document IS NULL AND m.reverses IS NULL
+          AND m.booked_at>=t.payday::timestamp AT TIME ZONE 'Europe/Moscow' AND m.booked_at<(t.payday+1)::timestamp AT TIME ZONE 'Europe/Moscow'
+          AND NOT EXISTS(SELECT FROM cp_batches b WHERE b.posting=m.id)
+          AND NOT EXISTS(SELECT FROM exchange_agent_matches x WHERE x.posting_id=m.id)
+          AND NOT EXISTS(SELECT FROM payout_bank_postings x WHERE x.bank=m.bank AND x.source_digest=m.source_digest AND x.reverses=m.operation)
+          LIMIT 2) c HAVING count(*)=1) a ON true ORDER BY payday DESC")
+        .bind(&bank).bind(&source).fetch_all(&mut *tx).await?.into_iter()
+        .map(|(d,g,n,v,f,p,i,id,sites)|(d,g,n,amount(v),amount(f),amount(p),i.map(amount).unwrap_or_default(),id.map(|v|v.to_string()).unwrap_or_default(),sites)).collect();
+    let others=sqlx::query_as::<_,(String,String,i64,i64)>("SELECT x.batch,x.site,sum(x.net)::bigint,m.amount FROM cp_other_sites x
+        JOIN cp_batches b USING(batch) JOIN payout_bank_postings m ON m.id=b.posting
+        GROUP BY x.batch,x.site,m.amount,b.created_at ORDER BY b.created_at DESC LIMIT 100").fetch_all(&mut *tx).await?.into_iter()
+        .map(|(b,s,n,m)|(b,s,amount(n),amount(m))).collect();
+    let batches=sqlx::query_as::<_,(String,String,i64,i64,i64,i64,Option<i64>,Option<i64>,bool,String)>("SELECT batch,settled::text,lines,gross,acquiring,net,income,principal,reviewed AND NOT reversed, CASE WHEN reversed THEN 'Зачисление отменено банком' WHEN EXISTS(SELECT FROM cp_other_sites x WHERE x.batch=treasury_checks.batch) THEN 'Сверьте состав сайтов и даты возвратов. Доход рассчитан по всему поступлению.' WHEN cross_period THEN 'Проверьте месяц признания дохода' WHEN mixed THEN 'Несколько моделей расчётов' ELSE '' END FROM treasury_checks ORDER BY reversed DESC,reviewed,settled DESC,batch LIMIT 100").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,l,g,f,n,i,p,r,warning)|(b,d,l,amount(g),amount(f),amount(n),i.map(amount).unwrap_or_default(),p.map(amount).unwrap_or_default(),r,warning)).collect();
     let (liability,exchange,unmatched,alarms):(i64,i64,i64,i64)=sqlx::query_as("SELECT
 (SELECT coalesce(sum(greatest(0,v.remaining-coalesce(t.sent,0))),0)::bigint FROM payout_sale_balances v LEFT JOIN payout_item_totals t USING(item_id)),
 (SELECT coalesce(sum(coalesce(q.executor_net+q.buyer_refund,f.amount_kopecks)-coalesce((SELECT sum(l.amount) FROM exchange_agent_legs l JOIN exchange_agent_debits d ON d.leg_id=l.id WHERE l.deal_id=f.deal_id),0)),0)::bigint FROM exchange_funding f LEFT JOIN exchange_settlement_queue q USING(deal_id) WHERE f.channel='agent_transfer'),
@@ -640,7 +709,7 @@ async fn render(
     Ok(no_store(HtmlTemplate(Treasury {
         lang,
         statements,
-        destination,revision,choices,automatic:bank.is_some(),health,warning,
+        forecasts,others,destination,revision,choices,automatic:bank.is_some(),health,warning,
         refresh,
         pending,
         batches,
@@ -708,4 +777,44 @@ mod reimbursement_tests {
         assert!(match_sber("044030653:wrong",&digest).is_err());
         assert!(match_sber(&accounts,&"0".repeat(64)).is_err());
     }
+}
+
+// Vendor exports may include personal data. Store only settlement facts.
+pub async fn receive_reports(State(s):State<AppState>,Extension(a):Extension<AdminSession>,
+    headers:HeaderMap,mut data:Multipart)->Result<Redirect,AppError>{
+    require_same_origin(&s,&headers)?;
+    let err=||bad("Проверьте CSV из строки «Возмещения». Неизвестный формат или расхождение с ранее загруженной операцией.");
+    let mut files=0;
+    let mut rows=Vec::new();
+    while let Some(field)=data.next_field().await.map_err(|_|err())?{
+        files+=1;
+        if field.name()!=Some("reports") || files>31 {return Err(err())}
+        let content=field.bytes().await.map_err(|_|err())?;
+        let (_,day,local,foreign)=super::cp_credits::report(std::str::from_utf8(&content).map_err(|_|err())?).ok_or_else(err)?;
+        for v in local.as_array().ok_or_else(err)?.iter().chain(foreign.as_array().ok_or_else(err)?) {
+            if rows.len()>=10000 {return Err(err())}
+            let mut row=v.clone();
+            row["day"]=serde_json::json!(day);
+            rows.push(row);
+        }
+    }
+    if rows.is_empty(){return Err(err())}
+    let mut tx=admin_access::management(&s,a).await?;
+    let count=rows.len() as i64;
+    let rows=serde_json::Value::Array(rows);
+    sqlx::query("INSERT INTO cp_site_evidence(operation,payday,gateway,site,gross,fee,net)
+        SELECT x.op,x.day::date,x.gateway,x.site,x.gross,x.fee,x.net FROM jsonb_to_recordset($1)
+        x(op text,day text,gateway text,site text,gross bigint,fee bigint,net bigint)
+        WHERE x.site IS NOT NULL AND NOT EXISTS(SELECT FROM cp_expected e WHERE e.operation=x.op)
+        ON CONFLICT DO NOTHING").bind(&rows).execute(&mut *tx).await?;
+    let verified=sqlx::query_scalar::<_,i64>("SELECT count(DISTINCT x.op) FROM jsonb_to_recordset($1)
+        x(op text,day text,gateway text,site text,sale uuid,gross bigint,fee bigint,net bigint)
+        WHERE (x.site IS NOT NULL AND EXISTS (SELECT FROM cp_site_evidence e WHERE e.operation=x.op
+          AND (e.payday,e.gateway,e.site,e.gross,e.fee,e.net)=(x.day::date,x.gateway,x.site,x.gross,x.fee,x.net)))
+        OR (x.sale IS NOT NULL AND EXISTS(SELECT FROM cp_credit_evidence e WHERE e.operation=x.op AND e.sale=x.sale
+          AND (e.payday,e.gateway,e.gross,e.fee,e.net)=(x.day::date,x.gateway,x.gross,x.fee,x.net)))")
+        .bind(&rows).fetch_one(&mut *tx).await?;
+    if verified!=count{return Err(err())}
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/treasury#cp-reimbursements"))
 }

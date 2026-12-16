@@ -429,7 +429,10 @@ pub async fn settings(
     };
     let selected_route=active.to_owned();
     let route_revision = routes.first().map_or(0, |row| row.4);
+    let display=sqlx::query_as::<_,(i64,bool)>("SELECT revision,embedded FROM cp_checkout_display ORDER BY revision DESC LIMIT 1")
+        .fetch_optional(&state.db).await?.unwrap_or_default();
     Ok(HtmlTemplate(AdminPaymentsTemplate {
+        display,
         trials,
         route_revision,
         acquiring: routes.into_iter().map(|(p, c, s, n, _)| (p, c, s, n)).collect(),
@@ -507,4 +510,29 @@ pub async fn acquiring(State(state):State<AppState>,Extension(actor):Extension<s
     }
     tx.commit().await?;
     Ok(Redirect::to("/admin/payments?saved=true#acquiring"))
+}
+
+#[derive(serde::Deserialize)]
+pub struct DisplayChoice {
+    revision:i64,
+    display:String,
+}
+
+pub async fn display(State(s):State<AppState>, Extension(actor):Extension<super::auth::AdminSession>,
+    headers:HeaderMap,Form(f):Form<DisplayChoice>)->Result<Redirect,AppError>{
+    super::auth::require_same_origin(&s,&headers)?;
+    let mut tx=super::admin_access::management(&s,actor).await?;
+    let embedded=match f.display.as_str(){
+        "hosted"=>false,
+        "widget"=>true,
+        _=>return Err(AppError::BadRequest("Выберите способ открытия оплаты.".into())),
+    };
+    let written=sqlx::query("INSERT INTO cp_checkout_display(revision,embedded,actor)
+        SELECT $1::bigint+1,$2,$3 WHERE $1=coalesce((SELECT max(revision) FROM cp_checkout_display),0)
+        ON CONFLICT DO NOTHING").bind(f.revision).bind(embedded).bind(actor.user_id).execute(&mut *tx).await?;
+    if written.rows_affected()!=1 {
+        return Err(AppError::BadRequest("Настройка изменилась. Обновите страницу.".into()))
+    }
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/payments#payment-display"))
 }

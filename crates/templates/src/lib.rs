@@ -954,6 +954,7 @@ pub struct CheckoutResultTemplate {
 #[derive(Template)]
 #[template(path = "admin_payments.html")]
 pub struct AdminPaymentsTemplate {
+    pub display:(i64,bool),
     pub trials:Vec<(String,String,String,String)>,
     pub acquiring: Vec<(String,bool,bool,i16)>,
     pub route_revision: i64,
@@ -1362,6 +1363,7 @@ pub struct CloudOrderTemplate {
     pub status: &'static str,
     pub activation: &'static str,
     pub can_pay: bool,
+    pub embedded: bool,
     pub is_test: bool,
     pub paid: bool,
     pub live_poll: bool,
@@ -1393,6 +1395,7 @@ pub struct CloudOrderCardBlockTemplate {
     pub status: &'static str,
     pub activation: &'static str,
     pub can_pay: bool,
+    pub embedded: bool,
     pub is_test: bool,
     pub paid: bool,
     pub live_poll: bool,
