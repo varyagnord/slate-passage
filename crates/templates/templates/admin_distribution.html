@@ -1,0 +1,61 @@
+{% extends "admin_shell.html" %}
+{% block title %}План продвижения — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="space-y-6">
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div><h1 class="text-2xl font-bold">План продвижения</h1>
+      <p class="mt-1 text-sm text-slate-600">Проверено {{ verified }} из {{ total }}. Изменение этапа не запускает публикации и рассылки.</p>
+    </div>
+    <a class="admin-link inline-flex min-h-11 items-center" href="/admin/autopublish">Настроить публикации →</a>
+  </header>
+  <section class="surface space-y-4" aria-labelledby="connections">
+    <h2 id="connections" class="text-lg font-bold">Состояние подключений</h2>
+    <div class="grid gap-5 md:grid-cols-3">
+      <div><h3 class="font-semibold">Автопубликация {% if enabled %}включена{% else %}выключена{% endif %}</h3>
+        <p class="text-sm text-slate-600">Каналов с ключом — {{ channels }}. Активных правил — {{ routes }}.</p>
+        <a class="admin-link inline-flex min-h-11 items-center" href="/admin/autopublish">Каналы и правила</a></div>
+      <div><h3 class="font-semibold">Дзен · RSS</h3>
+        <p class="text-sm text-slate-600">{% if let Some(count) = feed %}{% if *count == 0 %}Лента пуста. Выберите новость для Дзена.{% else %}Материалов в ленте — {{ count }}. Приём проверьте в Студии.{% endif %}{% else %}Лента выключена.{% endif %}</p>
+        <a class="admin-link inline-flex min-h-11 items-center" href="/admin/news">Открыть новости</a></div>
+      <div><h3 class="font-semibold">Личный бот MAX</h3>
+        <p class="text-sm text-slate-600">{% if max_bot %}Ключ задан. Проверьте доставку тестового сообщения.{% else %}Бот выключен или нет ключа.{% endif %}</p>
+        <a class="admin-link inline-flex min-h-11 items-center" href="/admin/notifications">Уведомления</a></div>
+    </div>
+  </section>
+  <section class="surface space-y-4" id="plan" aria-labelledby="directions">
+    <form method="get" action="/admin/autopublish/plan" hx-get="/admin/autopublish/plan" hx-select="#admin-main" hx-target="#admin-main" hx-swap="outerMorph" hx-push-url="true" hx-sync="this:abort" class="flex flex-wrap items-end gap-3">
+      <div class="min-w-0 w-full sm:flex-1"><label for="group" id="directions" class="mb-1 block font-semibold">Направление</label>
+        <select id="group" class="field-input w-full" name="group">{% for (v,t) in groups %}<option value="{{ v }}"{% if group.as_str() == *v %} selected{% endif %}>{{ t }}</option>{% endfor %}</select>
+      </div>
+      <button class="primary-button min-h-11 w-full sm:w-auto">Показать</button>
+    </form>
+    <p role="status" class="text-sm text-slate-600">Задач в списке — {{ items.len() }}. {% if !owner %}Этапы меняет владелец.{% endif %}</p>
+    <ul class="divide-y divide-slate-200">
+    {% for item in items %}
+      <li id="item-{{ item.key }}" class="group scroll-mt-24 py-4">
+        <div class="grid items-center gap-3 lg:grid-cols-2">
+          <div><h3 class="font-semibold">{{ item.name }}</h3>
+            <p class="mt-1 text-sm text-slate-600">{{ item.goal }}</p>
+            {% if !item.updated.is_empty() %}<p class="mt-1 text-xs text-slate-600">Изменено {{ item.updated }} МСК</p>{% endif %}
+          </div>
+          {% if owner %}
+          <form method="post" action="/admin/autopublish/plan" class="flex flex-wrap items-center gap-2 lg:justify-end">
+            <input type="hidden" name="key" value="{{ item.key }}">
+            <input type="hidden" name="revision" value="{{ item.revision }}">
+            <input type="hidden" name="group" value="{{ group }}">
+            <select class="field-input min-h-11 w-full sm:max-w-56" name="phase" aria-label="Этап работы · {{ item.name }}">
+              {% for (v,t) in phases %}<option value="{{ v }}"{% if item.phase.as_str() == *v %} selected{% endif %}>{{ t }}</option>{% endfor %}
+            </select>
+            <button class="btn min-h-11" aria-label="Сохранить этап · {{ item.name }}">Сохранить</button>
+          </form>
+          {% else %}
+          {% for (v,t) in phases %}{% if item.phase.as_str() == *v %}<span>{{ t }}</span>{% endif %}{% endfor %}
+          {% endif %}
+        </div>
+        {% if !notice.is_empty() %}<p class="hidden group-target:block mt-2 text-sm font-medium" data-plan-notice role="status">{{ notice }}</p>{% endif %}
+      </li>
+    {% endfor %}
+    </ul>
+  </section>
+</div>
+{% endblock %}

@@ -81,3 +81,31 @@ pub struct AdminAutopublishTemplate {
 pub struct AdminAutopublishOutboxPartial {
     pub outbox: Vec<AutopublishOutboxView>,
 }
+
+pub struct PlanItem {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub goal: &'static str,
+    pub phase: String,
+    pub revision: i64,
+    pub updated: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin_distribution.html")]
+pub struct DistributionPlan {
+    pub lang: String,
+    pub group: String,
+    pub groups: &'static [(&'static str, &'static str)],
+    pub phases: &'static [(&'static str, &'static str)],
+    pub items: Vec<PlanItem>,
+    pub verified: usize,
+    pub total: usize,
+    pub enabled: bool,
+    pub channels: usize,
+    pub routes: usize,
+    pub feed: Option<usize>,
+    pub max_bot: bool,
+    pub owner: bool,
+    pub notice: &'static str,
+}

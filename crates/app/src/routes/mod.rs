@@ -20,6 +20,7 @@ pub(crate) mod admin_modules;
 pub(crate) mod author_applications;
 pub(crate) mod author_notifications;
 pub(crate) mod autopublish;
+pub(crate) mod distribution;
 pub mod ai;
 pub mod auth;
 mod admin_access;
@@ -223,6 +224,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/notifications/outbox/{id}/retry", post(author_notifications::admin_retry).layer(DefaultBodyLimit::max(1024)))
         .route("/admin/notifications/email-bridge", post(author_notifications::admin_configure_email_bridge).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/autopublish", get(autopublish::admin_index))
+        .route("/admin/autopublish/plan", get(distribution::index).post(distribution::update).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/autopublish/outbox", get(autopublish::admin_outbox_partial))
         .route("/admin/autopublish/settings", post(autopublish::save_settings).layer(DefaultBodyLimit::max(8192)))
         .route("/admin/autopublish/channels", post(autopublish::upsert_channel).layer(DefaultBodyLimit::max(16_384)))
