@@ -48,7 +48,7 @@ pub const GROUPS: &[Group] = &[
             link("Уведомления (TG / MAX)", "/admin/notifications"),
             link("ИИ-редакция и MAX-кнопки", "/admin/editorial"),
             link("План продвижения", "/admin/autopublish/plan"),
-            link("Автопубликатор (TG / MAX / Дзен)", "/admin/autopublish"),
+            link("Автопубликация и Дзен", "/admin/autopublish"),
             link("Видеошлюз (VK / Rutube)", "/admin/video-gateway"),
             link("Чат сообщества", "/admin/chat"),
             link("Форум", "/admin/forum"),

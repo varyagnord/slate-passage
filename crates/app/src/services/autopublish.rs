@@ -7,7 +7,6 @@ use crate::{
     },
     state::AppState,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use std::{
@@ -24,7 +23,7 @@ use uuid::Uuid;
 static LAST_DZEN_TELEMETRY_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
 
 pub fn valid_provider(provider: &str) -> bool {
-    matches!(provider, "telegram" | "max" | "dzen_rss")
+    matches!(provider, "telegram" | "max" | "vk" | "dzen_rss")
 }
 
 /// Проверяет формат идентификатора канала (Telegram `@username` / `-100...` или MAX `chat_id`).
@@ -43,7 +42,8 @@ pub fn valid_target_ref(provider: &str, target_ref: &str) -> bool {
                 t.parse::<i64>().is_ok()
             }
         }
-        "max" => t.parse::<i64>().is_ok() || t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':')),
+        "max" => t.parse::<i64>().is_ok_and(|v| v != 0),
+        "vk" => t.parse::<i64>().is_ok_and(|v| v > 0 && t == v.to_string()),
         "dzen_rss" => true,
         _ => false,
     }
@@ -267,6 +267,7 @@ pub struct EnqueueInput {
     pub tags: Vec<String>,
     pub allow_telegram: bool,
     pub allow_max: bool,
+    pub allow_vk: bool,
     pub dedupe_suffix: String,
 }
 
@@ -397,10 +398,10 @@ fn validate_cover_for_origin(state: &AppState, raw: &str) -> Option<String> {
 }
 
 /// Решает граф маршрутизации в памяти (через Moka L1) и ставит посты в очередь `autopublish_outbox`.
-pub async fn enqueue_event(state: &AppState, input: EnqueueInput) -> Result<usize, AppError> {
-    let graph = load_graph_cached(state).await?;
+pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
+    graph: &AutopublishGraphSnapshot, input: EnqueueInput) -> Result<Vec<AutopublishEvent>, AppError> {
     if !graph.settings.enabled {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     // Отбираем наиболее приоритетные активные рёбра графа для каждого уникального channel_id
@@ -420,6 +421,7 @@ pub async fn enqueue_event(state: &AppState, input: EnqueueInput) -> Result<usiz
         }
         if (ch.provider == "telegram" && !input.allow_telegram)
             || (ch.provider == "max" && !input.allow_max)
+            || (ch.provider == "vk" && !input.allow_vk)
         {
             continue;
         }
@@ -435,29 +437,14 @@ pub async fn enqueue_event(state: &AppState, input: EnqueueInput) -> Result<usiz
             .or_insert(edge);
     }
 
-    // Если в графе маршрутизации ещё нет рёбер, но активные каналы настроены — fallback на все активные каналы для source_kind='news'
-    let mut targets: Vec<(&CachedChannelNode, i32)> = if matched_by_channel.is_empty()
-        && input.source_kind == "news"
-    {
-        graph
-            .channels
-            .values()
-            .filter(|ch| {
-                (ch.provider == "telegram" && input.allow_telegram)
-                    || (ch.provider == "max" && input.allow_max)
-            })
-            .map(|ch| (ch, 0))
-            .collect()
-    } else {
-        matched_by_channel
-            .into_values()
-            .filter_map(|edge| graph.channels.get(&edge.channel_id).map(|ch| (ch, edge.delay_minutes)))
-            .collect()
-    };
+    // No implicit fan-out when a rule is disabled or absent.
+    let mut targets: Vec<_> = matched_by_channel.into_values()
+        .filter_map(|edge| graph.channels.get(&edge.channel_id).map(|ch| (ch, edge.delay_minutes)))
+        .collect();
     targets.sort_by_key(|(c, _)| c.id);
 
     let safe_cover = validate_cover_for_origin(state, &input.cover_url).unwrap_or_default();
-    let mut enqueued = 0usize;
+    let mut enqueued = Vec::new();
 
     for (channel, delay_minutes) in targets {
         let tracked_url = append_utm(
@@ -483,6 +470,8 @@ pub async fn enqueue_event(state: &AppState, input: EnqueueInput) -> Result<usiz
             )
         };
         let payload = json!({
+            "target": channel.target_ref,
+            "category": input.category_slug,
             "title": input.title,
             "excerpt": input.excerpt,
             "url": tracked_url,
@@ -532,9 +521,14 @@ pub async fn enqueue_event(state: &AppState, input: EnqueueInput) -> Result<usiz
                 dedupe_key, channel_id, source_kind, source_id,
                 payload_json, rendered_text, status, next_run_at
              )
-             SELECT $1, $2, $3, $4, $5, $6, 'queued', sched.next_run_at
+             SELECT $1, $2, $3, $4, $5::jsonb || jsonb_build_object('version',
+                 (SELECT extract(epoch FROM updated_at) FROM site_news WHERE id=$4)), $6, 'queued', sched.next_run_at
              FROM sched
-             ON CONFLICT (dedupe_key) DO NOTHING
+             ON CONFLICT (dedupe_key) DO UPDATE SET
+               payload_json=excluded.payload_json, rendered_text=excluded.rendered_text,
+               next_run_at=excluded.next_run_at, updated_at=now(), status='queued',last_error=''
+             WHERE autopublish_outbox.status IN ('queued','skipped')
+               AND autopublish_outbox.attempts=0 AND autopublish_outbox.verified_at IS NULL
              RETURNING id",
         )
         .bind(&dedupe_key)
@@ -544,12 +538,11 @@ pub async fn enqueue_event(state: &AppState, input: EnqueueInput) -> Result<usiz
         .bind(&payload)
         .bind(&rendered_text)
         .bind(delay_minutes.max(0))
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut **tx)
         .await?;
 
         if let Some(outbox_id) = inserted {
-            enqueued += 1;
-            state.chat_hub.publish_autopublish(AutopublishEvent::OutboxUpdated {
+            enqueued.push(AutopublishEvent::OutboxUpdated {
                 id: outbox_id.to_string(),
                 channel_label: channel.label.clone(),
                 provider: channel.provider.clone(),
@@ -566,10 +559,10 @@ pub async fn enqueue_event(state: &AppState, input: EnqueueInput) -> Result<usiz
 
 /// Отменяет ещё не отправленные (queued) записи автопубликации при снятии новости с публикации.
 pub async fn cancel_queued_for_source(
-    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
     source_kind: &str,
     source_id: Uuid,
-) -> Result<u64, AppError> {
+) -> Result<Vec<AutopublishEvent>, AppError> {
     let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
         "UPDATE autopublish_outbox o
          SET status = 'cancelled', last_error = 'Снято с публикации до отправки', updated_at = now()
@@ -582,12 +575,12 @@ pub async fn cancel_queued_for_source(
     )
     .bind(source_kind)
     .bind(source_id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut **tx)
     .await?;
 
-    let count = rows.len() as u64;
+    let mut events = Vec::with_capacity(rows.len());
     for (id, channel_label, provider) in rows {
-        state.chat_hub.publish_autopublish(AutopublishEvent::OutboxUpdated {
+        events.push(AutopublishEvent::OutboxUpdated {
             id: id.to_string(),
             channel_label,
             provider,
@@ -597,7 +590,7 @@ pub async fn cancel_queued_for_source(
             last_error: "Снято с публикации до отправки".into(),
         });
     }
-    Ok(count)
+    Ok(events)
 }
 
 fn xml_escape(value: &str) -> String {
@@ -754,152 +747,19 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
         .await
 }
 
-async fn deliver_one(
-    state: &AppState,
-    provider: &str,
-    target_ref: &str,
-    token: &str,
-    rendered_text: &str,
-    payload: &Value,
-) -> Result<(String, String), String> {
-    let client = build_http_client(state, provider)
-        .await
-        .map_err(|e| format!("Ошибка инициализации HTTPS-клиента: {e}"))?;
-
-    let post_url = payload["url"].as_str().unwrap_or_default();
-    let cover_url = payload["cover_url"].as_str().unwrap_or_default();
-    let include_btn = payload["include_link_button"].as_bool().unwrap_or(true);
-    let button_label = payload["button_label"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Открыть на сайте");
-
-    match provider {
-        "telegram" => {
-            let reply_markup = if include_btn && !post_url.is_empty() {
-                Some(json!({
-                    "inline_keyboard": [[{
-                        "text": button_label,
-                        "url": post_url
-                    }]]
-                }))
-            } else {
-                None
-            };
-
-            let use_photo = !cover_url.is_empty() && rendered_text.chars().count() <= 950;
-            let (method, body) = if use_photo {
-                let mut obj = json!({
-                    "chat_id": target_ref,
-                    "photo": cover_url,
-                    "caption": rendered_text,
-                    "parse_mode": "HTML",
-                });
-                if let Some(rm) = reply_markup {
-                    obj["reply_markup"] = rm;
-                }
-                ("sendPhoto", obj)
-            } else {
-                let mut obj = json!({
-                    "chat_id": target_ref,
-                    "text": rendered_text,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": false,
-                });
-                if let Some(rm) = reply_markup {
-                    obj["reply_markup"] = rm;
-                }
-                ("sendMessage", obj)
-            };
-
-            let resp = client
-                .post(format!("{TG_API}/bot{token}/{method}"))
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| format!("Сбой сети Telegram: {e}"))?;
-            let status = resp.status();
-            let val: Value = resp
-                .json()
-                .await
-                .map_err(|e| format!("Некорректный JSON Telegram ({status}): {e}"))?;
-            if val["ok"].as_bool() != Some(true) {
-                let desc = val["description"].as_str().unwrap_or("Неизвестная ошибка Bot API");
-                return Err(format!("Telegram ({status}): {desc}"));
-            }
-            let msg_id = val["result"]["message_id"]
-                .as_i64()
-                .map(|id| id.to_string())
-                .unwrap_or_default();
-            let channel_slug = target_ref.trim().trim_start_matches('@');
-            let ext_url = if !channel_slug.is_empty()
-                && !channel_slug.starts_with('-')
-                && !msg_id.is_empty()
-            {
-                format!("https://t.me/{channel_slug}/{msg_id}")
-            } else {
-                String::new()
-            };
-            Ok((msg_id, ext_url))
-        }
-        "max" => {
-            let mut body = json!({
-                "text": rendered_text,
-                "notify": true,
-            });
-            if include_btn && !post_url.is_empty() {
-                body["attachments"] = json!([{
-                    "type": "inline_keyboard",
-                    "payload": {
-                        "buttons": [[{
-                            "type": "link",
-                            "text": button_label,
-                            "url": post_url
-                        }]]
-                    }
-                }]);
-            }
-            let mut req = client
-                .post(format!("{MAX_API}/messages"))
-                .header("Authorization", token)
-                .json(&body);
-            if let Ok(chat_id) = target_ref.trim().parse::<i64>() {
-                req = req.query(&[("chat_id", chat_id)]);
-            } else {
-                req = req.query(&[("chat_id", target_ref.trim())]);
-            }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| format!("Сбой сети MAX API: {e}"))?;
-            let status = resp.status();
-            let text_body = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                let compact = truncate_chars_safe(text_body.trim(), 320);
-                return Err(format!("MAX API ({status}): {compact}"));
-            }
-            let val: Value = serde_json::from_str(&text_body).unwrap_or_default();
-            let msg_id = val["message"]["body"]["mid"]
-                .as_str()
-                .or_else(|| val["message_id"].as_str())
-                .unwrap_or_default()
-                .to_owned();
-            Ok((msg_id, String::new()))
-        }
-        _ => Err("Неподдерживаемый провайдер канала".into()),
-    }
-}
+mod transport;
+use transport::{Failure,deliver_one};
 
 pub async fn send_test_post(state: &AppState, channel_id: Uuid) -> Result<Uuid, AppError> {
-    let row: Option<(Uuid, String, String, Option<Vec<u8>>, String)> = sqlx::query_as(
-        "SELECT id, provider, label, token_ciphertext, template_body
+    let row: Option<(Uuid, String, String, Option<Vec<u8>>, String, String)> = sqlx::query_as(
+        "SELECT id, provider, label, token_ciphertext, template_body, target_ref
          FROM autopublish_channels
-         WHERE id = $1",
+         WHERE id = $1 AND enabled",
     )
     .bind(channel_id)
     .fetch_optional(&state.db)
     .await?;
-    let Some((id, provider, label, token_cipher, template_body)) = row else {
+    let Some((id, provider, label, token_cipher, template_body, target_ref)) = row else {
         return Err(AppError::NotFound);
     };
     if provider == "dzen_rss" {
@@ -923,12 +783,13 @@ pub async fn send_test_post(state: &AppState, channel_id: Uuid) -> Result<Uuid, 
         &["OpenCart".into(), "МирOpenCart".into()],
     );
     let source_id = Uuid::now_v7();
-    let dedupe_key = format!("test:{source_id}:{id}");
+    let minute = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()/60;
+    let dedupe_key = format!("test:{minute}:{id}");
     let outbox_id: Uuid = sqlx::query_scalar(
         "INSERT INTO autopublish_outbox
             (dedupe_key, channel_id, source_kind, source_id, payload_json, rendered_text, status, next_run_at)
          VALUES ($1, $2, 'test', $3, $4, $5, 'queued', now())
-         RETURNING id",
+         ON CONFLICT (dedupe_key) DO NOTHING RETURNING id",
     )
     .bind(&dedupe_key)
     .bind(id)
@@ -936,13 +797,15 @@ pub async fn send_test_post(state: &AppState, channel_id: Uuid) -> Result<Uuid, 
     .bind(json!({
         "title": "Тестовая публикация из Мир OpenCart",
         "url": test_url,
+        "target": target_ref,
         "cover_url": "",
         "include_link_button": true,
         "button_label": "Открыть новости",
     }))
     .bind(&rendered)
-    .fetch_one(&state.db)
-    .await?;
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::BadRequest("Тест уже запрошен в эту минуту. Проверьте очередь.".into()))?;
 
     state.chat_hub.publish_autopublish(AutopublishEvent::OutboxUpdated {
         id: outbox_id.to_string(),
@@ -960,7 +823,6 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
     #[derive(sqlx::FromRow)]
     struct Claimed {
         id: Uuid,
-        channel_id: Uuid,
         source_kind: String,
         payload_json: Value,
         rendered_text: String,
@@ -972,37 +834,51 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
         channel_enabled: bool,
     }
 
-    // Восстанавливаем «зависшие» в status='sending' задачи после аварийного рестарта сервера (> 3 мин)
-    let _ = sqlx::query(
-        "UPDATE autopublish_outbox
-         SET status = CASE WHEN attempts >= 4 THEN 'failed' ELSE 'queued' END,
-             last_error = CASE WHEN attempts >= 4 THEN 'Таймаут отправки при перезапуске воркера' ELSE last_error END,
-             next_run_at = now(),
-             updated_at = now()
-         WHERE status = 'sending' AND updated_at < now() - interval '3 minutes'",
-    )
-    .execute(&state.db)
-    .await;
+    // A worker can die after the remote commit but before the local acknowledgement.
+    sqlx::query(
+        "UPDATE autopublish_outbox SET status='unknown', updated_at=now(),
+         last_error='Отправка прервана. Сверьте результат в канале.'
+         WHERE status='sending' AND updated_at < now() - interval '3 minutes'",
+    ).execute(&state.db).await?;
 
     let mut tx: Transaction<'_, Postgres> = state.db.begin().await?;
     let claimed: Option<Claimed> = sqlx::query_as(
         "WITH picked AS (
             SELECT o.id
             FROM autopublish_outbox o
+            JOIN autopublish_channels c ON c.id=o.channel_id
+            CROSS JOIN autopublish_settings s
             WHERE o.status = 'queued' AND o.next_run_at <= now()
+              AND NOT EXISTS (SELECT FROM autopublish_outbox busy
+                              WHERE busy.channel_id=c.id AND busy.status='sending')
+              AND (o.source_kind='test' OR (s.enabled
+                AND (c.last_published_at IS NULL OR c.last_published_at + make_interval(mins=>s.min_interval_minutes)<=now())
+                AND NOT (s.quiet_hours_enabled AND
+                  (extract(hour FROM now() AT TIME ZONE 'Europe/Moscow')::int-s.quiet_start_hour+24)%24
+                    < (s.quiet_end_hour-s.quiet_start_hour+24)%24)))
             ORDER BY o.next_run_at ASC, o.id ASC
             LIMIT 1
-            FOR UPDATE SKIP LOCKED
+            FOR UPDATE OF o,c SKIP LOCKED
         ),
         upd AS (
             UPDATE autopublish_outbox o
             SET status = 'sending', attempts = o.attempts + 1, updated_at = now()
             FROM picked
             WHERE o.id = picked.id
-            RETURNING o.id, o.channel_id, o.source_kind, o.payload_json, o.rendered_text, o.attempts
+            RETURNING o.id, o.channel_id, o.source_kind, o.source_id, o.created_at, o.payload_json, o.rendered_text, o.attempts
         )
         SELECT u.id, u.channel_id, u.source_kind, u.payload_json, u.rendered_text, u.attempts,
-               c.provider, c.label, c.target_ref, c.token_ciphertext, c.enabled AS channel_enabled
+               c.provider, c.label, c.target_ref, c.token_ciphertext, (c.enabled AND c.target_ref IS NOT DISTINCT FROM (u.payload_json->>'target')
+                  AND CASE WHEN u.source_kind='test' THEN u.created_at>now()-interval '10 minutes'
+                  ELSE EXISTS (SELECT FROM autopublish_route_graph r
+                    WHERE r.channel_id=c.id AND r.source_kind=u.source_kind AND r.auto_publish AND r.enabled
+                      AND (r.category_slug='' OR r.category_slug=u.payload_json->>'category'))
+                  AND (u.source_kind<>'news' OR EXISTS (
+                    SELECT FROM site_news n WHERE n.id=u.source_id AND n.published_at<=now()
+                    AND to_jsonb(extract(epoch FROM n.updated_at))=u.payload_json->'version'
+                    AND CASE c.provider WHEN 'max' THEN n.publish_max WHEN 'vk' THEN n.publish_vk
+                        WHEN 'telegram' THEN n.publish_tg ELSE false END))
+                  END) IS TRUE AS channel_enabled
         FROM upd u
         JOIN autopublish_channels c ON c.id = u.channel_id",
     )
@@ -1017,7 +893,7 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
     if !job.channel_enabled {
         sqlx::query(
             "UPDATE autopublish_outbox
-             SET status = 'skipped', last_error = 'Канал выключен', updated_at = now()
+             SET status = 'skipped', attempts = attempts - 1, last_error = 'Проверьте канал, маршрут, срок теста или версию новости', updated_at = now()
              WHERE id = $1",
         )
         .bind(job.id)
@@ -1030,106 +906,44 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
             source_kind: job.source_kind,
             status: "skipped".into(),
             external_url: String::new(),
-            last_error: "Канал выключен".into(),
+            last_error: "Проверьте канал, маршрут, срок теста или версию новости".into(),
         });
         return Ok(true);
     }
 
-    let outcome: Result<(String, String), String> = match job.token_ciphertext.as_deref() {
-        Some(cipher) => match open_token(&job.provider, cipher) {
-            Ok(token) => {
-                deliver_one(
-                    state,
-                    &job.provider,
-                    &job.target_ref,
-                    &token,
-                    &job.rendered_text,
-                    &job.payload_json,
-                )
-                .await
-            }
-            Err(e) => Err(format!("Ошибка расшифровки токена: {e}")),
-        },
-        None => Err("Токен канала не задан".into()),
+    let outcome = match job.token_ciphertext.as_deref().and_then(|cipher| open_token(&job.provider,cipher).ok()) {
+        Some(token) => deliver_one(job.id, state, &job.provider, &job.target_ref, &token,
+            &job.rendered_text, &job.payload_json).await,
+        None => Err(Failure::Rejected("Проверьте токен канала и ключ шифрования".into())),
     };
-
-    match outcome {
-        Ok((ext_id, ext_url)) => {
-            sqlx::query(
-                "UPDATE autopublish_outbox
-                 SET status = 'published', external_message_id = $2, external_url = $3,
-                     published_at = now(), last_error = '', updated_at = now()
-                 WHERE id = $1",
-            )
-            .bind(job.id)
-            .bind(&ext_id)
-            .bind(&ext_url)
-            .execute(&state.db)
-            .await?;
-
-            sqlx::query(
-                "UPDATE autopublish_channels
-                 SET last_published_at = now(), last_error = '', sent_count = sent_count + 1, updated_at = now()
-                 WHERE id = $1",
-            )
-            .bind(job.channel_id)
-            .execute(&state.db)
-            .await?;
-
-            state.chat_hub.publish_autopublish(AutopublishEvent::OutboxUpdated {
-                id: job.id.to_string(),
-                channel_label: job.label,
-                provider: job.provider,
-                source_kind: job.source_kind,
-                status: "published".into(),
-                external_url: ext_url,
-                last_error: String::new(),
-            });
+    let (status, error, delay, remote_id, url) = match outcome {
+        Ok((id,url)) => ("published",String::new(),0.,id,url),
+        Err(failure) => {
+            let (status,error,delay)=failure.disposition(job.attempts);
+            (status,error,delay,String::new(),String::new())
         }
-        Err(err_msg) => {
-            let max_attempts = 4;
-            let final_fail = job.attempts >= max_attempts;
-            let new_status = if final_fail { "failed" } else { "queued" };
-            let backoff_secs = match job.attempts {
-                1 => 60_i64,
-                2 => 300,
-                _ => 900,
-            };
-            sqlx::query(
-                "UPDATE autopublish_outbox
-                 SET status = $2, last_error = $3,
-                     next_run_at = now() + make_interval(secs => $4), updated_at = now()
-                 WHERE id = $1",
-            )
-            .bind(job.id)
-            .bind(new_status)
-            .bind(&err_msg)
-            .bind(backoff_secs as f64)
-            .execute(&state.db)
-            .await?;
-
-            sqlx::query(
-                "UPDATE autopublish_channels
-                 SET last_error = $2, fail_count = fail_count + CASE WHEN $3 THEN 1 ELSE 0 END, updated_at = now()
-                 WHERE id = $1",
-            )
-            .bind(job.channel_id)
-            .bind(&err_msg)
-            .bind(final_fail)
-            .execute(&state.db)
-            .await?;
-
-            state.chat_hub.publish_autopublish(AutopublishEvent::OutboxUpdated {
-                id: job.id.to_string(),
-                channel_label: job.label,
-                provider: job.provider,
-                source_kind: job.source_kind,
-                status: new_status.into(),
-                external_url: String::new(),
-                last_error: err_msg,
-            });
-        }
-    }
+    };
+    sqlx::query(
+        "WITH finished AS (
+            UPDATE autopublish_outbox SET status=$2, last_error=$3,
+                next_run_at=now()+make_interval(secs=>$4), updated_at=now(),
+                external_message_id=$5, external_url=$6,
+                published_at=CASE WHEN $2='published' THEN now() END
+            WHERE id=$1 AND status='sending' AND attempts=$7
+            RETURNING channel_id
+         )
+         UPDATE autopublish_channels c SET updated_at=now(), last_error=$3,
+            sent_count=sent_count+($2='published')::int,
+            fail_count=fail_count+($2='failed')::int,
+            last_published_at=CASE WHEN $2='published' THEN now() ELSE last_published_at END
+         FROM finished WHERE c.id=finished.channel_id"
+    )
+    .bind(job.id).bind(status).bind(&error).bind(delay).bind(remote_id).bind(&url).bind(job.attempts)
+    .execute(&state.db).await?;
+    state.chat_hub.publish_autopublish(AutopublishEvent::OutboxUpdated {
+        id:job.id.to_string(),channel_label:job.label,provider:job.provider,
+        source_kind:job.source_kind,status:status.into(),external_url:url,last_error:error,
+    });
 
     Ok(true)
 }

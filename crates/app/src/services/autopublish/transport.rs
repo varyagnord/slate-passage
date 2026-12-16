@@ -1,0 +1,321 @@
+use super::*;
+use crate::services::video_gateway::{VK_API, VK_API_VERSION};
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Failure {
+    Rejected(String),
+    Uncertain,
+    Retry(u64),
+}
+
+impl Failure {
+    pub(super) fn disposition(self, attempt: i32) -> (&'static str, String, f64) {
+        match self {
+            Self::Rejected(msg) => ("failed", msg, 0.),
+            Self::Uncertain => (
+                "unknown",
+                "Проверьте канал вручную. Автоповтор остановлен.".into(),
+                0.,
+            ),
+            Self::Retry(wait) if attempt < 4 && wait <= 86400 => {
+                let delay = wait.max(match attempt {
+                    1 => 60,
+                    2 => 300,
+                    _ => 900,
+                });
+                (
+                    "queued",
+                    "Временный отказ. Повтор запланирован.".into(),
+                    delay as f64,
+                )
+            }
+            Self::Retry(_) => (
+                "failed",
+                "Автоповторы исчерпаны или ожидание больше суток.".into(),
+                0.,
+            ),
+        }
+    }
+}
+
+fn classify(
+    provider: &str,
+    target: &str,
+    status: u16,
+    wait: u64,
+    data: &Value,
+) -> Result<(String, String), Failure> {
+    if status == 429 {
+        return Err(Failure::Retry(
+            wait.max(
+                data["parameters"]["retry_after"]
+                    .as_u64()
+                    .unwrap_or_default(),
+            ),
+        ));
+    }
+    if status == 408 || status >= 500 || status < 200 || (300..400).contains(&status) {
+        return Err(Failure::Uncertain);
+    }
+    if status >= 400 {
+        return Err(Failure::Rejected(format!(
+            "HTTP {status}. Проверьте права, адресат и формат сообщения."
+        )));
+    }
+    let id = match provider {
+        "vk" => {
+            if let Some(code) = data["error"]["error_code"].as_i64() {
+                return Err(match code {
+                    6 => Failure::Retry(wait),
+                    1 | 10 => Failure::Uncertain,
+                    _ => Failure::Rejected(format!(
+                        "VK API, код {code}. Проверьте права и параметры."
+                    )),
+                });
+            }
+            data["response"]["post_id"]
+                .as_i64()
+                .filter(|id| *id > 0)
+                .map(|id| id.to_string())
+        }
+        "max" => data["message"]["body"]["mid"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty() && id.len() <= 256)
+            .map(str::to_owned),
+        "telegram" if data["ok"] == true => data["result"]["message_id"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .map(|id| id.to_string()),
+        _ => None,
+    }
+    .ok_or(Failure::Uncertain)?;
+    let link = match provider {
+        "vk" => format!("https://vk.com/wall-{target}_{id}"),
+        "telegram" if target.starts_with('@') => format!("https://t.me/{}/{id}", &target[1..]),
+        _ => String::new(),
+    };
+    Ok((id, link))
+}
+
+async fn send(
+    req: reqwest::RequestBuilder,
+    provider: &str,
+    target: &str,
+) -> Result<(String, String), Failure> {
+    // Never log a provider response or reqwest error containing credentials or the request URL.
+    let mut resp = req.send().await.map_err(|e| {
+        if e.is_connect() {
+            Failure::Retry(0)
+        } else {
+            Failure::Uncertain
+        }
+    })?;
+    let status = resp.status().as_u16();
+    let wait = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.parse().unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| Failure::Uncertain)? {
+        if body.len() + chunk.len() > 262144 {
+            return Err(Failure::Uncertain);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    classify(
+        provider,
+        target,
+        status,
+        wait,
+        &serde_json::from_slice(&body).unwrap_or_default(),
+    )
+}
+pub(super) async fn deliver_one(
+    job_id: Uuid,
+    state: &AppState,
+    provider: &str,
+    target_ref: &str,
+    token: &str,
+    rendered_text: &str,
+    payload: &Value,
+) -> Result<(String, String), Failure> {
+    let client = build_http_client(state, provider)
+        .await
+        .map_err(|_| Failure::Rejected("Ошибка настройки HTTPS-клиента".into()))?;
+    if !valid_target_ref(provider, target_ref) {
+        return Err(Failure::Rejected("Проверьте идентификатор канала".into()));
+    }
+
+    let post_url = payload["url"].as_str().unwrap_or_default();
+    let cover_url = payload["cover_url"].as_str().unwrap_or_default();
+    let include_btn = payload["include_link_button"].as_bool().unwrap_or(true);
+    let button_label = payload["button_label"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Открыть на сайте");
+
+    match provider {
+        "telegram" => {
+            let reply_markup = if include_btn && !post_url.is_empty() {
+                Some(json!({
+                    "inline_keyboard": [[{
+                        "text": button_label,
+                        "url": post_url
+                    }]]
+                }))
+            } else {
+                None
+            };
+
+            let use_photo = !cover_url.is_empty() && rendered_text.chars().count() <= 950;
+            let (method, body) = if use_photo {
+                let mut obj = json!({
+                    "chat_id": target_ref,
+                    "photo": cover_url,
+                    "caption": rendered_text,
+                    "parse_mode": "HTML",
+                });
+                if let Some(rm) = reply_markup {
+                    obj["reply_markup"] = rm;
+                }
+                ("sendPhoto", obj)
+            } else {
+                let mut obj = json!({
+                    "chat_id": target_ref,
+                    "text": rendered_text,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": false,
+                });
+                if let Some(rm) = reply_markup {
+                    obj["reply_markup"] = rm;
+                }
+                ("sendMessage", obj)
+            };
+
+            send(
+                client
+                    .post(format!("{TG_API}/bot{token}/{method}"))
+                    .json(&body),
+                provider,
+                target_ref,
+            )
+            .await
+        }
+        "vk" => {
+            let form = [
+                ("access_token", token),
+                ("v", VK_API_VERSION),
+                ("from_group", "1"),
+                ("owner_id", &format!("-{target_ref}")),
+                ("message", rendered_text),
+                ("guid", &job_id.simple().to_string()),
+            ];
+            send(
+                client.post(format!("{VK_API}/wall.post")).form(&form),
+                provider,
+                target_ref,
+            )
+            .await
+        }
+        "max" => {
+            let mut body = json!({
+                "text": rendered_text,
+                "notify": true,
+            });
+            if include_btn && !post_url.is_empty() {
+                body["attachments"] = json!([{
+                    "type": "inline_keyboard",
+                    "payload": {
+                        "buttons": [[{
+                            "type": "link",
+                            "text": button_label,
+                            "url": post_url
+                        }]]
+                    }
+                }]);
+            }
+            send(
+                client
+                    .post(format!("{MAX_API}/messages"))
+                    .header("Authorization", token)
+                    .query(&[("chat_id", target_ref)])
+                    .json(&body),
+                provider,
+                target_ref,
+            )
+            .await
+        }
+        _ => Err(Failure::Rejected("Неизвестный провайдер".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn requires_positive_ack() {
+        for value in [
+            Value::Null,
+            json!({}),
+            json!({"message":{"body":{"mid":""}}}),
+        ] {
+            assert_eq!(
+                classify("max", "-1", 200, 0, &value),
+                Err(Failure::Uncertain)
+            );
+        }
+        assert_eq!(
+            classify(
+                "max",
+                "-1",
+                200,
+                0,
+                &json!({"message":{"body":{"mid":"mid.abc"}}})
+            )
+            .unwrap()
+            .0,
+            "mid.abc"
+        );
+        assert_eq!(
+            classify("vk", "123", 200, 0, &json!({"response":{"post_id":45}}))
+                .unwrap()
+                .1,
+            "https://vk.com/wall-123_45"
+        );
+        assert!(valid_target_ref("vk", "123"));
+        for bad in ["-123", "0", "01", "@foo", "+123"] {
+            assert!(!valid_target_ref("vk", bad))
+        }
+    }
+    #[test]
+    fn retries_are_bounded_and_do_not_leak() {
+        for code in [408, 500, 502, 504, 307] {
+            assert_eq!(
+                classify("max", "-1", code, 0, &Value::Null),
+                Err(Failure::Uncertain)
+            );
+        }
+        for code in [400, 401, 403] {
+            let (status, msg, _) = classify("max", "-1", code, 0, &json!({"message":"SECRET"}))
+                .unwrap_err()
+                .disposition(1);
+            assert_eq!(status, "failed");
+            assert!(!msg.contains("SECRET"));
+        }
+        assert_eq!(
+            classify("vk", "1", 200, 0, &json!({"error":{"error_code":6}})),
+            Err(Failure::Retry(0))
+        );
+        assert_eq!(
+            classify("max", "-1", 429, 610, &Value::Null)
+                .unwrap_err()
+                .disposition(1)
+                .2,
+            610.
+        );
+        assert_eq!(Failure::Retry(0).disposition(4).0, "failed");
+        assert_eq!(Failure::Uncertain.disposition(1).0, "unknown");
+    }
+}

@@ -41,6 +41,7 @@ struct NewsRow {
     modified_iso: String,
     publish_tg: bool,
     publish_max: bool,
+    publish_vk: bool,
     publish_dzen_rss: bool,
     cover_url: String,
     dzen_category: String,
@@ -61,6 +62,7 @@ impl From<NewsRow> for NewsItem {
             modified_iso: row.modified_iso,
             publish_tg: row.publish_tg,
             publish_max: row.publish_max,
+            publish_vk: row.publish_vk,
             publish_dzen_rss: row.publish_dzen_rss,
             cover_url: row.cover_url,
             dzen_category: row.dzen_category,
@@ -89,7 +91,7 @@ async fn published(state: &AppState, lang: &str) -> Result<Vec<NewsItem>, AppErr
                             to_char(published_at AT TIME ZONE 'UTC','Dy, DD Mon YYYY HH24:MI:SS') AS rss_date,
                             to_char(published_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS published_iso,
                             to_char(greatest(n.updated_at, n.published_at) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS modified_iso,
-                            n.publish_tg, n.publish_max, n.publish_dzen_rss, n.cover_url, n.dzen_category,
+                            n.publish_tg, n.publish_max, n.publish_vk, n.publish_dzen_rss, n.cover_url, n.dzen_category,
                             array_to_string(n.tags, ', ') AS tags_csv
                      FROM site_news n LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/news/'||n.slug AND t.lang=$1
                      WHERE published_at<=now() AND ($1='ru' OR t.lang IS NOT NULL) ORDER BY published_at DESC,n.id DESC LIMIT 100",
@@ -133,7 +135,7 @@ pub async fn detail(
                             to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS date,'' AS rss_date,
                             to_char(published_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS published_iso,
                             to_char(greatest(n.updated_at, n.published_at) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS modified_iso,
-                            n.publish_tg, n.publish_max, n.publish_dzen_rss, n.cover_url, n.dzen_category,
+                            n.publish_tg, n.publish_max, n.publish_vk, n.publish_dzen_rss, n.cover_url, n.dzen_category,
                             array_to_string(n.tags, ', ') AS tags_csv
                      FROM site_news n LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/news/'||n.slug AND t.lang=$2
                      WHERE n.slug=$1 AND published_at<=now() AND ($2='ru' OR t.lang IS NOT NULL)",
@@ -203,6 +205,7 @@ pub async fn detail(
             modified_iso: row.modified_iso,
             publish_tg: row.publish_tg,
             publish_max: row.publish_max,
+            publish_vk: row.publish_vk,
             publish_dzen_rss: row.publish_dzen_rss,
             cover_url: row.cover_url,
             dzen_category: row.dzen_category,
@@ -275,7 +278,7 @@ pub async fn editor(
                 "SELECT id::text AS id,slug,title,excerpt,content_md,content_html,
                         coalesce(to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),'') AS date,'' AS rss_date,
                         '' AS published_iso,'' AS modified_iso,
-                        publish_tg, publish_max, publish_dzen_rss, cover_url, dzen_category,
+                        publish_tg, publish_max, publish_vk, publish_dzen_rss, cover_url, dzen_category,
                         array_to_string(tags, ', ') AS tags_csv
                  FROM site_news ORDER BY updated_at DESC LIMIT 100",
             )
@@ -289,7 +292,7 @@ pub async fn editor(
                     "SELECT id::text AS id,slug,title,excerpt,content_md,content_html,
                             coalesce(to_char(published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),'') AS date,'' AS rss_date,
                             '' AS published_iso,'' AS modified_iso,
-                            publish_tg, publish_max, publish_dzen_rss, cover_url, dzen_category,
+                            publish_tg, publish_max, publish_vk, publish_dzen_rss, cover_url, dzen_category,
                             array_to_string(tags, ', ') AS tags_csv
                      FROM site_news WHERE id=$1",
                 )
@@ -308,6 +311,7 @@ pub async fn editor(
         (None, _) => NewsItem {
             publish_tg: true,
             publish_max: true,
+            publish_vk: false,
             publish_dzen_rss: true,
             dzen_category: "Технологии".into(),
             ..NewsItem::default()
@@ -332,6 +336,7 @@ pub struct NewsForm {
     publish_tg: Option<String>,
     #[serde(default)]
     publish_max: Option<String>,
+    publish_vk: Option<String>,
     #[serde(default)]
     publish_dzen_rss: Option<String>,
     #[serde(default)]
@@ -374,6 +379,7 @@ pub async fn save(
         ));
     }
     let publish_tg = form.publish_tg.is_some();
+    let publish_vk = form.publish_vk.is_some();
     let publish_max = form.publish_max.is_some();
     let publish_dzen_rss = form.publish_dzen_rss.is_some();
     let cover_url = form.cover_url.trim().to_owned();
@@ -392,13 +398,17 @@ pub async fn save(
         .collect();
 
     let html = super::media::clean_editor_html(&markdown(&form.content));
+    let graph = if form.action == "publish" && (publish_tg || publish_max || publish_vk) {
+        Some(crate::services::autopublish::load_graph_cached(&state).await?)
+    } else { None };
+    let mut tx = state.db.begin().await?;
     let id: Uuid = if form.id.is_empty() {
         sqlx::query_scalar(
             "INSERT INTO site_news (
                 author_id,slug,title,excerpt,content_md,content_html,published_at,
-                publish_tg,publish_max,publish_dzen_rss,cover_url,dzen_category,tags
+                publish_tg,publish_max,publish_dzen_rss,cover_url,dzen_category,tags,publish_vk
              )
-             VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $7='publish' THEN now() END,$8,$9,$10,$11,$12,$13)
+             VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $7='publish' THEN now() END,$8,$9,$10,$11,$12,$13,$14)
              ON CONFLICT (slug) DO NOTHING RETURNING id",
         )
         .bind(admin.user_id)
@@ -414,7 +424,8 @@ pub async fn save(
         .bind(&cover_url)
         .bind(&dzen_category)
         .bind(&tags)
-        .fetch_optional(&state.db)
+        .bind(publish_vk)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::BadRequest("Адрес уже занят другой новостью".into()))?
     } else {
@@ -422,7 +433,7 @@ pub async fn save(
         sqlx::query_scalar(
             "UPDATE site_news SET slug=$2,title=$3,excerpt=$4,content_md=$5,content_html=$6,
                 published_at=CASE WHEN $7='publish' THEN coalesce(published_at,now()) WHEN $7='unpublish' THEN NULL ELSE published_at END,
-                publish_tg=$8,publish_max=$9,publish_dzen_rss=$10,cover_url=$11,dzen_category=$12,tags=$13,
+                publish_tg=$8,publish_max=$9,publish_dzen_rss=$10,cover_url=$11,dzen_category=$12,tags=$13,publish_vk=$14,
                 updated_at=now()
              WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM site_news WHERE slug=$2 AND id<>$1) RETURNING id",
         )
@@ -439,18 +450,17 @@ pub async fn save(
         .bind(&cover_url)
         .bind(&dzen_category)
         .bind(&tags)
-        .fetch_optional(&state.db)
+        .bind(publish_vk)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::BadRequest("Проверьте адрес новости".into()))?
     };
 
-    state.cache.bump_content();
-
-    if form.action == "publish" && (publish_tg || publish_max) {
+    let events = if let Some(graph) = graph {
         let origin = state.config.primary_origin.as_str().trim_end_matches('/');
         let canonical_url = format!("{origin}/news/{slug}");
-        if let Err(err) = crate::services::autopublish::enqueue_event(
-            &state,
+        crate::services::autopublish::enqueue_event(
+            &state, &mut tx, &graph,
             crate::services::autopublish::EnqueueInput {
                 source_kind: "news",
                 source_id: id,
@@ -462,17 +472,18 @@ pub async fn save(
                 tags,
                 allow_telegram: publish_tg,
                 allow_max: publish_max,
+                allow_vk: publish_vk,
                 dedupe_suffix: String::new(),
             },
         )
-        .await
-        {
-            tracing::warn!(%err, "Не удалось поставить новость в очередь автопубликации");
-        }
+        .await?
     } else if form.action == "unpublish" {
-        if let Err(err) = crate::services::autopublish::cancel_queued_for_source(&state, "news", id).await {
-            tracing::warn!(%err, "Не удалось отменить отложенную автопубликацию снятой новости");
-        }
+        crate::services::autopublish::cancel_queued_for_source(&mut tx, "news", id).await?
+    } else { Vec::new() };
+    tx.commit().await?;
+    state.cache.bump_content();
+    for event in events {
+        state.chat_hub.publish_autopublish(event);
     }
 
     Ok(Redirect::to(&format!("/admin/news?id={id}#preview")))

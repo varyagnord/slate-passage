@@ -390,6 +390,9 @@ pub async fn approve_and_publish(
     trigger_autopublish: bool,
     via: &str,
 ) -> anyhow::Result<String> {
+    let graph = if trigger_autopublish {
+        Some(crate::services::autopublish::load_graph_cached(state).await?)
+    } else { None };
     let mut tx = state.db.begin().await?;
     let row: Option<(String, String, String, String, String, i32)> = sqlx::query_as(
         "SELECT nomination_kind, title, slug, excerpt, content_md, draft_version
@@ -439,16 +442,18 @@ pub async fn approve_and_publish(
     .execute(&mut *tx)
     .await?;
 
-    tx.commit().await?;
-    state.cache.bump_content();
-    if trigger_autopublish {
-        if let Err(err) = crate::services::autopublish::enqueue_event(state,crate::services::autopublish::EnqueueInput {
+    let events = if let Some(graph) = graph {
+        crate::services::autopublish::enqueue_event(state, &mut tx, &graph, crate::services::autopublish::EnqueueInput {
             source_kind:"news",source_id:news_id,category_slug:String::new(),title:title.clone(),excerpt,
             canonical_url:format!("{}/news/{slug}", state.config.primary_origin.as_str().trim_end_matches('/')),
-            cover_url:Default::default(),tags:Vec::new(),allow_telegram:true,allow_max:true,dedupe_suffix:String::new()
-        }).await {tracing::error!(%news_id,%err,"editorial distribution failed");}
+            cover_url:Default::default(),tags:Vec::new(),allow_telegram:true,allow_max:true,allow_vk:false,dedupe_suffix:String::new()
+        }).await?
+    } else { Vec::new() };
+    tx.commit().await?;
+    state.cache.bump_content();
+    for event in events {
+        state.chat_hub.publish_autopublish(event);
     }
-
     state.cache.bump_editorial();
     state.chat_hub.publish_editorial_admin(EditorialEvent::DraftChanged {
         draft_id: draft_id.to_string(),

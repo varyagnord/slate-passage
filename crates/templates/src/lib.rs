@@ -1199,6 +1199,7 @@ pub struct NewsItem {
     pub modified_iso: String,
     pub publish_tg: bool,
     pub publish_max: bool,
+    pub publish_vk: bool,
     pub publish_dzen_rss: bool,
     pub cover_url: String,
     pub dzen_category: String,

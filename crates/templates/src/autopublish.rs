@@ -51,6 +51,7 @@ pub struct AutopublishRouteView {
 }
 
 pub struct AutopublishOutboxView {
+    pub preview: String,
     pub id: String,
     pub channel_label: String,
     pub provider: String,

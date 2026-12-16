@@ -1,4 +1,6 @@
 """Run against local Docker images only. Creates and removes its own isolated database."""
+from urllib.parse import urlencode
+import xml.etree.ElementTree as ET
 import base64
 import hashlib
 import secrets
@@ -40,14 +42,100 @@ def sql(statement):
                   "ON_ERROR_STOP=1", "-c", statement).strip()
 
 
-def request(form=None, source=origin, auth=True):
+def request(form=None, source=origin, auth=True, endpoint=None):
     args = ["exec", site, "curl", "-siS", "--max-time", "10",
             "-H", "Host: miropencart.ru", "-H", "Origin: " + source]
     if auth:
         args.extend(["-b", "__Host-miropencart-admin=" + token])
     if form:
         args.extend(["-d", form])
-    return docker(*args, path)
+    return docker(*args, "http://127.0.0.1:8080" + endpoint if endpoint else path)
+
+
+def channel_checks():
+    def call(endpoint, data=None, code=303):
+        res = request(urlencode(data) if data else None, endpoint=endpoint)
+        assert res.split()[1] == str(code).encode(), (endpoint, res[:90])
+        return res.split(b"\r\n\r\n", 1)[1]
+
+    def wait_for(q, value):
+        for _ in range(24):
+            if sql(q) == value:
+                return
+            time.sleep(.5)
+        raise AssertionError((q, sql(q), sql("SELECT status,last_error,payload_json->>'target' FROM autopublish_outbox")))
+
+    def feed():
+        return ET.fromstring(call("/news/dzen.xml", code=200)).findall("./channel/item")
+
+    base = "/admin/autopublish"
+    sql("UPDATE autopublish_settings SET enabled=true,quiet_hours_enabled=false,min_interval_minutes=0")
+    channels = {}
+    for provider, target in [("vk", "4567"), ("max", "-1234")]:
+        channel = dict(provider=provider, target_ref=target, label=provider, token="fixture-only",
+                       template_body="{{title}} {{url}}", utm_source=provider,
+                       button_label="Read", enabled=1)
+        if provider == "vk":
+            call(base + "/channels", dict(channel, target_ref="-42"), 400)
+        call(base + "/channels", channel)
+        channels[provider] = sql(f"SELECT id FROM autopublish_channels WHERE provider='{provider}'").decode()
+    assert b"fixture-only" not in call(base, code=200)
+    article = dict(id="", title="A & B", content="**Test** article", excerpt="Example < & >",
+                   slug="distribution-test", action="publish", publish_dzen_rss=1, publish_vk=1, publish_max=1)
+    assert not feed()
+    call("/admin/news", article)
+    article["id"] = sql("SELECT id FROM site_news WHERE slug='distribution-test'").decode()
+    assert sql("SELECT count(*) FROM autopublish_outbox") == b"0"
+    entries = feed()
+    assert len(entries) == 1 and entries[0].findtext("title") == "A & B"
+    assert entries[0].findtext("guid").endswith("/news/distribution-test")
+    for cid in channels.values():
+        call(base + "/routes", dict(source_kind="news", category_slug="", channel_id=cid,
+                                    priority=10, delay_minutes=30, auto_publish=1))
+    call("/admin/news", article)
+    assert sql("SELECT count(*) FROM autopublish_outbox WHERE status='queued'") == b"2"
+    assert sql("SELECT count(*) FROM autopublish_outbox WHERE rendered_text LIKE '%utm_source=%'") == b"2"
+    article["title"] = "Second version"
+    call("/admin/news", article)
+    assert sql("SELECT count(*) FROM autopublish_outbox") == b"2"
+    assert sql("SELECT count(*) FROM autopublish_outbox WHERE rendered_text LIKE 'Second version%'") == b"2"
+    assert feed()[0].findtext("title") == "Second version"
+    # Fail an insert inside a business transaction. No article should survive.
+    sql("ALTER TABLE autopublish_outbox ADD CHECK (payload_json->>'title' <> 'forced failure')")
+    call("/admin/news", dict(article, id="", slug="must-rollback", title="forced failure"), 500)
+    assert sql("SELECT count(*) FROM site_news WHERE slug='must-rollback'") == b"0"
+    sql("UPDATE autopublish_settings SET enabled=false; UPDATE autopublish_outbox SET next_run_at=now()")
+    time.sleep(6)
+    assert sql("SELECT sum(attempts) FROM autopublish_outbox") == b"0"
+    vk = channels["vk"]
+    sql(f"""UPDATE autopublish_channels SET target_ref='9876' WHERE id='{vk}';
+        UPDATE autopublish_outbox SET status='sending',updated_at=now()-interval '5 minutes'
+        WHERE channel_id<>'{vk}'; UPDATE autopublish_settings SET enabled=true""")
+    wait_for("SELECT string_agg(status,',' ORDER BY status) FROM autopublish_outbox", b"skipped,unknown")
+    item = sql("SELECT id FROM autopublish_outbox WHERE status='unknown'").decode()
+    endpoint = base + "/outbox/" + item
+    assert b"/reconcile" in call(base, code=200)
+    call(endpoint + "/retry", {"submit":1}, 404)
+    call(endpoint + "/reconcile", dict(decision="found", remote_id=""), 400)
+    call(endpoint + "/reconcile", dict(decision="found", remote_id="mid.fixture"))
+    call(endpoint + "/reconcile", dict(decision="found", remote_id="mid.fixture"), 400)
+    assert sql("SELECT sum(sent_count) FROM autopublish_channels") == b"1"
+    call(base + "/channels/" + vk + "/delete", {"submit":1}, 400)
+    call("/admin/news", dict(article, action="unpublish"))
+    assert not feed()
+    # Exercise the positive eligibility branch without a provider call.
+    sql(f"UPDATE autopublish_channels SET target_ref='4567' WHERE id='{vk}'")
+    call("/admin/news", dict(article, id="", slug="offline-check"))
+    sql(f"UPDATE autopublish_channels SET token_ciphertext=NULL WHERE id='{vk}'")
+    sql(f"""UPDATE autopublish_outbox SET next_run_at=now()
+          WHERE channel_id='{vk}' AND status='queued'""")
+    wait_for(f"SELECT count(*) FROM autopublish_outbox WHERE channel_id='{vk}' AND status='failed'", b"1")
+    assert sql("SELECT count(*) FROM autopublish_outbox WHERE status='queued'") == b"1"
+    new_id = sql("SELECT id FROM site_news WHERE slug='offline-check'").decode()
+    call("/admin/news", dict(article, id=new_id, slug="offline-check", action="unpublish"))
+    assert sql("SELECT count(*) FROM autopublish_outbox WHERE status='queued'") == b"0"
+    assert sql("SELECT count(*) FROM mspos_jobs") == b"0"
+    print("Queue, VK, MAX, Dzen, rollback and reconciliation OK")
 
 
 if not __debug__ or len(sys.argv) != 2:
@@ -58,6 +146,7 @@ try:
     ready(db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres")
     site = start("--network=container:" + db, "-e", "RELEASE_DIR=/app/releases",
                  "-e", "MEDIA_DIR=/tmp/public", "-e", "PRIMARY_ORIGIN=" + origin,
+                 "-e", "AUTH_SETTINGS_KEY="+secrets.token_urlsafe(32),
                  "-e", "DATABASE_URL=postgres://postgres@127.0.0.1/postgres", sys.argv[1])
     ready(site, "curl", "-fs", "http://localhost:8080/readyz")
     assert b" 303 " in request(auth=False).splitlines()[0]
@@ -82,6 +171,7 @@ try:
     assert sql("SELECT max(revision) FROM distribution_progress WHERE item='vk'") == b"2"
     assert sql("SELECT count(*) FROM mspos_jobs") == b"0"
     print("Distribution plan OK")
+    channel_checks()
 finally:
     for container in reversed(containers):
         subprocess.run(["docker", "rm", "-fv", container], check=True, stdout=subprocess.DEVNULL)

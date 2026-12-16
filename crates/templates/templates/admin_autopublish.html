@@ -1,5 +1,5 @@
 {% extends "admin_shell.html" %}
-{% block title %}Автопубликатор (Telegram, MAX, Дзен) — Администрирование{% endblock %}
+{% block title %}Автопубликатор (VK, MAX, Telegram, Дзен) — Администрирование{% endblock %}
 {% block head_scripts %}
 <script defer src="{{ "/static/js/media-gateway-live.js"|asset }}"></script>
 {% endblock %}
@@ -9,7 +9,7 @@
     <div>
       <h1 class="text-2xl font-bold">Автопубликатор новостей и событий</h1>
       <p class="mt-1 text-sm text-slate-600">
-        Кросспостинг в Telegram-каналы, каналы/чаты MAX и кэшируемая в Moka L1 лента Дзен RSS 2.0 с тихими часами, графом маршрутизации и live-очередью.
+        Для отправки новости включите канал, добавьте правило и отметьте площадку в редакторе. Без подходящего правила отправки нет. Лента Дзена работает отдельно.
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
@@ -43,7 +43,7 @@
         <div class="grid gap-3 sm:grid-cols-2">
           <label class="flex items-center gap-2 rounded-lg border border-slate-200 p-3 text-sm font-medium">
             <input type="checkbox" name="enabled" value="1"{% if settings.enabled %} checked{% endif %}>
-            <span>Включить автопубликатор (TG / MAX)</span>
+            <span>Включить автопубликатор (VK / MAX / Telegram)</span>
           </label>
           <label class="flex items-center gap-2 rounded-lg border border-slate-200 p-3 text-sm font-medium">
             <input type="checkbox" name="dzen_feed_enabled" value="1"{% if settings.dzen_feed_enabled %} checked{% endif %}>
@@ -110,7 +110,7 @@
           Включено публикаций в фид: <strong data-dzen-count>{{ settings.dzen_items_count }}</strong> · Кэшируется в Moka L1 с поддержкой <code>ETag / 304</code>.
         </p>
         <p class="text-slate-600">
-          Последний обход краулера:
+          Последний запрос ленты (включая ручные проверки). Приём статьи проверьте в Студии Дзена.
           <strong data-dzen-last-fetch>{% if settings.dzen_last_fetched_at.is_empty() %}ещё не фиксировался{% else %}{{ settings.dzen_last_fetched_at }} МСК{% endif %}</strong>
           {% if !settings.dzen_last_user_agent.is_empty() %}
           <span class="block truncate text-slate-500" data-dzen-ua>UA: {{ settings.dzen_last_user_agent }}</span>
@@ -123,7 +123,7 @@
         <p class="font-semibold text-blue-950">Правила Дзен и SEO:</p>
         <p>• В <code>&lt;link&gt;</code> и <code>&lt;guid&gt;</code> передаётся чистый канонический URL без UTM, чтобы не ломать индексацию.</p>
         <p>• В <code>&lt;content:encoded&gt;</code> попадает полный очищенный HTML (<code>ammonia::clean</code>) + обложка <code>&lt;enclosure&gt;</code>.</p>
-        <p>• Для Telegram и MAX автоматически подставляются UTM-метки канала и кнопка перехода.</p>
+        <p>• В VK отправляется текст со ссылкой и UTM-метками. В MAX и Telegram можно добавить кнопку.</p>
       </div>
     </aside>
   </div>
@@ -131,7 +131,7 @@
   <!-- Секция 2: Каналы автопубликации -->
   <section class="surface space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="text-lg font-bold">Подключённые каналы (Telegram / MAX)</h2>
+      <h2 class="text-lg font-bold">Подключённые каналы (VK / MAX / Telegram)</h2>
       <span class="text-xs text-slate-500">Токены ботов шифруются AES-256-GCM (AUTH_SETTINGS_KEY) и не выводятся повторно</span>
     </div>
 
@@ -169,12 +169,16 @@
         {% endif %}
 
         <div class="flex flex-wrap items-center gap-2 pt-1">
-          {% if ch.provider != "dzen_rss" %}
+          {% if ch.provider != "dzen_rss" && ch.enabled && ch.has_token %}
           <form method="post" action="/admin/autopublish/test/{{ ch.id }}"
                 hx-post="/admin/autopublish/test/{{ ch.id }}"
                 hx-target="#autopublish-outbox-rows"
                 hx-swap="outerMorph">
-            <button type="submit" class="admin-link text-xs">Отправить тест</button>
+            <details>
+              <summary class="admin-link cursor-pointer">Проверить отправку</summary>
+              <p class="my-2 text-sm">Этот пост увидят подписчики, даже если автопубликация выключена.</p>
+              <button type="submit" class="btn min-h-11">Опубликовать тест в канале</button>
+            </details>
           </form>
           {% endif %}
           <details class="w-full pt-2">
@@ -211,7 +215,7 @@
               </div>
             </form>
             <form method="post" action="/admin/autopublish/channels/{{ ch.id }}/delete" class="mt-3 border-t border-slate-100 pt-2.5 flex items-center justify-between gap-2">
-              <span class="text-xs text-slate-500">Удалит канал и все его правила в графе маршрутизации.</span>
+              <span class="text-xs text-slate-500">Канал с историей отправок можно только отключить.</span>
               <button type="submit" class="secondary-button text-xs text-rose-700" data-confirm-delete="Удалить канал «{{ ch.label }}» и его правила маршрутизации?">Удалить канал</button>
             </form>
           </details>
@@ -220,7 +224,7 @@
       {% endfor %}
     </div>
     {% else %}
-    <p class="text-sm text-slate-600">Пока нет подключённых каналов. Добавьте Telegram-канал или чат/канал MAX ниже.</p>
+    <p class="text-sm text-slate-600">Пока нет подключённых каналов. Добавьте сообщество VK или канал ниже.</p>
     {% endif %}
 
     <details class="rounded-lg border border-slate-200 bg-slate-50/70 p-4"{% if channels.is_empty() %} open{% endif %}>
@@ -229,6 +233,7 @@
         <div class="grid gap-3 sm:grid-cols-3">
           <label class="block text-xs">Платформа
             <select name="provider" class="field-input mt-1">
+              <option value="vk">VK · стена сообщества</option>
               <option value="telegram">Telegram-канал (Bot API)</option>
               <option value="max">MAX канал / чат (platform-api2.max.ru)</option>
             </select>
@@ -236,13 +241,13 @@
           <label class="block text-xs">Название канала
             <input name="label" maxlength="80" placeholder="Мир OpenCart Новости" class="field-input mt-1" required>
           </label>
-          <label class="block text-xs">ID канала (@username или -100… / chat_id)
-            <input name="target_ref" maxlength="160" placeholder="@miropencart" class="field-input mt-1" required>
+          <label class="block text-xs">ID сообщества VK без минуса, chat_id MAX или @username Telegram
+            <input name="target_ref" maxlength="160" placeholder="123456789" class="field-input mt-1" required>
           </label>
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
-          <label class="block text-xs">Токен бота
-            <input type="password" name="token" autocomplete="new-password" placeholder="123456:AAH…" class="field-input mt-1" required>
+          <label class="block text-xs">Токен с правом публикации
+            <input type="password" name="token" autocomplete="new-password" placeholder="Ключ доступа" class="field-input mt-1" required>
           </label>
           <label class="block text-xs">utm_source
             <input name="utm_source" maxlength="60" placeholder="telegram_news" class="field-input mt-1">
@@ -267,7 +272,7 @@
           <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="include_link_button" value="1" checked>Кнопка перехода</label>
           <label class="block text-xs">Текст кнопки<input name="button_label" value="Читать на сайте" maxlength="64" class="field-input mt-1"></label>
         </div>
-        <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="enabled" value="1" checked>Сразу включить</label>
+        <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="enabled" value="1">Сразу включить</label>
         <button type="submit" class="primary-button text-xs">Добавить канал</button>
       </form>
     </details>
@@ -276,8 +281,8 @@
   <!-- Секция 3: Граф маршрутизации -->
   <section class="surface space-y-4">
     <div>
-      <h2 class="text-lg font-bold">Граф маршрутизации событий (Moka L1)</h2>
-      <p class="text-xs text-slate-600">Сопоставляет тип события и категорию каталога с целевыми каналами и задержкой публикации.</p>
+      <h2 class="text-lg font-bold">Правила публикации</h2>
+      <p class="text-xs text-slate-600">Для новостей выберите «Любая категория». Можно отложить отправку или отключить отдельное правило.</p>
     </div>
 
     {% if !routes.is_empty() %}
@@ -361,6 +366,7 @@
               hx-target="#autopublish-outbox-rows"
               hx-swap="outerMorph">Обновить очередь</button>
     </div>
+    <p class="text-sm">Сначала показаны до 40 отправок для сверки, затем 40 последних остальных. Сверка и повтор доступны владельцу. Тест публикуется даже при выключенной автопубликации.</p>
     {% block outbox_rows %}
     <div id="autopublish-outbox-rows" class="overflow-x-auto">
       {% if outbox.is_empty() %}
@@ -398,7 +404,18 @@
               {% else %}—{% endif %}
             </td>
             <td class="py-2 text-right">
-              {% if row.status == "queued" %}
+              {% if row.status == "unknown" %}
+              <details class="text-left min-w-56">
+                <summary class="admin-link cursor-pointer">Сверить вручную</summary>
+                <p class="my-2 break-words">{{ row.preview }}</p>
+                <form method="post" action="/admin/autopublish/outbox/{{ row.id }}/reconcile" class="space-y-2">
+                  <label>ID опубликованного сообщения<input class="field-input w-full" name="remote_id" maxlength="256"></label>
+                  <button class="primary-button min-h-11" name="decision" value="found">Пост найден</button>
+                  <button class="btn min-h-11" name="decision" value="absent">Проверил, поста нет</button>
+                  <p>Если поста нет, оставьте ID пустым. Повтор запускается отдельно.</p>
+                </form>
+              </details>
+              {% else if row.status == "queued" %}
               <form method="post" action="/admin/autopublish/outbox/{{ row.id }}/cancel"
                     hx-post="/admin/autopublish/outbox/{{ row.id }}/cancel"
                     hx-target="#autopublish-outbox-rows"

@@ -232,6 +232,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/autopublish/channels/{id}/delete", post(autopublish::delete_channel).layer(DefaultBodyLimit::max(1024)))
         .route("/admin/autopublish/routes", post(autopublish::add_route).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/autopublish/routes/{id}/delete", post(autopublish::delete_route).layer(DefaultBodyLimit::max(1024)))
+        .route("/admin/autopublish/outbox/{id}/reconcile", post(autopublish::reconcile).layer(DefaultBodyLimit::max(1024)))
         .route("/admin/autopublish/outbox/{id}/retry", post(autopublish::retry_outbox).layer(DefaultBodyLimit::max(1024)))
         .route("/admin/autopublish/outbox/{id}/cancel", post(autopublish::cancel_outbox).layer(DefaultBodyLimit::max(1024)))
         .route("/admin/autopublish/test/{id}", post(autopublish::test_channel).layer(DefaultBodyLimit::max(1024)))

@@ -40,6 +40,10 @@
             <span>Отправить в MAX</span>
           </label>
           <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="publish_vk" value="1"{% if selected.publish_vk %} checked{% endif %}>
+            <span>На стену сообщества VK</span>
+          </label>
+          <label class="flex items-center gap-2 text-sm">
             <input type="checkbox" name="publish_dzen_rss" value="1"{% if selected.publish_dzen_rss %} checked{% endif %}>
             <span>Включить в Дзен RSS</span>
           </label>

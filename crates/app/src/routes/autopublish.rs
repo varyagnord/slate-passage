@@ -35,6 +35,7 @@ use uuid::Uuid;
 fn provider_label(provider: &str) -> &'static str {
     match provider {
         "telegram" => "Telegram-канал",
+        "vk" => "Стена сообщества VK",
         "max" => "MAX канал / чат",
         "dzen_rss" => "Дзен RSS 2.0",
         _ => "Канал",
@@ -56,6 +57,7 @@ fn status_label(status: &str) -> &'static str {
         "queued" => "В очереди",
         "sending" => "Отправляется",
         "published" => "Опубликовано",
+        "unknown" => "Нужна сверка",
         "failed" => "Ошибка",
         "skipped" => "Пропущено",
         "cancelled" => "Отменено",
@@ -180,6 +182,7 @@ async fn load_outbox(state: &AppState) -> Result<Vec<AutopublishOutboxView>, App
         status: String,
         attempts: i32,
         external_url: String,
+        preview: String,
         last_error: String,
         next_run_at: String,
         published_at: String,
@@ -187,12 +190,15 @@ async fn load_outbox(state: &AppState) -> Result<Vec<AutopublishOutboxView>, App
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT o.id, c.label AS channel_label, c.provider, o.source_kind, o.status,
                 o.attempts, o.external_url, o.last_error,
+                coalesce(o.payload_json->>'target','') || ' · ' || left(o.rendered_text,240) AS preview,
                 to_char(o.next_run_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI') AS next_run_at,
                 coalesce(to_char(o.published_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI'), '') AS published_at
-         FROM autopublish_outbox o
-         JOIN autopublish_channels c ON c.id = o.channel_id
-         ORDER BY o.created_at DESC, o.id DESC
-         LIMIT 40",
+         FROM (
+           (SELECT * FROM autopublish_outbox WHERE status='unknown' ORDER BY created_at DESC,id DESC LIMIT 40)
+           UNION ALL
+           (SELECT * FROM autopublish_outbox WHERE status<>'unknown' ORDER BY created_at DESC,id DESC LIMIT 40)
+         ) o JOIN autopublish_channels c ON c.id=o.channel_id
+         ORDER BY (o.status='unknown') DESC, o.created_at DESC, o.id DESC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -207,6 +213,7 @@ async fn load_outbox(state: &AppState) -> Result<Vec<AutopublishOutboxView>, App
             status_label: status_label(&r.status),
             status: r.status,
             attempts: r.attempts,
+            preview: r.preview,
             external_url: r.external_url,
             last_error: r.last_error,
             next_run_at: r.next_run_at,
@@ -526,7 +533,7 @@ pub async fn upsert_channel(
         || form.template_body.chars().count() > 2000
     {
         return Err(AppError::BadRequest(
-            "Проверьте провайдера, название и идентификатор канала (@username или числовой chat_id без пробелов).".into(),
+            "Проверьте провайдера, название и идентификатор канала (VK — положительный номер сообщества, MAX — числовой chat_id, Telegram — @username или номер).".into(),
         ));
     }
 
@@ -606,10 +613,12 @@ pub async fn delete_channel(
     headers: HeaderMap,
 ) -> Result<Redirect, AppError> {
     require_same_origin(&state, &headers)?;
-    sqlx::query("DELETE FROM autopublish_channels WHERE id = $1")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
+    let deleted = sqlx::query("DELETE FROM autopublish_channels WHERE id=$1
+        AND NOT EXISTS (SELECT FROM autopublish_outbox WHERE channel_id=$1)")
+        .bind(id).execute(&state.db).await?;
+    if deleted.rows_affected()==0 {
+        return Err(AppError::BadRequest("Канал с историей отправок можно только отключить.".into()));
+    }
     state.cache.bump_autopublish();
     Ok(Redirect::to("/admin/autopublish?notice=channel_deleted"))
 }
@@ -732,13 +741,56 @@ pub async fn delete_route(
     Ok(Redirect::to("/admin/autopublish?notice=route_deleted"))
 }
 
+#[derive(Deserialize)]
+pub struct ReconcileForm {
+    decision: String,
+    remote_id: String,
+}
+
+pub async fn reconcile(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AdminSession>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Form(form): Form<ReconcileForm>,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&state,&headers)?;
+    if actor.user_id != super::admin_access::OWNER {
+        return Err(AppError::Forbidden);
+    }
+    let remote = form.remote_id.trim();
+    let found = match form.decision.as_str() {
+        "found" if !remote.is_empty() && remote.len() <= 256
+            && remote.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)) => true,
+        "absent" if remote.is_empty() => false,
+        _ => return Err(AppError::BadRequest("Укажите ID найденного поста или оставьте поле пустым при подтверждённом отсутствии.".into())),
+    };
+    let changed = sqlx::query(
+        "WITH verified AS (
+            UPDATE autopublish_outbox SET verified_by=$2, verified_at=now(), updated_at=now(),
+              status=CASE WHEN $3 THEN 'published' ELSE 'cancelled' END,
+              published_at=CASE WHEN $3 THEN now() END, external_message_id=$4,
+              last_error=CASE WHEN $3 THEN '' ELSE 'Владелец подтвердил отсутствие поста' END
+            WHERE id=$1 AND status='unknown'
+            RETURNING channel_id)
+         UPDATE autopublish_channels c SET sent_count=sent_count+($3::boolean)::int,
+           last_published_at=CASE WHEN $3 THEN now() ELSE last_published_at END
+         FROM verified WHERE c.id=verified.channel_id"
+    ).bind(id).bind(actor.user_id).bind(found).bind(remote).execute(&state.db).await?;
+    if changed.rows_affected()==0 {
+        return Err(AppError::BadRequest("Состояние уже изменилось. Обновите очередь.".into()));
+    }
+    Ok(Redirect::to("/admin/autopublish#autopublish-outbox-rows"))
+}
+
 pub async fn retry_outbox(
     State(state): State<AppState>,
-    Extension(_actor): Extension<AdminSession>,
+    Extension(actor): Extension<AdminSession>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
+    if actor.user_id != super::admin_access::OWNER { return Err(AppError::Forbidden); }
     let updated: Option<(String, String, String)> = sqlx::query_as(
         "UPDATE autopublish_outbox o
          SET status = 'queued', attempts = 0, next_run_at = now(), last_error = '', updated_at = now()
