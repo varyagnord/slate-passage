@@ -53,6 +53,38 @@ def request(form=None, source=origin, auth=True, endpoint=None):
     return docker(*args, "http://127.0.0.1:8080" + endpoint if endpoint else path)
 
 
+def fiscal_checks():
+    endpoint = "/admin/payments/fiscal"
+    def change(rev, mode, code=303, **args):
+        line = request(urlencode(dict(mode=mode, revision=rev)), endpoint=endpoint, **args).splitlines()[0]
+        assert str(code).encode() in line, (rev,mode,line)
+    def panel():
+        page=request(endpoint="/admin/payments")
+        assert b" 200 " in page.splitlines()[0] and b"no-store" in page, page[:180]
+        assert all(m in page for m in [b"MSPOS-K", b"CloudKassir", "Cloud-Чеки".encode()])
+        return page
+    panel()
+    change(0, "pause", 403, source="https://invalid.example")
+    change(0, "pause")
+    change(0, "cloud_checks", 400)
+    change(1, "mspos", 400)
+    change(1, "configured", 400)
+    change(1, "cloud_checks")
+    change(2, "cloud_kassir_own_kkt", 400)
+    change(2, "pause")
+    change(3, "cloud_kassir_own_kkt")
+    change(4, "pause")
+    sql("UPDATE mspos_control SET terminal='isolated',alive_until=now()+interval '60 seconds'")
+    change(5, "mspos")
+    assert b"MSPOS-K" in panel()
+    change(6, "pause")
+    sql("UPDATE mspos_control SET alive_until=now()-interval '1 second'")
+    change(7, "mspos", 400)
+    assert sql("SELECT mode||revision FROM mspos_control")==b"pause7"
+    assert sql("SELECT count(*) FROM mspos_audit")==b"7"
+    print("PASS fiscal routes, stale forms, origin, audit and expired heartbeat")
+
+
 def newsroom_checks():
     endpoint = "/admin/newsroom"
     page = request(endpoint=endpoint)
@@ -306,6 +338,12 @@ try:
     ready(db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres")
     site = start("--network=container:" + db, "-e", "RELEASE_DIR=/app/releases",
                  "-e", "MEDIA_DIR=/tmp/public", "-e", "PRIMARY_ORIGIN=" + origin,
+                 "-e", "CLOUDPAYMENTS_PUBLIC_ID=isolated", "-e", "CLOUDPAYMENTS_API_SECRET=isolated",
+                 "-e", "CLOUDPAYMENTS_MODE=live", "-e", "CLOUDPAYMENTS_FISCAL_MODE=cloud_checks",
+                 "-e", "CLOUDPAYMENTS_LIVE_SCOPE=smoke", "-e", "CLOUDPAYMENTS_SMOKE_MODULE=store-contact-schema",
+                 "-e", "CLOUDKASSIR_API_SECRET=isolated", "-e", "CLOUDKASSIR_TERMINAL=isolated",
+                 "-e", "MSPOS_ONLY_TERMINAL=isolated", "-e", "MSPOS_DEVICE_SECRET" + "=" + "1"*64,
+                 "-e", "MSPOS_ACCEPTANCE=ofd_verified_no_provider_receipts", "-e", "MSPOS_MAIL=ofd",
                  "-e", "AI_SETTINGS_KEY="+secrets.token_urlsafe(32),
                  "-e", "AUTH_SETTINGS_KEY="+secrets.token_urlsafe(32),
                  "-e", "DATABASE_URL=postgres://postgres@127.0.0.1/postgres", sys.argv[1])
@@ -314,6 +352,7 @@ try:
     sql(f"""INSERT INTO admin_sessions(token_hash,user_id,expires_at,passkey_at,password_at)
          VALUES(decode('{digest}','hex'),'019af100-0000-7000-8000-000000000001',
          now()+interval '3 minutes',now(),now())""")
+    fiscal_checks()
     newsroom_checks()
     provider_checks()
     page = request()

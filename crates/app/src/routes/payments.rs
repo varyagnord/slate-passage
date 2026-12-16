@@ -294,7 +294,7 @@ pub async fn settings(
             "SELECT to_char(max(r.received_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),
                     to_char(max(r.confirmed_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')
              FROM cloudkassir_receipts r JOIN cloudpayments_orders p ON p.order_id=r.order_id
-             WHERE p.is_test=$1 AND p.fiscal_source=$2
+             WHERE p.is_test=$1 AND p.fiscal_source=coalesce((SELECT mode FROM mspos_control WHERE mode NOT IN ('pause','configured')),$2)
                AND (p.terminal_public_id IS NULL OR p.terminal_public_id=$3)",
         )
         .bind(state.config.cloudpayments_mode == "test")
@@ -389,19 +389,14 @@ pub async fn settings(
         (SELECT count(*) FROM mspos_jobs WHERE ofd_at IS NULL),
         (SELECT count(*) FROM mspos_jobs WHERE delivery='site' AND ofd_at IS NOT NULL AND emailed IS NULL)
         FROM mspos_control").bind(&state.config.cloudpayments_public_id).fetch_one(&state.db).await?;
-    let mspos_only = !state.config.cloudpayments_public_id.is_empty()
-        && std::env::var("MSPOS_ONLY_TERMINAL").as_deref() == Ok(state.config.cloudpayments_public_id.as_str());
     let mspos_verified = super::mspos::allowed(&state);
-    let fiscal_mode = if control.0=="mspos" && control.2 && mspos_verified {
-        "MSPOS-K · закрытая проверка"
-    } else if mspos_only || control.0=="mspos" {
-        "Выбрана MSPOS-K · новые оплаты картой приостановлены"
-    } else if control.0=="pause" {"Новые оплаты картой приостановлены"} else if cloud_checks {
-        "Cloud-чеки · УСН «Доходы» · без НДС"
-    } else {
-        "Собственная касса CloudKassir"
-    };
-    let cloud_issue = if control.0!="configured" {"Настройки новых оплат указаны в разделе собственной кассы."} else if !available {
+    let checks_ready=super::mspos::ready(&state,"cloud_checks",false);
+    let kassir_ready=super::mspos::ready(&state,"cloud_kassir_own_kkt",false);
+    let selected=if control.0=="configured" {&state.config.cloudpayments_fiscal_mode} else {&control.0};
+    let fiscal_mode=super::mspos::label(selected);
+    let history=sqlx::query_as::<_,(i64,String,String)>("SELECT revision,to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS'),mode FROM mspos_audit ORDER BY revision DESC LIMIT 10")
+        .fetch_all(&state.db).await?.into_iter().map(|(r,t,m)|(r,t,super::mspos::label(&m))).collect();
+    let cloud_issue = if control.0!="configured" {"Способ выдачи чека указан в разделе «Фискализация»."} else if !available {
         "Терминал для сайта ещё не подключён."
     } else if state.config.cloudpayments_mode == "test" {
         "Терминал в тестовом режиме. Публичный приём карт выключен."
@@ -430,7 +425,7 @@ pub async fn settings(
         cloud_terminal: state.config.cloudpayments_public_id.clone(),
         last_notice,
         fiscal_mode,
-        mspos_only, mspos_verified, mspos_allowed:control.2 && mspos_verified,
+        checks_ready, kassir_ready, history, mspos_verified, mspos_allowed:control.2 && mspos_verified,
         control,
         cloud_issue,
         last_receipt,

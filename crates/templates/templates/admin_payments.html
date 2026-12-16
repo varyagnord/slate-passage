@@ -4,20 +4,28 @@
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Эквайринг и чеки</h1>
 <a class="admin-link inline-flex min-h-11 items-center" href="/admin/payments/settlement">Расчёты всей платформы →</a>
 <section class="surface mt-5 space-y-3" id="mspos">
-<h2 class="text-lg font-bold">Фискализация CloudPayments</h2>
-<p>{{ fiscal_mode }}</p>
-<p class="text-sm">MSPOS-K · последний контакт по Москве — {{ control.3 }}. Ждут ОФД — {{ control.4 }}. Ждут письма площадки — {{ control.5 }}.</p>
-{% if mspos_only %}<p class="text-sm">Терминал закреплён за собственной кассой. Переход на облачные чеки заблокирован.</p>{% endif %}
-{% if !mspos_verified %}<p class="text-sm">Нет допуска сервера. Проверьте отключение чеков CloudPayments для оплат и возвратов, подтверждение ОФД и доставку чека покупателю.</p>
-{% else if !mspos_allowed %}<p class="text-sm">Нет подтверждения готовности кассы. Проверьте связь, режим 1С и очередь ОФД на аппарате.</p>{% endif %}
-<form method="post" action="/admin/payments/fiscal" class="flex flex-wrap gap-3">
+<h2 class="text-lg font-bold">Фискализация · CloudPayments</h2>
+<p><strong>{{ fiscal_mode }}</strong></p>
+<p class="text-sm">Эквайринг остаётся в CloudPayments. Выбор касается новых оплат на основном терминале. Возврат пройдёт через исходную кассу заказа. Отдельный терминал НПД не изменится.</p>
+<form method="post" action="/admin/payments/fiscal" class="space-y-3">
 <input type="hidden" name="revision" value="{{ control.1 }}">
-{% if control.0=="pause" %}
-<button class="btn" name="mode" value="configured" {% if mspos_only %}disabled{% endif %}>Вернуть настройки сервера</button>
-<button class="btn" name="mode" value="mspos" {% if !mspos_allowed %}disabled{% endif %}>MSPOS-K · закрытая проверка</button>
-{% else %}<button class="btn" name="mode" value="pause">Приостановить оплату картой CloudPayments</button>{% endif %}
-</form>
-<p class="text-sm">Изменения доступны владельцу после повторного входа. Для переключения сначала поставьте приём карт на паузу. Возвраты сохраняют кассу заказа. Отдельный терминал НПД не затрагивается.</p>
+{% if control.0!="pause" %}
+<button class="btn min-h-11" name="mode" value="pause">Приостановить новые оплаты</button>
+<p class="text-sm">Чтобы сменить кассу, включите паузу и дождитесь завершения расчётов.</p>
+{% else %}<p>Выберите, где формировать чеки. Нажатие возобновит приём оплат в пределах допуска терминала.</p>{% endif %}
+<div class="grid gap-3 md:grid-cols-3">
+<div class="rounded-xl border p-4"><button class="btn min-h-11 w-full" name="mode" value="mspos" {% if control.0!="pause" || !mspos_allowed %}disabled{% endif %}>MSPOS-K</button>
+<p class="mt-2 text-sm">Закрытая покупка за 10 ₽. Данные чека остаются на стороне магазина и кассы.</p>
+{% if !mspos_verified %}<p>Нет допуска сервера. Проверьте привязку ККТ, ОФД и доставку чека.</p>{% else if !mspos_allowed %}<p>Нет сигнала готовности. Проверьте связь и режим 1С.</p>{% else %}<p>Касса на связи и готова.</p>{% endif %}</div>
+<div class="rounded-xl border p-4"><button class="btn min-h-11 w-full" name="mode" value="cloud_checks" {% if control.0!="pause" || !checks_ready %}disabled{% endif %}>Cloud-Чеки</button>
+<p class="mt-2 text-sm">Только прямые продажи с полной оплатой. Данные чека передаются в CloudPayments.</p>{% if !checks_ready %}<p>Для терминала нет настройки Cloud-Чеков.</p>{% endif %}</div>
+<div class="rounded-xl border p-4"><button class="btn min-h-11 w-full" name="mode" value="cloud_kassir_own_kkt" {% if control.0!="pause" || !kassir_ready %}disabled{% endif %}>CloudKassir</button>
+<p class="mt-2 text-sm">Чек формирует облачная ККТ продавца.</p>{% if !kassir_ready %}<p>Требуется подключение кассы к терминалу и ключ проверки чеков.</p>{% endif %}</div>
+</div></form>
+<p class="text-sm">Контакт с MSPOS-K по Москве — {{ control.3 }}. Ждут ОФД — {{ control.4 }}. Ждут отправки письма — {{ control.5 }}.</p>
+<p class="text-sm">Изменения доступны владельцу после повторного входа. Для обновления статуса перезагрузите страницу.</p>
+<details><summary class="cursor-pointer py-3">История переключений · МСК</summary>
+{% for row in history %}<p>№ {{ row.0 }} · {{ row.1 }} · {{ row.2 }}</p>{% else %}<p>Переключений пока нет.</p>{% endfor %}</details>
 </section>
 <section id="acquiring" class="surface mt-5 space-y-3"><h2 class="text-lg font-bold">Провайдеры оплаты</h2>
 <p class="text-sm">Выберите способы оплаты и основной терминал для новых заказов. Уже выставленные ссылки сохраняют своего провайдера.</p>

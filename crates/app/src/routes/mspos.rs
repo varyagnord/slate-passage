@@ -37,18 +37,60 @@ fn key() -> Option<String> {
 pub(super) fn allowed(state: &AppState) -> bool {
     configured(state)
 }
+pub(super) fn label(route: &str) -> &'static str {
+    match route {
+        "pause" => "Приём новых оплат приостановлен",
+        "mspos" => "Собственная касса MSPOS-K",
+        "cloud_checks" => "Cloud-Чеки",
+        "cloud_kassir_own_kkt" => "CloudKassir",
+        _ => "Прежняя настройка сервера",
+    }
+}
+
+pub(super) fn ready(s: &AppState, route: &str, alive: bool) -> bool {
+    let c = &s.config;
+    if !super::cloud_checkout::available(s) {
+        return false;
+    }
+    match route {
+        "mspos" => alive && configured(s),
+        "cloud_checks" => c.cloudpayments_fiscal_mode == "cloud_checks",
+        "cloud_kassir_own_kkt" => {
+            !c.cloudkassir_api_secret.trim().is_empty()
+                && !c.cloudkassir_api_secret.contains("replace_me")
+                && (c.cloudpayments_fiscal_mode == route
+                    || (c.cloudpayments_live_scope == "smoke"
+                        && std::env::var("CLOUDKASSIR_TERMINAL").as_deref()
+                            == Ok(c.cloudpayments_public_id.as_str())))
+        }
+        _ => false,
+    }
+}
+
+fn transition(current: &str, next: &str, revision: i64, expected: i64, ready: bool) -> bool {
+    revision == expected
+        && current != next
+        && (next == "pause"
+            || (current == "pause"
+                && ready
+                && matches!(next, "mspos" | "cloud_checks" | "cloud_kassir_own_kkt")))
+}
+
 pub(super) async fn mode(
     tx: &mut Transaction<'_, Postgres>,
     s: &AppState,
 ) -> Result<String, AppError> {
     let (mode,alive):(String,bool)=sqlx::query_as("SELECT mode,coalesce(alive_until>clock_timestamp() AND terminal=$1,false) FROM mspos_control FOR SHARE")
         .bind(&s.config.cloudpayments_public_id).fetch_one(&mut **tx).await?;
-    if mode == "pause"
-        || (mode == "mspos" && (!alive || !configured(s)))
-        || (mode == "configured"
-            && std::env::var("MSPOS_ONLY_TERMINAL")
-                .is_ok_and(|v| v == s.config.cloudpayments_public_id))
-    {
+    // A legacy default must never silently override a terminal reserved for MSPOS.
+    let pinned = std::env::var("MSPOS_ONLY_TERMINAL").as_deref()
+        == Ok(s.config.cloudpayments_public_id.as_str());
+    let mode = if mode == "configured" && !pinned {
+        s.config.cloudpayments_fiscal_mode.clone()
+    } else {
+        mode
+    };
+    if !ready(s, &mode, alive) {
         return Err(AppError::BadRequest(
             "Приём карт приостановлен для проверки кассы.".into(),
         ));
@@ -71,14 +113,12 @@ pub async fn change(
         return Err(AppError::Forbidden);
     }
     let mut tx = s.db.begin().await?;
-    let (mode,rev,alive):(String,i64,bool)=sqlx::query_as("SELECT mode,revision,coalesce(alive_until>now() AND terminal=$1,false) FROM mspos_control FOR UPDATE")
+    let (mode,rev,alive):(String,i64,bool)=sqlx::query_as("SELECT mode,revision,coalesce(alive_until>clock_timestamp() AND terminal=$1,false) FROM mspos_control FOR UPDATE")
         .bind(&s.config.cloudpayments_public_id).fetch_one(&mut *tx).await?;
-    if rev!=f.revision || !matches!(f.mode.as_str(),"configured"|"pause"|"mspos") ||
-        (f.mode!="pause" && (mode!="pause" || (f.mode=="mspos" && (!configured(&s)||!alive)) ||
-        (f.mode=="configured" && std::env::var("MSPOS_ONLY_TERMINAL").is_ok_and(|v|v==s.config.cloudpayments_public_id))
-        || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM cloudpayments_orders p JOIN orders o ON o.id=p.order_id
+    if !transition(&mode,&f.mode,rev,f.revision,ready(&s,&f.mode,alive))
+        || (f.mode!="pause" && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM cloudpayments_orders p JOIN orders o ON o.id=p.order_id
          WHERE NOT p.is_test AND p.terminal_public_id=$1 AND ((o.status='pending' AND p.expires_at>now()) OR o.fiscal_receipt_status IN ('submitted','refund_submitted'))) OR EXISTS(SELECT FROM mspos_jobs WHERE ofd_at IS NULL)")
-         .bind(&s.config.cloudpayments_public_id).fetch_one(&mut *tx).await?)) {
+         .bind(&s.config.cloudpayments_public_id).fetch_one(&mut *tx).await?) {
         return Err(AppError::BadRequest("Обновите страницу. Проверьте паузу, незавершённые расчёты и допуск терминала.".into()))
     }
     sqlx::query("UPDATE mspos_control SET mode=$1,revision=revision+1")
@@ -287,4 +327,29 @@ pub async fn exchange(
     };
     tx.commit().await?;
     Ok(visitor::no_store(Json(result)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::transition;
+    #[test]
+    fn switch_requires_pause_readiness_and_fresh_revision() {
+        for target in ["cloud_checks", "cloud_kassir_own_kkt", "mspos"] {
+            assert!(transition(target, "pause", 5, 5, false));
+            assert!(transition("pause", target, 6, 6, true));
+            assert!(!transition("pause", target, 6, 5, true));
+            assert!(!transition("pause", target, 6, 6, false));
+            for from in [
+                "configured",
+                "cloud_checks",
+                "cloud_kassir_own_kkt",
+                "mspos",
+            ] {
+                assert!(!transition(from, target, 6, 6, true));
+            }
+        }
+        for invalid in ["configured", "pause", "off", ""] {
+            assert!(!transition("pause", invalid, 6, 6, true));
+        }
+    }
 }

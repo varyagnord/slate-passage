@@ -15,6 +15,7 @@ CREATE TABLE cloudkassir_receipts(id text PRIMARY KEY,order_id uuid,kind text,am
  fiscal_sign text,receipt_url text,source text,confirmed_at timestamptz,refund_transaction_id text);
 """)
 print(Path('migrations/20261215000118_mspos.sql').read_text())
+print(Path('migrations/20261216000127_fiscal_choice.sql').read_text())
 cmds=re.findall(r'"((?:WITH |SELECT |UPDATE |INSERT INTO )[^"]+)"',src+'\n'+mail)
 for i,q in enumerate(cmds):
     print(f'PREPARE stmt{i} AS {q};')
