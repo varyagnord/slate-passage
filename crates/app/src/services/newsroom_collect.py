@@ -5,6 +5,7 @@ import datetime as dt
 import email
 import email.policy
 import email.utils
+import hashlib
 import html.parser
 import http.client
 import imaplib
@@ -217,7 +218,7 @@ def collect(cfg):
             d=date(page.published) if page.published else d
             title=plain([t] if t else page.title)
             if recent(d) and title and len(text)>200 and url not in cfg['exclude']:
-                return dict(channel=channel,url=url,title=title[:180],date=d,text=text[:7000])
+                return dict(channel=channel,url=url,title=title[:180],date=d,text=text[:7000],sha256=hashlib.sha256(text[:7000].encode()).hexdigest())
         except Exception:
             return False
     articles={}

@@ -1779,7 +1779,7 @@ pub struct NewsConfig {
  pub folder:String,pub query:String,pub rules:String,pub feeds:String,pub links:String,pub instructions:String,
 }
 pub struct NewsRun {
- pub time:String,pub status:String,pub note:String,pub draft:String,pub sources:Vec<(String,String,String)>,
+ pub time:String,pub status:String,pub note:String,pub draft:String,pub sources:Vec<(String,String,String,String)>,
 }
 #[derive(Template)]
 #[template(path="admin_newsroom.html")]
