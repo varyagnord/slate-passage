@@ -9,3 +9,15 @@
 Supabase распространяется с MIT LICENSE. Для Vercel и Actionbook в проверенных ревизиях GitHub не указал лицензию репозитория. Эти три каталога устанавливаются локально без перепубликации содержимого. Навыки не входят в Docker-образ.
 
 - [Trail of Bits](https://github.com/trailofbits/skills), rust-review и sharp-edges, CC BY-SA 4.0, ревизия в sources.txt, копии без изменений. Использовать для ручной проверки доверенных границ, идентификаторов, отказов и опасных настроек. Оркестрация rust-review зависит от среды Claude.
+
+## Обязательная проверка безопасности
+
+[miro-security-audit](skills/miro-security-audit/SKILL.md) — собственный навык проекта. Хранится в Git, в списке внешних загрузок отсутствует. Применяется для каждой задачи согласно AGENTS.md.
+
+- [Trail of Bits, differential-review](https://github.com/trailofbits/skills/tree/c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5/plugins/differential-review) — оценка изменений, истории проверок и зависимых вызовов. Автор Omar Inuwa.
+- [Trail of Bits, audit-context-building](https://github.com/trailofbits/skills/tree/c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5/plugins/audit-context-building) — разбор гарантий функций и потока данных между компонентами.
+- [OpenAI, security-threat-model](https://github.com/openai/skills/tree/49f948faa9258a0c61caceaf225e179651397431/skills/.curated/security-threat-model) — моделирование угроз при изменении архитектуры и интеграций. Apache 2.0.
+
+В копии OpenAI из references/prompt-template.md удалены три пробела на пустой строке. Остальные файлы навыков сохранены без изменения содержимого. Для обоих новых навыков Trail of Bits приложена лицензия CC BY-SA 4.0 из корня репозитория. При обновлении проверь источник и лицензию, изучи разницу файлов, обнови закреплённые версии и контрольные суммы только после проверки. Копии из Git приоритетны. При потере файлов восстанови их из проверенной ревизии без перезаписи локальных правок. Установщик внешних навыков не восстанавливает добавленные проектом лицензии и локальные навыки.
+
+Команда `python3 scripts/check-security-skills.py` проверяет состав и контрольные суммы набора аудита без сети. Сверяй изменения самого списка и проверяющего скрипта с доверенной версией. Успешная проверка не доказывает безопасность приложения.

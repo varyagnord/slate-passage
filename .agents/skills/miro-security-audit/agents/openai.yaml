@@ -1,0 +1,4 @@
+interface:
+  display_name: "Аудит безопасности Мир OpenCart"
+  short_description: "Проверить изменения и зафиксировать результат аудита"
+  default_prompt: "Примени $miro-security-audit к текущей задаче и зафиксируй проверки и ограничения."
