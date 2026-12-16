@@ -4,26 +4,63 @@
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Эквайринг и чеки</h1>
 <a class="admin-link inline-flex min-h-11 items-center" href="/admin/payments/settlement">Расчёты всей платформы →</a>
 <section class="surface mt-5 space-y-3" id="mspos">
-<h2 class="text-lg font-bold">Фискализация · CloudPayments</h2>
-<p><strong>{{ fiscal_mode }}</strong></p>
-<p class="text-sm">Эквайринг остаётся в CloudPayments. Выбор касается новых оплат на основном терминале. Возврат пройдёт через исходную кассу заказа. Отдельный терминал НПД не изменится.</p>
-<form method="post" action="/admin/payments/fiscal" class="space-y-3">
-<input type="hidden" name="revision" value="{{ control.1 }}">
-{% if control.0!="pause" %}
-<button class="btn min-h-11" name="mode" value="pause">Приостановить новые оплаты</button>
-<p class="text-sm">Чтобы сменить кассу, включите паузу и дождитесь завершения расчётов.</p>
-{% else %}<p>Выберите, где формировать чеки. Нажатие возобновит приём оплат в пределах допуска терминала.</p>{% endif %}
-<div class="grid gap-3 md:grid-cols-3">
-<div class="rounded-xl border p-4"><button class="btn min-h-11 w-full" name="mode" value="mspos" {% if control.0!="pause" || !mspos_allowed %}disabled{% endif %}>MSPOS-K</button>
-<p class="mt-2 text-sm">Закрытая покупка за 10 ₽. Данные чека остаются на стороне магазина и кассы.</p>
-{% if !mspos_verified %}<p>Нет допуска сервера. Проверьте привязку ККТ, ОФД и доставку чека.</p>{% else if !mspos_allowed %}<p>Нет сигнала готовности. Проверьте связь и режим 1С.</p>{% else %}<p>Касса на связи и готова.</p>{% endif %}</div>
-<div class="rounded-xl border p-4"><button class="btn min-h-11 w-full" name="mode" value="cloud_checks" {% if control.0!="pause" || !checks_ready %}disabled{% endif %}>Cloud-Чеки</button>
-<p class="mt-2 text-sm">Только прямые продажи с полной оплатой. Данные чека передаются в CloudPayments.</p>{% if !checks_ready %}<p>Для терминала нет настройки Cloud-Чеков.</p>{% endif %}</div>
-<div class="rounded-xl border p-4"><button class="btn min-h-11 w-full" name="mode" value="cloud_kassir_own_kkt" {% if control.0!="pause" || !kassir_ready %}disabled{% endif %}>CloudKassir</button>
-<p class="mt-2 text-sm">Чек формирует облачная ККТ продавца.</p>{% if !kassir_ready %}<p>Требуется подключение кассы к терминалу и ключ проверки чеков.</p>{% endif %}</div>
-</div></form>
-<p class="text-sm">Контакт с MSPOS-K по Москве — {{ control.3 }}. Ждут ОФД — {{ control.4 }}. Ждут отправки письма — {{ control.5 }}.</p>
-<p class="text-sm">Изменения доступны владельцу после повторного входа. Для обновления статуса перезагрузите страницу.</p>
+<div class="flex flex-wrap items-center justify-between gap-2">
+  <h2 class="text-lg font-bold">Приём оплат и фискализация · CloudPayments</h2>
+  <form method="get" action="/admin/payments#mspos">
+    <button type="submit" class="admin-link inline-flex min-h-11 cursor-pointer items-center text-sm">Обновить статус ↻</button>
+  </form>
+</div>
+<form method="post" action="/admin/payments/fiscal" class="space-y-4">
+  <input type="hidden" name="revision" value="{{ control.1 }}">
+  <div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border p-5 {% if accepting %}border-emerald-200 bg-emerald-50 text-emerald-950{% else %}border-amber-300 bg-amber-50 text-amber-950{% endif %}">
+    <div role="status" class="min-w-0 flex-1 basis-80">
+      <h3 class="text-xl font-bold">{% if accepting %}✓{% else %}Ⅱ{% endif %} {{ payment_status }}</h3>
+      <p class="mt-1 text-sm">{{ cloud_issue }}</p>
+    </div>
+    {% if control.0!="pause" %}
+    <button type="submit" class="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 font-semibold text-white shadow-sm hover:bg-slate-700 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 sm:w-auto" name="mode" value="pause">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><rect x="3" y="2" width="4" height="14" rx="1"/><rect x="11" y="2" width="4" height="14" rx="1"/></svg>
+      Приостановить новые оплаты
+    </button>
+    {% endif %}
+  </div>
+  <div><h3 class="font-bold">Провайдер фискализации</h3>
+  {% if control.0!="pause" %}<p class="mt-1 text-sm text-slate-600">Для смены кассы приостановите новые оплаты и дождитесь завершения расчётов.</p>{% endif %}</div>
+  <div class="grid gap-3 lg:grid-cols-3">
+    <div class="flex flex-col gap-2 rounded-xl border p-4 {% if selected_route=="mspos" %}border-blue-600 bg-blue-50 ring-1 ring-blue-600{% else %}border-slate-200{% endif %}">
+      <div class="flex flex-wrap items-center justify-between gap-2"><h4 class="font-bold">MSPOS-K</h4>
+        {% if selected_route=="mspos" %}<span class="rounded-full bg-blue-700 px-3 py-1 text-xs font-semibold text-white">✓ Выбрано</span>{% endif %}
+      </div>
+      <p class="text-sm text-slate-700">Чек формирует ваша касса. CloudPayments проводит платёж без данных для чека.</p>
+      {% if !mspos_allowed %}<p class="text-sm font-medium text-amber-900">{% if !mspos_verified %}Нет допуска сервера.{% else %}Нет сигнала готовности. Проверьте связь и режим 1С.{% endif %}</p>
+      {% else %}<p class="text-sm font-semibold text-emerald-800">Касса на связи и готова</p>{% if control.0=="pause" %}
+      <button type="submit" class="primary-button mt-auto w-full" name="mode" value="mspos">Включить MSPOS-K</button>
+      {% endif %}{% endif %}
+    </div>
+    <div class="flex flex-col gap-2 rounded-xl border p-4 {% if selected_route=="cloud_checks" %}border-blue-600 bg-blue-50 ring-1 ring-blue-600{% else %}border-slate-200{% endif %}">
+      <div class="flex flex-wrap items-center justify-between gap-2"><h4 class="font-bold">Cloud-Чеки</h4>
+        {% if selected_route=="cloud_checks" %}<span class="rounded-full bg-blue-700 px-3 py-1 text-xs font-semibold text-white">✓ Выбрано</span>{% endif %}
+      </div>
+      <p class="text-sm text-slate-700">Данные чека получает CloudPayments. Только прямые продажи с полной оплатой.</p>
+      {% if !checks_ready %}<p class="text-sm font-medium text-amber-900">Для терминала не настроены Cloud-Чеки.</p>
+      {% else %}{% if control.0=="pause" %}
+      <button type="submit" class="primary-button mt-auto w-full" name="mode" value="cloud_checks">Включить Cloud-Чеки</button>
+      {% endif %}{% endif %}
+    </div>
+    <div class="flex flex-col gap-2 rounded-xl border p-4 {% if selected_route=="cloud_kassir_own_kkt" %}border-blue-600 bg-blue-50 ring-1 ring-blue-600{% else %}border-slate-200{% endif %}">
+      <div class="flex flex-wrap items-center justify-between gap-2"><h4 class="font-bold">CloudKassir</h4>
+        {% if selected_route=="cloud_kassir_own_kkt" %}<span class="rounded-full bg-blue-700 px-3 py-1 text-xs font-semibold text-white">✓ Выбрано</span>{% endif %}
+      </div>
+      <p class="text-sm text-slate-700">Чек формирует облачная касса продавца.</p>
+      {% if !kassir_ready %}<p class="text-sm font-medium text-amber-900">Нужны подключение к терминалу и ключ проверки чеков.</p>
+      {% else %}{% if control.0=="pause" %}
+      <button type="submit" class="primary-button mt-auto w-full" name="mode" value="cloud_kassir_own_kkt">Включить CloudKassir</button>
+      {% endif %}{% endif %}
+    </div>
+  </div>
+</form>
+<p class="text-sm text-slate-700">Связь с MSPOS-K · {{ control.3 }} МСК · Ждут ОФД — {{ control.4 }} · Ждут письма — {{ control.5 }}</p>
+<p class="text-sm text-slate-600">Менять настройки может владелец после повторного входа. Возвраты идут через исходную кассу. Настройки отдельного терминала НПД сохраняются.</p>
 <details><summary class="cursor-pointer py-3">История переключений · МСК</summary>
 {% for row in history %}<p>№ {{ row.0 }} · {{ row.1 }} · {{ row.2 }}</p>{% else %}<p>Переключений пока нет.</p>{% endfor %}</details>
 </section>

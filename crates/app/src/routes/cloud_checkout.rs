@@ -301,7 +301,7 @@ fn smoke_target(state: &AppState, slug: &str, buyer: &customer::Customer) -> boo
         }
 }
 
-async fn smoke_order(conn: impl sqlx::PgExecutor<'_>, state: &AppState) -> sqlx::Result<Option<Uuid>> {
+pub(super) async fn smoke_order(conn: impl sqlx::PgExecutor<'_>, state: &AppState) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar("SELECT order_id FROM cloudpayments_orders WHERE smoke AND NOT smoke_released AND terminal_public_id=$1")
         .bind(&state.config.cloudpayments_public_id).fetch_optional(conn).await
 }

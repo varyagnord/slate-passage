@@ -396,21 +396,37 @@ pub async fn settings(
     let fiscal_mode=super::mspos::label(selected);
     let history=sqlx::query_as::<_,(i64,String,String)>("SELECT revision,to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS'),mode FROM mspos_audit ORDER BY revision DESC LIMIT 10")
         .fetch_all(&state.db).await?.into_iter().map(|(r,t,m)|(r,t,super::mspos::label(&m))).collect();
-    let cloud_issue = if control.0!="configured" {"Способ выдачи чека указан в разделе «Фискализация»."} else if !available {
-        "Терминал для сайта ещё не подключён."
+    let cards = routes.iter().any(|(provider, enabled, ..)| provider == "cloudpayments" && *enabled);
+    let pinned = std::env::var("MSPOS_ONLY_TERMINAL").as_deref()
+        == Ok(state.config.cloudpayments_public_id.as_str());
+    let active = if control.0 == "configured" && pinned { "configured" } else { selected.as_str() };
+    let stopped = "Новые оплаты недоступны";
+    let (payment_status, cloud_issue, accepting) = if control.0 == "pause" {
+        ("Приём оплат приостановлен", "Чтобы возобновить приём оплат, выберите доступную кассу ниже.", false)
+    } else if !available {
+        (stopped, "Терминал CloudPayments не настроен.", false)
+    } else if !cards {
+        (stopped, "Оплата картой отключена в разделе «Провайдеры оплаты».", false)
     } else if state.config.cloudpayments_mode == "test" {
-        "Терминал в тестовом режиме. Публичный приём карт выключен."
-    } else if cloud_checks && state.config.cloudpayments_live_scope == "smoke" {
-        "Боевой терминал открыт для одного закрытого заказа."
-    } else if cloud_checks && !live_receipt_seen {
-        "Ожидаем подтверждённый чек закрытого заказа. Публичный приём карт выключен."
-    } else if cloud_checks && state.config.cloudpayments_live_scope != "public" {
-        "Публичный приём карт выключен настройкой терминала."
-    } else if !cloud_checks && state.config.cloudkassir_api_secret.is_empty() {
-        "У собственной кассы отсутствует ключ для проверки чеков."
+        ("Тестовый режим", "Реальные оплаты отключены.", false)
+    } else if !super::mspos::ready(&state, active, control.2) {
+        (stopped, if active=="mspos" {"MSPOS-K не подтвердила готовность. После восстановления связи обновите статус."}
+            else {"Проверьте настройки выбранной кассы и терминала."}, false)
+    } else if state.config.cloudpayments_live_scope == "smoke" {
+        if !cloud_checks || state.config.cloudpayments_smoke_module.is_empty()
+            || (state.config.cloudpayments_smoke_buyer.is_none() && state.config.cloudpayments_smoke_email.is_empty()) {
+            (stopped, "Для закрытой покупки нужны настройки модуля, покупателя и терминала.", false)
+        } else if super::cloud_checkout::smoke_order(&state.db, &state).await?.is_some() {
+            ("Закрытый заказ уже создан", "Новые заказы недоступны. Проверьте статус существующего заказа.", false)
+        } else {
+            ("Оплаты включены · закрытая проверка", "Только одна покупка за 10 ₽ для выбранного покупателя. Публичные продажи отключены.", true)
+        }
+    } else if state.config.cloudpayments_live_scope != "public" || (cloud_checks && !live_receipt_seen) {
+        (stopped, "Публичные продажи пока не допущены.", false)
     } else {
-        "Продажи доступны для модулей с проверенной выдачей лицензий."
+        ("Оплаты включены", "Покупатели могут оплатить модули, допущенные к продаже.", true)
     };
+    let selected_route=active.to_owned();
     let route_revision = routes.first().map_or(0, |row| row.4);
     Ok(HtmlTemplate(AdminPaymentsTemplate {
         trials,
@@ -424,7 +440,7 @@ pub async fn settings(
         cloud_mode,
         cloud_terminal: state.config.cloudpayments_public_id.clone(),
         last_notice,
-        fiscal_mode,
+        fiscal_mode, payment_status, accepting, selected_route,
         checks_ready, kassir_ready, history, mspos_verified, mspos_allowed:control.2 && mspos_verified,
         control,
         cloud_issue,

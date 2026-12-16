@@ -76,9 +76,22 @@ def fiscal_checks():
     change(4, "pause")
     sql("UPDATE mspos_control SET terminal='isolated',alive_until=now()+interval '60 seconds'")
     change(5, "mspos")
-    assert b"MSPOS-K" in panel()
+    sql("UPDATE acquiring_routes SET cards=true WHERE provider='cloudpayments'")
+    active=panel()
+    assert "Оплаты включены · закрытая проверка".encode() in active
+    assert b'value="pause"' in active and "Приостановить новые оплаты".encode() in active
+    assert "✓ Выбрано".encode() in active
+    sql("UPDATE acquiring_routes SET cards=false WHERE provider='cloudpayments'")
+    assert "Оплата картой отключена".encode() in panel()
+    sql("UPDATE acquiring_routes SET cards=true WHERE provider='cloudpayments'")
+    sql("UPDATE mspos_control SET alive_until=now()-interval '1 second'")
+    assert "MSPOS-K не подтвердила готовность".encode() in panel()
     change(6, "pause")
     sql("UPDATE mspos_control SET alive_until=now()-interval '1 second'")
+    paused=panel()
+    assert "Приём оплат приостановлен".encode() in paused
+    assert b'value="pause"' not in paused and "Включить Cloud-Чеки".encode() in paused
+    assert "Включить MSPOS-K".encode() not in paused
     change(7, "mspos", 400)
     assert sql("SELECT mode||revision FROM mspos_control")==b"pause7"
     assert sql("SELECT count(*) FROM mspos_audit")==b"7"
@@ -340,6 +353,7 @@ try:
                  "-e", "MEDIA_DIR=/tmp/public", "-e", "PRIMARY_ORIGIN=" + origin,
                  "-e", "CLOUDPAYMENTS_PUBLIC_ID=isolated", "-e", "CLOUDPAYMENTS_API_SECRET=isolated",
                  "-e", "CLOUDPAYMENTS_MODE=live", "-e", "CLOUDPAYMENTS_FISCAL_MODE=cloud_checks",
+                 "-e", "CLOUDPAYMENTS_SMOKE_EMAIL=buyer@example.invalid",
                  "-e", "CLOUDPAYMENTS_LIVE_SCOPE=smoke", "-e", "CLOUDPAYMENTS_SMOKE_MODULE=store-contact-schema",
                  "-e", "CLOUDKASSIR_API_SECRET=isolated", "-e", "CLOUDKASSIR_TERMINAL=isolated",
                  "-e", "MSPOS_ONLY_TERMINAL=isolated", "-e", "MSPOS_DEVICE_SECRET" + "=" + "1"*64,
