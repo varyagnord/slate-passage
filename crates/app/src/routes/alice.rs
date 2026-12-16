@@ -46,6 +46,8 @@ struct Conversation {
 #[derive(Default, Deserialize)]
 struct Memory {
     #[serde(default)]
+    action: String,
+    #[serde(default)]
     module: String,
 }
 
@@ -53,6 +55,7 @@ struct Reply {
     text: String,
     buttons: Vec<Value>,
     module: String,
+    end: bool,
 }
 
 impl Reply {
@@ -61,12 +64,13 @@ impl Reply {
             text: text.into(),
             buttons: Vec::new(),
             module: String::new(),
+            end: false,
         }
     }
 
     fn result(self) -> Value {
         let text: String = self.text.chars().take(1000).collect();
-        json!({"version":"1.0","response":{"text":text,"buttons":self.buttons,"end_session":false},
+        json!({"version":"1.0","response":{"text":text,"buttons":self.buttons,"end_session":self.end},
             "session_state":{"module":self.module}})
     }
 
@@ -176,6 +180,37 @@ fn card(state: &AppState, module: &Module) -> Result<url::Url, AppError> {
         .map_err(|error| AppError::Internal(error.into()))
 }
 
+fn guide(command: &str, memory: &str) -> Option<Reply> {
+    let help = "Сначала назовите задачу или модуль. Например, скажите «Найди эквайринг Т-Банка». Когда я найду один модуль, спросите «Сколько он стоит?» или «Как установить?». Чтобы начать другой поиск, назовите новую задачу.";
+    let features = "Я ищу модули для магазинов OpenCart и ocStore, сравниваю цены и совместимость, нахожу ответы в инструкциях. Например, скажите «Сравни IndexNow и Google Indexing API».";
+    let mut reply = Reply::say(match command {
+        "" | "привет" | "здравствуйте" | "начать" | "сначала" | "начать сначала" => {
+            "Здравствуйте! Это «Мир OpenCart». Я помогу найти модуль для вашего магазина и разобраться с установкой. Скажите, например, «Найди эквайринг Т-Банка». Какую задачу вы хотите решить?"
+        }
+        "помощь" | "помоги" | "как пользоваться" | "как это работает" => {
+            help
+        }
+        "что ты умеешь" | "что ты можешь" | "возможности" => {
+            features
+        }
+        "выход" | "стоп" | "закончить" | "хватит" | "до свидания" => {
+            return Some(Reply {
+                end: true,
+                ..Reply::say("До встречи в Мире Опенкарт!")
+            });
+        }
+        _ => return None,
+    });
+    if (reply.text == help || reply.text == features) && memory.len() <= 120 {
+        reply.module = memory.to_owned();
+    }
+    reply.buttons = vec![
+        json!({"title":"Эквайринг Т-Банка","payload":{"action":"payment"},"hide":true}),
+        json!({"title":"Сравнить модули SEO","payload":{"action":"compare"},"hide":true}),
+    ];
+    Some(reply)
+}
+
 async fn answer(state: &AppState, dialog: Dialog) -> Result<Reply, AppError> {
     let (_, layout) = super::presentation::load(state).await?;
     if !site_flags::enabled(&state.db, "yandex_alice").await?
@@ -198,13 +233,22 @@ async fn answer(state: &AppState, dialog: Dialog) -> Result<Reply, AppError> {
         .as_ref()
         .map(|payload| payload.module.as_str())
         .unwrap_or_default();
-    if (command.is_empty() && selected.is_empty()) || matches!(command, "помощь" | "что ты умеешь")
+    let command = match dialog.request.payload.as_ref().map(|p| p.action.as_str()) {
+        Some("payment") => "найди эквайринг т-банка",
+        Some("compare") => "сравни indexnow и google indexing api",
+        _ => command,
+    };
+    if selected.is_empty()
+        && let Some(reply) = guide(
+            command,
+            if dialog.session.new {
+                ""
+            } else {
+                &dialog.state.session.module
+            },
+        )
     {
-        return Ok(Reply::say(if dialog.session.new {
-            "Я помогу подобрать модуль для OpenCart, сравнить варианты и найти инструкцию. Например, скажите: найди модуль оплаты Т-Банка."
-        } else {
-            "Назовите модуль или задачу. Можно спросить цену, совместимость или как установить модуль."
-        }));
+        return Ok(reply);
     }
     let compare = command.starts_with("сравни");
     let documentation =
@@ -386,10 +430,33 @@ async fn documentation_excerpt(
 pub(super) async fn probe(state: &AppState) -> Result<String, AppError> {
     let dialog = Dialog {
         version: "1.0".into(),
-        request: Command { command: "найди эквайринг Т-Банка".into(), payload: None },
+        request: Command {
+            command: "найди эквайринг Т-Банка".into(),
+            payload: None,
+        },
         session: Session { new: true },
         state: Conversation::default(),
     };
-    Ok(tokio::time::timeout(Duration::from_secs(2), answer(state, dialog))
-        .await.map_err(anyhow::Error::from)??.text)
+    Ok(
+        tokio::time::timeout(Duration::from_secs(2), answer(state, dialog))
+            .await
+            .map_err(anyhow::Error::from)??
+            .text,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn onboarding_and_help_are_distinct() {
+        let start = guide("", "").unwrap();
+        assert!(start.text.contains("Найди эквайринг"));
+        assert_ne!(start.buttons[0]["payload"], start.buttons[1]["payload"]);
+        let help = guide("помощь", "saved").unwrap();
+        assert_eq!(help.module, "saved");
+        assert_ne!(help.text, guide("что ты умеешь", "").unwrap().text);
+        assert!(guide("выход", "").unwrap().end);
+        assert!(guide("найди эквайринг", "").is_none());
+    }
 }
