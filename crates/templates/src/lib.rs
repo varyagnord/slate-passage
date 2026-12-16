@@ -1767,3 +1767,22 @@ pub struct EditorialPlanTemplate {
     pub drafts: bool,
     pub vector: bool,
 }
+
+#[derive(serde::Serialize,serde::Deserialize)]
+pub struct NewsConfig {
+ #[serde(default)] pub daily:bool,
+ pub hour:i32,pub days:i32,
+ #[serde(default)] pub mail:bool,
+ pub host:String,pub senders:String,
+ #[serde(default)] pub web:bool,
+ #[serde(default)] pub yandex:bool,
+ pub folder:String,pub query:String,pub rules:String,pub feeds:String,pub links:String,pub instructions:String,
+}
+pub struct NewsRun {
+ pub time:String,pub status:String,pub note:String,pub draft:String,pub sources:Vec<(String,String,String)>,
+}
+#[derive(Template)]
+#[template(path="admin_newsroom.html")]
+pub struct NewsroomTemplate {
+ pub lang:String,pub revision:i64,pub c:NewsConfig,pub password:bool,pub key:bool,pub rows:Vec<NewsRun>,
+}

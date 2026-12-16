@@ -192,6 +192,7 @@ pub fn main_router(state: AppState) -> Router {
         )
         .route("/admin/media/cover", post(media::set_cover))
         .route("/admin/ai", get(ai::editor).post(ai::save))
+        .route("/admin/newsroom", get(newsroom::desk).post(newsroom::save).layer(DefaultBodyLimit::max(65536)))
         .route("/admin/ai/providers", post(text_routes::save).layer(DefaultBodyLimit::max(16384)))
         .route("/admin/ai/test", post(ai::test))
         .route("/admin/ai/reindex", post(ai::reindex))
@@ -577,3 +578,4 @@ pub fn main_router(state: AppState) -> Router {
         .merge(public_pages)
         .with_state(state)
 }
+pub mod newsroom;

@@ -6,6 +6,7 @@
 <a class="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-blue-700 hover:underline" href="/blog">Открыть блог →</a>
 <script defer src="{{ "/static/js/blog-desk.js"|asset }}"></script>
 {% if owner %}
+<a href="/admin/newsroom" class="admin-link">Обзор новостей и источники →</a>
 <a href="/admin/blog/plan" class="admin-link">Редакционный календарь и аналитика →</a>
 <details class="surface mt-4" id="rules">
   <summary class="cursor-pointer font-semibold">Правила ИИ-редактора · версия {{ rules_revision }}</summary>

@@ -53,6 +53,7 @@ pub const GROUPS: &[Group] = &[
             link("Чат сообщества", "/admin/chat"),
             link("Форум", "/admin/forum"),
             link("Блог", "/admin/blog"),
+            link("Обзор новостей", "/admin/newsroom"),
             link("Новости сайта", "/admin/news"),
             link("Медиа", "/admin/media"),
         ],

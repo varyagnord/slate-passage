@@ -2,6 +2,7 @@
 {% block title %}Модели ИИ — Администрирование{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold">Модели ИИ</h1>
+<a class="admin-link" href="/admin/newsroom">Новости · почта, поиск и расписание →</a>
 {% include "admin_text_routes.html" %}
 <script defer src="{{ "/static/js/admin-ai.js"|asset }}"></script>
 <form method="post" action="/admin/ai" class="surface mt-5 space-y-4">

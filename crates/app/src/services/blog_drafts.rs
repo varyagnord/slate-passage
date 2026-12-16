@@ -83,7 +83,7 @@ pub async fn current_rules(db: &sqlx::PgPool) -> Result<(i64, String), sqlx::Err
     .unwrap_or_else(|| (0, DEFAULT_RULES.to_owned())))
 }
 
-fn system_prompt(rules: &str) -> String {
+pub(super) fn system_prompt(rules: &str) -> String {
     format!(
         r#"Ты готовишь только черновик. Редакционные правила:
 {rules}

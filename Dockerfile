@@ -89,7 +89,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl tzdata imagemagick openssl libaom3 libdav1d7 libjpeg62-turbo libmp3lame0 libopus0 libpng16-16t64 libvpx9 \
+    python3 ca-certificates curl tzdata imagemagick openssl libaom3 libdav1d7 libjpeg62-turbo libmp3lame0 libopus0 libpng16-16t64 libvpx9 \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 10001 appuser
 WORKDIR /app

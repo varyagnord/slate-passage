@@ -1,0 +1,66 @@
+{% extends "admin_shell.html" %}
+{% block title %}Обзор новостей — Редакция{% endblock %}
+{% block admin_content %}
+<h1 class="text-3xl font-bold">Обзор новостей</h1>
+<p class="mt-2">Только черновики · {% if c.daily %}ежедневно в {{ c.hour }}:00 по Москве{% else %}расписание на паузе{% endif %}</p>
+<div class="surface mt-5 space-y-3">
+<h2 class="text-xl font-bold">Запуск по сохранённым настройкам</h2>
+<p>Обзор проверит источники без написания статьи. Поиск через ИИ расходует токены и при обзоре. Если подходящей новости нет, редакция пропустит выпуск.</p>
+<form method="post" class="flex flex-wrap gap-4">
+<input type="hidden" name="revision" value="{{ revision }}">
+<button name="action" value="preview" class="primary-button">Собрать обзор</button>
+<button name="action" value="draft" class="admin-link">Подготовить черновик</button>
+<a class="admin-link" href="/admin/blog/plan">Календарь →</a>
+</form>
+</div>
+<section class="surface mt-5 space-y-3">
+<div class="flex flex-wrap items-center justify-between"><h2 class="text-xl font-bold">Последние запуски</h2><a href="/admin/newsroom" class="admin-link">Обновить журнал</a></div>
+{% if rows.is_empty() %}<p>Здесь появятся проверенные ссылки и результат отбора.</p>{% endif %}
+{% for row in rows %}
+{% if loop.index == 4 %}<details><summary>Предыдущие запуски</summary>{% endif %}
+<div class="border-t py-3 space-y-2">
+<p><strong>{{ row.status }}</strong> · {{ row.time }} МСК · {{ row.note }}</p>
+{% if !row.draft.is_empty() %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть в редакторе →</a>{% endif %}
+{% if !row.sources.is_empty() %}<details><summary>Источники ({{ row.sources.len() }})</summary>
+{% for s in row.sources %}<p class="py-2 break-words"><a class="admin-link" target="_blank" rel="noopener noreferrer" href="{{ s.0 }}">{{ s.1 }}</a> · {{ s.2 }}</p>{% endfor %}</details>{% endif %}
+</div>
+{% if loop.last && loop.index >= 4 %}</details>{% endif %}
+{% endfor %}
+</section>
+<form method="post" class="surface mt-5 space-y-5">
+<input type="hidden" name="revision" value="{{ revision }}">
+<h2 class="text-xl font-bold">Настройки редакции</h2>
+<label class="flex items-center gap-2"><input name="daily" type="checkbox" value="true" {% if c.daily %}checked{% endif %}> Ежедневно готовить один черновик</label>
+<p class="text-sm">После запуска расписания сегодняшнее задание может начаться сразу, если указанное время уже прошло. Черновики получит администратор, сохранивший настройки.</p>
+<div class="grid gap-4 sm:grid-cols-2">
+<label>Час запуска, Москва<input class="field-input mt-2" required name="hour" type="number" min="0" max="23" value="{{ c.hour }}"></label>
+<label>Глубина поиска, дней<input class="field-input mt-2" required name="days" type="number" min="1" max="90" value="{{ c.days }}"></label></div>
+<details open><summary class="font-bold">Первоисточники и ленты</summary>
+<p class="mt-3">Один адрес на строку. Разрешение действует только для указанного домена и пути. Страницы без проверяемой даты и ссылки вне списка пропускаются.</p>
+<label class="block mt-3">Разрешённые домены и пути без https://<textarea name="rules" class="field-input mt-2" rows="5" required>{{ c.rules }}</textarea></label>
+<label class="block mt-3">RSS и Atom · до 10 лент<textarea name="feeds" class="field-input mt-2" rows="3">{{ c.feeds }}</textarea></label>
+<label class="block mt-3">Ссылки от редактора · до 15 страниц HTTPS<textarea name="links" class="field-input mt-2" rows="2">{{ c.links }}</textarea></label>
+</details>
+<details><summary class="font-bold">Почта · {% if c.mail %}включена{% else %}выключена{% endif %}</summary>
+<p class="mt-3 break-words">newsroom@miropencart.ru · IMAPS 993. Только чтение ссылок из последних 15 писем за неделю. Письма и вложения не передаются модели.</p>
+<label class="block mt-3"><input type="checkbox" name="mail" value="true" {% if c.mail %}checked{% endif %}> Получать подборки</label>
+<label class="block mt-3">Сервер<select name="host" class="field-input">{% for h in ["mail.master83.ru","imap.yandex.ru","imap.mail.ru"] %}<option {% if c.host.as_str() == *h %}selected{% endif %}>{{ h }}</option>{% endfor %}</select></label>
+<label class="block mt-3">Адреса отправителей через пробел<input name="senders" class="field-input" value="{{ c.senders }}"></label>
+<label class="block mt-3">Пароль приложения<input name="password" class="field-input" autocomplete="new-password" type="password" placeholder="{% if password %}Сохранён{% else %}Не задан{% endif %}"></label>
+{% if password %}<label><input name="forget_password" type="checkbox"> Удалить пароль</label>{% endif %}
+</details>
+<details><summary class="font-bold">Поиск · {% if c.web %}EasyTokens {% endif %}{% if c.yandex %}Яндекс{% endif %}{% if !c.web && !c.yandex %}выключен{% endif %}</summary>
+<label class="block mt-3">Публичный запрос без персональных данных<textarea name="query" class="field-input">{{ c.query }}</textarea></label>
+<label class="block mt-3"><input type="checkbox" name="web" value="true" {% if c.web %}checked{% endif %}> Поиск EasyTokens</label>
+<label class="block mt-3"><input type="checkbox" name="yandex" value="true" {% if c.yandex %}checked{% endif %}> Yandex Search API · по тарифу сервиса</label>
+<label class="block mt-3">Идентификатор каталога<input class="field-input" name="folder" value="{{ c.folder }}"></label>
+<label class="block mt-3">Ключ поиска<input type="password" name="key" class="field-input" autocomplete="new-password" placeholder="{% if key %}Сохранён{% else %}Не задан{% endif %}"></label>
+{% if key %}<label><input name="forget_key" type="checkbox"> Удалить ключ</label>{% endif %}
+</details>
+<details><summary class="font-bold">Как отбирать темы и писать</summary>
+<label class="block mt-3">Дополнение к общим правилам блога<textarea name="instructions" rows="6" class="field-input">{{ c.instructions }}</textarea></label>
+<a class="admin-link" href="/admin/ai">Модель для редакции и лимиты →</a>
+</details>
+<button name="action" value="save" class="primary-button">Сохранить настройки</button>
+</form>
+{% endblock %}
