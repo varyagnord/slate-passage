@@ -1,0 +1,9 @@
+torch @ https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp313-cp313-manylinux_2_28_x86_64.whl
+torchvision @ https://download-r2.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp313-cp313-manylinux_2_28_x86_64.whl
+diffusers==0.43.0
+transformers==5.27.1
+accelerate==1.16.0
+sentencepiece
+pillow
+protobuf
+safetensors

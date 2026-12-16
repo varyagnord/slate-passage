@@ -1,0 +1,26 @@
+[Unit]
+Description=Sequential verified editorial model downloads
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=varyagnord
+ExecStart=/usr/bin/python3 -u /home/varyagnord/miro-art/bin/fetch.py
+Restart=on-failure
+RestartSec=45
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=4G
+PrivateDevices=yes
+Environment=CUDA_VISIBLE_DEVICES= HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1 HF_HOME=/tmp/hf XDG_CACHE_HOME=/tmp/cache
+MemorySwapMax=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/varyagnord/miro-art/models /home/varyagnord/miro-art/venv
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
