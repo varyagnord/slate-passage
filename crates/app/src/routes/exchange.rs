@@ -419,7 +419,7 @@ pub async fn create_task(
         form.category.trim()
     };
     let oc_version = if form.oc_version.trim().is_empty() {
-        "ocStore 3.0.3.7"
+        "Не указана"
     } else {
         form.oc_version.trim()
     };
@@ -438,7 +438,7 @@ pub async fn create_task(
     .bind(summary)
     .bind(category)
     .bind(oc_version)
-    .bind(if form.php_version.trim().is_empty() { "PHP 8.1" } else { form.php_version.trim() })
+    .bind(if form.php_version.trim().is_empty() { "Не указана" } else { form.php_version.trim() })
     .bind(form.theme_name.trim())
     .bind(min_k)
     .bind(max_k)
@@ -610,20 +610,23 @@ pub async fn post_bid(
         let settings = exchange::load_settings_cached(&state).await?;
         if settings.anti_bypass_guard_enabled {
             return Err(AppError::BadRequest(format!(
-                "Обнаружены контакты ({}): оставьте их после старта сделки в эскроу.",
+                "Обнаружены контакты ({}): удалите их из отклика. Для обсуждения используйте переписку на сайте.",
                 leaks.join(", ")
             )));
         }
     }
 
     let pitch_len = form.pitch.trim().chars().count();
-    if !(10..=4000).contains(&pitch_len) {
+    if !(15..=2500).contains(&pitch_len) {
         return Err(AppError::BadRequest(
-            "Сопроводительный отклик должен быть от 10 до 4000 символов.".into(),
+            "Сопроводительный отклик должен быть от 15 до 2500 символов.".into(),
         ));
     }
-    let price_kopecks = form.price_rub.clamp(500, 50_000_000).saturating_mul(100);
-    let days = form.days.clamp(1, 365);
+    if !(500..=50_000_000).contains(&form.price_rub) || !(1..=180).contains(&form.days) {
+        return Err(AppError::BadRequest("Проверьте цену и срок предложения.".into()));
+    }
+    let price_kopecks = form.price_rub * 100;
+    let days = form.days;
 
     exchange::submit_bid(
         &state,

@@ -19,6 +19,7 @@ pub enum Kind {
     AuthorReturn,
     ForumReturn,
     CheckoutReturn,
+    ExchangeReturn,
 }
 
 impl Kind {
@@ -40,6 +41,8 @@ impl Kind {
             (Self::ForumReturn,false) => "miropencart-forum-return",
             (Self::AuthorReturn, true) => "__Host-miropencart-author-return",
             (Self::AuthorReturn, false) => "miropencart-author-return",
+            (Self::ExchangeReturn, true) => "__Host-miropencart-exchange-return",
+            (Self::ExchangeReturn, false) => "miropencart-exchange-return",
             (Self::CheckoutReturn, true) => "__Host-miropencart-checkout",
             (Self::CheckoutReturn, false) => "miropencart-checkout",
         }

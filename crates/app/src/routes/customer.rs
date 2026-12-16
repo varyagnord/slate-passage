@@ -136,7 +136,11 @@ pub async fn login(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let next = query.next.as_deref().and_then(checkout_slug);
+    let exchange = query.next.as_deref().and_then(exchange_return);
     if current(&state, &headers).await?.is_some() {
+        if let Some((_,path))=&exchange {
+            return Ok(session::no_store(Redirect::to(&miropencart_templates::locale::path(&lang,path))));
+        }
         return Ok(session::no_store(Redirect::to(next
             .map(|slug|format!("/checkout/{slug}")).as_deref().unwrap_or("/account"))));
     }
@@ -149,12 +153,36 @@ pub async fn login(
         _ => "",
     };
     let mut response = entry(&state, lang, "login", String::new(), note, String::new()).await?;
+    if let Some((target,_))=exchange {
+        session::append_cookie(&mut response,Kind::ForumReturn.clear(&state))?;
+        session::append_cookie(&mut response,Kind::AuthorReturn.clear(&state))?;
+        session::append_cookie(&mut response,Kind::ExchangeReturn.cookie(&state,target.into(),Duration::from_secs(900)))?;
+    } else if Kind::ExchangeReturn.value(&state,&headers).is_some(){
+        session::append_cookie(&mut response,Kind::ExchangeReturn.clear(&state))?;
+    }
     if let Some(slug) = next {
         session::append_cookie(&mut response,Kind::ForumReturn.clear(&state))?;
         if Kind::AuthorReturn.value(&state, &headers).is_some() { session::append_cookie(&mut response,Kind::AuthorReturn.clear(&state))?; }
         session::append_cookie(&mut response,Kind::CheckoutReturn.cookie(&state,slug.into(),Duration::from_secs(30*60)))?;
     }
     Ok(response)
+}
+
+// Only internal destinations. Never redirect directly to a query or cookie value.
+fn exchange_return(path: &str) -> Option<(&str,String)> {
+    if path=="/exchange" {return Some(("new","/exchange#new-task".into()))}
+    let slug=path.strip_prefix("/exchange/tasks/")?;
+    (!slug.is_empty() && slug.len()<=80 && slug.bytes().all(|b|b.is_ascii_lowercase() || b.is_ascii_digit() || b==b'-') && slug!="new")
+        .then(||(slug,format!("/exchange/tasks/{slug}#bid-submit-form")))
+}
+
+#[test]
+fn exchange_navigation_only_allows_local_tasks(){
+    assert!(exchange_return("/exchange").is_some());
+    assert!(exchange_return("/exchange/tasks/task-123").is_some());
+    for path in ["//example.com","/exchange/tasks/..","/exchange/tasks/new","/exchange/tasks/abc?next=evil","/exchange/tasks/x/y"] {
+        assert!(exchange_return(path).is_none());
+    }
 }
 
 fn checkout_slug(path: &str) -> Option<&str> {
@@ -538,6 +566,12 @@ pub async fn account(
     }
     if Kind::AuthorReturn.value(&state, &headers).as_deref() == Some("apply") {
         return session::redirect(&miropencart_templates::locale::path(&lang,"/authors/apply"), Kind::AuthorReturn.clear(&state));
+    }
+    if let Some(code)=Kind::ExchangeReturn.value(&state,&headers) {
+        let path=if code=="new" {"/exchange".to_owned()} else {format!("/exchange/tasks/{code}")};
+        if let Some((_,target))=exchange_return(&path) {
+            return session::redirect(&miropencart_templates::locale::path(&lang,&target),Kind::ExchangeReturn.clear(&state));
+        }
     }
     let checkout = Kind::CheckoutReturn.value(&state,&headers).and_then(|slug| {
         let path = format!("/checkout/{slug}");

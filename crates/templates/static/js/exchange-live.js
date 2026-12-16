@@ -1,31 +1,19 @@
 (() => {
   const presets = {
     vat5: {
-      title: 'Настроить передачу НДС 5% (УСН) в чеках 54-ФЗ на ocStore 3',
-      summary: 'Магазин переходит на УСН со ставкой НДС 5%. Нужен маппинг vat_code ФФД 1.2 без правки ядра.',
-      oc: 'ocStore 3.0.3.7',
-      php: 'PHP 8.1',
-      min: 8500,
-      max: 15000,
-      days: 4,
+      title: 'Проверить ставку НДС в электронном чеке',
+      summary: 'Сверьте ставку в заказе и в чеке с настройками магазина. Покажите результат на тестовых данных для оплаты и возврата.',
+      min: 8500, max: 15000, days: 4,
     },
     cwv: {
-      title: 'Ускорить LCP витрины и SQL-фильтров до 1.2 сек на мобильных',
-      summary: 'Оптимизация медленных SQL-запросов фильтра, перевод картинок в WebP/AVIF и прогрев кеша.',
-      oc: 'OpenCart 3.0.3.8',
-      php: 'PHP 8.2',
-      min: 12000,
-      max: 22000,
-      days: 6,
+      title: 'Ускорить загрузку каталога на телефоне',
+      summary: 'При выборе фильтра товары появляются с задержкой. Найдите причину и сравните время загрузки до и после изменений на одной категории.',
+      min: 12000, max: 22000, days: 6,
     },
     '1c': {
-      title: 'Двухсторонний обмен остатками и заказами с 1С:УТ 11.5',
-      summary: 'Настройка фоновой синхронизации остатков по складам и выгрузка заказов с ИНН без блокировки БД.',
-      oc: 'OpenCart 4.1.0.0',
-      php: 'PHP 8.3',
-      min: 28000,
-      max: 45000,
-      days: 12,
+      title: 'Настроить обмен заказами и остатками с 1С',
+      summary: 'Передавайте новые заказы в 1С, а остатки по складам — в магазин. Покажите на примере, что при повторном обмене заказ не дублируется.',
+      min: 28000, max: 45000, days: 12,
     },
   };
 
@@ -42,10 +30,12 @@
       const p = presets[presetBtn.dataset.preset];
       const form = document.getElementById('exchange-create-form');
       if (p && form) {
+        if (['title','summary','budget_min_rub','budget_max_rub','deadline_days'].some(key => form.elements[key]?.value.trim()) &&
+            !window.confirm('Заменить описание, бюджет и срок значениями из примера?')) return;
+        setField(form, 'category', {vat5:'54fz-payments',cwv:'speed-cwv','1c':'erp-1c-sync'}[presetBtn.dataset.preset]);
         setField(form, 'title', p.title);
         setField(form, 'summary', p.summary);
-        setField(form, 'oc_version', p.oc);
-        setField(form, 'php_version', p.php);
+
         setField(form, 'budget_min_rub', p.min);
         setField(form, 'budget_max_rub', p.max);
         setField(form, 'deadline_days', p.days);
@@ -71,7 +61,7 @@
     if (bidTplBtn) {
       const ta = document.getElementById('bid-pitch-field');
       if (ta) {
-        ta.value = bidTplBtn.dataset.tpl || '';
+        ta.value = [ta.value.trim(), bidTplBtn.dataset.tpl].filter(Boolean).join('\n');
         ta.focus();
       }
     }

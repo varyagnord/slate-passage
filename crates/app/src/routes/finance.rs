@@ -189,9 +189,11 @@ async fn alerts(s:&AppState)->Result<(),AppError>{
     Ok(())
 }
 
+mod inbox;
 pub async fn credit_worker(s:AppState){
     loop {
         if super::cp_credits::collect(&s).await.is_err(){tracing::warn!("Settlement evidence refresh delayed");}
+        if inbox::tick(&s).await.is_err(){tracing::warn!("Reimbursement monitor deferred");}
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }
@@ -706,7 +708,9 @@ async fn render(
 (SELECT coalesce(sum(coalesce(q.executor_net+q.buyer_refund,f.amount_kopecks)-coalesce((SELECT sum(l.amount) FROM exchange_agent_legs l JOIN exchange_agent_debits d ON d.leg_id=l.id WHERE l.deal_id=f.deal_id),0)),0)::bigint FROM exchange_funding f LEFT JOIN exchange_settlement_queue q USING(deal_id) WHERE f.channel='agent_transfer'),
 (SELECT count(*) FROM cp_expected e WHERE NOT EXISTS(SELECT FROM cp_lines l WHERE l.operation=e.operation)),
 (SELECT count(*) FROM cp_batches b JOIN payout_bank_postings m ON m.id=b.posting JOIN payout_bank_postings rev ON rev.bank=m.bank AND rev.source_digest=m.source_digest AND rev.reverses=m.operation)").fetch_one(&mut *tx).await?;
+    let mail_status=inbox::status(&mut tx).await?;
     Ok(no_store(HtmlTemplate(Treasury {
+        mail_status,
         lang,
         statements,
         forecasts,others,destination,revision,choices,automatic:bank.is_some(),health,warning,
@@ -800,21 +804,27 @@ pub async fn receive_reports(State(s):State<AppState>,Extension(a):Extension<Adm
     }
     if rows.is_empty(){return Err(err())}
     let mut tx=admin_access::management(&s,a).await?;
+    store_reports(&mut tx, rows).await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/treasury#cp-reimbursements"))
+}
+
+async fn store_reports(tx:&mut sqlx::Transaction<'_,sqlx::Postgres>, rows:Vec<serde_json::Value>) -> Result<(),AppError>{
+    let err=||bad("Данные реестра расходятся с операциями или уже загруженными сведениями.");
     let count=rows.len() as i64;
     let rows=serde_json::Value::Array(rows);
     sqlx::query("INSERT INTO cp_site_evidence(operation,payday,gateway,site,gross,fee,net)
         SELECT x.op,x.day::date,x.gateway,x.site,x.gross,x.fee,x.net FROM jsonb_to_recordset($1)
         x(op text,day text,gateway text,site text,gross bigint,fee bigint,net bigint)
         WHERE x.site IS NOT NULL AND NOT EXISTS(SELECT FROM cp_expected e WHERE e.operation=x.op)
-        ON CONFLICT DO NOTHING").bind(&rows).execute(&mut *tx).await?;
+        ON CONFLICT DO NOTHING").bind(&rows).execute(&mut **tx).await?;
     let verified=sqlx::query_scalar::<_,i64>("SELECT count(DISTINCT x.op) FROM jsonb_to_recordset($1)
         x(op text,day text,gateway text,site text,sale uuid,gross bigint,fee bigint,net bigint)
         WHERE (x.site IS NOT NULL AND EXISTS (SELECT FROM cp_site_evidence e WHERE e.operation=x.op
           AND (e.payday,e.gateway,e.site,e.gross,e.fee,e.net)=(x.day::date,x.gateway,x.site,x.gross,x.fee,x.net)))
         OR (x.sale IS NOT NULL AND EXISTS(SELECT FROM cp_credit_evidence e WHERE e.operation=x.op AND e.sale=x.sale
           AND (e.payday,e.gateway,e.gross,e.fee,e.net)=(x.day::date,x.gateway,x.gross,x.fee,x.net)))")
-        .bind(&rows).fetch_one(&mut *tx).await?;
+        .bind(&rows).fetch_one(&mut **tx).await?;
     if verified!=count{return Err(err())}
-    tx.commit().await?;
-    Ok(Redirect::to("/admin/treasury#cp-reimbursements"))
+    Ok(())
 }

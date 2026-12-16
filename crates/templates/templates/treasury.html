@@ -35,6 +35,14 @@
 <button class="primary-button">Сохранить для сверки</button></form></details>
 {% endif %}
 <p class="text-sm">В Эльбе выберите поступление на этот счёт. Банк выплат авторам настраивается отдельно. Если счета различаются, автоматическая выплата по агентской продаже останется заблокированной до сверки источника средств.</p>
+<div class="space-y-2 text-sm break-words">
+<h3 class="font-bold">Автоматический приём реестров</h3>
+<p>cp-reports@miropencart.ru · {% if mail_status.4 %}Проверено {{ mail_status.0 }} МСК{% else %}Нет свежей проверки. При необходимости загрузите CSV вручную.{% endif %}</p>
+<p>Принято писем — {{ mail_status.2 }}. {% if mail_status.1.is_empty() %}Первый реестр ещё не поступил или не прошёл проверку.{% else %}Последний импорт {{ mail_status.1 }} МСК.{% endif %}</p>
+{% if mail_status.3>0 %}<p role="status">За всё время не принято писем — {{ mail_status.3 }}. Последнее {{ mail_status.6 }} МСК. Проверьте отправителя и формат в ящике. Для сверки подойдёт исходный CSV из раздела «Возмещения».</p>{% endif %}
+<p>Уведомления владельца в MAX · {% if mail_status.5 %}подключены{% else %}<a class="admin-link" href="/admin/notifications">Настроить бота</a> и <a class="admin-link" href="/seller/notifications">привязать личный чат и уведомления о выплатах</a>{% endif %}</p>
+</div>
+<details><summary class="py-3 cursor-pointer font-semibold">Загрузить реестры вручную</summary>
 <form method="post" action="/admin/treasury/reports" enctype="multipart/form-data" class="space-y-2">
 <label class="block font-semibold">Реестры других сайтов<input required class="field-input block w-full" type="file" name="reports" accept=".csv" multiple></label>
 <p class="text-sm">CloudPayments → Отчёты → Возмещения. Загрузите до 31 CSV из строк таблицы. Повторный импорт тех же операций не увеличит доход.</p>

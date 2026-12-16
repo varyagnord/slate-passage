@@ -1,0 +1,120 @@
+"""One bounded read-only IMAP fetch. No disk attachments or external links."""
+import email.policy
+import imaplib
+import io
+import json
+import re
+import ssl
+import sys
+import zipfile
+from email.parser import BytesParser
+from pathlib import Path
+
+LIMIT = 8 * 1024 * 1024
+ADDRESS = "cp-reports@miropencart.ru"
+
+
+def authentic(message, raw):
+    import dkim
+    if len(message.get_all("from", [])) != 1 or message["from"].defects:
+        return False
+    senders = message["from"].addresses
+    if len(senders) != 1:
+        return False
+    domain = senders[0].domain.lower()
+    if not (domain == "cloudpayments.ru" or domain.endswith(".cloudpayments.ru")):
+        return False
+    for i, signature in enumerate(message.get_all("dkim-signature", [])[:4]):
+        fields = dict(re.findall(r"(?:^|;)\s*([a-z]+)\s*=\s*([^;]+)", str(signature)))
+        signer = fields.get("d", "").strip().lower()
+        if signer not in ("cloudpayments.ru", domain) or "l" in fields:
+            continue
+        if dkim.DKIM(raw, timeout=5).verify(idx=i):
+            return True
+    return False
+
+
+def reports(raw):
+    if not raw or len(raw) > LIMIT:
+        raise ValueError()
+    mail = BytesParser(policy=email.policy.default).parsebytes(raw)
+    if not authentic(mail, raw):
+        raise ValueError()
+    files = []
+    remaining = LIMIT
+
+    def add(data):
+        nonlocal remaining
+        if not data or len(data) > remaining or len(files) >= 31 or b"\0" in data:
+            raise ValueError()
+        remaining -= len(data)
+        try:
+            files.append(data.decode("utf-8-sig"))
+        except UnicodeDecodeError:
+            files.append(data.decode("cp1251"))
+
+    for part in mail.walk():
+        if part.is_multipart():
+            continue
+        name = (part.get_filename() or "").lower()
+        if not name and part.get_content_disposition() != "attachment":
+            continue
+        if part.get_content_disposition() == "inline" and part.get_content_maintype() == "image":
+            continue
+        data = part.get_payload(decode=True)
+        if name.endswith((".csv", ".txt")):
+            add(data)
+        elif name.endswith(".zip"):
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                if len(archive.infolist()) > 31:
+                    raise ValueError()
+                for item in archive.infolist():
+                    if item.is_dir():
+                        continue
+                    if (item.file_size > remaining or not item.filename.lower().endswith((".txt", ".csv"))
+                            or item.compress_type not in (0, 8) or item.flag_bits & 1):
+                        raise ValueError()
+                    with archive.open(item) as file:
+                        add(file.read(remaining + 1))
+        else:
+            raise ValueError()
+    if not files:
+        raise ValueError()
+    return files
+
+
+def fetch(previous, last):
+    with imaplib.IMAP4_SSL("mail.master83.ru", 993, ssl_context=ssl.create_default_context(), timeout=12) as client:
+        client.login(ADDRESS, Path("/run/secrets/miro-cp-imap").read_text().strip())
+        if client.select("INBOX", readonly=True)[0] != "OK":
+            raise RuntimeError()
+        epoch = int(client.response("UIDVALIDITY")[1][0])
+        last = last if previous == epoch else 0
+        ok, data = client.uid("search", None, "UID", str(last + 1) + ":*")
+        if ok != "OK":
+            raise RuntimeError()
+        uid = min((n for n in map(int, data[0].split()) if n > last), default=0)
+        if not uid:
+            return dict(epoch=epoch, uid=0, files=[])
+        ok, data = client.uid("fetch", str(uid), "(RFC822.SIZE)")
+        if ok != "OK":
+            raise RuntimeError()
+        size = int(re.search(rb"RFC822.SIZE (\d+)", data[0]).group(1))
+        files = []
+        if size <= LIMIT:
+            ok, data = client.uid("fetch", str(uid), "(BODY.PEEK[]<0.8388608>)")
+            if ok != "OK" or len(data[0][1]) != size:
+                raise RuntimeError()
+            try:
+                files = reports(data[0][1])
+            except Exception:
+                # The original stays in the mailbox for review.
+                pass
+        return dict(epoch=epoch, uid=uid, files=files)
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(fetch(*map(int, sys.argv[1:])), ensure_ascii=False))
+    except Exception:
+        sys.exit(1)

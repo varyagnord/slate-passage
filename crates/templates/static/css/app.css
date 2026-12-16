@@ -1108,6 +1108,11 @@ h1, h2, h3, h4 {
   .account-trigger-label{max-width:6.25rem;overflow:hidden;text-overflow:ellipsis}
 }
 
+@media (max-width:23rem) {
+  .account-trigger-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .account-trigger{min-width:44px}
+}
+
 .consent-bar{
   position:fixed;inset:auto 1rem 1rem 1rem;z-index:40;
   margin-inline:auto;max-width:48rem;

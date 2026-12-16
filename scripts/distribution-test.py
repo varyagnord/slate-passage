@@ -78,6 +78,29 @@ def order_checks():
         assert (b"data-order-pay" in page)==(state in ("ready","unavailable"))
         return page
     assert b'data-order-state' not in request(endpoint=path,auth=False)
+    guest=request(auth=False,endpoint="/exchange")
+    member=docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-b","__Host-miropencart-customer="+token,
+                  "http://127.0.0.1:8080/exchange")
+    for page in [guest,member]:
+        assert "Я разработчик".encode() in page and page.count(b'aria-current="page"')>=1, page[:120]
+        assert b'name="oc_version" value=' not in page
+    assert b'exchange-create-form' not in guest and b'exchange-create-form' in member
+    assert b"/auth/login?next=/exchange" in guest
+    owner="019af100-0000-7000-8000-000000000001"
+    sql(f"""INSERT INTO exchange_tasks(slug,buyer_id,title,summary,spec_markdown,budget_min_kopecks,budget_max_kopecks,settlement_mode)
+        VALUES ('task-demo','{buyer}','Обновить каталог','Настроить фильтр по наличию товаров','Описание',50000,250000,'agent_transfer'),
+               ('task-work','{owner}','Проверить заказы','Отправить заказ в 1С без повторов','Описание',60000,300000,'agent_transfer');
+        INSERT INTO exchange_bids(task_id,executor_id,price_kopecks,days,pitch)
+        SELECT id,'{owner}',120000,3,'Покажу работу фильтра на копии магазина' FROM exchange_tasks WHERE slug='task-demo';""")
+    def detail(slug):
+        return docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-b","__Host-miropencart-customer="+token,
+                      "http://127.0.0.1:8080/exchange/tasks/"+slug)
+    customer=detail("task-demo")
+    developer=detail("task-work")
+    assert b'bid-submit-form' not in customer and "Выбрать исполнителя".encode() in customer, customer[:100]
+    assert b'bid-submit-form' in developer and "Предложить решение".encode() in developer, developer[:100]
+    assert b'next=/exchange/tasks/task-work' in request(auth=False,endpoint="/exchange/tasks/task-work")
+    sql("DELETE FROM exchange_tasks WHERE slug IN ('task-demo','task-work')")
     assert b'data-widget' not in get("ready")
     sql(f"UPDATE cloudpayments_orders SET embedded=true WHERE order_id='{order}'")
     assert b'data-widget' in get("ready")

@@ -1178,7 +1178,7 @@ fn widget_intent(invoice:&Invoice,id:Uuid,buyer:Uuid,public:&str)->Option<Value>
         || invoice.payment_url.is_some() || invoice.amount<=0 {return None}
     Some(json!({"publicTerminalId":public,"paymentSchema":"Single","currency":"RUB",
         "amount":decimal(invoice.amount),"description":invoice.title,"externalId":id,
-        "userInfo":{"accountId":buyer},"skin":"modern","autoClose":2,
+        "userInfo":{"accountId":buyer},"skin":"modern","autoClose":3,
         "appearance":{"colors":{"primaryButtonColor":"#2449df","primaryHoverButtonColor":"#173bb6",
             "primaryButtonTextColor":"#ffffff","primaryButtonHoverTextColor":"#ffffff"}}}))
 }
@@ -1793,6 +1793,7 @@ mod tests {
         assert_eq!(body["SendEmail"], false);
         let widget=widget_intent(&order,Uuid::nil(),Uuid::nil(),"test").unwrap();
         assert_eq!(widget["amount"],10.0);
+        assert!((3..=10).contains(&widget["autoClose"].as_i64().unwrap()));
         assert!(widget.get("receipt").is_none() && !widget.to_string().contains("private"));
         order.embedded=false;
         assert!(widget_intent(&order,Uuid::nil(),Uuid::nil(),"test").is_none());

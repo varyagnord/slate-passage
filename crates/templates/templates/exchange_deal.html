@@ -33,11 +33,11 @@
         <li class="font-semibold">1. Подтверждение оплаты</li>
         {% endif %}
         <li aria-hidden="true">→</li>
-        <li class="font-semibold text-(--ink)">2. Доступы и работа</li>
+        <li class="font-semibold text-(--ink)">2. Выполнение работ</li>
         <li aria-hidden="true">→</li>
-        <li class="font-semibold text-(--accent)">3. Автоскан .ocmod.zip</li>
+        <li class="font-semibold text-(--accent)">3. Проверка результата</li>
         <li aria-hidden="true">→</li>
-        <li>4. Приёмка ПЭП 63-ФЗ</li>
+        <li>4. Приёмка работы</li>
         <li aria-hidden="true">→</li>
         <li>5. Выплата {% if settlement_channel=="agent_transfer" %}по договору{% else %}{{ payout_bank }}{% endif %}</li>
       </ol>
@@ -66,7 +66,7 @@
       </div>
       <div class="p-4 space-y-1">
         <div class="font-semibold text-(--ink)">ФНС НПД 422-ФЗ</div>
-        <div class="font-mono text-(--muted)">{{ npd_check_status }}</div>
+        <div class="font-mono text-(--muted)">{% if npd_check_status=="npd_active" %}Статус подтверждён{% else if npd_check_status=="npd_not_required_ip_ooo" %}Проверка не требуется{% else if npd_check_status=="npd_inactive_blocked" %}Статус не подтверждён, выплата приостановлена{% else %}Требуется проверка{% endif %}</div>
       </div>
       <div class="p-4 space-y-1">
         <div class="font-semibold text-(--ink)">Банк выплаты</div>
@@ -74,7 +74,7 @@
       </div>
       <div class="p-4 space-y-1">
         <div class="font-semibold text-(--ink)">Статус сделки</div>
-        <div class="font-mono text-(--muted)">{{ status }}</div>
+        <div class="font-mono text-(--muted)">{% if status=="awaiting_funding" %}Ожидает оплаты{% else if status=="in_progress" %}В работе{% else if status=="completed" %}Завершена{% else if status=="disputed" %}Открыт спор{% else if status=="cancelled" %}Отменена{% else if status=="escrow_funded" %}Оплата подтверждена{% else %}Требуется проверка{% endif %}</div>
       </div>
     </div>
 
@@ -83,7 +83,7 @@
     <section id="deal-chat" class="p-6 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="text-base font-bold text-(--ink)">Чат сделки</h2>
-        <span class="text-xs text-(--muted)">Встроенная защита от обхода контактов</span>
+        <span class="text-xs text-(--muted)">Не передавайте пароли и реквизиты карт в чате.</span>
       </div>
       {% include "exchange_deal_chat_block.html" %}
       <div id="deal-chat-feedback" role="status" class="empty:hidden text-xs"></div>
