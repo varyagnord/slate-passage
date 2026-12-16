@@ -20,7 +20,9 @@
 {% for (id,name,order,sum,state,cycle,date) in pending %}
 <form method="post" action="/admin/payouts/reserve" class="flex flex-wrap gap-3 items-center justify-between"><input type="hidden" name="request_id" value="{{ id }}"><input type="hidden" name="order" value="{{ order }}"><div><strong>{{ name }} · {{ sum }}</strong><p>{{ state }} · {{ cycle }} · {{ date }}</p></div><button class="primary-button">Проверить и зарезервировать</button></form>
 {% else %}<p>Новых заявок нет.</p>{% endfor %}</section>
-<section class="surface space-y-4"><h2 class="text-xl font-bold">Возмещения CloudPayments</h2>
+<section class="surface space-y-4"><h2 id="cp-reimbursements" class="text-xl font-bold">Возмещения CloudPayments</h2>
+<p class="font-semibold">{{ destination }}</p>
+<p class="text-sm">В Эльбе выберите поступление на этот счёт. Банк выплат авторам настраивается отдельно. Если счета различаются, автоматическая выплата по агентской продаже останется заблокированной до сверки источника средств.</p>
 <p>Сопоставьте одно зачисление с одним реестром. Проверьте отправителя в банке. Совпадения суммы недостаточно.</p>
 {% if !credits.is_empty() %}
 <form method="post" action="/admin/treasury" enctype="multipart/form-data" class="grid gap-3">
@@ -28,7 +30,7 @@
 <label>ИНН отправителя из документа о возмещении<input class="field-input w-full" required name="payer" pattern="[0-9]{10}" inputmode="numeric"></label>
 <label>Нормализованный CSV из cloudpayments_register.py<input required name="csv" type="file" accept=".csv" class="field-input w-full"></label>
 <button class="primary-button">Проверить и сохранить реестр</button></form>
-{% else %}<p>Нет свободных входящих платежей в банковских выписках.</p>{% endif %}
+{% else %}<p>Нет подходящих поступлений для сопоставления.</p>{% endif %}
 <a class="admin-link" href="/admin/treasury/export">Скачать детализацию для бухгалтера · CSV</a>
 <p><a class="admin-link" href="/admin/treasury/register">Сверка с Эльбой · по одной строке на возмещение, ₽</a></p>
 <p>В Эльбе откройте «Деньги» и найдите зачисление. Для агентских продаж с заранее установленным вознаграждением сверьте поле «Учитывать в доходах УСН» с расчётом ниже. Не меняйте фактическую сумму перевода. Смешанные операции и переходящие возвраты проверьте отдельно.</p>

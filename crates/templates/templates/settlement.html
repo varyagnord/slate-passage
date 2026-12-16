@@ -25,7 +25,7 @@
 {% for (key,label,last,statement,draft) in banks %}<option value="{{ key }}" {% if current.as_str()==*key %}selected{% endif %} {% if last.is_empty() %}disabled{% endif %}>{{ label }} {% if last.is_empty() %}· нет счёта{% else %}· •••• {{ last }}{% endif %}</option>{% endfor %}
 </select></label>{% endfor %}
 </div>
-<p class="text-sm">Эквайер, реквизиты возмещения CloudPayments и согласие клиента на автосписание остаются прежними. Если выписка не подключена, нужна ручная сверка.</p>
+<p class="text-sm">Эквайер, <a class="admin-link" href="/admin/treasury#cp-reimbursements">реквизиты возмещения CloudPayments</a> и согласие клиента на автосписание остаются прежними. Если выписка не подключена, нужна ручная сверка.</p>
 </fieldset>
 <details class="surface space-y-3" {% if proposal!="none" %}open{% endif %}><summary class="font-bold cursor-pointer">Безопасная сделка · план подключения</summary>
 <p>Сохранение плана не открывает счета и не меняет приём денег. Потребуются договор, проверка участников, интеграция выплат и возвратов.</p>

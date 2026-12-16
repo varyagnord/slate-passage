@@ -1,0 +1,15 @@
+@sberStatement {
+    host miropencart.ru
+    path /bank/sber/statement-callback
+}
+handle @sberStatement {
+    log_skip
+    header {
+        Cache-Control "no-store"
+        Referrer-Policy "no-referrer"
+        Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        X-Content-Type-Options nosniff
+        Content-Type "text/plain; charset=utf-8"
+    }
+    respond "Возврат из СберБизнеса. Дождитесь проверки доступа к выпискам. Не пересылайте адрес этой страницы." 200
+}

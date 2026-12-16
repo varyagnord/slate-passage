@@ -292,6 +292,7 @@ pub history:Vec<(String,String,String,&'static str,bool)>
 #[derive(Template)]
 #[template(path="treasury.html")]
 pub struct Treasury{
+pub destination:String,
 pub refresh:String,
 pub lang:String,pub simulation:Option<(String,String)>,pub liability:String,pub exchange:String,pub unmatched:i64,pub alarms:i64,
 pub statements:Vec<(String,String,String,bool)>,

@@ -907,14 +907,18 @@ pub async fn order(
         )
     };
     let receipts_fut = async {
-        sqlx::query_as::<_, (String, String, String)>(
-            "SELECT kind,receipt_url,coalesce(document_number,'') FROM cloudkassir_receipts
+        sqlx::query_as::<_, (String, String, String, bool, String, String)>(
+            "SELECT kind,receipt_url,coalesce(document_number,''),source='mspos',coalesce(fiscal_number,''),coalesce(fiscal_sign,'') FROM cloudkassir_receipts
             WHERE order_id=$1 AND confirmed_at IS NOT NULL AND NOT $2 ORDER BY received_at",
         )
         .bind(id)
         .bind(row.is_test)
         .fetch_all(&state.db)
         .await
+        .map(|rows| rows.into_iter().map(|(kind,url,fd,local,storage,fp)| {
+            let url = if local { crate::services::receipt_mail::kontur_url(&storage,&fd,&fp) } else { url };
+            (kind,url,fd)
+        }).collect::<Vec<_>>())
         .map_err(AppError::from)
     };
     let files_fut = async {

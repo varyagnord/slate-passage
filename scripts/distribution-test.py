@@ -86,7 +86,12 @@ def order_checks():
     get("failed","?payment=success")
     sql(f"UPDATE orders SET status='paid',paid_at=now(),external_payment_id='775551',fiscal_receipt_status='submitted' WHERE id='{order}'")
     get("paid","?payment=fail",True)
-    get("paid","?payment=fail")
+    sql(f"""INSERT INTO cloudkassir_receipts(id,order_id,kind,amount_kopecks,fiscal_number,document_number,
+        fiscal_sign,receipt_url,source,confirmed_at) VALUES('fixture-mspos','{order}','Income',1000,
+        '0000000000000000','987','1000000000','https://cash-ntt.kontur.ru/','mspos',now())""")
+    paid=get("paid","?payment=fail")
+    import html
+    assert "https://cash-ntt.kontur.ru/?fnSerialNumber=0000000000000000&fiscalDocumentNumber=987&fiscalSignature=1000000000" in html.unescape(paid.decode())
     endpoint="/admin/payments/refunds?order="+order
     receipt = {"Items":[{"price":10,"quantity":1,"amount":10}],"amounts":{"electronic":10}}
     payload = json.dumps({"cloudpayments":{"customerReceipt":receipt}})
@@ -414,8 +419,13 @@ try:
     db = start("--network=none", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
                "pgvector/pgvector:0.8.7-pg19-bookworm")
     ready(db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres")
+    account=next("40702810"+str(i)+"00000000001" for i in range(10)
+                 if sum(int(d)*[7,1,3][j%3] for j,d in enumerate("65340702810"+str(i)+"00000000001"))%10==0)
+    pin=hashlib.sha256(("bank-account-v1/044030653/"+account).encode()).hexdigest()
     site = start("--network=container:" + db, "-e", "RELEASE_DIR=/app/releases",
                  "-e", "MEDIA_DIR=/tmp/public", "-e", "PRIMARY_ORIGIN=" + origin,
+                 "-e", "PAYOUT_SBER_STATEMENT_ACCOUNTS=044030653:"+account,
+                 "-e", "CLOUDPAYMENTS_SBER_ACCOUNT_DIGEST="+pin,
                  "-e", "CLOUDPAYMENTS_PUBLIC_ID=isolated", "-e", "CLOUDPAYMENTS_API_SECRET=isolated",
                  "-e", "CLOUDPAYMENTS_MODE=live", "-e", "CLOUDPAYMENTS_FISCAL_MODE=cloud_checks",
                  "-e", "CLOUDPAYMENTS_SMOKE_EMAIL=buyer@example.invalid",
@@ -454,6 +464,8 @@ try:
     print("Distribution plan OK")
     blog_checks()
     channel_checks()
+    treasury=request(endpoint="/admin/treasury")
+    assert "Сбер · •••• 0001".encode() in treasury and account.encode() not in treasury, treasury[:120]
     order_checks()
 finally:
     for container in reversed(containers):

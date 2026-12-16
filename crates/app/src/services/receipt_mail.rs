@@ -5,6 +5,16 @@ use lettre::{AsyncTransport, Message, message::MultiPart};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
+// The official viewer uses three decimal fields. Do not include email, order ID
+// or amount. These URLs grant receipt access and must not enter application logs.
+pub(crate) fn kontur_url(storage: &str, fd: &str, fp: &str) -> String {
+    if storage.len() != 16 || fd.len() > 10 || fp.len() > 10 ||
+        [storage,fd,fp].iter().any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit())) {
+        return "https://cash-ntt.kontur.ru/".into();
+    }
+    format!("https://cash-ntt.kontur.ru/?fnSerialNumber={storage}&fiscalDocumentNumber={fd}&fiscalSignature={fp}")
+}
+
 #[derive(sqlx::FromRow)]
 struct Notice {
     id: Uuid,
@@ -61,8 +71,8 @@ impl Notice {
             plain.push_str(&format!("{name}  {value}\n"));
             details.push_str(&format!(r#"<tr><td style="padding:8px 0;color:#52617a">{name}</td><td align="right" style="padding:8px 0;font-weight:600">{value}</td></tr>"#));
         }
-        let hint = "Введите реквизиты из письма на сайте Контур.ОФД, чтобы открыть и скачать кассовый чек.";
-        let link = "https://cash-ntt.kontur.ru/";
+        let hint = "Чек откроется в Контур.ОФД. Если ссылка не сработает, введите ФН, ФД и ФПД из письма.";
+        let link = kontur_url(&self.storage,&self.fd,&self.fp);
         plain.push_str(&format!(
             "{hint}\n{link}\nООО «АЛЬФА-ИТ» · ИНН 2900000310 · miropencart.ru"
         ));
@@ -72,6 +82,7 @@ impl Notice {
             .replace('<', "&lt;")
             .replace('>', "&gt;");
         let order = self.order_id;
+        let link = link.replace('&', "&amp;");
         let html = format!(
             r#"<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
 <body style="margin:0;background:#f1f4fa;color:#172541;font:15px/1.5 Arial,sans-serif">
@@ -84,7 +95,7 @@ impl Notice {
 <p style="margin:8px 0 18px;overflow-wrap:anywhere">{label}</p>
 <table width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid #dfe5f1;border-bottom:1px solid #dfe5f1;font-size:14px">{details}</table>
 <p style="color:#445673;font-size:14px">{hint}</p>
-<a style="display:block;text-align:center;padding:15px 6px;background:#234bd8;color:white;border-radius:12px;text-decoration:none;font-weight:bold" href="{link}">Найти чек в Контур.ОФД →</a>
+<a style="display:block;text-align:center;padding:15px 6px;background:#234bd8;color:white;border-radius:12px;text-decoration:none;font-weight:bold" href="{link}">Открыть чек в Контур.ОФД →</a>
 <p style="margin:16px 0 0;font-size:12px;overflow-wrap:anywhere;color:#53617a">Заказ {order}</p>
 </td></tr>
 <tr><td style="padding:18px 8px;color:#53617a;font-size:13px">ООО «АЛЬФА-ИТ» · ИНН 2900000310<br>miropencart.ru · <a style="color:#2445b4" href="https://miropencart.ru/contact-admin">Помощь с заказом</a></td></tr>
@@ -158,7 +169,9 @@ mod tests {
         let (_, plain, html) = n.render().unwrap();
         assert!(
             plain.contains("10,00 ₽")
-                && html.contains("cash-ntt.kontur.ru")
+                && plain.contains("?fnSerialNumber=0000000000000000&fiscalDocumentNumber=000&fiscalSignature=0000000000")
+                && html.contains("&amp;fiscalDocumentNumber=000&amp;fiscalSignature=0000000000")
+                && kontur_url("0000000000000000", "1&x", "2") == "https://cash-ntt.kontur.ru/"
                 && !html.contains(&n.email)
         );
         if let Ok(path) = std::env::var("MIRO_PREVIEW_OUT") {

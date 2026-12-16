@@ -317,9 +317,10 @@ pub async fn exchange(
                 }
                 sqlx::query("INSERT INTO cloudkassir_receipts(id,order_id,kind,amount_kopecks,fiscal_number,document_number,
                     fiscal_sign,receipt_url,source,confirmed_at,refund_transaction_id)
-                    SELECT 'mspos-'||id,order_id,kind,amount,$2,$3,$4,'https://cash-ntt.kontur.ru/','mspos',now(),
+                    SELECT 'mspos-'||id,order_id,kind,amount,$2,$3,$4,$5,'mspos',now(),
                     CASE WHEN kind='IncomeReturn' THEN substr(operation,7) END FROM mspos_jobs WHERE id=$1")
-                    .bind(id).bind(&proof.storage).bind(proof.fd.to_string()).bind(proof.fp.to_string()).execute(&mut *tx).await?;
+                    .bind(id).bind(&proof.storage).bind(proof.fd.to_string()).bind(proof.fp.to_string())
+                    .bind(crate::services::receipt_mail::kontur_url(&proof.storage,&proof.fd.to_string(),&proof.fp.to_string())).execute(&mut *tx).await?;
                 super::cloud_checkout::reconcile_receipts(&mut tx, order).await?;
             }
             json!({"id":id,"recorded":true})

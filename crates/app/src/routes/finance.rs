@@ -224,6 +224,23 @@ fn parse(raw: &str) -> Result<(String, String, serde_json::Value), AppError> {
     Ok((b.into(), d.into(), serde_json::Value::Array(data)))
 }
 
+// A reimbursement account and the account funding seller payouts are
+// independent. Never infer one from the other or change a signed payout route.
+fn reimbursement_account() -> Result<Option<(String,String)>,AppError> {
+    let accounts=std::env::var("PAYOUT_SBER_STATEMENT_ACCOUNTS").unwrap_or_default();
+    let pin=std::env::var("CLOUDPAYMENTS_SBER_ACCOUNT_DIGEST").unwrap_or_default();
+    if accounts.is_empty() && pin.is_empty() { return Ok(None); }
+    match_sber(&accounts,&pin).map(Some)
+}
+
+fn match_sber(accounts:&str,pin:&str) -> Result<(String,String),AppError> {
+    accounts.split(',').take(16).find_map(|pair| {
+        let (bik,number)=pair.trim().split_once(':')?;
+        let digest=payout_treasury::account_digest(bik,number).ok()?;
+        (digest==pin).then(||(digest,number[16..].to_string()))
+    }).ok_or_else(||bad("Счёт возмещений CloudPayments не совпадает с настройками выписки Сбера."))
+}
+
 pub async fn import(
     State(s): State<AppState>,
     Extension(a): Extension<AdminSession>,
@@ -255,11 +272,13 @@ pub async fn import(
     let (batch, date, rows) = parse(&csv.ok_or_else(err)?)?;
     let count = rows.as_array().ok_or_else(err)?.len();
     let mut tx = admin_access::management(&s, a).await?;
+    let source = reimbursement_account()?.map(|(digest,_)|digest);
     let added=sqlx::query("INSERT INTO cp_batches(batch,settled,posting,imported_by)
 SELECT $1,$2::text::date,m.id,$4 FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api
-WHERE m.id=$3 AND m.counterparty_inn=$5 AND $5 ~ '^[0-9]{10}$' AND m.direction='credit' AND m.beneficiary='' AND m.document IS NULL AND m.reverses IS NULL
+WHERE m.id=$3 AND ($6::text IS NULL OR (m.bank='sber' AND m.source_digest=$6 AND st.bank=m.bank AND st.source_digest=m.source_digest AND st.beneficiary=''))
+AND m.counterparty_inn=$5 AND $5 ~ '^[0-9]{10}$' AND m.direction='credit' AND m.beneficiary='' AND m.document IS NULL AND m.reverses IS NULL
 AND (m.booked_at AT TIME ZONE 'Europe/Moscow')::date=$2::text::date AND NOT EXISTS(SELECT FROM payout_bank_postings x WHERE x.bank=m.bank AND x.source_digest=m.source_digest AND x.reverses=m.operation)
-ON CONFLICT DO NOTHING").bind(&batch).bind(&date).bind(posting.ok_or_else(err)?).bind(a.user_id).bind(payer.ok_or_else(err)?).execute(&mut *tx).await.map_err(|_|err())?;
+ON CONFLICT DO NOTHING").bind(&batch).bind(&date).bind(posting.ok_or_else(err)?).bind(a.user_id).bind(payer.ok_or_else(err)?).bind(source).execute(&mut *tx).await.map_err(|_|err())?;
     if added.rows_affected() != 1 {
         return Err(err());
     }
@@ -470,7 +489,21 @@ async fn render(
 .into_iter().map(|(id,u,o,n,t,c,d)|(id.to_string(),u,o.to_string(),amount(n),label(&t),match c.as_str(){"weekly"=>"за неделю","monthly"=>"за месяц",_=>"по заявке"},d)).collect();
     let refresh=sqlx::query_scalar::<_,String>("SELECT to_char(requested_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS') FROM treasury_refresh").fetch_optional(&mut *tx).await?.unwrap_or_default();
     let statements=sqlx::query_as::<_,(String,String,i64,bool)>("SELECT DISTINCT ON (bank,source_digest) (CASE bank WHEN 'tbank' THEN 'Т-Банк' WHEN 'tochka' THEN 'Точка' WHEN 'sber' THEN 'Сбер' ELSE bank END)||' · '||left(source_digest,6),to_char(as_of AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI:SS'),closing,as_of>now()-interval '30 minutes' AND NOT EXISTS(SELECT FROM treasury_refresh WHERE requested_at>as_of) FROM payout_bank_statements WHERE beneficiary='' AND bank_api ORDER BY bank,source_digest,as_of DESC").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,n,f)|(b,d,amount(n),f)).collect();
-    let credits=sqlx::query_as::<_,(Uuid,String,String,i64,String)>("SELECT m.id,m.bank,to_char(m.booked_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),m.amount,right(m.operation,10) FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api WHERE m.beneficiary='' AND m.direction='credit' AND m.reverses IS NULL AND m.document IS NULL AND NOT EXISTS(SELECT FROM cp_batches WHERE posting=m.id) AND NOT EXISTS(SELECT FROM exchange_agent_matches WHERE posting_id=m.id) ORDER BY m.booked_at DESC LIMIT 300").fetch_all(&mut *tx).await?.into_iter().map(|(i,b,d,n,r)|(i.to_string(),b,d,amount(n),r)).collect();
+    let (source, destination) = match reimbursement_account() {
+        Ok(Some((digest,last))) => {
+            let recent = sqlx::query_scalar::<_,String>("SELECT to_char(as_of AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')
+                FROM payout_bank_statements WHERE bank='sber' AND source_digest=$1 AND bank_api AND beneficiary=''
+                ORDER BY as_of DESC LIMIT 1").bind(&digest).fetch_optional(&mut *tx).await?;
+            let connection = match recent {
+                Some(at)=>format!("Последняя выписка по API от {at} МСК."),
+                None=>"Выписок по API пока нет. Проверьте подключение Сбера.".into()
+            };
+            (Some(digest),format!("Сбер · •••• {last}. {connection}"))
+        }
+        Ok(None)=>(None,"Счёт возмещений не закреплён. Проверьте банк поступления.".into()),
+        Err(_)=>(Some(String::new()),"Сверка приостановлена. Проверьте счёт возмещений Сбера.".into()),
+    };
+    let credits=sqlx::query_as::<_,(Uuid,String,String,i64,String)>("SELECT m.id,CASE WHEN m.bank='sber' THEN 'Сбер' ELSE m.bank END,to_char(m.booked_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),m.amount,right(m.operation,10) FROM payout_bank_postings m JOIN payout_bank_statements st ON st.id=m.statement_id AND st.bank_api WHERE ($1::text IS NULL OR (m.bank='sber' AND m.source_digest=$1 AND st.bank=m.bank AND st.source_digest=m.source_digest AND st.beneficiary='')) AND m.beneficiary='' AND m.direction='credit' AND m.reverses IS NULL AND m.document IS NULL AND NOT EXISTS(SELECT FROM cp_batches WHERE posting=m.id) AND NOT EXISTS(SELECT FROM exchange_agent_matches WHERE posting_id=m.id) ORDER BY m.booked_at DESC LIMIT 300").bind(source).fetch_all(&mut *tx).await?.into_iter().map(|(i,b,d,n,r)|(i.to_string(),b,d,amount(n),r)).collect();
     let batches=sqlx::query_as::<_,(String,String,i64,i64,i64,i64,Option<i64>,Option<i64>,bool,String)>("SELECT batch,settled::text,lines,gross,acquiring,net,income,principal,reviewed AND NOT reversed, CASE WHEN reversed THEN 'Зачисление отменено банком' WHEN cross_period THEN 'Проверьте месяц признания дохода' WHEN mixed THEN 'Несколько моделей расчётов' ELSE '' END FROM treasury_checks ORDER BY reversed DESC,reviewed,settled DESC,batch LIMIT 100").fetch_all(&mut *tx).await?.into_iter().map(|(b,d,l,g,f,n,i,p,r,warning)|(b,d,l,amount(g),amount(f),amount(n),i.map(amount).unwrap_or_default(),p.map(amount).unwrap_or_default(),r,warning)).collect();
     let (liability,exchange,unmatched,alarms):(i64,i64,i64,i64)=sqlx::query_as("SELECT
 (SELECT coalesce(sum(greatest(0,v.remaining-coalesce(t.sent,0))),0)::bigint FROM payout_sale_balances v LEFT JOIN payout_item_totals t USING(item_id)),
@@ -480,6 +513,7 @@ async fn render(
     Ok(no_store(HtmlTemplate(Treasury {
         lang,
         statements,
+        destination,
         refresh,
         pending,
         batches,
@@ -530,5 +564,21 @@ mod tests {
         };
         assert_eq!(f("1000").1, amount(126000));
         assert_eq!(f("20000").0, amount(0));
+    }
+}
+
+#[cfg(test)]
+mod reimbursement_tests {
+    use super::*;
+    #[test]
+    fn only_pinned_account_matches() {
+        let number = (0..10).map(|d|format!("40702810{d}00000000001"))
+            .find(|n| payout_treasury::account_digest("044030653",n).is_ok()).unwrap();
+        let digest = payout_treasury::account_digest("044030653",&number).unwrap();
+        let accounts = format!("invalid,044030653:{number}");
+        assert_eq!(match_sber(&accounts,&digest).unwrap().1,"0001");
+        assert!(match_sber(&accounts,"").is_err());
+        assert!(match_sber("044030653:wrong",&digest).is_err());
+        assert!(match_sber(&accounts,&"0".repeat(64)).is_err());
     }
 }
