@@ -528,7 +528,7 @@ async fn synchronize(
     http: &reqwest::Client,
     account: &Account<'_>,
     token: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let today = OffsetDateTime::now_utc().to_offset(moscow()).date();
     let yesterday = today
         .previous_day()
@@ -546,6 +546,11 @@ async fn synchronize(
         .transpose()?
         .unwrap_or(yesterday);
     let live = day == today;
+    let pinned = match super::finance::reimbursement_account() {
+        Ok(Some((digest,_))) => Some(digest),
+        Ok(None) => None,
+        Err(_) => Some(String::new()), // Disable the accelerated path on configuration errors.
+    };
     if day>today || (live && !sqlx::query_scalar::<_,bool>(
         "SELECT NOT EXISTS(SELECT FROM payout_bank_statements s WHERE s.bank=$1 AND s.source_digest=$2
           AND s.bank_api AND s.beneficiary='' AND s.as_of>=now()-interval '30 minutes')
@@ -558,11 +563,11 @@ async fn synchronize(
           OR EXISTS(SELECT FROM payout_instruction_status WHERE bank=$1 AND source_digest=$2 AND state IN ('submitted','unknown','processing'))
           OR EXISTS(SELECT FROM settlement_bindings b JOIN settlement_profiles p USING(revision)
           JOIN orders o ON o.id=b.entity JOIN cloudpayments_orders c ON c.order_id=o.id
-          WHERE b.bank=$1 AND b.scope='market' AND NOT c.is_test AND NOT c.smoke AND o.paid_at>now()-interval '7 days'
-          AND encode(sha256(convert_to('bank-account-v1/'||(p.accounts->b.bank->>'bik')||'/'||(p.accounts->b.bank->>'account'),'UTF8')),'hex')=$2
+          WHERE b.scope='market' AND NOT c.is_test AND o.paid_at>now()-interval '7 days'
+          AND (($3::text IS NOT NULL AND $1='sber' AND $2=$3) OR ($3 IS NULL AND b.bank=$1 AND encode(sha256(convert_to('bank-account-v1/'||(p.accounts->b.bank->>'bik')||'/'||(p.accounts->b.bank->>'account'),'UTF8')),'hex')=$2))
           AND NOT EXISTS(SELECT FROM cp_lines l WHERE l.sale=o.id AND l.gross>0))")
-          .bind(account.bank).bind(&account.digest).fetch_one(&s.db).await?) {
-        return Ok(());
+          .bind(account.bank).bind(&account.digest).bind(pinned).fetch_one(&s.db).await?) {
+        return Ok(false);
     }
     let claimed: Option<(Option<String>,)> = sqlx::query_as(
         "INSERT INTO payout_statement_sync(bank,account_digest,business_day,status,next_attempt,intraday)
@@ -573,7 +578,7 @@ async fn synchronize(
          WHERE payout_statement_sync.status<>'done' AND payout_statement_sync.next_attempt<=now() RETURNING statement_ref",
     ).bind(account.bank).bind(&account.digest).bind(day.to_string()).bind(live).fetch_optional(&s.db).await?;
     let Some((reference,)) = claimed else {
-        return Ok(());
+        return Ok(false);
     };
     let mut until = (day
         .next_day()
@@ -612,7 +617,7 @@ async fn synchronize(
         Ok::<bool,anyhow::Error>(true)
     }).await;
     let (status, detail) = match result {
-        Ok(Ok(true)) => return Ok(()),
+        Ok(Ok(true)) => return Ok(!live),
         Ok(Ok(false)) => ("pending", "Банк формирует выписку."),
         Ok(Err(_)) | Err(_) => (
             "failed",
@@ -622,7 +627,7 @@ async fn synchronize(
     sqlx::query("UPDATE payout_statement_sync SET status=$4,detail=$5,checked_at=now(),next_attempt=now()+interval '5 minutes'
         WHERE bank=$1 AND account_digest=$2 AND business_day=$3::text::date")
         .bind(account.bank).bind(&account.digest).bind(day.to_string()).bind(status).bind(detail).execute(&s.db).await?;
-    Ok(())
+    Ok(false)
 }
 
 pub async fn worker(s: AppState) {
@@ -671,11 +676,17 @@ pub async fn worker(s: AppState) {
                     number,
                     digest,
                 };
-                if synchronize(&s, &http, &account, token.trim())
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!(bank, "Statement sync state could not be saved");
+                // On first use, fetch today's balance immediately after yesterday's
+                // final statement. Never loop on a failed or asynchronous request.
+                for _ in 0..if bank == "sber" { 2 } else { 1 } {
+                    match synchronize(&s, &http, &account, token.trim()).await {
+                        Ok(true) => continue,
+                        Ok(false) => break,
+                        Err(_) => {
+                            tracing::warn!(bank, "Statement sync state could not be saved");
+                            break;
+                        }
+                    }
                 }
                 // Independent transaction: retry reconciliation even after a worker crash.
                 match sqlx::query_scalar::<_, i32>("SELECT reconcile_agent_bank($1,$2,$3)")

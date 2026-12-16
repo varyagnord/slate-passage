@@ -92,6 +92,27 @@ def order_checks():
     paid=get("paid","?payment=fail")
     import html
     assert "https://cash-ntt.kontur.ru/?fnSerialNumber=0000000000000000&fiscalDocumentNumber=987&fiscalSignature=1000000000" in html.unescape(paid.decode())
+    # Equal proceeds in another bank or on another Sber account must not match.
+    assert sql(f"SELECT sum(gross) FROM cp_expected WHERE sale='{order}'")==b'1000'
+    postings=[]
+    for bank,source in (("tbank","a"*64),("sber","b"*64),("sber",pin)):
+        sql(f"""WITH s AS (INSERT INTO payout_bank_statements(bank,source_digest,beneficiary,reference,as_of,closing,digest,actor,bank_api)
+            VALUES('{bank}','{source}','','fixture',now(),970,'fixture','019af100-0000-7000-8000-000000000001',true) RETURNING *)
+            INSERT INTO payout_bank_postings(statement_id,bank,source_digest,beneficiary,operation,booked_at,direction,currency,amount,counterparty_digest,counterparty_inn)
+            SELECT id,bank,source_digest,'','fixture',now(),'credit','RUB',970,'fixture','1234567890' FROM s""")
+        postings.append(sql(f"SELECT id FROM payout_bank_postings WHERE source_digest='{source}'").decode())
+    treasury=request(endpoint="/admin/treasury")
+    assert [v.encode() in treasury for v in postings]==[False,False,True]
+    day=sql("select (now() at time zone 'Europe/Moscow')::date").decode()
+    data="batch_id,settled_on,transaction_id,order_id,kind,gross_kopecks,fee_kopecks,net_kopecks\n"
+    data+=f"sample,{day},775551,{order},payment,1000,30,970"
+    for posting,status in zip(postings+[postings[-1]],(400,400,303,400)):
+        r=docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-H","Origin: "+origin,
+            "-b","__Host-miropencart-admin="+token,"-F","payer=1234567890","-F","posting="+posting,
+            "--form-string","csv="+data,"http://127.0.0.1:8080/admin/treasury")
+        assert str(status).encode() in r.splitlines()[0], r[:100]
+    assert sql("SELECT net FROM cp_summary WHERE batch='sample'")==b'970'
+    print("PASS Sber pinned account, foreign bank, forged posting, replay and live restricted order")
     endpoint="/admin/payments/refunds?order="+order
     receipt = {"Items":[{"price":10,"quantity":1,"amount":10}],"amounts":{"electronic":10}}
     payload = json.dumps({"cloudpayments":{"customerReceipt":receipt}})
@@ -120,6 +141,7 @@ def order_checks():
     print("PASS refund status, duplicate Refund webhook, single ledger entry and MSPOS job")
     sql(f"UPDATE orders SET status='refunded',fiscal_receipt_status='refund_confirmed' WHERE id='{order}'")
     get("refunded","?payment=success")
+    assert sql(f"SELECT count(*),sum(gross) FROM cp_expected WHERE sale='{order}'")==b'2|0'
     print("PASS authenticated order, untrusted redirects, fragment and terminal states")
 
 

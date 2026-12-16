@@ -226,7 +226,7 @@ fn parse(raw: &str) -> Result<(String, String, serde_json::Value), AppError> {
 
 // A reimbursement account and the account funding seller payouts are
 // independent. Never infer one from the other or change a signed payout route.
-fn reimbursement_account() -> Result<Option<(String,String)>,AppError> {
+pub(super) fn reimbursement_account() -> Result<Option<(String,String)>,AppError> {
     let accounts=std::env::var("PAYOUT_SBER_STATEMENT_ACCOUNTS").unwrap_or_default();
     let pin=std::env::var("CLOUDPAYMENTS_SBER_ACCOUNT_DIGEST").unwrap_or_default();
     if accounts.is_empty() && pin.is_empty() { return Ok(None); }
