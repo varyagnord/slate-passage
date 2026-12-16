@@ -556,7 +556,7 @@ pub async fn fund(
     for (id, (fee, stamp)) in &lines {
         let row: Fundable = sqlx::query_as(
             "SELECT n.kind,o.status,o.total_kopecks,n.buyer_inn,n.account_digest,n.bank
-            FROM npd_orders n JOIN orders o ON o.id=n.order_id WHERE o.id=$1 FOR UPDATE OF o",
+            FROM npd_orders n JOIN orders o ON o.id=n.order_id WHERE o.id=$1 AND n.pilot_id IS NOT NULL FOR UPDATE OF o",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -859,7 +859,7 @@ pub async fn admin(
         "SELECT m.id::text,m.bank,m.direction,m.amount,
         to_char(m.booked_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD'),coalesce(m.document::text,'')
         FROM payout_bank_postings m WHERE m.beneficiary='' AND EXISTS(SELECT FROM npd_orders n
-            WHERE n.account_digest=m.source_digest AND n.bank=m.bank)
+            WHERE n.pilot_id IS NOT NULL AND n.account_digest=m.source_digest AND n.bank=m.bank)
         AND NOT EXISTS(SELECT FROM npd_settlement_batches x WHERE x.posting_id=m.id)
         AND NOT EXISTS(SELECT FROM npd_bank_refunds x WHERE x.posting_id=m.id)
         ORDER BY booked_at DESC LIMIT 100",
@@ -939,7 +939,7 @@ pub async fn export(
         coalesce(e.buyer_inn,'') AS inn,e.operation,
         coalesce(to_char(e.movement_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD HH24:MI:SS'),'') AS stamp,
         e.amount,e.status,p.line_total_kopecks-p.refunded AS basis,v.fee_after_refund AS fee,
-        x.acquiring_fee,v.remaining AS author_net,coalesce(t.sent,0) AS sent
+        coalesce(x.acquiring_fee,(SELECT l.acquiring FROM cp_lines l WHERE l.sale=e.order_id AND l.gross>0)) AS acquiring_fee,v.remaining AS author_net,coalesce(t.sent,0) AS sent
         FROM npd_tax_events e JOIN npd_tax_positions p ON p.order_id=e.order_id
         LEFT JOIN payout_reportable_sales v ON v.item_id=p.item_id LEFT JOIN npd_settlement_items x ON x.order_id=e.order_id
         LEFT JOIN payout_item_totals t ON t.item_id=p.item_id

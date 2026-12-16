@@ -390,12 +390,12 @@ pub async fn settings(
     let pinned = std::env::var("MSPOS_ONLY_TERMINAL").as_deref()
         == Ok(state.config.cloudpayments_public_id.as_str());
     let active = if control.0 == "configured" && pinned { "configured" } else { selected.as_str() };
-    let (catalog,direct,ip,ooo)=super::cloud_checkout::catalog_status(&state).await?;
-    let agent=ip||ooo;
+    let (catalog,direct,ip,ooo,ready_npd)=super::cloud_checkout::catalog_status(&state).await?;
+    let agent=ip||ooo||ready_npd;
     let (profiles_ip,profiles_ooo,profiles_npd):(i64,i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE legal_type='ip' AND tax_regime<>'npd'),count(*) FILTER(WHERE legal_type='ooo'),count(*) FILTER(WHERE tax_regime='npd') FROM seller_profiles WHERE verified_at IS NOT NULL AND selling_state='active'").fetch_one(&state.db).await?;
     let reconciled=super::sales::reconciliation(&state.db).await?;
     let agent_device=super::sales::agent_device(&state.db).await?;
-    let sales_log=sqlx::query_as::<_,(i64,String,String,bool,bool,bool,bool)>("SELECT revision,to_char(changed_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),scope,own,ip,ooo,npd FROM card_sales_history ORDER BY revision DESC LIMIT 10").fetch_all(&state.db).await?;
+    let sales_log=sqlx::query_as::<_,(i64,String,String,bool,bool,bool,bool,bool)>("SELECT revision,to_char(changed_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),scope,own,ip,ooo,npd,shared_npd FROM card_sales_history ORDER BY revision DESC LIMIT 10").fetch_all(&state.db).await?;
     let stopped = "Новые оплаты недоступны";
     let (payment_status, cloud_issue, accepting) = if policy.scope=="off" && state.config.cloudpayments_mode=="live"{(stopped,"Приём карт на основном терминале выключен владельцем.",false)} else if control.0 == "pause" {
         ("Приём оплат приостановлен", "Чтобы возобновить приём оплат, выберите доступную кассу ниже.", false)
@@ -417,7 +417,7 @@ pub async fn settings(
         } else {
             ("Оплаты включены · закрытая проверка", "Только одна покупка за 20 ₽ для выбранного покупателя. Публичные продажи отключены.", true)
         }
-    } else if policy.scope != "public" || !(direct && policy.own || ip && policy.ip || ooo && policy.ooo) {
+    } else if policy.scope != "public" || !(direct && policy.own || ip && policy.ip || ooo && policy.ooo || ready_npd && policy.shared_npd) {
         (stopped, "Публичные продажи пока не допущены.", false)
     } else {
         ("Оплаты включены", "Покупатели могут оплатить модули, допущенные к продаже.", true)
@@ -428,7 +428,7 @@ pub async fn settings(
         .fetch_optional(&state.db).await?.unwrap_or_default();
     Ok(HtmlTemplate(AdminPaymentsTemplate {
         sales:(policy.revision,policy.scope,policy.own,policy.ip,policy.npd,policy.ooo),
-        author_categories:[("ip","ИП",ip,policy.ip,profiles_ip),("ooo","ООО",ooo,policy.ooo,profiles_ooo)],reconciled,agent_device,local_agent:active=="mspos",profiles_npd,
+        author_categories:[("ip","ИП",ip,policy.ip,profiles_ip),("ooo","ООО",ooo,policy.ooo,profiles_ooo),("shared_npd","Самозанятые",ready_npd,policy.shared_npd,profiles_npd)],reconciled,agent_device,local_agent:active=="mspos",
         sales_log,catalog,direct,agent,npd_ready:super::npd::card_ready(&state),
         sales_edit:actor.fresh && actor.user_id==super::admin_access::OWNER,
         display,

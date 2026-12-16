@@ -62,7 +62,8 @@ async fn public_card(state: &AppState, product: &Product) -> Result<bool, AppErr
 async fn local_supplier(db: impl sqlx::PgExecutor<'_>,seller:Uuid)->sqlx::Result<Option<(String,String,String)>>{
     let row:Option<(String,String,String)>=sqlx::query_as("SELECT sp.legal_name,sp.inn,u.seller_phone FROM seller_profiles sp
        JOIN users u ON u.id=sp.user_id JOIN marketplace_seller_fiscal f ON f.seller_id=u.id AND f.is_agent_sale
-       WHERE sp.user_id=$1 AND sp.tax_regime='usn_no_vat' AND sp.legal_type IN ('ip','ooo')
+       WHERE sp.user_id=$1 AND ((sp.tax_regime='usn_no_vat' AND sp.legal_type IN ('ip','ooo')) OR
+         (sp.tax_regime='npd' AND sp.legal_type IN ('ip','self_employed_npd') AND sp.npd_own_work_confirmed_at IS NOT NULL AND commerce_allowed(sp.user_id,0)))
        AND sp.verified_at IS NOT NULL AND sp.payout_state='ready' AND sp.selling_state='active'
        AND f.vat_code IS NULL AND u.seller_phone IS NOT NULL AND sp.legal_name IS NOT NULL
        AND NOT EXISTS(SELECT FROM seller_tax_schedules WHERE seller_id=$1 AND valid_during @> now() AND vat_code IS NOT NULL)")
@@ -87,29 +88,29 @@ fn valid_contact(email:&str)->bool{
  && zone.bytes().all(|c|c.is_ascii_alphabetic())
 }
 
-pub(super) async fn catalog_status(state:&AppState)->Result<(Vec<(String,String)>,bool,bool,bool),AppError>{
+pub(super) async fn catalog_status(state:&AppState)->Result<(Vec<(String,String)>,bool,bool,bool,bool),AppError>{
  let query=format!("{PRODUCT_SQL} WHERE status='published' AND NOT is_free AND NOT is_demo AND price_kopecks>0 ORDER BY title,id LIMIT 101");
  let products:Vec<Product>=sqlx::query_as(sqlx::AssertSqlSafe(query)).fetch_all(&state.db).await?;
  let mut rows=Vec::new();
- let (mut direct,mut ip,mut ooo)=(false,false,false);
+ let (mut direct,mut ip,mut ooo,mut npd)=(false,false,false,false);
  let overflow=products.len()>100;
  for p in products.into_iter().take(100){
  let mut issues=Vec::new();
  if p.activation_sku.as_deref()==Some("batch_edit_sapsan") && p.current_version=="2.2.0" {issues.push("Нужна проверка совместимости установщика")}
  if !p.checkout_ready {issues.push("Нет допуска к продаже")}
  if !p.direct_seller && !p.seller_npd && p.category.is_none(){issues.push("Проверьте статус, реквизиты, агентскую схему и выплаты автора")}
- if p.seller_npd {issues.push("Отдельный терминал НПД")}
+ if p.seller_npd && p.category.is_none(){issues.push("Подтвердите НПД, авторство и реквизиты продавца")}
  if !activation_ready(state,&p,false){issues.push(if p.activation_sku.is_some(){"Не подключён сервис выдачи ключей"}else{"Не задан код лицензии"})}
  if issues.is_empty(){
  if !eligible(state,&p).await? {issues.push("Проверьте кассу, условия продажи и договор")}
  else if !super::downloads::verify_current_release(state,p.id).await?{issues.push("Не прошла проверка архива")}
- else {direct|=p.direct_seller;ip|=!p.direct_seller && p.category.as_deref()==Some("ip");ooo|=!p.direct_seller && p.category.as_deref()==Some("ooo");issues.push("Готов к продаже")}
+ else {direct|=p.direct_seller;ip|=!p.direct_seller && p.category.as_deref()==Some("ip");ooo|=!p.direct_seller && p.category.as_deref()==Some("ooo");npd|=p.seller_npd;issues.push("Готов к продаже")}
  }
  let name=if let Some(sku)=p.activation_sku{format!("{} · {} · {}",p.title,p.current_version,sku)}else{p.title};
  rows.push((name,issues.join(" · ")));
  }
- if overflow{rows.push(("Показаны первые 100 модулей".into(),"Проверьте полный каталог перед открытием".into()));return Ok((rows,false,false,false))}
- Ok((rows,direct,ip,ooo))
+ if overflow{rows.push(("Показаны первые 100 модулей".into(),"Проверьте полный каталог перед открытием".into()));return Ok((rows,false,false,false,false))}
+ Ok((rows,direct,ip,ooo,npd))
 }
 
 async fn eligible(state:&AppState,product:&Product)->Result<bool,AppError>{
@@ -132,6 +133,8 @@ async fn eligible(state:&AppState,product:&Product)->Result<bool,AppError>{
     }
     let selected:String=sqlx::query_scalar("SELECT mode FROM mspos_control").fetch_one(&state.db).await?;
     let route=if selected=="configured"{state.config.cloudpayments_fiscal_mode.as_str()}else{&selected};
+    if product.seller_npd && (route!="mspos" || product.direct_seller || product.category.as_deref()!=Some("npd")
+        || !sqlx::query_scalar::<_,bool>("SELECT commerce_allowed($1,$2)").bind(product.seller_id).bind(product.price_kopecks).fetch_one(&state.db).await?) {return Ok(false)}
     match route {
         "mspos" => {
             let cfg=elba::load_fiscal_config(&state.db).await?;
@@ -232,9 +235,10 @@ const PRODUCT_SQL:&str = "SELECT current_version,id,seller_id,category_id,title,
         modules.custom_commission_bps,
         EXISTS(SELECT FROM seller_profiles sp WHERE sp.user_id=modules.seller_id
           AND (sp.tax_regime='npd' OR sp.legal_type='self_employed_npd')) AS seller_npd,
-        (SELECT sp.legal_type FROM seller_profiles sp JOIN users u ON u.id=sp.user_id
+        (SELECT CASE WHEN sp.tax_regime='npd' THEN 'npd' ELSE sp.legal_type END FROM seller_profiles sp JOIN users u ON u.id=sp.user_id
          JOIN marketplace_seller_fiscal f ON f.seller_id=sp.user_id
-         WHERE sp.user_id=modules.seller_id AND sp.legal_type IN ('ip','ooo') AND sp.tax_regime NOT IN ('npd','none')
+         WHERE sp.user_id=modules.seller_id AND ((sp.legal_type IN ('ip','ooo') AND sp.tax_regime NOT IN ('npd','none'))
+          OR (sp.legal_type IN ('ip','self_employed_npd') AND sp.tax_regime='npd' AND sp.npd_own_work_confirmed_at IS NOT NULL))
          AND sp.verified_at IS NOT NULL AND sp.payout_state='ready' AND f.is_agent_sale
          AND sp.selling_state IN ('active','grace_period') AND length(trim(sp.legal_name))>0
          AND length(trim(u.seller_phone))>0) AS category,
@@ -292,7 +296,7 @@ pub(crate) async fn accepts_purchase(state:&AppState, slug:&str)->Result<bool,Ap
     let product=match get_product(&state.db,slug,false,false).await {
         Ok(product)=>product,Err(AppError::NotFound)=>return Ok(false),Err(error)=>return Err(error),
     };
-    if product.seller_npd { return Ok(false); }
+    if product.seller_npd { return public_card(state,&product).await; }
     let card=public_card(state,&product).await?;
     Ok(card || business(state,&product).await?.is_some_and(|(s,_)|s.can_invoice()))
 }
@@ -317,7 +321,8 @@ pub async fn checkout(
     }
     let npd = product.seller_npd;
     let pilot = if npd { super::npd::pilot(&state.db,product.id).await? } else { None };
-    let card = if npd {
+    let shared=npd && policy.shared_npd && state.config.cloudpayments_mode=="live";
+    let card = if shared { buyer.id!=product.seller_id && public_card(&state,&product).await? } else if npd {
         policy.npd && pilot.as_ref().is_some_and(|p| p.card(buyer.id)) && super::npd::card_ready(&state) && cloud_cards_enabled(&state.db).await?
     } else if smoke || private_sandbox_card(&state,buyer.id) {
         cloud_cards_enabled(&state.db).await?
@@ -327,7 +332,7 @@ pub async fn checkout(
     } else { business(&state,&product).await? };
     let bank = company.as_ref().is_some_and(|(settings,billing)|settings.can_invoice()
         && (!npd || !settings.test && billing.sale_legal_model=="agent"));
-    let single_card=card && !npd && state.config.cloudpayments_mode=="live" && sqlx::query_scalar::<_,bool>("SELECT mode='mspos' FROM mspos_control").fetch_one(&state.db).await?;
+    let single_card=card && (!npd || shared) && state.config.cloudpayments_mode=="live" && sqlx::query_scalar::<_,bool>("SELECT mode='mspos' FROM mspos_control").fetch_one(&state.db).await?;
     let company_card = !single_card && !npd && card && company_cards_allowed(&state) &&
         company.as_ref().is_some_and(|(settings,_)|settings.test==(state.config.cloudpayments_mode=="test"));
     if !card && !bank {
@@ -443,10 +448,13 @@ pub async fn submit(
     let npd = sqlx::query_scalar("SELECT tax_regime='npd' OR legal_type='self_employed_npd'
         FROM seller_profiles WHERE user_id=$1 FOR UPDATE").bind(product.seller_id)
         .fetch_optional(&mut *tx).await?.unwrap_or(false);
+    if npd!=product.seller_npd {return Err(not_available())}
+    let shared=npd && policy.shared_npd && !is_bank;
+    if shared && (card_test || method!="card" || buyer.id==product.seller_id || product.direct_seller || !public_card(&state,&product).await?) {return Err(not_available())}
     let test=if is_bank {company.as_ref().is_some_and(|(_,s,_)|s.test)} else {!npd && card_test};
-    if !is_bank && !test && !policy.permits(smoke,product.direct_seller,npd){return Err(not_available())}
+    if !is_bank && !test && !policy.permits(smoke,product.direct_seller,npd && !shared){return Err(not_available())}
     let buyer_kind = if company.is_some() { "b2b_entity" } else { "b2c_individual" };
-    let pilot = if npd {
+    let pilot = if npd && !shared {
         let p=super::npd::pilot(&mut *tx,product.id).await?.ok_or_else(not_available)?;
         let permitted = if is_bank {
             company.as_ref().is_some_and(|(details,_,billing)|p.accepts_company(buyer.id,&details.inn) && billing.sale_legal_model=="agent")
@@ -547,7 +555,7 @@ pub async fn submit(
         Some((buyer.id, test)),
     )
     .await? };
-    if pilot.is_some() && !sqlx::query_scalar::<_,bool>("SELECT commerce_allowed($1,$2)")
+    if npd && !sqlx::query_scalar::<_,bool>("SELECT commerce_allowed($1,$2)")
         .bind(product.seller_id).bind(quote.total).fetch_one(&mut *tx).await? {
         return Err(AppError::BadRequest("Продажа приостановлена до сверки лимита НПД.".into()));
     }
@@ -648,10 +656,11 @@ pub async fn submit(
         (vat, false)
     };
 
-    let source = if !is_bank && !test && !npd {
+    let source = if !is_bank && !test && (!npd || shared) {
         super::mspos::mode(&mut tx,&state).await?
     } else if npd {"npd_kkt".to_owned()} else {state.config.cloudpayments_fiscal_mode.clone()};
     let local_kkt=source=="mspos";
+    if shared && !local_kkt {return Err(not_available())}
     if local_kkt && !product.direct_seller && (sale_legal_model!="agent" || !policy.seller_enabled(product.category.as_deref())
         || !super::sales::agent_device(&mut *tx).await? || !super::sales::reconciliation(&mut *tx).await?) {return Err(not_available());}
     if local_kkt && (product.direct_seller && sale_legal_model!="direct_platform" || method!="card" || form.quantity!=1
@@ -700,6 +709,25 @@ pub async fn submit(
         .bind(activation_mode).bind(assigned_slots).bind(pending_slots).bind(product.builtin_license).bind(product.allow_subdomains).execute(&mut *tx).await?;
     if let Some(route)=settlement {
         route.freeze(&mut tx,form.request_id).await?;
+        if local_kkt && sale_legal_model=="agent" {
+            let (_,destination)=super::finance::selected(&mut tx).await?;
+            if let Some((bank,digest))=destination {
+                let rows=sqlx::query("INSERT INTO cp_order_sources(sale,bank,digest)
+                  SELECT $1,$2,$3 FROM settlement_bindings b JOIN settlement_profiles f USING(revision)
+                  WHERE b.scope='market' AND b.entity=$1 AND encode(sha256(convert_to('bank-account-v1/'||(f.accounts->($2::text)->>'bik')||'/'||(f.accounts->($2::text)->>'account'),'UTF8')),'hex')=$3
+                    AND length(f.accounts->($4::text)->>'account')=20 AND length(f.accounts->($4::text)->>'bik')=9")
+                  .bind(form.request_id).bind(bank).bind(digest).bind(&route.bank).execute(&mut *tx).await?;
+                if rows.rows_affected()!=1 {return Err(not_available())}
+            } else if shared || std::env::var("MSPOS_SHARED_AGENCY").as_deref()==Ok("1"){return Err(not_available())}
+            if shared {
+                let rows=sqlx::query("INSERT INTO npd_orders(order_id,kind,seller_inn,seller_agreement,account_digest,bank,source_bik,source_account)
+                  SELECT $1,'b2c_individual',a.inn,a.id,encode(sha256(convert_to('bank-account-v1/'||(f.accounts->($2::text)->>'bik')||'/'||(f.accounts->($2::text)->>'account'),'UTF8')),'hex'),$2,f.accounts->($2::text)->>'bik',f.accounts->($2::text)->>'account'
+                  FROM settlement_bindings b JOIN settlement_profiles f USING(revision) JOIN seller_agreements a ON a.id=$3
+                  WHERE b.scope='market' AND b.entity=$1 AND a.user_id=$4")
+                  .bind(form.request_id).bind(&route.bank).bind(seller_agreement_id.ok_or_else(not_available)?).bind(product.seller_id).execute(&mut *tx).await?;
+                if rows.rows_affected()!=1{return Err(not_available())}
+            }
+        }
         if let Some(pilot)=pilot {
             let bank=if let Some((_,_,billing))=&company { billing.bank.clone() } else {
                 elba::checkout_settings(&state).await?.and_then(|settings|settings.bank().cloned()).ok_or_else(not_available)?
@@ -709,7 +737,7 @@ pub async fn submit(
         }
     }
     if !is_bank {
-        let terminal=if npd { super::npd::acquiring(&state).ok_or_else(not_available)?.0 }
+        let terminal=if npd && !shared { super::npd::acquiring(&state).ok_or_else(not_available)?.0 }
             else { state.config.cloudpayments_public_id.clone() };
         sqlx::query("INSERT INTO cloudpayments_orders(order_id,is_test,email,promo_id,fiscal_source,terminal_public_id,smoke,embedded)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$5='mspos' AND coalesce((SELECT embedded FROM cp_checkout_display ORDER BY revision DESC LIMIT 1),false))")
@@ -803,7 +831,7 @@ async fn receipt(
         "object": 9,
         "measurementUnit": "шт"
     });
-    if npd {
+    if npd && source!="mspos" {
         item["unitCode"]=json!(0);
         if let Some(fields)=item.as_object_mut() {fields.remove("measurementUnit");}
     }

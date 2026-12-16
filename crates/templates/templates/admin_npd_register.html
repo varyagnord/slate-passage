@@ -3,10 +3,12 @@
 {% block admin_content %}
 <div class="space-y-5">
   <h1 class="text-3xl font-bold">Реестр НПД</h1>
-  <p>Пилот по расчётному счёту. Оплата картой для физлица, счёт Эльбы для компании или ИП. Один перевод автору проходит по ведомости выплат.</p>
+  <p>Продажи самозанятых по карте проходят через общую MSPOS-K. Доступ регулируется в разделе <a class="admin-link" href="/admin/payments#sales">Эквайринг и чеки</a>.</p>
+  <div class="surface space-y-2"><h2 class="text-xl font-bold">Как проверить продажу</h2>
+  <p>После подтверждения ОФД сверьте сумму в «Мой налог». Подтвердите результат в разделе «Банк и ФНС». Поступление эквайринга сверяется один раз в <a class="admin-link" href="/admin/treasury">Казначействе</a>.</p></div>
   <form method="post" action="/admin/security/verify"><button class="admin-link">Подтвердить полномочия ключом</button></form>
   <section class="surface space-y-3">
-    <h2 class="text-xl font-bold">Закрытый пилот</h2>
+    <details{% if pilot.is_some() %} open{% endif %}><summary class="cursor-pointer py-3 font-semibold">Закрытый пилот с отдельным терминалом</summary><p>Нужен только для прежнего сценария с отдельной кассой и счётом Эльбы.</p>
     {% if kkt %}<p>Ключи агентской ККТ заданы.</p>{% else %}<p>Для запуска нужны отдельные ключи агентской ККТ и настройка уведомления кассы.</p>{% endif %}
     {% if acquiring %}<p>Доступ к отдельному терминалу задан.</p>{% else %}<p>Подключите отдельный терминал CloudPayments с отключёнными автоматическими чеками.</p>{% endif %}
     {% match pilot %}
@@ -27,11 +29,12 @@
       </form>
       {% endif %}
     {% endmatch %}
+    </details>
   </section>
   <section class="surface space-y-3">
     <h2 class="text-xl font-bold">Банк и ФНС</h2>
     <details>
-      <summary>Привязать поступление</summary>
+      <summary>Привязать поступление закрытого пилота</summary>
       <p>Укажите UUID проводки и номер реестра банка или эквайера. В каждой строке введите UUID заказа, комиссию эквайера в рублях и, если даты оплаты ещё нет в реестре, время приёма денег с часовым поясом. Для счёта Эльбы укажите нулевую комиссию. ИНН в операции банка должен совпадать с ИНН заказа.</p>
       <form class="grid gap-3" method="post" action="/admin/payouts/npd-register/fund">
         <label>UUID проводки<input class="field-input" name="posting" maxlength="36" required></label>

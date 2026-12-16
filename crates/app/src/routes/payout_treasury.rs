@@ -171,7 +171,7 @@ pub(super) async fn reserve_checked(s:&AppState,admin:Option<AdminSession>,reque
         JOIN LATERAL(SELECT * FROM payout_recipient_versions WHERE seller_id=sp.user_id ORDER BY id DESC LIMIT 1) k ON k.usable_after<=now() AND k.inn=sp.inn
         WHERE ($8::uuid IS NULL OR k.id=$8) AND coalesce($7::bigint,v.group_free)<=v.group_free AND coalesce($7::bigint,v.group_free)>=CASE WHEN sp.tax_regime<>'npd' THEN p.min_business
           WHEN v.preferred_bank='tochka' THEN p.min_npd_tochka WHEN v.preferred_bank='tbank' THEN p.min_npd_tbank END AND sp.legal_name<>''
-        AND (sp.tax_regime<>'npd' OR (SELECT count(DISTINCT n.kind) FROM npd_orders n JOIN payout_candidates g ON g.order_id=n.order_id
+        AND (sp.tax_regime<>'npd' OR EXISTS(SELECT FROM npd_orders n WHERE n.order_id=v.order_id AND n.pilot_id IS NULL) OR (SELECT count(DISTINCT n.kind) FROM npd_orders n JOIN payout_candidates g ON g.order_id=n.order_id
           WHERE n.pilot_id=(SELECT pilot_id FROM npd_orders WHERE order_id=v.order_id) AND
              (g.seller_id,g.seller_agreement_id,g.mode,g.bik,g.account)=(v.seller_id,v.seller_agreement_id,v.mode,v.bik,v.account))=2) AND v.seller_id=$4 AND (v.mode='operating' OR $6)")
         .bind(f.request_id).bind(&source).bind(actor).bind(seller).bind(f.order).bind(nominal_pilot()).bind(limit).bind(version).execute(&mut *tx).await?;

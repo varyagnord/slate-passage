@@ -123,7 +123,7 @@ async fn sale_reasons(s:&AppState,seller:Uuid)->Result<Vec<(String,String,String
         WHEN coalesce(x.sent,0)>=v.remaining THEN 'Выплачено'
         WHEN coalesce(x.booked,0)>0 THEN 'Зарезервировано · состояние распоряжения указано в истории выплат'
         WHEN v.available_after>now() THEN 'На удержании до '||to_char(v.available_after AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')||' МСК'
-        WHEN (v.source<>'bank_invoice' AND NOT EXISTS(SELECT FROM npd_orders n WHERE n.order_id=v.order_id)) OR v.sale_legal_model<>'agent' THEN 'Этот способ расчётов пока не подключён к выплатам'
+        WHEN (v.source NOT IN ('bank_invoice','cloudpayments') AND NOT EXISTS(SELECT FROM npd_orders n WHERE n.order_id=v.order_id)) OR v.sale_legal_model<>'agent' THEN 'Этот способ расчётов пока не подключён к выплатам'
         WHEN sp.legal_type NOT IN ('ooo','ip','self_employed_npd') THEN 'Выплаты для этого типа получателя пока закрыты'
         WHEN k.id IS NULL OR sp.inn IS DISTINCT FROM k.inn OR sp.verified_at IS NULL OR sp.payout_state<>'ready' THEN 'Требуется проверка профиля и реквизитов'
         WHEN k.usable_after>now() THEN 'Реквизиты станут доступны '||to_char(k.usable_after AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')||' МСК'

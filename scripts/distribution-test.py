@@ -600,23 +600,41 @@ def public_checkout_checks():
         INSERT INTO mspos_jobs(order_id,operation,kind,amount,body,claimed_at,terminal,proof,ofd_at)
         SELECT '{oid}',op,kind,1000,'{{}}',now(),'isolated','{{}}',now() FROM (VALUES ('sale','Income'),('cloud:100','IncomeReturn')) AS x(op,kind);""")
     category=sys.argv[2][2:]
-    agent=category in ("ip","ooo")
+    npd=category=="shared_npd"
+    agent=category in ("ip","ooo") or npd
+    legal="self_employed_npd" if npd else category
+    tax="npd" if npd else "usn_no_vat"
     if agent:
         seller=str(uuid4())
         inn="7707083893" if category=="ooo" else "500100732259"
         sql(f"""INSERT INTO users(id,username,display_name,ref_code,is_seller,seller_status,seller_phone)
            VALUES('{seller}','fixture_payee','Получатель','fixture-payee',true,'approved','+70000000000');
            INSERT INTO seller_profiles(user_id,public_brand_name,tax_regime,legal_type,legal_name,inn,verified_at,selling_state,payout_state)
-           VALUES('{seller}','Тест','usn_no_vat','{category}','Тест','{inn}',now(),'active','ready');
+           VALUES('{seller}','Тест','{tax}','{legal}','Тест','{inn}',now(),'active','ready');
            INSERT INTO marketplace_seller_fiscal(seller_id,is_agent_sale) VALUES('{seller}',true);
            INSERT INTO legal_documents(doc_type,version,title,body_md,is_active,effective_from) VALUES('seller_agency_offer','fixture','Документ','Текст',true,now()-interval '1 day');
            INSERT INTO seller_agreements(id,agreement_number,user_id,kind,legal_doc_id,doc_version,doc_sha256,legal_type,inn,profile_snapshot,sign_method)
-           SELECT '{uuid4()}','fixture','{seller}','joining_statement',id,'1',repeat('0',64),'{category}','{inn}','{{}}','paper_manual'
+           SELECT '{uuid4()}','fixture','{seller}','joining_statement',id,'1',repeat('0',64),'{legal}','{inn}','{{}}','paper_manual'
            FROM legal_documents WHERE doc_type='seller_agency_offer' AND is_active AND effective_from<=now() LIMIT 1;
            UPDATE modules SET seller_id='{seller}' WHERE id='{module}';""")
         assert sql("SELECT count(*) FROM seller_agreements WHERE agreement_number='fixture'")==b"1"
         assert b" 400 " in request(f"revision=2&scope=public&{category}=on",endpoint="/admin/payments/sales").splitlines()[0]
-        sql("UPDATE mspos_control SET agent_sdk=true")
+        sql(f"""UPDATE mspos_control SET agent_sdk=true;
+            UPDATE payout_policy SET preferred_bank='tbank';
+            INSERT INTO settlement_profiles(owner_id,base,market,support,exchange,accounts,proposal,proposal_scope)
+            VALUES('{buyer}','tbank','inherit','inherit','inherit',
+                jsonb_build_object('tbank',jsonb_build_object('bik','044525974','account','40702810000000000001'),
+                      'sber',jsonb_build_object('bik','044525225','account','40702810000000000002')),'none','all');
+            INSERT INTO cp_destinations(revision,bank,digest,actor)
+              VALUES(1,'sber',encode(sha256(convert_to('bank-account-v1/044525225/40702810000000000002','UTF8')),'hex'),'{buyer}');""")
+        if npd:
+            sql(f"""UPDATE seller_profiles SET npd_own_work_confirmed_at=now() WHERE user_id='{seller}';
+                UPDATE payout_npd_requests SET state='active' WHERE seller_id='{seller}';
+                INSERT INTO taxpayer_checks(inn,check_kind,check_date,status,raw_payload)
+                  VALUES('{inn}','fns_npd',(now() AT TIME ZONE 'Europe/Moscow')::date,'npd_active','{{}}');
+                INSERT INTO payout_npd_evidence(seller_id,inn,business_day,outside_income,evidence_ref,owner_id)
+                  VALUES('{seller}','{inn}',(now() AT TIME ZONE 'Europe/Moscow')::date,0,'Fixture NPD','019af100-0000-7000-8000-000000000001');""")
+            assert sql(f"SELECT commerce_allowed('{seller}',90000)")==b't'
     selector=category if agent else "own"
     result=request(f"revision=2&scope=public&{selector}=on",endpoint="/admin/payments/sales")
     assert b" 303 " in result.splitlines()[0],result[:210]
@@ -633,15 +651,23 @@ def public_checkout_checks():
     assert b" 303 " in resp.splitlines()[0],resp[:390]
     assert sql(f"SELECT count(*) FROM cloudpayments_orders p JOIN orders o ON o.id=p.order_id WHERE p.order_id='{rid}' AND p.fiscal_source='mspos' AND NOT p.smoke AND NOT p.is_test AND o.total_kopecks={price}")==b"1"
     import hmac
-    def notify(event):
-        details=dict(InvoiceId=rid,AccountId=buyer,TransactionId="81355",Currency="RUB",Amount=f"{price//100}.{price%100:02d}",TestMode="0",Status="Completed",DateTime="2026-12-16 16:00:00",OperationType="Payment")
+    def notify(event,expected=0):
+        details=dict(InvoiceId=rid,AccountId=buyer,TransactionId="81355",Currency="RUB",Amount=f"{price//100}.{price%100:02d}",TestMode="0",Status="Completed",DateTime=time.strftime("%Y-%m-%d %H:%M:%S",time.gmtime()),OperationType="Payment")
         if event=="refund":
             details.update(TransactionId="81356",PaymentTransactionId="81355",OperationType="Refund")
         body=urlencode(details)
         mac=base64.b64encode(hmac.digest(b"isolated",body.encode(),"sha256")).decode()
         data=docker("exec",site,"curl","-sS","-H","Host: miropencart.ru","-H","Content-HMAC: "+mac,
             "-d",body,"http://127.0.0.1:8080/webhooks/cloudpayments/"+event)
-        assert json.loads(data)["code"]==0,(event,data[:100])
+        assert json.loads(data)["code"]==expected,(event,data[:100])
+    if agent:
+        assert sql(f"SELECT c.bank||':'||r.preferred_bank FROM cp_order_sources c JOIN payout_order_routes r ON r.order_id=c.sale WHERE c.sale='{rid}'")==b'sber:tbank'
+    if npd:
+        assert sql(f"SELECT count(*) FROM npd_orders WHERE order_id='{rid}' AND pilot_id IS NULL AND kind='b2c_individual'")==b'1'
+        assert sql(f"SELECT commerce_allowed('{seller}',npd_tax_limit())")==b'f'
+        sql(f"UPDATE seller_profiles SET selling_state='suspended_admin' WHERE user_id='{seller}'")
+        notify("check",13)
+        sql(f"UPDATE seller_profiles SET selling_state='active' WHERE user_id='{seller}'")
     notify("check")
     notify("pay")
     notify("pay")
@@ -659,12 +685,18 @@ def public_checkout_checks():
           AND body#>>'{{Items,0,PurveyorData,Inn}}'='{inn}'""")==b"2"
         assert sql(f"""SELECT count(*) FROM order_items WHERE order_id='{rid}' AND sale_legal_model='agent'
           AND seller_net_kopecks+platform_fee_kopecks=line_total_kopecks AND seller_agreement_id IS NOT NULL""")==b"1"
+        if npd:
+            assert sql(f"SELECT count(*) FROM npd_receipt_jobs WHERE order_id='{rid}'")==b'0'
+            assert sql(f"SELECT count(*) FROM npd_tax_events WHERE order_id='{rid}' AND rate=4 AND period IS NOT NULL AND status='review'")==b'2'
+            sql(f"UPDATE mspos_jobs SET claimed_at=now(),terminal='isolated',proof='{{}}',ofd_at=now() WHERE order_id='{rid}'")
+            assert sql(f"SELECT count(*) FROM npd_tax_events WHERE order_id='{rid}' AND status='fns_check'")==b'2'
+            assert sql(f"SELECT sum(amount) FROM npd_tax_events WHERE order_id='{rid}'")==b'0'
         print("PASS agent", category)
     print("PASS catalog, MSPOS-K, real scope isolated order, stale price and stop")
 
 
-if not __debug__ or len(sys.argv) not in (2,3) or len(sys.argv)==3 and sys.argv[2] not in ("--catalog","--ip","--ooo"):
-    sys.exit("Run python3 scripts/distribution-test.py LOCAL_APP_IMAGE [--catalog|--ip|--ooo]")
+if not __debug__ or len(sys.argv) not in (2,3) or len(sys.argv)==3 and sys.argv[2] not in ("--catalog","--ip","--ooo","--shared_npd"):
+    sys.exit("Run python3 scripts/distribution-test.py LOCAL_APP_IMAGE [--catalog|--ip|--ooo|--shared_npd]")
 try:
     db = start("--network=none", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
                "pgvector/pgvector:0.8.7-pg19-bookworm")

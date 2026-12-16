@@ -22,16 +22,17 @@
 </div>
 <fieldset><legend class="font-semibold">При публичной продаже</legend>
 <label class="flex gap-3 items-center min-h-11"><input class="size-5" type="checkbox" name="own" {% if sales.2 %}checked{% endif %}>Собственные модули {% if !direct %}· нет готовых{% endif %}</label>
-<div class="grid gap-3 md:grid-cols-2">
+{% if local_agent %}<p class="mb-3 text-sm">Одна MSPOS-K для всех категорий. Каждый модуль проходит отдельную проверку. Для НПД дополнительно проверяем статус в ФНС и доступный лимит.</p>{% endif %}
+<div class="grid gap-3 lg:grid-cols-3">
 {% for (key,label,ready,enabled,count) in author_categories %}
-<label class="flex items-start gap-3 rounded-xl border p-4 has-checked:bg-blue-50"><input class="mt-1 size-5 shrink-0" type="checkbox" name="{{ key }}" {% if *enabled %}checked{% endif %} {% if !*ready && !*enabled %}disabled{% endif %}><span><strong>Авторы · {{ label }}</strong><br><span class="text-sm">{% if *ready %}Есть доступные модули{% else if *count==0 %}Нет подтверждённых активных авторов{% else %}Нет допущенных модулей{% endif %}</span></span></label>
+<label class="flex items-start gap-3 rounded-xl border p-4 has-checked:bg-blue-50"><input class="mt-1 size-5 shrink-0" type="checkbox" name="{{ key }}" {% if *enabled %}checked{% endif %} {% if !*ready && !*enabled && !(local_agent && agent_device && reconciled) %}disabled{% endif %}><span><strong>Авторы · {{ label }}</strong><br><span class="text-sm">{% if *ready %}Есть доступные модули{% else if *count==0 %}{% if *enabled && sales.1=="public" %}Включено · {% endif %}Пока нет активных авторов{% else %}Нет допущенных модулей{% endif %}</span></span></label>
 {% endfor %}</div>
 {% if !reconciled || local_agent && !agent_device %}<div class="my-3 rounded-xl bg-amber-50 p-4 text-sm text-amber-950"><strong>Что мешает продажам авторов</strong>
 {% if !reconciled %}<p>Сверка выключена или есть расхождения. <a class="underline" href="/admin/treasury">Проверить поступления</a></p>{% endif %}
 {% if local_agent && !agent_device %}<p>MSPOS-K не получила допуск к агентским чекам. Проверьте приложение, реквизиты поставщика в ОФД и подтверждение кассы.</p>{% endif %}</div>{% endif %}
 </fieldset>
-<fieldset class="border-t pt-2"><legend class="font-semibold">Отдельный терминал</legend>
-<label class="flex gap-3 items-center min-h-11"><input class="size-5" type="checkbox" name="npd" {% if sales.4 %}checked{% endif %} {% if !npd_ready %}disabled{% endif %}>Самозанятые · только закрытая проверка · активных авторов {{ profiles_npd }} {% if !npd_ready %}· терминал не настроен{% endif %}</label></fieldset>
+<a href="/admin/payouts/npd-register" class="admin-link inline-flex min-h-11 items-center">Реестр НПД и сверка с ФНС →</a>
+{% if npd_ready || sales.4 %}<details><summary>Отдельный пилот НПД</summary><label class="flex gap-3 items-center min-h-11"><input type="checkbox" name="npd" {% if sales.4 %}checked{% endif %}>Только участники пилота. Отключите НПД на общей кассе перед выбором.</label></details>{% endif %}
 {% if sales_edit %}<button type="submit" class="primary-button min-h-11">Сохранить режим продаж</button>{% else %}<p>Для изменения режима нужен повторный вход владельца.</p>{% endif %}
 </fieldset></form>
 <details {% if !direct && !agent %}open{% endif %}><summary class="cursor-pointer font-semibold py-3">Готовность платных модулей</summary>
@@ -40,7 +41,7 @@
 <a class="admin-link inline-flex min-h-11 items-center" href="/admin/elba">Настроить допуск и активацию →</a></details>
 <details><summary class="cursor-pointer font-semibold py-3">История режимов · МСК</summary>
 {% if sales_log.is_empty() %}<p>Используется исходная настройка сервера.</p>{% endif %}
-{% for (rev,time,scope,own,ip_enabled,ooo_enabled,npd) in sales_log %}<p class="text-sm py-2">{{ time }} · № {{ rev }} · {% if scope=="off" %}Остановлено{% else if scope=="smoke" %}Закрытая проверка{% else %}Публично{% if own %} · свои{% endif %}{% if ip_enabled %} · ИП{% endif %}{% if ooo_enabled %} · ООО{% endif %}{% endif %}{% if npd %} · НПД{% endif %}</p>{% endfor %}</details>
+{% for (rev,time,scope,own,ip_enabled,ooo_enabled,npd,shared) in sales_log %}<p class="text-sm py-2">{{ time }} · № {{ rev }} · {% if scope=="off" %}Остановлено{% else if scope=="smoke" %}Закрытая проверка{% else %}Публично{% if own %} · свои{% endif %}{% if ip_enabled %} · ИП{% endif %}{% if ooo_enabled %} · ООО{% endif %}{% endif %}{% if shared %} · НПД на MSPOS-K{% endif %}{% if npd %} · НПД на отдельном терминале{% endif %}</p>{% endfor %}</details>
 <nav class="flex flex-wrap gap-4 border-t pt-3 text-sm" aria-label="Другие расчёты"><a class="admin-link" href="/admin/exchange">Биржа →</a><a class="admin-link" href="/admin/payments/support">Этапы поддержки →</a><a class="admin-link" href="/admin/elba">Счета компаний →</a></nav>
 </section>
 <section id="payment-display" class="surface mt-5 space-y-3">
