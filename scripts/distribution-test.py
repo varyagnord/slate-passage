@@ -53,6 +53,45 @@ def request(form=None, source=origin, auth=True, endpoint=None):
     return docker(*args, "http://127.0.0.1:8080" + endpoint if endpoint else path)
 
 
+def order_checks():
+    order="00000000-0000-4000-8000-000000000081"
+    path="/account/orders/"+order
+    buyer="00000000-0000-4000-8000-000000000082"
+    sql(f"""INSERT INTO users(id,username,display_name,ref_code,email,email_verified_at)
+    VALUES('{buyer}','fixture_order','Покупатель','order-fixture','buyer@example.invalid',now());
+    INSERT INTO customer_sessions VALUES(decode('{digest}','hex'),'{buyer}',now()+interval '10 minutes',now()+interval '1 day');
+    INSERT INTO orders (id,buyer_id,total_kopecks,provider,status,fiscal_receipt_status)
+    VALUES('{order}','{buyer}',1000,'cloudpayments','pending','pending_payment');
+    INSERT INTO cloudpayments_orders(order_id,smoke,is_test,email,terminal_public_id,fiscal_source)
+    VALUES('{order}',true,false,'buyer@example.invalid','isolated','mspos');
+    UPDATE modules SET slug='store-contact-schema',title='Визитка магазина в Schema.org' WHERE id=(SELECT id FROM modules LIMIT 1);
+    INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,builtin_license,activation_mode,pending_slots,sale_legal_model)
+    SELECT '{order}',id,seller_id,1,1000,1000,0,1000,false,'deferred',1,'direct_platform' FROM modules WHERE slug='store-contact-schema';""")
+    def get(state,hint="",fragment=False):
+        args=["exec",site,"curl","-siS","-H","Host: miropencart.ru","-b","__Host-miropencart-customer="+token]
+        if fragment:
+            args.extend(["-H","HX-Request: true"])
+        page=docker(*args,"http://127.0.0.1:8080"+path+hint)
+        assert b" 200 " in page.splitlines()[0] and b"no-store" in page, page[:180]
+        assert ('data-order-state="'+state+'"').encode() in page, page[:150]
+        assert (b"<html" not in page)==fragment
+        assert (b"data-order-pay" in page)==(state in ("ready","unavailable"))
+        return page
+    assert b'data-order-state' not in request(endpoint=path,auth=False)
+    get("ready")
+    get("checking","?payment=success")
+    get("checking","?payment=fail",True)
+    get("unavailable","?payment=unavailable")
+    sql(f"UPDATE orders SET status='failed' WHERE id='{order}'")
+    get("failed","?payment=success")
+    sql(f"UPDATE orders SET status='paid',paid_at=now(),external_payment_id='775551',fiscal_receipt_status='submitted' WHERE id='{order}'")
+    get("paid","?payment=fail",True)
+    get("paid","?payment=fail")
+    sql(f"UPDATE orders SET status='refunded',fiscal_receipt_status='refund_confirmed' WHERE id='{order}'")
+    get("refunded","?payment=success")
+    print("PASS authenticated order, untrusted redirects, fragment and terminal states")
+
+
 def fiscal_checks():
     endpoint = "/admin/payments/fiscal"
     def change(rev, mode, code=303, **args):
@@ -367,6 +406,7 @@ try:
          VALUES(decode('{digest}','hex'),'019af100-0000-7000-8000-000000000001',
          now()+interval '3 minutes',now(),now())""")
     fiscal_checks()
+    order_checks()
     newsroom_checks()
     provider_checks()
     page = request()

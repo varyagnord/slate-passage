@@ -1,24 +1,68 @@
 {% extends "base.html" %}
-{% block title %}{{ "Заказ — Мир OpenCart"|tr }}{% endblock %}
+{% block title %}{{ status|tr }} · {{ title }} — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/order-return.js"|asset }}"></script>{% endblock %}
 {% block content %}
-<section class="mx-auto max-w-xl space-y-4">
-  <a class="admin-link" href="{{ ""|locale_prefix }}/account">{{ "В кабинет"|tr }}</a>
+<section class="mx-auto max-w-2xl">
+  <a class="admin-link inline-flex min-h-11 items-center gap-2 text-sm" href="{{ ""|locale_prefix }}/account">← {{ "Мои заказы"|tr }}</a>
   {% block order_card %}
-  <div id="order-card" class="surface space-y-4"{% if live_poll %} data-order-ws-id="{{ id }}" hx-get="{{ ""|locale_prefix }}/account/orders/{{ id }}" hx-trigger="every 5s [!document.hidden && !window.__miroOrderWsOpen]" hx-swap="outerMorph transition:true" hx-status:4xx="swap:none" hx-status:5xx="swap:none"{% endif %}>
-    <h1 class="text-2xl font-bold">{{ title }}</h1>
-    <p class="text-sm text-slate-600" role="status">{{ status|tr }}</p>
-    {% if smoke %}<p class="text-sm text-(--muted)">{{ "Закрытый заказ"|tr }}</p>{% endif %}
-    {% if is_test %}<p class="rounded-lg bg-blue-50 p-3 text-sm">{{ "Тестовый заказ"|tr }}</p>{% endif %}
-    <dl class="space-y-2 border-y border-slate-200 py-3">
-      <div class="flex justify-between gap-2"><dt>{{ "Лицензии"|tr }}</dt><dd>{{ qty }} × {{ unit }}</dd></div>
-      <div class="flex justify-between gap-2 font-semibold"><dt>{{ "Итого"|tr }}</dt><dd>{{ total }}</dd></div>
-      {% if let Some(refund) = refunded %}<div class="flex justify-between gap-2"><dt>{{ "Возвращено"|tr }}</dt><dd>{{ refund }}</dd></div>{% endif %}
-    </dl>
+  <div id="order-card" data-order-state="{{ view }}" data-id="{{ id }}" class="surface space-y-5"{% if live_poll %} data-order-ws-id="{{ id }}" hx-get="{{ ""|locale_prefix }}/account/orders/{{ id }}{% if view=="checking" %}?payment=success{% else if view=="unavailable" %}?payment=unavailable{% endif %}" hx-trigger="every 5s [!document.hidden{% if !receipt_pending && view!="checking" %} && !window.__miroOrderWsOpen{% endif %}]" hx-swap="outerMorph transition:true" hx-status:4xx="swap:none" hx-status:5xx="swap:none"{% endif %}>
+    <header class="text-center" role="status" aria-live="polite">
+      <svg class="mx-auto mb-2" aria-hidden="true" width="116" height="82" viewBox="0 0 116 82" fill="none">
+        <ellipse cx="58" cy="41" rx="54" ry="17" transform="rotate(-24 58 41)" stroke="#EBA815" stroke-width="3"/>
+        <circle cx="103" cy="20" r="5" fill="#FACC15" stroke="#121212" stroke-width="2"/>
+        <circle cx="15" cy="31" r="3" fill="#2563EB"/>
+        {% if view=="paid" && !is_test %}
+        <circle cx="58" cy="41" r="32" fill="#15803D"/><path d="m43 41 10 10 20-21" stroke="white" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+        {% else if view=="failed" || view=="expired" || view=="cancelled" || view=="unavailable" %}
+        <circle cx="58" cy="41" r="32" fill="#FACC15" stroke="#121212" stroke-width="2"/><path d="M58 25v18m0 12v1" stroke="#121212" stroke-width="6" stroke-linecap="round"/>
+        {% else %}
+        <circle cx="58" cy="41" r="32" fill="#1D4ED8"/>
+        {% if view=="refunded" %}<path d="M47 36h17a10 10 0 0 1 0 20H52M54 26 44 36l10 10" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        {% else %}<path d="M58 23v19l12 7" stroke="white" stroke-width="5" stroke-linecap="round"/>{% endif %}
+        {% endif %}
+      </svg>
+      <h1 class="text-2xl font-bold tracking-tight sm:text-3xl">{{ status|tr }}</h1>
+      {% if let Some(license) = license_status %}<p class="mt-2 text-(--muted)">{{ license|tr }}</p>{% endif %}
+      {% if view=="failed" || view=="expired" || view=="checking" || view=="unavailable" %}
+      <p class="mx-auto mt-2 max-w-md text-(--muted)">{{ "Если деньги списались, не платите повторно. Проверьте статус заказа или обратитесь в поддержку."|tr }}</p>
+      {% endif %}
+    </header>
+    <div class="rounded-2xl border border-(--border) bg-(--surface-warm) p-4 sm:p-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0 flex-1 basis-56"><h2 class="text-lg font-bold break-words">{{ title }}</h2>
+          <p class="mt-1 text-sm text-(--muted)">{{ "Лицензии"|tr }} · {{ qty }} × {{ unit }}</p></div>
+        <div><p class="text-sm text-(--muted)">{{ "Итого"|tr }}</p><strong class="text-2xl tracking-tight tabular-nums">{{ total }}</strong></div>
+      </div>
+      {% if let Some(refund) = refunded %}<p class="mt-2 font-semibold">{{ "Возвращено"|tr }} · {{ refund }}</p>{% endif %}
+      <div class="mt-4 flex flex-wrap justify-between gap-2 border-t border-(--border) pt-3 text-sm text-(--muted)">
+        <span>{{ ordered }} {{ "МСК"|tr }}</span>
+        {% if smoke %}<span>{{ "Закрытый заказ"|tr }}</span>{% endif %}
+        {% if is_test %}<strong>{{ "Тестовый заказ"|tr }}</strong>{% endif %}
+      </div>
+      <p class="mt-1 select-all break-all font-mono text-xs text-(--muted)">№ {{ id }}</p>
+    </div>
+    {% if !files.is_empty() %}
+      <div class="grid gap-2">{% for file in files %}<a class="primary-button min-h-12" href="{{ file.href }}">{{ "Скачать"|tr }} {{ file.label }} · {{ file.version }}</a>{% endfor %}</div>
+    {% endif %}
+    {% if can_pay %}
+      <form method="post" action="/account/orders/{{ id }}" data-order-pay>
+        <button type="submit" class="primary-button min-h-12 w-full">{{ "Перейти к оплате"|tr }} →</button>
+        <p data-window-note hidden class="mt-2 text-center text-sm text-(--muted)">{{ "Оплата откроется в отдельном окне. Статус заказа обновится автоматически."|tr }}</p>
+      </form>
+    {% else if view=="failed" %}
+      <a class="primary-button w-full" href="{{ ""|locale_prefix }}/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }} →</a>
+    {% endif %}
+    {% if view=="checking" || view=="expired" || view=="unavailable" || receipt_pending %}
+      <form method="get" action="{{ ""|locale_prefix }}/account/orders/{{ id }}">
+        {% if view=="checking" %}<input type="hidden" name="payment" value="success">{% endif %}
+        <button class="admin-link min-h-11 w-full cursor-pointer">{{ "Обновить статус"|tr }} ↻</button>
+      </form>
+    {% endif %}
     {% if !domains.is_empty() %}
     <div>
       <h2 class="font-semibold">{{ "Домены для активации"|tr }}</h2>
       <ul class="mt-2 text-sm">{% for domain in domains %}<li>{{ domain }}</li>{% endfor %}</ul>
-      {% if !activation.is_empty() %}<p class="mt-2 text-sm">{{ activation }}</p>{% endif %}
+      {% if !activation.is_empty() %}<p class="mt-2 text-sm">{{ activation|tr }}</p>{% endif %}
     </div>
     {% endif %}
     {% if let Some(bill) = invoice %}
@@ -54,27 +98,19 @@
     {% if !receipt_email.is_empty() && !is_test %}
     <p class="text-sm break-words text-(--muted)">{{ "Адрес для электронного чека ·"|tr }} {{ receipt_email }}</p>
     {% endif %}
-    {% if receipt_pending %}<p class="text-sm text-(--muted)" role="status">{{ "Ждём подтверждение чека от платёжной системы."|tr }}</p>{% endif %}
+    {% if receipt_pending %}<p class="text-sm text-(--muted)" role="status">{{ "Ждём подтверждения кассового чека."|tr }}</p>{% endif %}
     {% if !receipts.is_empty() %}
     <section>
       <h2 class="font-semibold">{{ "Кассовые чеки"|tr }}</h2>
       <ul class="mt-2">
-        {% for (kind,url) in receipts %}
-        <li><a class="admin-link" href="{{ url }}" rel="noopener noreferrer" target="_blank">{% if *kind == "Income" %}{{ "Чек оплаты"|tr }}{% else %}{{ "Чек возврата"|tr }}{% endif %}</a></li>
+        {% for (kind,url,fd) in receipts %}
+        <li><a class="admin-link" href="{{ url }}" rel="noopener noreferrer" target="_blank">{% if *kind == "Income" %}{{ "Чек оплаты"|tr }}{% else %}{{ "Чек возврата"|tr }}{% endif %}{% if !fd.is_empty() %} · {{ "ФД №"|tr }} {{ fd }}{% endif %} ↗</a></li>
         {% endfor %}
       </ul>
     </section>
     {% endif %}
-    {% if can_pay %}
-    <form method="post" action="/account/orders/{{ id }}"><button type="submit" class="primary-button">{{ "Перейти к оплате"|tr }}</button></form>
-    {% endif %}
-    {% if let Some(license) = license_status %}
-    <section class="space-y-2 border-t border-(--border) pt-3">
-      <h2 class="font-semibold">{{ "Лицензия"|tr }}</h2>
-      <p class="text-sm">{{ license }}</p>
-      {% for file in files %}<a class="admin-link inline-flex min-h-11 items-center" href="{{ file.href }}">{{ "Скачать"|tr }} {{ file.label }} · {{ file.version }}</a>{% endfor %}
-    </section>
-    {% endif %}
+    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-(--border) pt-3 text-sm">
+      <a class="admin-link inline-flex min-h-11 items-center" href="{{ ""|locale_prefix }}/contact-admin">{{ "Связь с администрацией"|tr }} →</a>
     {% if let Some(url) = review_url %}
       <a class="admin-link" href="{{ url }}">{{ "Оставить отзыв"|tr }}</a>
     {% endif %}
@@ -83,6 +119,7 @@
     {% else if !smoke %}
       <a class="admin-link" href="{{ ""|locale_prefix }}/module/{{ slug }}">{{ "К карточке модуля"|tr }}</a>
     {% endif %}
+    </div>
   </div>
   {% endblock %}
 </section>

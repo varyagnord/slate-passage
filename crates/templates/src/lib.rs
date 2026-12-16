@@ -1346,6 +1346,8 @@ pub struct DownloadView {
 #[derive(Template)]
 #[template(path = "cloud_order.html")]
 pub struct CloudOrderTemplate {
+    pub view: &'static str,
+    pub ordered: String,
     pub review_url: Option<String>,
     pub invoice: Option<InvoiceDetails>,
     pub documents: Vec<(String, &'static str, bool)>,
@@ -1365,7 +1367,7 @@ pub struct CloudOrderTemplate {
     pub total: Kopecks,
     pub refunded: Option<Kopecks>,
     pub domains: Vec<String>,
-    pub receipts: Vec<(String,String)>,
+    pub receipts: Vec<(String,String,String)>,
     pub receipt_email: String,
     pub receipt_pending: bool,
     pub smoke: bool,
@@ -1376,6 +1378,8 @@ pub struct CloudOrderTemplate {
 #[derive(Template)]
 #[template(path = "cloud_order.html", block = "order_card")]
 pub struct CloudOrderCardBlockTemplate {
+    pub view: &'static str,
+    pub ordered: String,
     pub review_url: Option<String>,
     pub invoice: Option<InvoiceDetails>,
     pub documents: Vec<(String, &'static str, bool)>,
@@ -1394,7 +1398,7 @@ pub struct CloudOrderCardBlockTemplate {
     pub total: Kopecks,
     pub refunded: Option<Kopecks>,
     pub domains: Vec<String>,
-    pub receipts: Vec<(String, String)>,
+    pub receipts: Vec<(String,String,String)>,
     pub receipt_email: String,
     pub receipt_pending: bool,
     pub smoke: bool,

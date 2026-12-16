@@ -747,6 +747,8 @@ async fn receipt(
 
 #[derive(sqlx::FromRow)]
 struct OrderView {
+    checked: bool,
+    ordered: String,
     module_id: Uuid,
     provider: String,
     title: String,
@@ -770,7 +772,29 @@ struct OrderView {
     npd_kkt:bool,
 }
 
+#[derive(Deserialize)]
+pub struct ReturnHint {
+    payment: Option<String>,
+}
+
+// Browser return URLs are untrusted navigation hints. Only our ledger can
+// authorize downloads or decide the outcome of an initiated payment.
+fn result_view(status:&str, expired:bool, checked:bool, hint:Option<&str>, bank:bool) -> &'static str {
+    match status {
+        "paid" => "paid",
+        "refunded" => "refunded",
+        "failed" => "failed",
+        "pending" if bank => "invoice",
+        "pending" if expired => "expired",
+        "pending" if checked || matches!(hint,Some("success"|"fail")) => "checking",
+        "pending" if hint==Some("unavailable") => "unavailable",
+        "pending" => "ready",
+        _ => "cancelled",
+    }
+}
+
 pub async fn order(
+    axum::extract::Query(hint): axum::extract::Query<ReturnHint>,
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Path(id): Path<Uuid>,
@@ -780,7 +804,9 @@ pub async fn order(
         .await?
         .ok_or(AppError::Unauthorized)?;
     let row: OrderView = sqlx::query_as(
-        "SELECT m.id AS module_id,m.title,m.slug,o.status,o.provider,(coalesce(p.expires_at,b.expires_at)<=clock_timestamp()) AS expires,coalesce(p.is_test,b.is_test,true) AS is_test,
+        "SELECT p.checked_at IS NOT NULL AS checked,
+                to_char(coalesce(o.paid_at,o.created_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY · HH24:MI') AS ordered,
+                m.id AS module_id,m.title,m.slug,o.status,o.provider,(coalesce(p.expires_at,b.expires_at)<=clock_timestamp()) AS expires,coalesce(p.is_test,b.is_test,true) AS is_test,
                 o.total_kopecks AS total,i.unit_price_kopecks AS unit,i.qty,i.bound_domains AS domains,
                 EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.kind='grant' AND a.delivered_at IS NULL) AS activation_pending,
                 EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.kind='grant' AND a.delivered_at IS NOT NULL) AS activation_delivered,
@@ -794,7 +820,8 @@ pub async fn order(
          JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
          WHERE o.id=$1 AND o.buyer_id=$2 AND (p.order_id IS NOT NULL OR b.order_id IS NOT NULL)"
     ).bind(id).bind(buyer.id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
-    let can_pay = row.provider=="cloudpayments" && row.status=="pending" && !row.expires
+    let view=result_view(&row.status,row.expires,row.checked,hint.payment.as_deref(),row.provider=="bank_invoice");
+    let can_pay = matches!(view,"ready"|"unavailable") && row.provider=="cloudpayments" && row.status=="pending" && !row.expires
         && (!row.npd_kkt || super::npd::card_ready(&state))
         && payment_credentials(&state,row.npd_kkt,row.is_test,row.terminal_public_id.as_deref()).is_some()
         && (!row.smoke || smoke_target(&state,&row.slug,&buyer));
@@ -880,8 +907,8 @@ pub async fn order(
         )
     };
     let receipts_fut = async {
-        sqlx::query_as::<_, (String, String)>(
-            "SELECT kind,receipt_url FROM cloudkassir_receipts
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT kind,receipt_url,coalesce(document_number,'') FROM cloudkassir_receipts
             WHERE order_id=$1 AND confirmed_at IS NOT NULL AND NOT $2 ORDER BY received_at",
         )
         .bind(id)
@@ -906,13 +933,17 @@ pub async fn order(
     };
     let (invoice, documents, receipts, files, can_review) =
         tokio::try_join!(invoice_fut, docs_fut, receipts_fut, files_fut, can_review_fut)?;
-    let status = match row.status.as_str() {
-        "pending" if row.expires => "Срок ссылки истёк. Если оплата прошла, ожидаем подтверждение.",
-        "pending" => "Ожидается подтверждение оплаты",
+    let status = match view {
         "paid" if row.is_test => "Тестовая оплата подтверждена",
-        "paid" => "Оплата подтверждена",
+        "paid" if row.refunded>0 => "Частичный возврат",
+        "paid" => "Заказ оплачен",
         "refunded" => "Выполнен полный возврат",
-        "failed" => "Оплата отклонена. Оформите новый заказ, чтобы повторить попытку.",
+        "failed" => "Оплата отклонена",
+        "expired" => "Срок ссылки истёк",
+        "checking" => "Проверяем оплату",
+        "unavailable" => "Не удалось открыть оплату",
+        "invoice" => "Оплата по счёту",
+        "ready" => "Ожидает оплаты",
         _ => "Заказ отменён",
     };
     let activation = if row.status != "paid" || row.is_test || row.domains.is_empty() {
@@ -944,6 +975,7 @@ pub async fn order(
     });
     if headers.contains_key("hx-request") {
         let mut response = visitor::no_store(HtmlTemplate(CloudOrderCardBlockTemplate {
+            view, ordered: row.ordered,
             invoice,
             documents,
             id: id.to_string(),
@@ -973,6 +1005,7 @@ pub async fn order(
         return Ok(response);
     }
     let mut response = visitor::no_store(HtmlTemplate(CloudOrderTemplate {
+            view, ordered: row.ordered,
         lang,
         invoice,
         documents,
@@ -1120,8 +1153,8 @@ fn order_payload(invoice: &Invoice, id: Uuid, buyer: Uuid, base: &str, path: &st
     let mut payload = json!({
         "Amount": decimal(invoice.amount), "Currency": "RUB", "Description": invoice.title,
         "RequireConfirmation": false, "SendEmail": false, "InvoiceId": id, "AccountId": buyer,
-        "OfferUri": format!("{base}/legal/offer"), "SuccessRedirectUrl": format!("{base}{path}"),
-        "FailRedirectUrl": format!("{base}{path}"),
+        "OfferUri": format!("{base}/legal/offer"), "SuccessRedirectUrl": format!("{base}{path}?payment=success"),
+        "FailRedirectUrl": format!("{base}{path}?payment=fail"),
     });
     if invoice.fiscal_source!="mspos" {
         payload["Email"] = json!(invoice.email);
@@ -1179,10 +1212,7 @@ pub async fn pay_link(
         .and_then(|r| r.model)
         .filter(|m| payment_url(&m.url))
     else {
-        return Ok(visitor::no_store((
-            StatusCode::BAD_GATEWAY,
-            "Платёжная страница CloudPayments временно недоступна. Повторите попытку из кабинета.",
-        )));
+        return Ok(visitor::no_store(Redirect::to(&format!("{path}?payment=unavailable"))));
     };
     sqlx::query(
         "UPDATE cloudpayments_orders SET payment_url=$2,provider_order_id=$3 WHERE order_id=$1",
@@ -1698,6 +1728,20 @@ fn fixed_sale_fee(legal_model: &str, staff_rate: Option<i16>) -> Option<i16> {
 mod tests {
     use super::*;
     #[test]
+    fn browser_cannot_confirm_payment_or_override_refund() {
+        for hint in [Some("success"),Some("fail"),Some("unavailable"),None] {
+            assert_eq!(result_view("pending",false,true,hint,false),"checking");
+            assert_eq!(result_view("paid",false,true,hint,false),"paid");
+            assert_eq!(result_view("refunded",false,true,hint,false),"refunded");
+            assert_eq!(result_view("failed",false,false,hint,false),"failed");
+            assert_eq!(result_view("pending",true,false,hint,false),"expired");
+            assert_eq!(result_view("pending",false,false,hint,true),"invoice");
+        }
+        assert_eq!(result_view("pending",false,false,Some("success"),false),"checking");
+        assert_eq!(result_view("pending",false,false,None,false),"ready");
+    }
+
+    #[test]
     fn mspos_order_is_acquiring_only() {
         let mut order = Invoice {
             fiscal_source:"mspos".into(), amount: 1000, title: "Модуль".into(), email: "private@example.org".into(),
@@ -1710,6 +1754,8 @@ mod tests {
         assert_eq!(body.as_object().unwrap().len(), 10);
         assert_eq!(body["Amount"], json!(10.0));
         assert_eq!(body["SendEmail"], false);
+        assert_eq!(body["SuccessRedirectUrl"],"https://example.org/order?payment=success");
+        assert_eq!(body["FailRedirectUrl"],"https://example.org/order?payment=fail");
         assert!(body.get("JsonData").is_none() && body.get("Email").is_none());
         assert!(!body.to_string().contains("private"));
         order.fiscal_source="cloud_checks".into();
