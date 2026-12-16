@@ -94,7 +94,7 @@ impl Order {
     }
 
     fn pilot_block(&self, actor: Uuid) -> Option<&'static str> {
-        if self.smoke && !(self.local_kkt && !self.is_test && self.total_kopecks == 1000
+        if self.smoke && !(self.local_kkt && !self.is_test && matches!(self.total_kopecks, 1000 | 2000)
             && actor == super::admin_access::OWNER) {
             return Some("Для этой закрытой покупки возврат недоступен.");
         }
@@ -602,6 +602,9 @@ mod tests {
         };
         assert!(order.pilot_block(owner).is_some());
         order.mspos_confirmed = true;
+        assert!(order.pilot_block(owner).is_none());
+        assert!(order.pilot_block(Uuid::nil()).is_some());
+        order.total_kopecks = 2000;
         assert!(order.pilot_block(owner).is_none());
         assert!(order.pilot_block(Uuid::nil()).is_some());
         order.total_kopecks = 1001;

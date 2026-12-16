@@ -23,7 +23,7 @@ final class ReceiptEngine {
         final long amount;
         Job(String source,String id,boolean refund,long amount,String title,String email){
             if(!"mspos".equals(source) || !id.matches("[a-zA-Z0-9_:-]{1,96}") ||
-                amount<=0 || amount>1000 || (!refund && amount!=1000) ||
+                amount<=0 || amount>2000 || (!refund && amount!=1000 && amount!=2000) ||
                 !"Право использования модуля «Визитка магазина в Schema.org»".equals(title) ||
                 email.length()>64 || !CONTACT.matcher(email).matches()) throw new IllegalArgumentException();
             this.operation=id;

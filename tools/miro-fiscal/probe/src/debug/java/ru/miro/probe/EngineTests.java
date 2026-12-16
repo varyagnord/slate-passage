@@ -31,7 +31,8 @@ final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
     public boolean unresolved(){return review;}
     public String pending(){return pending;}
     public void save(String value){pending=value;}
-    public String total(){return broken?"9.99":"10.00";}
+    String expected="10.00";
+    public String total(){return broken?"9.99":expected;}
     public boolean ready(){return true;}
     public boolean open(){return opened;}
     public long last(){return fd;}
@@ -41,7 +42,28 @@ final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
     Shift.Action tick(long age, ReceiptEngine.Job job,boolean paper)throws Exception{
         return ReceiptEngine.tick(this,this,true,age,job,paper);
     }
+    static void amounts()throws Exception{
+        String title="Право использования модуля «Визитка магазина в Schema.org»";
+        String email="test@example.invalid";
+        new ReceiptEngine.Job("mspos","sale20",false,2000,title,email);
+        new ReceiptEngine.Job("mspos","refund20",true,2000,title,email);
+        for (long bad:new long[]{0,999,1001,1999,2001}) {
+            try{new ReceiptEngine.Job("mspos","bad",false,bad,title,email);throw new AssertionError();}
+            catch(IllegalArgumentException expected){}
+        }
+        ReceiptEngine.Job job=new ReceiptEngine.Job("mspos","sale",false,1000,title,email);
+        EngineTests twenty=new EngineTests();
+        twenty.expected="20.00";twenty.opened=true;
+        ReceiptEngine.Job sale=new ReceiptEngine.Job("mspos","sale20",false,2000,title,email);
+        check(twenty.tick(0,sale,false)==ACCEPT);
+        check(twenty.tick(0,sale,false)==REVIEW);
+        check(twenty.tick(0,new ReceiptEngine.Job("mspos","refund20",true,2000,title,email),false)==ACCEPT);
+        twenty.expected="10.00";
+        check(twenty.tick(0,job,false)==ACCEPT);
+        check(twenty.tick(0,new ReceiptEngine.Job("mspos","refund10",true,1000,title,email),false)==ACCEPT);
+    }
     static void run(android.content.Context ctx)throws Exception{
+        amounts();
         String title="Право использования модуля «Визитка магазина в Schema.org»";
         String email="test@example.invalid";
         ReceiptEngine.Job job=new ReceiptEngine.Job("mspos","sale",false,1000,title,email);

@@ -30,7 +30,7 @@ use crate::{
     state::AppState,
 };
 
-const CLOSED_TEST_PRICE: i64 = 1_000;
+const CLOSED_TEST_PRICE: i64 = 2_000;
 
 pub(super) fn cloud_checks(state: &AppState) -> bool {
     state.config.cloudpayments_fiscal_mode == "cloud_checks"
@@ -329,6 +329,9 @@ pub async fn submit(
     let product = get_product(&mut *tx, &slug, true, smoke_target(&state,&slug,&buyer)).await?;
     let smoke = closed_test_card(&state,&product,&slug,&buyer);
     if smoke {
+        if form.displayed_kopecks != Some(CLOSED_TEST_PRICE) {
+            return Err(AppError::BadRequest("Цена изменилась. Обновите страницу и проверьте сумму.".into()));
+        }
         if method != "card" || form.quantity != 1 || !form.promo.trim().is_empty() {
             return Err(AppError::BadRequest("Закрытая проверка рассчитана на одну лицензию с оплатой картой.".into()));
         }

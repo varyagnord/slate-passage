@@ -22,6 +22,7 @@ use crate::{
 
 #[derive(Deserialize)]
 pub struct CheckoutForm {
+    pub(super) displayed_kopecks: Option<i64>,
     pub(super) request_id: Uuid,
     pub(super) quantity: i32,
     #[serde(default)]
@@ -419,7 +420,7 @@ pub async fn settings(
         } else if super::cloud_checkout::smoke_order(&state.db, &state).await?.is_some() {
             ("Закрытый заказ уже создан", "Новые заказы недоступны. Проверьте статус существующего заказа.", false)
         } else {
-            ("Оплаты включены · закрытая проверка", "Только одна покупка за 10 ₽ для выбранного покупателя. Публичные продажи отключены.", true)
+            ("Оплаты включены · закрытая проверка", "Только одна покупка за 20 ₽ для выбранного покупателя. Публичные продажи отключены.", true)
         }
     } else if state.config.cloudpayments_live_scope != "public" || (cloud_checks && !live_receipt_seen) {
         (stopped, "Публичные продажи пока не допущены.", false)
