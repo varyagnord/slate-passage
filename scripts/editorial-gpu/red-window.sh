@@ -14,14 +14,16 @@ generate() {
     python3 -c 'import json,sys;sys.exit(json.load(sys.stdin).get("done") is not True)'
 }
 idle() {
-  curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:11640/slots |python3 -c 'import sys,json;s=json.load(sys.stdin);sys.exit(not s or any(r.get("is_processing") is not False for r in s))'
+  curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:${1:-11640}/slots" |python3 -c 'import sys,json;s=json.load(sys.stdin);sys.exit(not s or any(r.get("is_processing") is not False for r in s))'
 }
 if [[ ${1:-} == restore ]]; then
   [[ -f /run/miro-art-window ]] || exit 0
   [[ $(cat /run/miro-art-window) == "${INVOCATION_ID:-}" ]] || exit 0
+  echo "Restoring GPU0"
+  fincore /opt/models/qwen4-atx-4.6/Qwen4-35B-A3B-ATX-24GB-4.6bpw.gguf || :
   for i in {1..3}; do
     systemctl start "$service" qwen4-bridge@0.service || continue
-    for j in {1..40}; do
+    for j in {1..68}; do
       if curl -fs --max-time 3 http://127.0.0.1:11640/health >/dev/null &&
          systemctl is-active --quiet qwen4-bridge@0.service &&
          python3 /opt/qwen4-red/warm-embed.py 0; then
@@ -37,14 +39,14 @@ if [[ ${1:-} == restore ]]; then
   done
   exit 1
 fi
-[[ ${1:-} =~ ^(smoke|[a-f0-9]{32})$ && ! -e /run/miro-art-window ]] || exit 2
+[[ ${1:-} =~ ^(smoke|compare|[a-f0-9]{32})$ && ! -e /run/miro-art-window ]] || exit 2
 exec 8>/run/miro-art.lock
 flock -n 8 || exit 2
 [[ ! -e /run/miro-art-window ]] || exit 2
 worker=(runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 "$home/venv/bin/python" -IBu "$home/bin/cover.py" "$1")
 "${worker[@]}" --check
 ! nft list table ip miro_window &>/dev/null || exit 3
-ready 11650; ready 11651; generate 11651
+ready 11650; ready 11651; idle 11641; generate 11651
 awk '/^MemAvailable:/{exit ($2 < 20*1024*1024)}' /proc/meminfo
 idle
 echo "${INVOCATION_ID:?Run inside systemd}" >/run/miro-art-window
@@ -64,4 +66,8 @@ idle; ready 11651
 echo "GPU1 accepted redirected request. GPU0 idle"
 systemctl stop "$service"
 ready 11650
-"${worker[@]}"
+if [[ $1 == compare ]]; then
+  "${worker[@]}"
+else
+  runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 /usr/bin/python3 -IBu /usr/local/lib/miro-warm.py "$home/venv/bin/python" -IBu "$home/bin/cover.py" "$1"
+fi

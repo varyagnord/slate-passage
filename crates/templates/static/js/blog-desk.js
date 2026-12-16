@@ -145,3 +145,70 @@
     }
   };
 })();
+
+(() => {
+  const button=document.getElementById('generate-art');
+  if(!button)return;
+  const form=button.form, url='/admin/blog/art/'+form.dataset.blogDraft;
+  const state=document.getElementById('art-state'), image=document.getElementById('art-result');
+  const apply=document.getElementById('apply-art'), cover=form.elements.cover;
+  let timer, pending=false, saving=false;
+  async function check(){
+    clearTimeout(timer);
+    if(pending||saving)return;
+    pending=true;
+    try{
+      const res=await fetch(url,{cache:'no-store'});
+      if(!res.ok)throw Error();
+      const {job,phase,online}=await res.json();
+      const busy=phase==='queued'||phase==='running';
+      button.disabled=busy;
+      button.textContent=busy?'Готовим обложку…':phase==='ready'?'Создать другой вариант':'Создать обложку';
+      state.textContent=({
+        empty:'Сюжет возьмём из поля выше или из заголовка. Вариант появится здесь и будет доступен 14 дней.',
+        queued:'Задание в очереди. Можно закрыть страницу и вернуться позже.',
+        running:'Готовим иллюстрацию. Текст можно продолжать редактировать.',
+        failed:'Три попытки не удались. Проверьте Red и повторите.',
+        ready:'Обложка готова. Выберите её и сохраните черновик. Новый вариант заменит этот предпросмотр.'
+      })[phase];
+      if(!online && (busy||phase==='empty'))state.textContent+=' Red пока не на связи.';
+      image.hidden=apply.hidden=phase!=='ready';
+      if(phase==='ready')image.src='/admin/blog/illustrations/'+job;
+      if(busy)timer=setTimeout(check,12000);
+    }catch{
+      state.textContent='Не удалось проверить очередь. Повторим через минуту.';
+      timer=setTimeout(check,60000);
+    }finally{pending=false}
+  }
+  button.onclick=async()=>{
+    if(saving||pending)return;
+    const prompt=[document.getElementById('post-title').value,document.getElementById('art-scene').value].map(x=>x.trim()).filter(Boolean).join('. ').replace(/\s+/g,' ').slice(0,900);
+    if(prompt.length<8){state.textContent='Опишите сюжет подробнее, хотя бы в 8 символах.';return}
+    saving=button.disabled=apply.disabled=true;
+    try{
+      const res=await fetch(url,{method:'POST',body:new URLSearchParams({prompt})});
+      if(!res.ok && res.status!==409)throw Error();
+      await res.json().catch(()=>null);
+    }catch{state.textContent='Не удалось отправить задание. Проверьте вход в кабинет.';button.disabled=false;return}
+    finally{saving=apply.disabled=false}
+    check();
+  };
+  apply.onclick=async()=>{
+    if(saving||pending)return;
+    saving=button.disabled=apply.disabled=true;
+    const before=cover.value;
+    state.textContent='Сохраняем в медиатеку…';
+    try{
+      const source=await fetch(image.src);
+      if(!source.ok||source.headers.get('content-type')!=='image/avif')throw Error();
+      const res=await fetch('/admin/media/upload',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await source.blob()});
+      const media=await res.json();
+      if(!res.ok||!/^\/media\/images\/[0-9a-f-]{36}\.avif$/.test(media.url))throw Error();
+      if(before!==cover.value){state.textContent='Вы уже поменяли обложку. Вариант сохранён в медиатеку.';return}
+      cover.value=media.url;cover.dispatchEvent(new Event('input',{bubbles:true}));cover.dispatchEvent(new Event('change'));
+      state.textContent='Выбрано. Сохраните черновик, чтобы закрепить обложку.';
+    }catch{state.textContent='Не удалось сохранить обложку. Повторите попытку.'}
+    finally{saving=button.disabled=apply.disabled=false}
+  };
+  check();
+})();

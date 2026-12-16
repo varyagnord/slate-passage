@@ -354,6 +354,39 @@ def blog_checks():
     desk = "/admin/blog"
     assert b'id="rules"' in call(desk, code=200)
     assert b'blog-desk.js' in call(desk, code=200)
+    # Disposable database only. Exercise a real AVIF through the worker and editor.
+    art_id="00000000-0000-4000-8000-000000000057"
+    art=desk+"/art/"+art_id
+    key=secrets.token_hex(32)
+    sql(f"""INSERT INTO blog_art_worker(digest) VALUES(decode('{hashlib.sha256(key.encode()).hexdigest()}','hex'));
+        INSERT INTO ai_blog_drafts(id,author_id,topic,source_lang,status,content)
+        VALUES('{art_id}','019af100-0000-7000-8000-000000000001','Test','ru','ready',
+        '{{"title":"Test storefront","excerpt":"Test","content":"Sample article"}}');""")
+    def worker(action,key,lease=None):
+        args=["exec",site,"curl","-siS","-H","Host: miropencart.ru","-H","Authorization: Bearer "+key,"-X","POST"]
+        if lease:
+            args+=["-H","X-Art-Lease: "+lease,"-H","Content-Type: application/octet-stream","--data-binary","@/tmp/cover-test.avif"]
+        return docker(*args,"http://127.0.0.1:8080/webhooks/editorial-art/"+action)
+    assert b" 401 " in worker("claim","a"*64)[:60]
+    assert b" 403 " in request("prompt=storefront",source="https://invalid.example",endpoint=art)[:60]
+    assert b'generate-art' in call(desk+"?draft="+art_id,code=200)
+    call(art,dict(prompt="storefront"),200)
+    call(art,dict(prompt="storefront"),409)
+    taken=worker("claim",key)
+    assert b" 200 " in taken[:60],taken[:100]
+    job,lease,scene=json.loads(taken.split(b"\r\n\r\n",1)[1])[0]
+    assert scene=="storefront" and worker("claim",key).endswith(b"[]")
+    docker("exec",site,"sh","-ec","magick -size 1280x720 gradient:blue-green /tmp/test.png; avifenc -s 10 /tmp/test.png /tmp/cover-test.avif >/dev/null")
+    assert b" 409 " in worker("result/"+job,key,art_id)[:60]
+    for _ in range(2):
+        result=worker("result/"+job,key,lease)
+        assert b" 200 " in result[:60], result[:100]
+    location=desk+"/illustrations/"+job
+    assert b"ftypavif" in call(location,code=200)
+    assert b"ftypavif" not in request(auth=False,endpoint=location)
+    assert json.loads(call(art,code=200))["phase"]=="ready"
+    sql(f"DELETE FROM ai_blog_drafts WHERE id='{art_id}';DELETE FROM blog_art_worker")
+    print("PASS editorial queue, origin, lease, private preview, retry and worker isolation")
     plan = desk+"/plan"
     assert b" 303 " in request(auth=False,endpoint=plan).splitlines()[0]
     assert b"no-store" in request(endpoint=plan)

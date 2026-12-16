@@ -26,6 +26,7 @@ pub mod text_routes;
 pub mod auth;
 mod admin_access;
 pub mod blog;
+mod blog_art;
 mod editorial;
 mod brand;
 pub mod catalog;
@@ -286,6 +287,8 @@ pub fn main_router(state: AppState) -> Router {
                 .post(blog::publish_post)
                 .layer(DefaultBodyLimit::max(262_144)),
         )
+        .route("/admin/blog/art/{id}", get(blog_art::status).post(blog_art::create).layer(DefaultBodyLimit::max(8192)))
+        .route("/admin/blog/illustrations/{job}",get(blog_art::preview))
         .route("/admin/blog/plan", get(editorial::desk).post(editorial::update).layer(DefaultBodyLimit::max(8192)))
         .route("/admin/blog/rules", post(blog::save_rules).layer(DefaultBodyLimit::max(80_000)))
         .route("/admin/blog/drafts", post(blog::start_draft))
@@ -500,6 +503,8 @@ pub fn main_router(state: AppState) -> Router {
         .route("/account/dm-email", post(customer::save_dm_email_pref).layer(DefaultBodyLimit::max(1024)))
         .route("/account/oauth/{provider}/unlink", post(oauth::unlink))
         .route("/webhooks/community/{provider}",post(chat_bridge::receive).layer(DefaultBodyLimit::max(256_000)))
+        .route("/webhooks/editorial-art/claim", post(blog_art::claim))
+        .route("/webhooks/editorial-art/result/{job}",post(blog_art::finish).layer(DefaultBodyLimit::max(2097152)))
         .route("/webhooks/author-notify/{provider}",post(author_notifications::webhook_receive).layer(DefaultBodyLimit::max(64_000)))
         .route("/webhooks/inbound-email", post(author_notifications::inbound_email_webhook).layer(DefaultBodyLimit::max(512_000)))
         .route("/webhooks/banks/{stream}",post(bank_events::receive).layer(DefaultBodyLimit::max(64_000)))

@@ -392,9 +392,10 @@ pub async fn editor(
         view.draft_content = body;
         view.selected_modules = selected;
     } else if let Some(id) = query.draft {
-        let (lang, body): (String,sqlx::types::Json<crate::services::blog_drafts::DraftContent>) =
-            sqlx::query_as("SELECT source_lang,content FROM ai_blog_drafts WHERE id=$1 AND author_id=$2 AND status='ready'")
+        let (lang, body, cover): (String,sqlx::types::Json<crate::services::blog_drafts::DraftContent>,String) =
+            sqlx::query_as("SELECT source_lang,content,cover_url FROM ai_blog_drafts WHERE id=$1 AND author_id=$2 AND status='ready'")
             .bind(id).bind(admin.user_id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
+        view.cover=cover;
         view.draft_id = id.to_string();
         view.draft_lang = lang;
         view.draft_title = body.0.title;
@@ -494,6 +495,7 @@ pub async fn save_draft(
 ) -> Result<Redirect, AppError> {
     super::auth::require_same_origin(&state,&headers)?;
     let draft = form.draft_id.ok_or(AppError::NotFound)?;
+    crate::services::autopublish::dzen::check_media(&state,form.cover.as_deref().unwrap_or_default(),"",false).await?;
     let content = crate::services::blog_drafts::DraftContent {
         title: form.title,
         excerpt: form.excerpt,
@@ -504,13 +506,14 @@ pub async fn save_draft(
     }
     let mut tx=state.db.begin().await?;
     let result = sqlx::query(
-        "UPDATE ai_blog_drafts SET content=$3,source_lang=$4
+        "UPDATE ai_blog_drafts SET content=$3,source_lang=$4,cover_url=coalesce($5,cover_url)
         WHERE id=$1 AND author_id=$2 AND status='ready'",
     )
     .bind(draft)
     .bind(admin.user_id)
     .bind(sqlx::types::Json(&content))
     .bind(form.source_lang)
+    .bind(form.cover)
     .execute(&mut *tx)
     .await?;
     if result.rows_affected() == 0 {
@@ -523,6 +526,7 @@ pub async fn save_draft(
 
 #[derive(Deserialize)]
 pub struct PublishBlogForm {
+    cover: Option<String>,
     #[serde(default)] evidence:String,
     draft_id: Option<Uuid>,
     slug: String,

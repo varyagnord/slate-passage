@@ -1140,3 +1140,13 @@ fn rejects_active_and_broken_formats() {
     assert!(avatar_square(b"GIF89a").is_none());
     assert!(avatar_square(b"\x89PNG\r\n\x1a\n").is_none());
 }
+
+pub async fn check_art(bytes: &[u8]) -> anyhow::Result<()> {
+    ensure!(bytes.len() <= 2_097_152 && Format::from_bytes(bytes)? == Format::Avif, "Expected AVIF");
+    let work = Workspace::new()?;
+    let path = work.0.join("art.avif");
+    fs::write(&path,bytes).await?;
+    let info=inspect(&path).await?;
+    ensure!((info.width,info.height)==(1280,720) && info.delays.len()==1,"Expected a single 1280x720 frame");
+    decode(&path,0,&work.0.join("frame.png")).await
+}

@@ -121,8 +121,16 @@
   </div>
   <details class="space-y-3 rounded-xl border p-4" id="art-panel" hidden>
     <summary class="cursor-pointer font-semibold">Иллюстрации и схема процесса</summary>
-    <p class="text-sm">Подготовьте задание для художника или модели. Обложка показывает задачу, схема объясняет последовательность. Изображения на GPU пока не создаются.</p>
+    <p class="text-sm">Опишите один предмет или действие. Не указывайте данные клиентов и ключи.</p>
     <label class="block">Какое действие показать?<input id="art-scene" class="field-input w-full" maxlength="240" placeholder="Например, продавец сверяет заказ с уведомлением"></label>
+    {% if !draft_id.is_empty() %}
+    <div class="space-y-3 rounded-xl border p-4">
+      <button id="generate-art" class="inline-flex rounded-xl bg-blue-700 px-5 py-3 font-semibold text-white disabled:opacity-60" type="button" disabled>Создать обложку</button>
+      <p id="art-state" class="text-sm" role="status"></p>
+      <img id="art-result" hidden alt="Предложенная обложка" width="1280" height="720" class="rounded-xl w-full">
+      <button id="apply-art" class="admin-link" type="button" hidden>Выбрать обложку</button>
+    </div>
+    {% else %}<p class="text-sm">Генерация доступна в сохранённом черновике редакции.</p>{% endif %}
     <label class="block">Задание на обложку<textarea class="field-input w-full" id="art-brief" rows="6" readonly></textarea></label>
     <label class="block">Схема из 2–5 шагов, по строке на шаг<textarea class="field-input w-full" rows="4" id="flow-steps" maxlength="205" placeholder="Заказ создан&#10;Оплата подтверждена&#10;Отправлено уведомление"></textarea></label>
     <button class="admin-link" type="button" id="flow-auto">Взять подзаголовки</button>

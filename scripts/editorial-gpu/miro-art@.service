@@ -8,5 +8,6 @@ ExecStopPost=/usr/local/sbin/miro-art-window restore
 RuntimeMaxSec=360
 TimeoutStopSec=480
 MemoryMax=19G
+LimitMEMLOCK=21G
 MemorySwapMax=0
 UMask=0077
