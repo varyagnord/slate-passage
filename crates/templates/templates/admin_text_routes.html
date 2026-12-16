@@ -1,0 +1,70 @@
+<section id="text-routing" class="surface mt-5 space-y-4">
+  <h2 class="text-xl font-bold">Модели для текстов</h2>
+  {% if connection == "switched" %}<p role="status">Новые задачи используют выбранные модели. Готовые переводы сохранены.</p>
+  {% else if connection == "verified" %}<p role="status">Модель ответила. Подключение сохранено.</p>
+  {% else if connection == "removed" %}<p role="status">Подключение и ключ удалены из настроек сайта.</p>{% endif %}
+  <form method="post" action="/admin/ai/providers" class="space-y-4">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    <div class="grid gap-4 sm:grid-cols-2">
+      <label class="block min-w-0 text-sm font-medium">Переводы сайта
+        <select class="field-input mt-2" name="translations">
+          <option value="easy" {% if translations == "easy" %}selected{% endif %}>EasyTokens{% if !settings.model.is_empty() %} · {{ settings.model }}{% else %} · требуется настройка{% endif %}</option>
+          {% for p in profiles %}{% if p.connected %}<option value="{{ p.id }}" {% if translations == p.id %}selected{% endif %}>{{ p.title }} · {{ p.model }}</option>{% endif %}{% endfor %}
+        </select>
+        <span class="block mt-2 text-sm text-(--muted)">Каталог, блог, новости и документация</span>
+      </label>
+      <label class="block min-w-0 text-sm font-medium">Редакция блога
+        <select class="field-input mt-2" name="editorial">
+          <option value="easy" {% if editorial == "easy" %}selected{% endif %}>EasyTokens{% if !settings.model.is_empty() %} · {{ settings.model }}{% else %} · требуется настройка{% endif %}</option>
+          {% for p in profiles %}{% if p.connected %}<option value="{{ p.id }}" {% if editorial == p.id %}selected{% endif %}>{{ p.title }} · {{ p.model }}</option>{% endif %}{% endfor %}
+        </select>
+        <span class="block mt-2 text-sm text-(--muted)">Черновики, подсказки и правка текста</span>
+      </label>
+    </div>
+    <p class="text-sm text-(--muted)">Выбранный сервис получит текст и инструкции для обработки. Личные сообщения, голос и поиск сохранят свои настройки. При ошибке другой сервис автоматически не подключается.</p>
+    <button class="primary-button" name="action" value="switch">Применить выбор</button>
+  </form>
+</section>
+<section class="surface mt-5 space-y-3">
+  <h2 class="text-lg font-bold">Подключения</h2>
+  <p class="text-sm text-(--muted)">Подключите сервис, чтобы выбрать его выше. Проверка отправляет короткое «OK» и может стоить денег по тарифу провайдера.</p>
+  {% for p in profiles %}
+  <details class="border-t border-(--border) py-2" id="profile-{{ p.id }}" {% if connection == format!("error-{}",p.id) %}open{% endif %}>
+    <summary class="cursor-pointer min-h-11 py-3 font-semibold">{{ p.title }} <span class="text-sm font-normal text-(--muted)">· {% if p.active %}Используется{% else if p.connected %}Подключён{% else %}Подключить{% endif %}</span></summary>
+    {% if connection == format!("error-{}",p.id) %}<p role="alert">Проверка не прошла. Проверьте ключ, доступ к модели и баланс сервиса. Настройки не изменились.</p>{% endif %}
+    <form method="post" action="/admin/ai/providers" class="space-y-3">
+      <input type="hidden" name="revision" value="{{ revision }}">
+      <input type="hidden" name="vendor" value="{{ p.id }}">
+      <div class="grid gap-4 sm:grid-cols-2">
+      <label class="block text-sm font-medium min-w-0">Модель
+        {% if p.id == "alice" %}<select class="field-input mt-2" name="model">
+          {% for option in p.options %}<option {% if p.model == option.as_str() %}selected{% endif %} value="{{ option }}">{% if option == "aliceai-llm" %}Alice AI LLM{% else %}Alice AI LLM Flash{% endif %}</option>{% endfor %}</select>
+        {% else %}<input class="field-input mt-2" name="model" value="{{ p.model }}" list="models-{{ p.id }}" maxlength="120" spellcheck="false" required>
+        <datalist id="models-{{ p.id }}">{% for option in p.options %}<option value="{{ option }}"></option>{% endfor %}</datalist>{% endif %}
+      </label>
+      {% if p.id == "giga" %}
+      <label class="block text-sm font-medium">Тип доступа
+        <select class="field-input mt-2" name="param">
+          <option value="GIGACHAT_API_CORP" {% if p.param == "GIGACHAT_API_CORP" %}selected{% endif %}>Бизнес · по факту использования</option>
+          <option value="GIGACHAT_API_B2B" {% if p.param == "GIGACHAT_API_B2B" %}selected{% endif %}>Бизнес · пакет</option>
+          <option value="GIGACHAT_API_PERS" {% if p.param == "GIGACHAT_API_PERS" %}selected{% endif %}>Физическое лицо</option>
+        </select>
+      </label>
+      {% else if p.id == "alice" %}
+      <label class="block text-sm font-medium">Идентификатор каталога Yandex Cloud
+        <input class="field-input mt-2" name="param" value="{{ p.param }}" maxlength="64" required spellcheck="false">
+      </label>
+      {% endif %}
+      <label class="block text-sm font-medium">{% if p.id == "giga" %}Ключ авторизации без Basic{% else if p.id == "alice" %}API-ключ сервисного аккаунта{% else %}API-ключ Foundation Models{% endif %}
+        <input class="field-input mt-2" type="password" name="credential" autocomplete="new-password" maxlength="4096" {% if p.connected %}placeholder="Оставьте пустым, чтобы сохранить ключ"{% else %}required{% endif %}>
+      </label>
+      </div>
+      {% if p.active %}<p class="text-sm">После проверки новая модель сразу заменит текущую во всех задачах этого подключения. Чтобы удалить ключ, сначала выберите другой сервис.</p>{% endif %}
+      <button class="primary-button" name="action" value="check">Проверить и сохранить</button>
+      {% if p.connected && !p.active %}<button class="admin-link ml-3" name="action" value="remove" formnovalidate>Удалить подключение</button>{% endif %}
+    </form>
+  </details>
+  {% endfor %}
+</section>
+<h2 class="text-xl font-bold mt-6">EasyTokens и функции сайта</h2>
+<p class="text-sm mt-2 text-(--muted)">Базовое подключение EasyTokens необходимо для работы сайта. Здесь включаются функции и задаются общие лимиты для всех моделей.</p>

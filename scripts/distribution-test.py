@@ -52,6 +52,35 @@ def request(form=None, source=origin, auth=True, endpoint=None):
     return docker(*args, "http://127.0.0.1:8080" + endpoint if endpoint else path)
 
 
+def provider_checks():
+    endpoint = "/admin/ai/providers"
+    def post(**fields):
+        return request(urlencode(fields), endpoint=endpoint).splitlines()[0]
+
+    page = request(endpoint="/admin/ai")
+    assert b" 200 " in page.splitlines()[0] and b"no-store" in page
+    assert b"profile-giga" in page and b"profile-cloud" in page and b"profile-alice" in page
+    safe = dict(revision=1, action="switch", translations="easy", editorial="easy")
+    assert b" 403 " in request(urlencode(safe),"https://example.invalid",endpoint=endpoint).splitlines()[0]
+    assert b" 303 " in request(urlencode(safe),auth=False,endpoint=endpoint).splitlines()[0]
+    assert b" 400 " in post(**dict(safe,translations="alice"))
+    assert b" 400 " in post(revision=1,action="check",vendor="alice",model="wrong",param="folder123")
+    # Simulate previously verified profiles. No outbound network in this container.
+    sql("""UPDATE ai_text_routes SET config='{"profiles":{"alice":{"model":"aliceai-llm",
+        "param":"folder123","models":["aliceai-llm","aliceai-llm-flash"],"ciphertext":[72,17,99]}}}'""")
+    page = request(endpoint="/admin/ai")
+    assert b'ciphertext' not in page and b'72,17,99' not in page
+    assert b" 303 " in post(**dict(safe,editorial="alice"))
+    assert sql("SELECT config->>'editorial' FROM ai_text_routes")==b"alice"
+    assert b" 409 " in post(**safe)
+    assert b" 400 " in post(action="remove",vendor="alice",revision=2)
+    assert b" 303 " in post(**dict(safe,revision=2))
+    assert b" 303 " in post(action="remove",vendor="alice",revision=3)
+    assert sql("SELECT config->'profiles' FROM ai_text_routes")==b"{}"
+    assert sql("SELECT count(*) FROM ai_settings")==b"0"
+    print("AI routing, origin, revision, safe removal and key isolation OK")
+
+
 def blog_checks():
     def call(endpoint, data=None, code=303):
         res = request(urlencode(data) if data else None, endpoint=endpoint)
@@ -237,6 +266,7 @@ try:
     sql(f"""INSERT INTO admin_sessions(token_hash,user_id,expires_at,passkey_at,password_at)
          VALUES(decode('{digest}','hex'),'019af100-0000-7000-8000-000000000001',
          now()+interval '2 minutes',now(),now())""")
+    provider_checks()
     page = request()
     assert b"no-store" in page and page.count(b'id="item-') == 33
     form = "key=vk&group=start&phase=working&revision=0"

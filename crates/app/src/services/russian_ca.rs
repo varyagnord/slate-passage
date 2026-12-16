@@ -157,7 +157,7 @@ impl RussianCaStore {
     }
 }
 
-fn fingerprint(pem: &str, pin: &str) -> anyhow::Result<(String, String)> {
+pub(super) fn fingerprint(pem: &str, pin: &str) -> anyhow::Result<(String, String)> {
     ensure!(pem.len() <= MAX_PEM_BYTES, "CA PEM too large");
     let mut pems = Pem::iter_from_buffer(pem.as_bytes());
     let cert = pems.next().context("Missing CA PEM")??;

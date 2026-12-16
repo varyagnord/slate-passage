@@ -1,12 +1,12 @@
 {% extends "admin_shell.html" %}
-{% block title %}ИИ и EasyTokens — Администрирование{% endblock %}
+{% block title %}Модели ИИ — Администрирование{% endblock %}
 {% block admin_content %}
-<h1 class="text-3xl font-bold">ИИ и EasyTokens</h1>
-<p class="mt-2 text-sm text-(--muted)">API https://api.easytokens.ru/v1 · HTTP/2</p>
+<h1 class="text-3xl font-bold">Модели ИИ</h1>
+{% include "admin_text_routes.html" %}
 <script defer src="{{ "/static/js/admin-ai.js"|asset }}"></script>
 <form method="post" action="/admin/ai" class="surface mt-5 space-y-4">
   <div class="grid gap-4 sm:grid-cols-2">
-    <label class="block text-sm font-medium">Модель генерации
+    <label class="block text-sm font-medium">Модель генерации EasyTokens
       <input class="field-input mt-2" name="model" value="{{ settings.model }}" list="ai-models" maxlength="120">
     </label>
     <label class="block text-sm font-medium">Модель эмбеддингов

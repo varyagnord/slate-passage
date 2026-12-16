@@ -22,6 +22,7 @@ pub(crate) mod author_notifications;
 pub(crate) mod autopublish;
 pub(crate) mod distribution;
 pub mod ai;
+pub mod text_routes;
 pub mod auth;
 mod admin_access;
 pub mod blog;
@@ -191,6 +192,7 @@ pub fn main_router(state: AppState) -> Router {
         )
         .route("/admin/media/cover", post(media::set_cover))
         .route("/admin/ai", get(ai::editor).post(ai::save))
+        .route("/admin/ai/providers", post(text_routes::save).layer(DefaultBodyLimit::max(16384)))
         .route("/admin/ai/test", post(ai::test))
         .route("/admin/ai/reindex", post(ai::reindex))
         .route("/admin/ai-growth", get(admin_ai_growth::index))

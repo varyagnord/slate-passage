@@ -152,7 +152,7 @@ pub async fn blog(
     Json(input): Json<Input>,
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
-    let mut provider = ai_provider::Provider::load(&state)
+    let mut provider = ai_provider::Provider::for_task(&state, crate::services::text_routes::Task::Editorial)
         .await
         .map_err(|_| AppError::NotFound)?;
     if !provider.settings.writing {

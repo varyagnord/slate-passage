@@ -31,7 +31,11 @@ use crate::{
 
 const MAX_DAILY_TOKENS: i64 = 10_000_000;
 
+#[derive(Deserialize)]
+pub struct Notice { connection: Option<String> }
+
 pub async fn editor(
+    axum::extract::Query(notice): axum::extract::Query<Notice>,
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
 ) -> Result<impl IntoResponse, AppError> {
@@ -48,7 +52,13 @@ pub async fn editor(
         Some("failed") => "Индексирование остановилось. Проверьте модель, подключение и лимиты.",
         _ => "",
     };
+    let (revision,sqlx::types::Json(routes))=crate::services::text_routes::read(&state.db).await?;
     Ok(HtmlTemplate(AiSettingsTemplate {
+        revision,
+        connection:notice.connection.unwrap_or_default(),
+        translations:routes.translations.id(),
+        editorial:routes.editorial.id(),
+        profiles:super::text_routes::profiles(&routes),
         lang,
         settings: settings_view(settings),
         has_key,

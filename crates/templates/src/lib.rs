@@ -1174,11 +1174,26 @@ pub struct AiSettingsView {
 #[derive(Template)]
 #[template(path = "admin_ai.html")]
 pub struct AiSettingsTemplate {
+    pub revision:i64,
+    pub connection:String,
+    pub profiles:Vec<TextProfileView>,
+    pub translations:&'static str,
+    pub editorial:&'static str,
     pub lang: String,
     pub settings: AiSettingsView,
     pub has_key: bool,
     pub vector_status: bool,
     pub index_status: &'static str,
+}
+
+pub struct TextProfileView {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub connected: bool,
+    pub active: bool,
+    pub model: String,
+    pub param: String,
+    pub options: Vec<String>,
 }
 
 pub struct MediaImageView {

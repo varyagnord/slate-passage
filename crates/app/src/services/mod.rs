@@ -1,4 +1,5 @@
 pub mod ai_provider;
+pub mod text_routes;
 pub mod ai_service;
 pub mod public_locales;
 pub mod auth;

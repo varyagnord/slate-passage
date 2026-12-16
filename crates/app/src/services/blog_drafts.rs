@@ -36,7 +36,7 @@ pub async fn generate(state: &AppState, job: Uuid, payload: &Value) -> anyhow::R
     else {
         return Ok(());
     };
-    let provider = Provider::load(state).await?;
+    let provider = Provider::for_task(state, crate::services::text_routes::Task::Editorial).await?;
     anyhow::ensure!(provider.settings.drafts, "Черновики ИИ выключены");
     let source = if let Some(slug) = payload["module"].as_str().filter(|s| !s.is_empty()) {
         sqlx::query_scalar::<_, String>("SELECT concat_ws(E'\n',m.title,m.short_summary,

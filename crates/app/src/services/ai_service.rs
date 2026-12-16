@@ -89,7 +89,11 @@ async fn translate_text(
         "Technical translation from {source} to {target}. Preserve all HTML, code blocks, filenames, PHP identifiers and product names. Return only the translation."
     );
     if super::ai_provider::stored(state).await?.is_some() {
-        let provider = super::ai_provider::Provider::load(state).await?;
+        let provider = if matches!(part, "title" | "excerpt" | "article") {
+            super::ai_provider::Provider::for_task(state, super::text_routes::Task::Translations).await?
+        } else {
+            super::ai_provider::Provider::load(state).await?
+        };
         anyhow::ensure!(provider.settings.translation, "Перевод ИИ выключен");
         anyhow::ensure!(
             super::ai_provider::reserve(

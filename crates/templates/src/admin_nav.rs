@@ -63,7 +63,7 @@ pub const GROUPS: &[Group] = &[
             link("Общие настройки", "/admin/settings"),
             link("Бренд и тема", "/admin/brand"),
             link("Способы входа", "/admin/auth"),
-            link("ИИ и EasyTokens", "/admin/ai"),
+            link("Модели ИИ", "/admin/ai"),
             link("Безопасность", "/admin/security"),
         ],
     },

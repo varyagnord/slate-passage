@@ -72,6 +72,7 @@ impl Default for Settings {
 }
 
 pub struct Provider {
+    pub(super) external: Option<(reqwest::Client,super::text_routes::External)>,
     pub settings: Settings,
     key: String,
     client: reqwest::Client,
@@ -201,6 +202,7 @@ impl Provider {
             settings: settings.0,
             key,
             client: state.ai_http.clone(),
+            external: None,
             origin: ORIGIN.into(),
         })
     }
@@ -210,6 +212,7 @@ impl Provider {
             settings,
             key,
             client: state.ai_http.clone(),
+            external: None,
             origin: ORIGIN.into(),
         }
     }
@@ -246,7 +249,7 @@ impl Provider {
             .collect())
     }
 
-    async fn response(mut response: reqwest::Response) -> anyhow::Result<Value> {
+    pub(super) async fn response(mut response: reqwest::Response) -> anyhow::Result<Value> {
         let status = response.status();
         anyhow::ensure!(status.is_success(), "EasyTokens HTTP {}", status.as_u16());
         let mut bytes = Vec::new();
@@ -261,6 +264,9 @@ impl Provider {
     }
 
     pub async fn complete(&self, key: &str, system: &str, input: &str) -> anyhow::Result<String> {
+        if let Some((client,external)) = &self.external {
+            return external.complete(client, system, input, self.settings.output_tokens).await;
+        }
         let url = format!("{}/chat/completions", self.origin);
         let response = self.client.post(url).bearer_auth(&self.key).header("Idempotency-Key", key)
             .json(&json!({"model": self.settings.model, "max_tokens": self.settings.output_tokens, "temperature": 0.2,
@@ -433,6 +439,7 @@ mod tests {
             },
             key: "isolated-test".into(),
             client: client().unwrap(),
+            external: None,
             origin: format!("http://{address}/v1"),
         };
         assert_eq!(provider.models().await.unwrap(), vec!["local-model"]);
@@ -491,6 +498,7 @@ mod tests {
             },
             key: "isolated-test".into(),
             client: client().unwrap(),
+            external: None,
             origin: format!("http://{address}/v1"),
         };
         let question = provider
