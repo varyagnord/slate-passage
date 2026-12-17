@@ -205,10 +205,8 @@ async fn editor(
     } else {
         None
     };
-    let (volume, promotions, coupons, cats, extra_categories) = tokio::try_join!(
-        async { rules(state, id, "volume").await.map_err(AppError::from) },
-        async { rules(state, id, "campaign").await.map_err(AppError::from) },
-        async { rules(state, id, "coupon").await.map_err(AppError::from) },
+    let ((volume, promotions, coupons), cats, extra_categories) = tokio::try_join!(
+        async { rules(state, id).await.map_err(AppError::from) },
         categories(state),
         async {
             sqlx::query_scalar::<_, String>(
@@ -377,6 +375,7 @@ pub async fn save_gallery(
 
 #[derive(sqlx::FromRow)]
 struct Rule {
+    kind: String,
     id: String,
     code: String,
     quantity: i32,
@@ -389,27 +388,35 @@ struct Rule {
     enabled: bool,
 }
 
-async fn rules(state: &AppState, module: Uuid, kind: &str) -> sqlx::Result<Vec<PriceRuleView>> {
-    let query = match kind {
-        "volume" => "SELECT id::text,'' AS code,min_qty AS quantity,discount_percent::text AS discount,
+type PriceGroups = (Vec<PriceRuleView>, Vec<PriceRuleView>, Vec<PriceRuleView>);
+
+// A single statement gives all three private rule lists the same snapshot.
+async fn rules(state: &AppState, module: Uuid) -> sqlx::Result<PriceGroups> {
+    let query = "(SELECT 'volume' AS kind,id::text,'' AS code,min_qty AS quantity,discount_percent::text AS discount,
             NULL::bigint AS fixed,'' AS start,'' AS \"end\",'' AS max_uses,'' AS per_buyer,true AS enabled
-            FROM module_volume_discounts WHERE module_id=$1 ORDER BY min_qty",
-        "campaign" => "SELECT id::text,'' AS code,1 AS quantity,coalesce(discount_percent::text,'') AS discount,
+            FROM module_volume_discounts WHERE module_id=$1)
+        UNION ALL (SELECT 'campaign' AS kind,id::text,'' AS code,1 AS quantity,coalesce(discount_percent::text,'') AS discount,
             fixed_unit_kopecks AS fixed,coalesce(to_char(lower(active_period) AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD\"T\"HH24:MI'),'') AS start,
             coalesce(to_char(upper(active_period) AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD\"T\"HH24:MI'),'') AS \"end\",
-            '' AS max_uses,'' AS per_buyer,enabled FROM module_timed_discounts WHERE module_id=$1 ORDER BY enabled DESC,lower(active_period) DESC",
-        _ => "SELECT id::text,code,1 AS quantity,discount_percent::text AS discount,NULL::bigint AS fixed,
+            '' AS max_uses,'' AS per_buyer,enabled FROM module_timed_discounts WHERE module_id=$1)
+        UNION ALL (SELECT 'coupon' AS kind,id::text,code,1 AS quantity,discount_percent::text AS discount,NULL::bigint AS fixed,
             coalesce(to_char(lower(active_period) AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD\"T\"HH24:MI'),'') AS start,
             coalesce(to_char(upper(active_period) AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD\"T\"HH24:MI'),'') AS \"end\",
             coalesce(max_uses::text,'') AS max_uses,coalesce(per_buyer::text,'') AS per_buyer,enabled
-            FROM module_promo_codes WHERE module_id=$1 ORDER BY enabled DESC,code",
-    };
-    Ok(sqlx::query_as::<_, Rule>(query)
+            FROM module_promo_codes WHERE module_id=$1)
+        ORDER BY kind,enabled DESC,quantity,code,start DESC,id";
+    let mut groups = PriceGroups::default();
+    let rows = sqlx::query_as::<_, Rule>(query)
         .bind(module)
         .fetch_all(&state.db)
-        .await?
-        .into_iter()
-        .map(|r| PriceRuleView {
+        .await?;
+    for r in rows {
+        let target = match r.kind.as_str() {
+            "volume" => &mut groups.0,
+            "campaign" => &mut groups.1,
+            _ => &mut groups.2,
+        };
+        target.push(PriceRuleView {
             id: r.id,
             code: r.code,
             quantity: r.quantity,
@@ -420,8 +427,9 @@ async fn rules(state: &AppState, module: Uuid, kind: &str) -> sqlx::Result<Vec<P
             max_uses: r.max_uses,
             per_buyer: r.per_buyer,
             enabled: r.enabled,
-        })
-        .collect())
+        });
+    }
+    Ok(groups)
 }
 
 pub(super) fn rubles(amount: i64) -> String {
@@ -608,7 +616,7 @@ async fn save(
     is_admin: bool,
     id: Option<Uuid>,
     form: ProductForm,
-) -> Result<Redirect, AppError> {
+) -> Result<String, AppError> {
     let product = validate(&form)?;
     let primary = product.category_id;
     let audit_title = product.title.to_owned();
@@ -689,7 +697,23 @@ async fn save(
     state.presentation.advisor.invalidate();
     state.cache.bump_catalog();
     state.cache.bump_layout();
-    Ok(Redirect::to(&format!("{prefix}/{id}")))
+    Ok(format!("{prefix}/{id}"))
+}
+
+// Only the enhanced editor negotiates JSON. Native forms keep their 303 redirect.
+fn saved(headers: &HeaderMap, outcome: Result<String, AppError>) -> Result<axum::response::Response, AppError> {
+    if !headers.contains_key("x-module-editor") {
+        return Ok(Redirect::to(&outcome?).into_response());
+    }
+    let body = match outcome {
+        Ok(path) => axum::Json(serde_json::json!({"path":path})).into_response(),
+        Err(AppError::BadRequest(message)) => (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"message":message})),
+        ).into_response(),
+        Err(err) => return Err(err),
+    };
+    Ok(super::visitor::no_store(body))
 }
 
 pub async fn create(
@@ -697,10 +721,10 @@ pub async fn create(
     admin: Option<Extension<AdminSession>>,
     headers: HeaderMap,
     Form(form): Form<ProductForm>,
-) -> Result<Redirect, AppError> {
+) -> Result<axum::response::Response, AppError> {
     require_same_origin(&state, &headers)?;
     let (actor_id, owner_filter, prefix, is_admin) = edit_scope(&state, &headers, admin).await?;
-    save(&state, actor_id, owner_filter, prefix, is_admin, None, form).await
+    saved(&headers, save(&state, actor_id, owner_filter, prefix, is_admin, None, form).await)
 }
 
 pub async fn update(
@@ -709,10 +733,10 @@ pub async fn update(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     Form(form): Form<ProductForm>,
-) -> Result<Redirect, AppError> {
+) -> Result<axum::response::Response, AppError> {
     require_same_origin(&state, &headers)?;
     let (actor_id, owner_filter, prefix, is_admin) = edit_scope(&state, &headers, admin).await?;
-    save(&state, actor_id, owner_filter, prefix, is_admin, Some(id), form).await
+    saved(&headers, save(&state, actor_id, owner_filter, prefix, is_admin, Some(id), form).await)
 }
 
 #[derive(Deserialize)]

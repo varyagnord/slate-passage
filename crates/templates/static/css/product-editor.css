@@ -1,0 +1,91 @@
+.pe {--line: #dce4ef; overflow-wrap:anywhere}
+.pe [hidden]{display:none!important}
+.pe :is(input,textarea,select,section){scroll-margin-block:6rem}
+.pe :is(section,form,div,label,fieldset){min-width:0}
+.pe :is(.field-input,textarea){font-weight:400;max-width:100%}
+.pe :is(.pe-back,.pe-tabs a,.pe-check a,.pe-more summary,.pe-extra summary,.pe-format button){display:flex;align-items:center;min-height:44px;cursor:pointer;font-weight:550}
+.pe-back,.pe-extra summary {color:var(--accent);width:fit-content}
+.pe-head,.pe-label,.pe-save,.pe-format {display:flex;align-items:center;gap:.75rem}
+.pe-head,.pe-save{justify-content:space-between}
+.pe-head h1{font-size:clamp(1.45rem,3vw,2.25rem);letter-spacing:-.03em;line-height:1.16}
+.pe-tabs{display:flex;overflow:auto;scrollbar-width:thin;border-bottom:1px solid var(--line);margin:1rem 0 1.5rem}
+.pe-tabs a{white-space:nowrap;flex:none;color:var(--ink-secondary);padding:.75rem 1rem;border-bottom:3px solid transparent}
+.pe-tabs a:is([aria-selected=true],:hover){color:var(--accent);border-color:currentColor}
+.pe-tabs a[href="#gallery"]{margin-left:auto}
+.pe-grid{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(20rem,1fr);align-items:start;gap:1.4rem}
+.pe .surface{border:1px solid var(--line);padding:clamp(.95rem,2vw,1.6rem)}
+.pe .pe-name,.pe-aside h2,.pe-preview summary{font-weight:700;font-size:1.15rem}
+.pe[data-ready] .pe-name{display:none}
+.pe #product-card>section>label,.pe-label{font-weight:600}
+.pe .pe-url {display:flex;margin-top:.25rem;align-items:stretch}
+.pe-url span{display:flex;align-items:center;background:#f5f7fb;border:1px solid var(--line);border-right:0;border-radius:.65rem 0 0 .65rem;padding:0 .8rem;font-size:.88rem;color:var(--ink-secondary)}
+.pe-url .field-input{width:auto;flex:1;min-width:0;margin:0;border-radius:0 .65rem .65rem 0}
+.pe-help,.pe-more{position:relative}
+.pe summary{cursor:pointer}
+.pe-help summary,.pe-more summary{list-style:none;border:1px solid var(--line);border-radius:.7rem;padding:0 .9rem}
+.pe-help summary{display:grid;place-items:center;min-width:2rem;height:2rem;padding:0;border-radius:50%;color:var(--accent)}
+.pe-help p,.pe-more div{position:absolute;background:white;z-index:5;top:calc(100% + .4rem);box-shadow:0 10px 32px #16234117;border:1px solid var(--line);border-radius:.85rem;padding:1rem;font-weight:400;font-size:.9rem}
+.pe-help p{left:-8rem;width:min(17rem,75vw)}
+.pe-more div{right:0;width:13rem;display:grid;padding:.4rem}
+.pe-extra summary::before{content:'＋';margin-right:.45rem}
+.pe-extra[open] summary::before{content:'−'}
+.pe-count{font-size:.84rem;text-align:right;color:var(--muted)}
+.pe-format {flex-wrap:wrap;gap:.3rem}
+.pe-format button{background:#f4f7fc;padding:0 .75rem;border-radius:.6rem;font-size:.9rem}
+.pe-format button:hover,.pe-more summary:hover,.pe-check a:hover{color:var(--accent);background:#eff6ff}
+.pe-save {border-top:1px solid var(--line);padding-top:1rem;margin-top:1.25rem;font-size:.87rem;color:var(--ink-secondary);flex-wrap:wrap}
+.pe-save span:empty{display:none}
+.pe-save button{margin-left:auto}
+.pe-aside {position:sticky;top:1rem;display:grid;gap:1rem}
+.pe-preview>div{display:grid;grid-template-columns:30% 1fr;gap:1rem;margin-top:1rem}
+.pe-preview :is(img,.pe-letter){width:100%;height:auto;aspect-ratio:1;object-fit:contain;border-radius:.8rem;background:#edf4ff}
+.pe-letter{display:grid;place-items:center;color:var(--accent);font-weight:800;font-size:2rem}
+.pe-preview h3{font-weight:700}
+.pe-preview strong{font-size:1.25rem}
+.pe-preview p{font-size:.9rem;margin:.5rem 0;color:var(--ink-secondary);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.pe-check h2{padding-bottom:.65rem}
+.pe-check a{border-top:1px solid var(--line);gap:.6rem;color:inherit;font-size:.94rem}
+.pe-check a::before{content:'';border:1px solid #aebdd4;border-radius:50%;width:1.17rem;height:1.17rem;display:grid;place-items:center;line-height:1}
+.pe-check [data-ok=true]::before{content:'✓';background:#178346;color:white;border:0}
+.pe-check a::after{content:'›';margin-left:auto;color:var(--muted)}
+.pe-snippet{display:grid;gap:.3rem;background:#f6f8fc;padding:1rem;border-radius:.85rem}
+.pe-snippet strong{color:var(--accent);font-size:1.1rem}
+.pe-snippet span{color:#177344;font-size:.86rem}
+.pe>section[data-panel]{margin-top:1rem}
+.pe input[type=radio],.pe input[type=checkbox]{accent-color:var(--accent);width:1rem;height:1rem}
+@media(max-width:850px){
+.pe-grid{display:block}
+.pe-aside{margin-top:1rem;position:static}
+.pe-tabs a{padding:.6rem .65rem;font-size:.9rem}
+.pe-tabs{margin:.65rem 0 1rem}
+.pe .surface{padding:.9rem}
+.pe .pe-label{justify-content:space-between}
+.pe-help p{right:0;left:auto}
+.pe-url span{padding:0 .35rem;font-size:.74rem}
+.pe .pe-save button{width:100%}
+.pe #gallery li{flex-wrap:wrap}
+.pe #gallery li input{min-width:0}
+.pe .field-input{font-size:1rem}
+}
+@media(max-width:380px){.pe-url span{display:none}.pe-url .field-input{border-radius:.65rem}}
+.pe-aside,.pe .surface{min-width:0;max-width:100%}
+.pe-aside{grid-template-columns:minmax(0,1fr)}
+.pe-preview>div{grid-template-columns:minmax(0,30%) minmax(0,1fr)}
+.pe .pe-save span[data-error]{color:#a12727}
+.pe .pe-save span:not(:empty)::before{content:'';display:inline-block;width:.5rem;height:.5rem;background:var(--accent);border-radius:50%;margin-right:.5rem}
+.pe .pe-save span[data-error]::before{background:currentColor}
+.pe label.block:has(> :required)::before,.pe-label label::before{content:'*';color:#b43729;margin-right:.25rem}
+.pe [aria-busy=true]{cursor:progress}
+@media(max-width:480px){
+.pe-tabs{flex-wrap:wrap;overflow:visible}
+.pe-tabs a,.pe-tabs a[href="#gallery"]{padding:.45rem .35rem;font-size:.81rem;margin:0;flex:1}
+.pe-tabs a{justify-content:center}
+}
+/* Avoid freezing the editor while Chromium captures a cross-document save. */
+@view-transition { navigation:none }
+.pe [data-panel] input[type=file]::file-selector-button{padding:.35rem .65rem;background:#edf3ff;color:var(--accent);border-radius:.5rem;cursor:pointer}
+.pe-save{position:sticky;bottom:0;background:#fff;padding-bottom:.6rem;z-index:2}
+.pe .pe-save span{flex:1;min-width:9rem}
+.pe .pe-save span[data-error]{flex-basis:100%}
+.pe .pe-save span[data-error]::before{background:currentColor}
+.pe-format button:focus-visible,.pe-tabs a:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}

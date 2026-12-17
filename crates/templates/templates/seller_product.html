@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Редактор модуля — Мир OpenCart{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="{{ "/static/css/product-editor.css"|asset }}">{% endblock %}
 {% macro rule(rule, kind, is_new) %}
 <form method="post" action="{{ prefix }}/{{ item.id }}/rules" class="rounded-lg border border-slate-200 p-4">
   <input type="hidden" name="kind" value="{{ kind }}">
@@ -42,60 +43,51 @@
 </li>
 {% endmacro %}
 {% block content %}
-<section class="mx-auto max-w-5xl space-y-5">
-  {% if prefix == "/seller/modules" %}{% include "workspace_nav.html" %}{% else %}<a class="admin-link" href="{{ prefix }}">← К модулям</a>{% endif %}
+<section class="pe mx-auto max-w-6xl">
+<a href="{{ prefix }}" class="pe-back">← {% if prefix == "/seller/modules" %}Мои модули{% else %}Модули{% endif %}</a>
+<div class="pe-head">
   <h1 class="text-3xl font-bold">{% if item.id.is_empty() %}Новый модуль{% else %}{{ item.title }}{% endif %}</h1>
-  {% if !item.id.is_empty() %}
-  <nav aria-label="Редактор модуля" class="flex flex-wrap gap-2">
-    <a class="admin-link" href="#pricing">Скидки и промокоды</a>
-    <a class="admin-link" href="#gallery">Галерея</a>
-    <a class="admin-link" href="#releases">Файлы</a>
+{% if !item.id.is_empty() %}
+<details class="pe-more"><summary>Ещё</summary><div>
     <a class="admin-link" href="{{ prefix }}/{{ item.id }}/docs">Документация</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/integrations">Интеграции</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/alternatives">Аналоги и замены</a>
-  </nav>
-  {% endif %}
-  <form method="post" class="surface space-y-4">
-    <label class="block">Название<input class="field-input mt-1" name="title" value="{{ item.title }}" maxlength="160" required></label>
-    <label class="block">Адрес карточки<input class="field-input mt-1" name="slug" value="{{ item.slug }}" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="80" {% if !item.id.is_empty() %}readonly{% endif %} required></label>
-    <div class="grid gap-4 sm:grid-cols-2">
+</div></details>{% endif %}
+</div>
+<nav class="pe-tabs" aria-label="Редактор модуля">
+<a href="#basics">Основное</a><a href="#description">Описание</a><a href="#license">Цена и лицензия</a><a href="#search">Поиск</a>
+{% if !item.id.is_empty() %}<a href="#gallery">Галерея</a><a href="#pricing">Скидки</a><a href="#releases">Файлы</a>{% endif %}
+</nav>
+<div class="pe-grid">
+<form id="product-card" method="post" action="{{ prefix }}/{% if item.id.is_empty() %}new{% else %}{{ item.id }}{% endif %}" class="surface">
+<section id="basics" data-panel class="space-y-4"><h2 class="pe-name">Основное</h2>
+    <label class="block">Название модуля<input class="field-input mt-1" name="title" value="{{ item.title }}" minlength="3" placeholder="Например, IndexNow для OpenCart" maxlength="160" required></label>
+
+<div><div class="pe-label"><label for="pe-slug">Адрес карточки</label>
+<details class="pe-help"><summary aria-label="Как выбрать адрес">?</summary><p>Используйте строчные латинские буквы и цифры, разделяйте слова дефисом. После создания адрес закрепится за модулем.</p></details></div>
+<div class="pe-url"><span>miropencart.ru/module/</span><input class="field-input mt-1" id="pe-slug" name="slug" placeholder="indexnow" autocapitalize="none" spellcheck="false" value="{{ item.slug }}" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="80" {% if !item.id.is_empty() %}readonly{% endif %} required></div></div>
       <label class="block">Основной раздел<select class="field-input mt-1" name="category_id" required>
         {% for (id,name) in categories %}<option value="{{ id }}" {% if *id == item.category_id %}selected{% endif %}>{{ name }}</option>{% endfor %}
       </select></label>
-      <label class="block">Базовая цена (₽)<input class="field-input mt-1" name="price" inputmode="decimal" value="{{ item.price }}" placeholder="0 для бесплатного модуля" required></label>
-    </div>
-    <fieldset id="test-copy" class="rounded-xl border border-(--border) bg-slate-50 p-4">
-      <legend class="px-1 font-semibold">Тестовая копия магазина</legend>
-      <div class="flex flex-wrap gap-x-6 text-sm font-medium">
-        <label class="inline-flex min-h-11 items-center gap-2"><input type="radio" name="test_copy" value="true"{% if test_copy %} checked{% endif %}>Включена в лицензию</label>
-        <label class="inline-flex min-h-11 items-center gap-2"><input type="radio" name="test_copy" value="false"{% if !test_copy %} checked{% endif %}>Только основной домен</label>
-      </div>
-      <p class="text-sm text-(--muted)">При доменной активации покупатель сможет указать один тестовый адрес бесплатно, если ваш сервис активации это поддерживает. Изменения действуют для новых заказов.</p>
-    </fieldset>
+
+<details class="pe-extra" hidden><summary>Дополнительные разделы</summary>
     <fieldset data-extra-sections hidden class="rounded-lg border border-(--border) px-4 py-2">
-      <legend class="px-1 text-sm font-semibold">Дополнительные разделы</legend>
+      <legend class="sr-only">Дополнительные разделы</legend>
       <input type="hidden" name="extra_categories" disabled>
       <div class="grid sm:grid-cols-2">
         {% for (id,name) in categories %}<label class="flex min-h-11 items-center gap-2"><input type="checkbox" value="{{ id }}" {% if extra_categories.contains(id) %}checked{% endif %}>{{ name }}</label>{% endfor %}
       </div>
     </fieldset>
     <script defer src="{{ "/static/js/product-sections.js"|asset }}"></script>
-    <label class="block">Краткое описание<textarea class="field-input mt-1" name="summary" rows="2" maxlength="400" required>{{ item.summary }}</textarea></label>
-    <details class="rounded-lg border border-(--border) px-4 py-2">
-      <summary class="min-h-11 cursor-pointer py-3 font-semibold">В поиске и на витрине</summary>
-      <div class="space-y-3 pb-3">
-        <p class="text-sm text-(--muted)">Поля относятся к исходному языку карточки. Описание также появится во вступлении карточки. Пустые поля подставят название и краткое описание модуля.</p>
-        <label class="block">Поисковый заголовок<input class="field-input mt-1" name="search_title" value="{{ item.search_title }}" maxlength="160"></label>
-        <label class="block">Поисковое описание<textarea class="field-input mt-1" name="search_description" rows="2" maxlength="400">{{ item.search_description }}</textarea></label>
-        {% if prefix == "/admin/modules" %}
-        <label class="block">Подборка на главной
-          <select class="field-input mt-1" name="featured">
-            <option value="false"{% if !item.featured %} selected{% endif %}>Скрыть из рекомендаций</option>
-            <option value="true"{% if item.featured %} selected{% endif %}>Показывать в рекомендациях</option>
-          </select>
-        </label>
-        {% endif %}
-      </div>
-    </details>
-    <label class="block">Описание (HTML)<textarea class="field-input mt-1" id="product-html" data-editor-kind="html" name="content" rows="12" maxlength="60000" required>{{ item.content }}</textarea></label>
+</details>
+    <label class="block">Краткое описание<textarea class="field-input mt-1" name="summary" rows="3" placeholder="Какую задачу магазина решает модуль?" maxlength="400" required>{{ item.summary }}</textarea></label>
+
+<div class="pe-count" data-length="summary"></div>
+</section>
+<section id="description" data-panel class="space-y-4"><h2 class="pe-name">Описание</h2>
+
+<div class="pe-format" hidden><button type="button" data-tag="h2">Подзаголовок</button><button type="button" data-tag="strong">Жирный</button><button type="button" data-tag="ul">Список</button><button type="button" data-tag="p">Абзац</button></div>
+    <label class="block">Описание (HTML)<textarea class="field-input mt-1" id="product-html" data-editor-kind="html" name="content" rows="10" placeholder="Опишите возможности, совместимость и установку" maxlength="60000" required>{{ item.content }}</textarea></label>
+
+<div class="pe-count" data-length="content"></div>
     <details class="rounded-lg border border-(--border) px-4 py-2" data-product-faq>
       <summary class="min-h-11 cursor-pointer py-3 font-semibold">{{ "Вопросы и ответы"|tr }}</summary>
       <p class="mb-3 text-sm text-(--muted)">{{ "До 12 вопросов. Переводы появятся автоматически."|tr }}</p>
@@ -157,10 +149,55 @@
     {% if prefix == "/admin/modules" %}{% let media_action = "/admin/media/upload" %}{% let media_insert = "product-html" %}{% include "media_uploader.html" %}
     {% else %}{% let media_action = "/seller/media" %}{% let media_insert = "product-html" %}{% include "media_uploader.html" %}{% endif %}
     {% if item.id.is_empty() %}<label class="block">Ссылка на обзор<input class="field-input mt-1" type="url" name="video_url" maxlength="600" value="{{ item.video_url }}" placeholder="https://rutube.ru/video/…"></label>{% endif %}
-    <button class="primary-button">{% if item.id.is_empty() %}Создать черновик{% else %}Сохранить карточку{% endif %}</button>
-  </form>
+</section>
+<section id="license" data-panel class="space-y-4"><h2 class="pe-name">Цена и лицензия</h2>
+      <label class="block">Базовая цена (₽)<input class="field-input mt-1" name="price" inputmode="decimal" value="{{ item.price }}" placeholder="0 для бесплатного модуля" maxlength="13" required></label>
+
+<p class="text-sm text-(--muted)">Укажите цену за одну лицензию. Для бесплатного модуля введите 0.</p>
+    <fieldset id="test-copy" class="rounded-xl border border-(--border) bg-slate-50 p-4">
+      <legend class="px-1 font-semibold">Тестовая копия магазина</legend>
+      <div class="flex flex-wrap gap-x-6 text-sm font-medium">
+        <label class="inline-flex min-h-11 items-center gap-2"><input type="radio" name="test_copy" value="true"{% if test_copy %} checked{% endif %}>Включена в лицензию</label>
+        <label class="inline-flex min-h-11 items-center gap-2"><input type="radio" name="test_copy" value="false"{% if !test_copy %} checked{% endif %}>Только основной домен</label>
+      </div>
+      <p class="text-sm text-(--muted)">Покупатель сможет бесплатно добавить один тестовый адрес, если сервис активации поддерживает его. Изменения действуют для новых заказов.</p>
+    </fieldset>
+</section>
+<section id="search" data-panel class="space-y-4"><h2 class="pe-name">В поиске и на витрине</h2>
+        <p class="text-sm text-(--muted)">Поля относятся к исходному языку карточки. Описание также появится во вступлении карточки. Пустые поля подставят название и краткое описание модуля.</p>
+        <label class="block">Поисковый заголовок<input class="field-input mt-1" name="search_title" value="{{ item.search_title }}" maxlength="160"></label>
+        <label class="block">Поисковое описание<textarea class="field-input mt-1" name="search_description" rows="2" maxlength="400">{{ item.search_description }}</textarea></label>
+        {% if prefix == "/admin/modules" %}
+        <label class="block">Подборка на главной
+          <select class="field-input mt-1" name="featured">
+            <option value="false"{% if !item.featured %} selected{% endif %}>Скрыть из рекомендаций</option>
+            <option value="true"{% if item.featured %} selected{% endif %}>Показывать в рекомендациях</option>
+          </select>
+        </label>
+        {% endif %}
+
+<div class="pe-snippet" hidden><small>Пример в поиске</small><strong></strong><span></span><p></p></div>
+</section>
+<div class="pe-save"><span role="status"></span>    <button class="primary-button" aria-keyshortcuts="Control+S Meta+S" title="Сохранить · Ctrl + S или ⌘ + S">{% if item.id.is_empty() %}Создать черновик{% else %}Сохранить карточку{% endif %}</button>
+</div>
+</form>
+<aside class="pe-aside" hidden>
+<details class="surface pe-preview" open>
+<summary>На витрине</summary>
+<div>
+{% if !item.card_cover.is_empty() || !item.default_cover.is_empty() %}
+<img width="128" height="128" alt="" src="{% if !item.card_cover.is_empty() %}{{ item.card_cover }}{% else %}{{ item.default_cover }}{% endif %}">
+{% else %}<span class="pe-letter" aria-hidden="true"></span>{% endif %}
+<div><h3></h3><p></p><strong></strong></div></div>
+</details>
+<section class="surface pe-check"><h2>Обязательные поля</h2>
+<a href="#basics">Основное</a><a href="#description">Описание</a><a href="#license">Цена и лицензия</a>
+</section>
+{% if item.id.is_empty() %}<p class="text-sm text-(--muted)">После создания черновика можно добавить обложку, скриншоты, скидки и файлы модуля.</p>{% endif %}
+</aside>
+</div>
   {% if !item.id.is_empty() %}
-  <section id="gallery" class="surface space-y-4">
+  <section data-panel id="gallery" class="surface space-y-4">
     <h2 class="text-xl font-bold">Галерея карточки</h2>
     <p class="text-sm text-(--muted)">Поставьте первым скриншот, который лучше всего показывает модуль в работе.</p>
     <form method="post" action="{{ prefix }}/{{ item.id }}/gallery" data-gallery-form>
@@ -194,7 +231,7 @@
     {% else %}{% let media_action = "/seller/media" %}{% include "media_uploader.html" %}{% endif %}
     <script src="{{ "/static/js/seller-gallery.js"|asset }}" defer></script>
   </section>
-  <section id="pricing" class="surface space-y-5">
+  <section data-panel id="pricing" class="surface space-y-5">
     <h2 class="text-xl font-bold">Скидки и промокоды</h2>
     <p class="text-sm text-slate-600">При оформлении действует самая низкая цена из доступных. Пустая дата оставляет период открытым.</p>
     <form method="post" action="{{ prefix }}/{{ item.id }}/preview#pricing" class="rounded-lg bg-slate-50 p-4">
@@ -220,16 +257,18 @@
       <div class="space-y-3">{% for row in coupons %}{% call rule(row, "coupon", false) %}{% endcall %}{% endfor %}{% call rule(empty, "coupon", true) %}{% endcall %}</div>
     </details>
   </section>
-  <section id="releases" class="surface">
+  <section data-panel id="releases" class="surface">
     <h2 class="text-xl font-bold">Файлы для скачивания</h2>
-    <p class="mt-2 text-sm text-slate-600">Добавьте архив для конкретной версии и ветки OpenCart. Размер до 32 МиБ.</p>
+    <p class="mt-2 text-sm text-slate-600">Добавьте архив для конкретной версии и ветки OpenCart. До 32 МиБ. Используйте латиницу, цифры, дефис, точку или подчёркивание. Пример — module-1.2.zip.</p>
     <form method="post" action="{{ prefix }}/{{ item.id }}/releases" enctype="multipart/form-data" class="mt-4 space-y-3">
-      <label class="block text-sm">Версия<input class="field-input mt-1" name="version" placeholder="1.2.0" maxlength="40" required></label>
+      <label class="block text-sm">Версия<input class="field-input mt-1" name="version" pattern="[a-zA-Z0-9._\-]+" placeholder="1.2.0" maxlength="40" required></label>
       <label class="block text-sm">Вариант сборки<input class="field-input mt-1" name="label" placeholder="Для OpenCart 3.x" maxlength="100" required></label>
       <label class="block text-sm">ZIP-архив<input class="field-input mt-1" name="file" accept=".zip,application/zip" type="file" required></label>
       <button class="primary-button">Добавить файл</button>
     </form>
   </section>
   {% endif %}
+
+<script defer src="{{ "/static/js/product-editor.js"|asset }}"></script>
 </section>
 {% endblock %}
