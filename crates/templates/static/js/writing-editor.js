@@ -102,7 +102,29 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
   }
   const controls = form.querySelector('[data-writing-controls]');
   if (!controls || !form.dataset.assistant) continue;
+  const dm=form.hasAttribute('data-thread-compose');
+  const tr=k=>window.miroCards?.tr(k)||k;
   controls.hidden = false;
+  if(dm){
+    const details=controls.querySelector('details');
+    const tones=details.querySelector('div');
+    tones.className='dm-tones';
+    const action=document.createElement('button');action.type='button';action.textContent='✧ '+tr('Переформулировать');action.className='dm-rephrase';
+    const group=Array.from(tones.querySelectorAll('button'));
+    let tone=group[0];action.dataset.edit=tone.dataset.edit;
+    for(const b of group){
+      b.dataset.tone=b.dataset.edit;delete b.dataset.edit;
+      b.textContent=tr(b.textContent);b.setAttribute('aria-pressed',String(tone===b));
+      b.addEventListener('click',e=>{
+       tone=b;action.dataset.edit=b.dataset.tone;for(const choice of group)choice.setAttribute('aria-pressed',String(choice===tone))
+      })
+    }
+
+    details.replaceWith(action,tones);
+    const proof=controls.querySelector('[data-edit=proofread]');proof.textContent=tr(proof.textContent);
+    controls.querySelector('label').lastChild.textContent=' '+tr('Подсказки при наборе');
+    controls.querySelector(':scope > p').hidden=true
+  }
   const toggle = controls.querySelector('[data-writing-complete]');
   const status = controls.querySelector('[data-writing-status]');
   const hint = controls.querySelector('[data-writing-suggestion]');
@@ -114,6 +136,7 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     pending?.abort();
     if (research) research.querySelector('[data-edit-stop]').hidden = true;
     pending = undefined;
+    if(dm&&suggestion)field.miro?.ghost('');
     suggestion = undefined;
     hint.hidden = true;
   }
@@ -138,6 +161,13 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
       status.textContent = 'С этим изменением текст превысит допустимую длину.';
       return;
     }
+    if(dm&&(result.range||result.inline)){
+      if(result.inline&&!field.miro?.atEnd())return clearSuggestion();
+      clearSuggestion();
+      if(result.range)result.range.apply(result.text);
+      else field.miro.insertText(result.text);
+      status.textContent='';return
+    }
     field.setRangeText(result.text, result.start, result.end, 'end');
     if(field.miro) field.miro.focus(); else field.focus();
     field.dispatchEvent(new Event('input', {bubbles: true}));
@@ -152,21 +182,30 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     status.textContent = 'Текст обновлён. Сохраните изменения.';
   }
 
-  function completionOffset() { return field.selectionStart; }
+  function completionOffset() { return dm&&field.miro?.atEnd()?field.value.length:field.selectionStart; }
 
   async function complete() {
     const value = field.value;
     const start = completionOffset();
+    if(dm&&field.hidden&&!field.miro?.atEnd())return;
     if ((field !== document.activeElement && !field.miro?.atEnd()) || field.selectionEnd !== start || start !== value.length ||
         start < 12 || !toggle.checked) return;
+    const clean=dm?value.replace(/\[\[screen-[a-f0-9-]+\]\]/g,'').trimStart():value;
+    if(clean.length<12)return;
     const request = new AbortController();
     pending = request;
     try {
       const {text} = await writingRequest(form.dataset.assistant,
-        {operation: 'complete', text: value.slice(-1200), before: value.slice(-3500, -1200)}, request.signal);
+        {operation: 'complete', text: clean.slice(-1200), before: clean.slice(-3500, -1200)}, request.signal);
       if (request.signal.aborted || pending !== request || field.value !== value ||
           completionOffset() !== start || (document.activeElement !== field && !field.miro?.atEnd())) return;
-      suggestion = {value, start, end: start, text};
+      const suffix=dm&&/\s$/.test(value)?text.trimStart():text;
+      suggestion = {value, start, end: start, text:suffix};
+      if(dm&&field.miro?.ghost(suffix)){
+        suggestion.inline=true;
+        status.textContent='';
+        return
+      }
       hint.querySelector('[data-suggestion-text]').textContent = text;
       hint.hidden = false;
       status.textContent = 'Подсказка готова. Нажмите Tab, чтобы вставить.';
@@ -177,10 +216,11 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     }
   }
 
+  let composing=false;
   function schedule() {
     clearSuggestion();
     status.textContent = '';
-    if (toggle.checked && !dialog.open) timer = setTimeout(complete, 850);
+    if (!composing && toggle.checked && !dialog.open) timer = setTimeout(complete, 850);
   }
   field.addEventListener('input', (event) => {
     if (!event.isComposing) schedule();
@@ -198,6 +238,15 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
       status.textContent = '';
     }
   });
+  if(dm){
+    field.addEventListener('miro:accept',()=>{if(suggestion)replace(suggestion)});
+    field.addEventListener('miro:reject',clearSuggestion);
+    field.addEventListener('miro:caret',()=>{if(suggestion||pending)clearSuggestion()});
+    field.addEventListener('miro:blur',()=>{if(!dialog.open)clearSuggestion()});
+    form.addEventListener('reset',clearSuggestion);
+    form.addEventListener('compositionstart',()=>{composing=true;clearSuggestion()});
+    form.addEventListener('compositionend',()=>{composing=false;schedule()})
+  }
   field.addEventListener('click', clearSuggestion);
   form.addEventListener('submit', clearSuggestion);
   toggle.addEventListener('change', () => {
@@ -231,10 +280,12 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     button.addEventListener('click', async () => {
       clearSuggestion();
       const value = field.value;
+      const range=dm&&field.hidden?field.miro?.editableRange():null;
+      if(range===false){status.textContent=tr('Выделите обычный текст без карточек и форматирования');return}
       const partial = field.selectionStart !== field.selectionEnd;
       const start = partial ? field.selectionStart : 0;
       const end = partial ? field.selectionEnd : value.length;
-      const original = value.slice(start, end);
+      const original = range?.text??value.slice(start, end);
       const custom = button.dataset.edit === 'instruct';
       const instruction = custom ? research.querySelector('#edit-instruction').value.trim() : '';
       const query = custom ? research.querySelector('#edit-search').value.trim() : '';
@@ -264,7 +315,7 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
         }
         review.replaceChildren();
         if (proofs?.length) showProofs(review, proofs, false);
-        edit = {value, start, end, text, proofs};
+        edit = {value, start:range?0:start, end:range?original.length:end, text, proofs, range};
         let prefix = 0, suffix = 0;
         const max = Math.min(original.length, text.length);
         while (prefix < max && original[prefix] === text[prefix]) prefix++;

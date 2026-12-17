@@ -1,16 +1,17 @@
 import createEncoder from '@jsquash/avif/codec/enc/avif_enc.js';
 import { defaultOptions } from '@jsquash/avif/meta.js';
 
-self.onmessage = async ({ data: { file, wasmUrl } }) => {
+self.onmessage = async ({ data: { file, wasmUrl, privateShot=false } }) => {
   let bitmap;
   let decoded;
   try {
     bitmap = await createImageBitmap(file);
-    if (bitmap.width * bitmap.height > 4_000_000) return self.postMessage(null);
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    if (bitmap.width * bitmap.height > (privateShot?12_000_000:4_000_000)) return self.postMessage(null);
+    const scale=privateShot?Math.min(1,3072/Math.max(bitmap.width,bitmap.height),Math.sqrt(6000000/(bitmap.width*bitmap.height))):1;
+    const canvas = new OffscreenCanvas(Math.max(1,Math.round(bitmap.width*scale)), Math.max(1,Math.round(bitmap.height*scale)));
     const context = canvas.getContext('2d', { willReadFrequently: true });
-    context.drawImage(bitmap, 0, 0);
-    const reference = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    context.imageSmoothingQuality="high";context.drawImage(bitmap, 0, 0,canvas.width,canvas.height);
+    const reference = context.getImageData(0, 0, canvas.width, canvas.height).data;
     const probeCanvas = new OffscreenCanvas(2, 2);
     probeCanvas.getContext('2d').fillRect(0, 0, 2, 2);
     const probe = await probeCanvas.convertToBlob({ type: 'image/avif', quality: 1 });
@@ -20,20 +21,21 @@ self.onmessage = async ({ data: { file, wasmUrl } }) => {
       if (candidate.type !== 'image/avif') return self.postMessage(null);
     } else {
       // The compressed encoder itself costs about 0.8 MiB on a cold connection.
-      if (file.size < 1024 * 1024) return self.postMessage(null);
+      if (!privateShot && file.size < 1024 * 1024) return self.postMessage(null);
       const encoder = await createEncoder({ locateFile: () => wasmUrl });
-      const bytes = encoder.encode(new Uint8Array(reference.buffer), bitmap.width, bitmap.height, {
-        ...defaultOptions, speed: 9, subsample: 3, lossless: true, quality: 100, qualityAlpha: -1,
+      const bytes = encoder.encode(new Uint8Array(reference.buffer), canvas.width, canvas.height, {
+        ...defaultOptions, speed: 9, subsample: 3, lossless: !privateShot, quality: privateShot?80:100, qualityAlpha: -1,
       });
       if (!bytes) return self.postMessage(null);
       candidate = new Blob([bytes], { type: 'image/avif' });
     }
-    if (candidate.size >= file.size) return self.postMessage(null);
+    if (!privateShot && candidate.size >= file.size) return self.postMessage(null);
     decoded = await createImageBitmap(candidate);
-    if (decoded.width !== bitmap.width || decoded.height !== bitmap.height) return self.postMessage(null);
+    if (decoded.width !== canvas.width || decoded.height !== canvas.height) return self.postMessage(null);
+    if(privateShot)return self.postMessage(candidate);
     context.clearRect(0, 0, bitmap.width, bitmap.height);
     context.drawImage(decoded, 0, 0);
-    const roundtrip = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    const roundtrip = context.getImageData(0, 0, canvas.width, canvas.height).data;
     self.postMessage(reference.every((byte, index) => byte === roundtrip[index]) ? candidate : null);
   } catch {
     self.postMessage(null);

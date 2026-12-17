@@ -98,6 +98,9 @@
           hx-status:5xx="target:#thread-feedback swap:innerHTML"
           hx-disable="find button"
           data-thread-compose
+          data-editor-module="{{ "/static/image-editor/media-editor.js"|asset }}"
+          data-avif-worker="{{ "/static/image-editor/media-avif.js"|asset }}"
+          data-avif-wasm="{{ "/static/image-editor/avif_enc.wasm"|asset }}"
           data-assist-url="{{ form_action }}/assist"
           class="space-y-3" {% if assistant %}data-writing-editor data-assistant="{{ form_action }}/assist"{% endif %}>
 
@@ -118,7 +121,8 @@
       </div>
 
       {% if seller_view %}
-      <div class="thread-seller-toolbar space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3" data-seller-toolbar>
+      <details class="thread-seller-toolbar space-y-2.5" data-seller-toolbar>
+        <summary>{{ "Шаблоны"|tr }} · {{ "Документация"|tr }}{% if copilot_enabled %} · {{ "Помощник ИИ"|tr }}{% endif %}</summary>
         {% if copilot_enabled %}
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
@@ -171,13 +175,12 @@
           </label>
           <div id="thread-docs-results"></div>
         </div>
-      </div>
+      </details>
       {% endif %}
 
       <label for="message-body" class="sr-only">{{ "Сообщение"|tr }}</label>
       <textarea id="message-body" name="body" data-editor-kind="compact" data-writing-input spellcheck="true" maxlength="2000" rows="5" required class="field-input"></textarea>
       {% if assistant %}
-      <p class="text-sm text-(--muted)">{{ "По вашему запросу помощник обработает черновик и сообщения из этого диалога за последние 30 дней."|tr }} <a class="underline" href="{{ ""|locale_prefix }}/legal/privacy">{{ "Как обрабатываются данные"|tr }}</a></p>
       {% include "writing_tools.html" %}
       {% endif %}
       <div class="dm-send">

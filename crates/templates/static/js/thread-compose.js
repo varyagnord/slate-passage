@@ -708,8 +708,17 @@ document.addEventListener('DOMContentLoaded',()=>{
  find.onkeydown=e=>{if(e.key==='Escape'){toggle.click();toggle.focus()}};
  let pending;
  document.addEventListener('miro:inbox',()=>{clearTimeout(pending);pending=setTimeout(refresh,400)});
+ function screenshots(root){
+   for(const a of root.querySelectorAll('[data-message-body] a[href*="/messages/file/"]:not(.dm-screen)')){
+     const url=new URL(a.href);
+     if(url.origin!==location.origin||!/^\/messages\/file\/[a-f0-9-]{36}$/.test(url.pathname)||!a.textContent.endsWith('Screenshot.avif'))continue;
+     const img=el('img');img.alt=tr('Скриншот');img.loading=a.closest('li')?.nextElementSibling?'lazy':'eager';img.decoding='async';img.src=url.pathname;
+     a.className='dm-screen';a.target='_blank';a.rel='noopener noreferrer';a.replaceChildren(img)
+   }
+ }
  function decorate(){
    const stream=$('#thread-messages');if(!stream)return;
+   screenshots(stream);
    for(const li of stream.querySelectorAll('.thread-msg:not([data-ready])')){
      li.dataset.ready='1';
      if(!li.classList.contains('ml-auto')){const a=el('span','dm-avatar');avatar(a,li.dataset.messageAuthor||'?');li.prepend(a)}
@@ -727,7 +736,10 @@ document.addEventListener('DOMContentLoaded',()=>{
  shell.addEventListener('scroll',e=>{const s=e.target;if(s.id==='thread-messages')pinned=s.scrollHeight-s.clientHeight-s.scrollTop<65},true);
  const follow=new ResizeObserver(()=>{if(pinned&&!find.value)scroll()});
  follow.observe($('[data-thread-list]'));
+ document.addEventListener('htmx:after:settle',()=>{screenshots($('#messages'))});
  new MutationObserver(changes=>{
+   if(changes.some(c=>c.target.closest?.('[data-message-body]')&&
+     [...c.addedNodes].some(n=>n.nodeName!=='IMG')))screenshots($('#messages'));
    if(!changes.some(c=>[...c.addedNodes].some(n=>n.matches?.('#thread-messages,.thread-msg,[data-thread-list]'))))return;
    decorate();follow.disconnect();follow.observe($('[data-thread-list]'));if(pinned)scroll();clearTimeout(pending);pending=setTimeout(refresh,400)
  }).observe($('#messages'),{childList:true,subtree:true});
@@ -737,24 +749,89 @@ document.addEventListener('DOMContentLoaded',()=>{
  const clip=button('','Прикрепить скриншот или лог',()=>file.click());clip.className='dm-clip';
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path');
  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('width','21');p.setAttribute('d','M19 11 10 20a5 5 0 0 1-7-7L14 2a4 4 0 0 1 6 6L9 19a2 2 0 0 1-3-3L16 6');p.setAttribute('stroke','currentColor');p.setAttribute('stroke-width','1.6');p.setAttribute('fill','none');svg.append(p);clip.append(svg);
- const policy=tr('Скройте пароли и личные данные. PNG, JPEG, WebP до 1 МБ или TXT, LOG до 128 КБ.');
+ const body=$('#message-body'),screenId=el('input'),context=el('a','dm-context',tr('Помощник учитывает переписку за 30 дней'));
+ screenId.type='hidden';screenId.name='screen_id';context.hidden=!form.dataset.assistant;context.href='/legal/privacy';context.target='_blank';context.rel='noopener';
+ clip.append(el('span','',tr('Прикрепить')));
+ const policy=tr('Изображение до 12 МБ или лог до 128 КБ');
  clip.title+=' · '+policy;
- send.prepend(file,payload,clip,hint,remove,el('kbd','','Ctrl + Enter'));
- let reader;
- function reset(){$('#message-body').required=true;reader?.abort();file.value='';payload.value='';hint.textContent='';remove.hidden=true}
- function attach(f){
-   if(!f)return;
-   reset();remove.hidden=false;
+ file.accept='image/png,image/jpeg,image/webp,image/avif,.log,.txt';
+ send.prepend(file,payload,screenId,hint,remove,context,el('kbd','','Ctrl + Enter'));
+ const move=()=>{const dest=form.querySelector('.mw-bar .mw-actions');if(dest&&!dest.contains(clip))dest.prepend(clip)};
+ move();form.addEventListener('miro:ready',move);
+ const token=id=>'[[screen-'+id+']]';
+ let reader,busy=false,worker,version=0;
+ function reset(){
+   version++;reader?.abort();worker?.terminate();busy=false;
+   file.value='';payload.value='';screenId.value='';hint.textContent='';remove.hidden=true;clip.disabled=false;body.required=true;
+   if(body.screenDraft)URL.revokeObjectURL(body.screenDraft.url);
+   delete body.screenDraft
+ }
+ function sync(){
+   const draft=body.screenDraft;
+   if(!draft)return;
+   const present=body.value.includes(token(draft.id));
+   payload.value=present?draft.payload:'';
+   screenId.value=present?draft.id:'';
+   if(!present)hint.textContent=''
+ }
+ body.addEventListener('input',sync);
+ function encode(image){
+   return new Promise((resolve,reject)=>{
+     worker=new Worker(form.dataset.avifWorker,{type:'module'});
+     const current=worker;
+     const done=value=>{clearTimeout(timer);current.terminate();if(value?.type==='image/avif'&&value.size&&value.size<=1048576)resolve(value);else reject(Error())};
+     const timer=setTimeout(()=>done(),45000);
+     worker.onmessage=e=>done(e.data);worker.onerror=()=>done();
+     worker.postMessage({file:image,wasmUrl:form.dataset.avifWasm,privateShot:true})
+   })
+ }
+ async function attach(f){
+   if(!f||busy)return;
+   if(payload.value){hint.textContent=tr('Один скриншот или лог на сообщение');return}
+   reset();
    const log=/\.(log|txt)$/i.test(f.name);
-   if(!f.size||f.size>(log?131072:1048576)||!log&&!['image/png','image/webp','image/jpeg'].includes(f.type)){
-     hint.textContent=tr('Неподходящий файл')+' · '+policy;return
+   if(!f.size||f.size>(log?131072:12*1024*1024)||!log&&!['image/png','image/webp','image/jpeg','image/avif'].includes(f.type)){
+     hint.textContent=tr('Неподходящий файл')+' · '+policy;remove.hidden=false;return
    }
-   reader=new FileReader();reader.onload=()=>{$('#message-body').required=false;payload.value=(log?'log':'image')+','+reader.result.split(',')[1];hint.textContent=f.name+' · '+policy};
-   reader.onerror=()=>hint.textContent=tr('Неподходящий файл');reader.readAsDataURL(f)
+   const ticket=version;
+   busy=true;clip.disabled=true;
+   try{
+     if(!log){
+       const {editImage}=await import(form.dataset.editorModule);
+       if(ticket!==version)return;
+       const result=await editImage(f,false,true);
+       if(!result||ticket!==version)return;
+       hint.textContent=tr('Подготовка AVIF…');
+       f=await encode(result.file)
+     }
+     if(ticket!==version)return;
+     const data=await new Promise((resolve,reject)=>{
+       reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reader.onabort=reject;reader.readAsDataURL(f)
+     });
+     if(ticket!==version)return;
+     if(log){
+       body.required=false;payload.value='log,'+data;hint.textContent='📎 '+f.name+' · '+Math.ceil(f.size/1024)+' KB';remove.hidden=false
+     }else{
+       const draft={id:crypto.randomUUID(),url:URL.createObjectURL(f),size:f.size,payload:'image,'+data};
+       if(!body.miro?.insertScreen(draft)){URL.revokeObjectURL(draft.url);delete body.screenDraft;throw Error()}
+       hint.textContent='';sync()
+     }
+   }catch{
+     if(ticket===version){hint.textContent=tr('Не удалось подготовить AVIF. Попробуйте уменьшить изображение.');remove.hidden=false}
+   }finally{
+     if(ticket===version){busy=false;clip.disabled=false;file.value='';body.miro?.focus()}
+   }
  }
  file.onchange=()=>attach(file.files[0]);
  form.addEventListener('reset',reset);
- form.addEventListener('submit',e=>{if(!remove.hidden&&!payload.value){e.preventDefault();e.stopImmediatePropagation()}},true);
+ form.addEventListener('submit',e=>{
+   sync();
+   const markers=body.value.match(/\[\[screen-[a-f0-9-]{36}\]\]/g)||[];
+   if(busy||markers.length&&(!screenId.value||markers.length!==1||markers[0]!==token(screenId.value))){
+      e.preventDefault();e.stopImmediatePropagation();
+      if(!busy)hint.textContent=tr('Один скриншот или лог на сообщение')
+   }
+ },true);
  for(const type of ['paste','drop','dragover'])form.addEventListener(type,e=>{
    const dt=e.clipboardData||e.dataTransfer;
    if(!dt?.types.includes('Files'))return;

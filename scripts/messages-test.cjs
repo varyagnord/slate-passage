@@ -44,6 +44,27 @@ const assert=require('node:assert/strict');
   assert.equal(new URL(href).origin,site);
   assert.equal((await c.request.get(href)).headers()['content-type'],'image/avif');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  await doc.click();
+  await doc.evaluate((d,b)=>{
+    const dt=new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob(b),c=>c.charCodeAt(0))],'shot.png',{type:'image/png'}));
+    d.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));
+  },(await page.screenshot()).toString('base64'));
+  await page.locator('.image-edit-stage canvas').waitFor();
+  await page.locator('[data-rotate="1"]').click();
+  await page.locator('[data-undo]').click();
+  await page.locator('.image-edit-dialog .primary-button').click();
+  await page.locator('.mw-screen img').waitFor({timeout:20000});
+  const data=Buffer.from((await page.locator('[name=attachment]').inputValue()).split(',')[1],'base64');
+  assert.equal(data.subarray(4,12).toString(),'ftypavif');
+  const posted=page.waitForResponse(r=>r.request().method()==='POST'&&r.url()===endpoint);
+  await page.locator('.dm-send button[type=submit]').click();
+  assert((await posted).ok());
+  const picture=page.locator('[data-message-body]').last().locator('.dm-screen img');
+  await picture.waitFor();
+  const url=await picture.evaluate(el=>el.src);
+  assert((await (await c.request.get(url)).body()).equals(data));
+  assert(!(await guest.request.get(url)).ok());
   assert.deepEqual(errors,[]);
   console.log('PASS DM mobile focus, Ctrl+Enter, embeds, mute, isolated log, AVIF and invalid file');
  }finally{await browser.close()}

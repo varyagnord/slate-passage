@@ -165,3 +165,48 @@ main:has(.dm-shell){padding-block:1.3rem}
  .dm-main .thread-msg .mc-side .mc-price{font-size:.87rem}
  .dm-main .thread-msg .mc-side .mc-go{padding:7px}
 }
+
+/* Conversation composer and private screenshot workspace. */
+.dm-shell .dm-context{color:#596a81;font-size:.78rem;line-height:1.35;max-width:22rem}
+.dm-context:hover{text-decoration:underline}
+.dm-main .dm-send{gap:10px}
+.dm-main .dm-send small:empty{margin-right:auto;flex:0}
+.dm-main .dm-send small:not(:empty){border-radius:8px;background:#eef4fc;max-width:19rem;padding:.45rem .6rem}
+.dm-main .dm-send .dm-clip{display:inline-flex;align-items:center;width:auto;padding-inline:10px}
+.dm-main .dm-send .dm-clip span{margin-left:6px}
+.dm-main .dm-screen{display:block;width:fit-content;margin-block:6px;border-radius:12px;overflow:hidden;background:white}
+.dm-main .dm-screen img{display:block;max-height:340px;max-width:100%;object-fit:contain;cursor:zoom-in}
+.dm-main .thread-msg:has(.dm-screen){max-width:min(86%,650px)}
+.dm-studio.image-edit-dialog{border:0;box-shadow:0 18px 90px #06183a40;border-radius:20px;max-width:min(96vw,62rem);overscroll-behavior:contain}
+.dm-studio::backdrop{background:#10233f80;backdrop-filter:blur(4px)}
+.dm-studio .image-edit-shell{padding:0;gap:0}
+.dm-studio header,.dm-studio form{padding:12px 20px}
+.dm-studio header{border-bottom:1px solid #e2e8f1}
+.dm-studio .image-edit-tools{padding:9px 16px;gap:5px}
+.dm-studio .image-edit-tools :is(button,select){border-radius:9px;min-height:39px;height:auto;padding:7px 10px;font-size:.85rem;font-weight:550;line-height:1.25;color:#314362;background:white;border:1px solid #dfe6f2}
+.dm-studio .image-edit-tools button[aria-pressed=true]{color:#fff;background:#2451d0;border-color:#2451d0}
+.dm-studio .image-edit-tools button:hover:not([aria-pressed=true]){color:#1745bd;background:#f0f5ff}
+.dm-studio .image-edit-tools button:disabled{opacity:.5}
+.dm-studio .image-edit-stage{width:100%;display:grid;place-items:center;background:radial-gradient(#dbe2ed 1px,transparent 1px) 0 0/14px 14px,#f2f6fb;box-shadow:inset 0 0 0 1px #e8ecf1}
+.dm-studio .konvajs-content{box-shadow:0 2px 20px #132f5a1c}
+.dm-studio [data-editor-status]{padding:10px 20px 0}
+.dm-studio form{justify-content:end}
+.dm-studio form:before{content:attr(data-policy);margin-right:auto;font-size:.8rem;color:#596a81}
+@media(max-width:600px){
+ .dm-studio .image-edit-tools{padding:8px}
+ .dm-studio .image-edit-tools :is(button,select){padding-inline:7px;font-size:.79rem}
+ .dm-studio .image-edit-stage{height:40dvh}
+ .dm-main .dm-context{font-size:.72rem}
+ .dm-studio header h2{font-size:1rem}
+ .dm-main .dm-send small:not(:empty)~.dm-context{display:none}
+}
+.dm-main .thread-msg:has(.dm-screen){width:min(86%,550px)}
+.dm-main .dm-screen{max-width:100%;min-height:44px}
+.dm-main .dm-screen img{min-height:36px}
+@media(min-width:901px){
+ .dm-main:has([data-writing-controls]) #thread-messages{flex-basis:clamp(210px,calc(100dvh - 685px),45dvh)}
+}
+.dm-main .thread-seller-toolbar{margin:0 0 7px;padding:0 4px;color:#405675;font-size:.81rem}
+.dm-main .thread-seller-toolbar summary{cursor:pointer;min-height:36px;padding:8px 0;font-weight:550}
+.dm-main .thread-seller-toolbar summary:hover{color:#1749c6}
+.dm-main .thread-seller-toolbar[open]{border:1px solid #dfe6f2;border-radius:12px;padding:4px 12px 12px;background:#f8faff}

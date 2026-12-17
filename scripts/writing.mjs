@@ -95,7 +95,7 @@ async function recovery(field,hex,notice,signal) {
   signal.addEventListener('abort',()=>clearTimeout(timer));
 }
 export function mount(field,key,url){
-  const compact=field.dataset.editorKind==='compact';
+  const compact=field.dataset.editorKind==='compact',dm=field.form?.hasAttribute('data-thread-compose');
   const form=field.form;
   if (!form) return;
   const label=field.labels?.[0], parent=field.closest('label')||field;
@@ -289,7 +289,7 @@ export function mount(field,key,url){
     return box.innerHTML;
   }
   const editor=new Editor({
-    element:area,injectCSS:false,extensions:[moduleRef,
+    element:area,injectCSS:false,extensions:[moduleRef,...dm?[ghost,screenNode(field)]:[],
       StarterKit.configure({link:false,codeBlock:false,underline:false,heading:compact?false:{levels:[2,3]},horizontalRule:compact?false:{}}),
       titledLink.configure({openOnClick:false,autolink:false,linkOnPaste:false,isAllowedUri:validLink}),
       CodeBlock.configure({lowlight}),Markdown.configure({markedOptions:{gfm:true,breaks:true}}),
@@ -381,6 +381,30 @@ export function mount(field,key,url){
     focus(){if(source)field.focus();else editor.commands.focus()},
     atEnd(){return !source && editor.isFocused && editor.state.selection.empty &&
       editor.state.selection.to===editor.state.doc.content.size-1},
+    ghost(text){
+      if(!dm||source||editor.isDestroyed)return false;
+      if(text&&!this.atEnd())return false;
+      if(ghostKey.getState(editor.state)||text)editor.view.dispatch(editor.state.tr.setMeta(ghostKey,text).setMeta('addToHistory',false));
+      return true
+    },
+    insertScreen(draft){
+      if(!dm||source||editor.isActive('codeBlock')||editor.isActive('code'))return false;
+      field.screenDraft=draft;
+      return editor.chain().focus().insertContent([{type:'privateScreen',attrs:{id:draft.id}},{type:'text',text:' '}]).run()
+    },
+    editableRange(){
+      if(source||!dm)return null;
+      const {from,to,empty}=editor.state.selection,doc=editor.state.doc;
+      const start=empty?1:from,end=empty?doc.content.size-1:to;
+      if(start>=end)return false;
+      let unsafe=false;
+      doc.nodesBetween(start,end,n=>{if(n.isAtom&&!n.isText||n.marks.length||!n.isText&&n.type.name!=='paragraph')unsafe=true});
+      if(unsafe||!doc.resolve(start).sameParent(doc.resolve(end)))return false;
+      return {text:doc.textBetween(start,end),apply:text=>{
+        if(editor.state.doc!==doc)return false;
+        editor.view.dispatch(editor.state.tr.insertText(text,start,end));editor.view.focus();return true
+      }}
+    },
     insertText(text){return !source && symbol(text)},
     insertImage,
     video(url){
@@ -393,6 +417,17 @@ export function mount(field,key,url){
       show(source);
     }
   };
+  if(dm){
+    const controls=form.querySelector('[data-writing-controls]');
+    if(controls)wrap.append(controls);
+    const tools=wrap.querySelector('.mw-actions');
+    const attach=form.querySelector('.dm-clip');
+    if(attach)tools?.prepend(attach);
+    if(tools)toggle.before(tools);
+    editor.on('selectionUpdate',()=>{if(!syncing)field.dispatchEvent(new Event('miro:caret'))});
+    editor.on('blur',()=>field.dispatchEvent(new Event('miro:blur')));
+    form.dispatchEvent(new Event('miro:ready'))
+  }
   field.addEventListener('input',()=>{
     if(!syncing && field.maxLength>0)field.setCustomValidity(field.value.length>field.maxLength?"Сократите текст":"");
     if(!syncing && !source && current!==field.value)show(unsupported(field.value,html()));
@@ -409,4 +444,66 @@ export function mount(field,key,url){
   window.addEventListener('scroll',hide,{signal});
   recovery(field,key,restore,signal).catch(()=>{});
   return ()=>{controller.abort();editor.destroy();wrap.remove();field.hidden=false;delete field.miro;delete field.dataset.enhanced};
+}
+import {Extension,Node as TiptapNode} from '@tiptap/core';
+import {Plugin,PluginKey} from '@tiptap/pm/state';
+import {Decoration,DecorationSet} from '@tiptap/pm/view';
+const ghostKey=new PluginKey('miro-completion');
+const tr=k=>window.miroCards?.tr(k)||k;
+const ghost=Extension.create({
+ name:'draftCompletion',
+ addProseMirrorPlugins(){
+  return [new Plugin({
+   key:ghostKey,
+   state:{
+    init:()=>null,
+    apply(transaction,old){
+     if(transaction.docChanged||transaction.selectionSet)return null;
+     return transaction.getMeta(ghostKey)??old
+    }
+   },
+   props:{decorations(state){
+     const text=ghostKey.getState(state);
+     if(!text)return null;
+     return DecorationSet.create(state.doc,[Decoration.widget(state.selection.from,()=>{
+       const hint=node('span','mw-ghost',text);
+       hint.setAttribute('aria-hidden','true');
+       const keys=node('span','mw-keys');
+       for(const [key,event,title] of [['Tab','miro:accept','Принять'],['Esc','miro:reject','Отклонить']]){
+         const k=node('kbd','',key);k.title=tr(title);
+         k.addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();hint.closest('.mw')?.parentElement?.querySelector('#message-body')?.dispatchEvent(new Event(event))});
+         keys.append(k)
+       }
+       hint.append(keys);return hint
+     },{side:1,ignoreSelection:true})])
+   }}
+  })]
+ }
+});
+const shotToken=id=>'[[screen-'+id+']]';
+function screenNode(field){
+ return TiptapNode.create({
+  name:'privateScreen',atom:true,inline:true,group:'inline',selectable:true,
+  addAttributes:()=>({id:{default:null}}),
+  renderHTML:({node:n})=>['span',{},shotToken(n.attrs.id)],
+  renderMarkdown:n=>shotToken(n.attrs.id),
+  markdownTokenizer:{name:'privateScreen',level:'inline',start:s=>s.indexOf('[[screen-'),tokenize(s){
+    const m=s.match(/^\[\[screen-([a-f0-9-]{36})\]\]/);
+    if(m&&field.screenDraft?.id===m[1])return {type:'privateScreen',raw:m[0],id:m[1]}
+  }},
+  parseMarkdown:(token,helpers)=>helpers.createNode('privateScreen',{id:token.id}),
+  addNodeView(){return ({node:n,editor,getPos})=>{
+    const draft=field.screenDraft,dom=node('span','mw-screen');
+    dom.contentEditable='false';
+    if(draft?.id===n.attrs.id){
+     const img=node('img');img.src=draft.url;img.alt=tr('Скриншот');
+     dom.append(img,node('small','','AVIF · '+Math.ceil(draft.size/1024)+' KB'))
+    }else dom.append(tr('Неподходящий файл'));
+    const remove=button('×',tr('Удалить изображение'),()=>{
+     const from=getPos();if(from!=null)editor.chain().focus().deleteRange({from,to:from+1}).run()
+    });
+    dom.append(remove);
+    return {dom,stopEvent:e=>!!e.target.closest('button'),ignoreMutation:()=>true}
+  }}
+ })
 }

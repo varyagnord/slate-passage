@@ -259,9 +259,18 @@ fn avifdec() -> Command {
 }
 
 async fn inspect(path: &Path) -> anyhow::Result<Frames> {
+    inspect_avif(path, false).await
+}
+
+async fn inspect_avif(path: &Path, screenshot: bool) -> anyhow::Result<Frames> {
     let mut command = avifdec();
     command.arg("--info").arg(path);
     let output = process(command).await?;
+    if screenshot {
+        for tag in ["Exif Metadata","XMP Metadata"] {
+            ensure!(output.lines().any(|line|line.contains(tag) && line.trim_end().ends_with(": Absent")), "metadata not permitted");
+        }
+    }
     let size = output
         .lines()
         .find(|line| line.contains("Resolution"))
@@ -1158,6 +1167,13 @@ pub async fn private_screenshot(input: Vec<u8>) -> anyhow::Result<Vec<u8>> {
     let dir = Workspace::new()?;
     let src = dir.0.join("screen.png");
     let target = dir.0.join("screen.avif");
+    if input.get(4..12)==Some(b"ftypavif") {
+        fs::write(&target, &input).await?;
+        let info=inspect_avif(&target,true).await?;
+        ensure!(info.delays.len()==1 && info.width.max(info.height)<=4096 &&
+            u64::from(info.width)*u64::from(info.height)<=8400000,"invalid screenshot");
+        return Ok(input);
+    }
     let path = src.clone();
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         use image::{ImageFormat, ImageReader};

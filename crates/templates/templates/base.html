@@ -84,6 +84,7 @@
   <script src="{{ "/static/js/htmx.min.js"|asset }}" defer fetchpriority="low"></script>
   <script src="{{ "/static/js/hx-preload.min.js"|asset }}" defer fetchpriority="low"></script>
   <script src="{{ "/static/js/live-hub.js"|asset }}" defer fetchpriority="low"></script>
+  <script defer src="{{ "/static/js/module-cards.min.js"|asset }}"></script>
   <script defer src="{{ "/static/js/basket.js"|asset }}"></script>
   {% block head_scripts %}{% endblock %}
   <script src="{{ "/static/js/navigation.js"|asset }}" defer fetchpriority="low" data-search-src="{{ "/static/js/module-search.js"|asset }}"{% if !page.vitals_group().is_empty() %} data-vitals-page="{{ page.vitals_group() }}" data-vitals-src="{{ "/static/js/web-vitals.js"|asset }}" data-analytics-src="{{ "/static/js/promotion-analytics.js"|asset }}"{% endif %}></script>
@@ -265,7 +266,6 @@
   {% endif %}
   <div id="live-toast-stack" class="live-toast-stack" aria-live="polite" aria-atomic="true"></div>
 <script defer src="{{ "/static/js/locale-live.js"|asset }}"></script>
-<script defer src="{{ "/static/js/module-cards.min.js"|asset }}"></script>
 <script defer src="{{ "/static/js/writing-loader.js"|asset }}" data-symbols="{% if lang == "ru" %}{{ "/static/js/symbols.min.js"|asset }}{% else %}{{ "/static/js/symbols-{}.min.js"|format(lang)|ref|asset }}{% endif %}" data-writing-package="{{ "/static/js/writing.min.js"|asset }}" data-writing-style="{{ "/static/css/writing.css"|asset }}"{% if !page.writing_key.is_empty() %} data-writing-key="{{ page.writing_key }}"{% endif %}></script>
 </body>
 </html>

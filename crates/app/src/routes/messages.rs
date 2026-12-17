@@ -280,6 +280,8 @@ pub async fn open_module_dm(
 pub struct DmForm {
     #[serde(default)]
     attachment:String,
+    #[serde(default)]
+    screen_id:String,
     body: String,
     #[serde(default)]
     reply_to_message_id: Option<String>,
@@ -1647,10 +1649,16 @@ impl DmForm {
         }
         let id = Uuid::new_v4();
         let label = if image { "Screenshot.avif" } else { "Log.txt" };
-        self.body.push_str(&format!(
-            "\n\n[📎 {label}]({}messages/file/{id})",
-            state.config.primary_origin
-        ));
+        let link=format!("[📎 {label}]({}messages/file/{id})",state.config.primary_origin);
+        if image && !self.screen_id.is_empty() {
+            let draft=Uuid::parse_str(&self.screen_id).map_err(|_|invalid())?;
+            let marker=format!("[[screen-{draft}]]");
+            if self.body.matches(&marker).count()!=1{return Err(invalid())}
+            self.body=self.body.replacen(&marker,&link,1);
+        } else {
+            self.body.push_str("\n\n");
+            self.body.push_str(&link);
+        }
         Ok(Some(Attachment { id, image, bytes }))
     }
 }

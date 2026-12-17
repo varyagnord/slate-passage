@@ -190,3 +190,61 @@ dialog.mc-picker{width:min(980px,95vw);max-width:95vw;max-height:92dvh;overflow:
 .mc-query a:hover{text-decoration:underline}
 .mc-query kbd{font-size:.74rem;white-space:nowrap;color:#56667c}
 @media(max-width:640px){.mc-query kbd,.mc-query a{display:none}}
+.dm-main .mw-bar{gap:2px;align-items:center;padding:6px 8px}
+.dm-main .mw .mw-bar .mw-actions{display:flex;gap:5px;flex-wrap:nowrap}
+.dm-main .mw-bar .mw-actions button{border:1px solid #d7e1ef;background:white;border-radius:9px;display:inline-flex;width:auto;gap:6px;padding:7px 10px;color:#213959;min-height:36px;font-size:.82rem;font-weight:550;font-style:normal}
+.dm-main .mw-bar .mw-actions button:hover{background:#ebf2ff;color:#174aca}
+.dm-main .mw-bar .mw-actions svg{width:17px}
+.dm-main .mw-bar .mw-actions .dm-clip:disabled{opacity:.58}
+.dm-main .mw-quick{padding:1px 9px;border-radius:0 0 14px 14px;border:0;background:white}
+.dm-main .mw-quick .mw-reactions{gap:1px;justify-content:start}
+.dm-main .mw-reactions button{height:34px;width:36px;min-height:34px}
+.dm-main .mw .mw-doc{min-height:106px;max-height:40dvh;padding:14px 15px}
+.mw-screen{display:block;position:relative;width:fit-content;max-width:100%;overflow:hidden;margin-block:10px;border:1px solid #d9e3f2;border-radius:12px}
+.mw .mw-screen img{display:block;margin:0;max-height:260px;max-width:100%;object-fit:contain}
+.mw-screen small,.mw .mw-screen button{position:absolute;background:#fff;color:#203455;box-shadow:0 2px 9px #132c5529;border-radius:8px}
+.mw-screen small{bottom:6px;left:6px;padding:2px 6px;font-size:.72rem}
+.mw .mw-screen button{right:6px;top:6px;font-size:1.3rem}
+.mw-ghost{font:inherit;color:#8794a7;user-select:none;pointer-events:none;white-space:pre-wrap}
+.mw-keys{display:inline-flex;gap:4px;padding-inline-start:6px}
+.mw-keys kbd{font:500 .7rem/1.5 Onest,sans-serif;background:#f3f5f8;color:#52637d;border:1px solid #dfe5ec;border-radius:5px;padding:0 5px}
+.dm-main .mw [data-writing-controls]{display:grid;gap:5px;margin:0;border-top:1px solid #dae2ee;background:#f7f9fd;padding:8px 10px;border-radius:0 0 14px 14px}
+.dm-main .mw [data-writing-controls]>*{margin:0}
+.dm-main .mw [data-writing-controls]>div:first-child{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.dm-main .mw [data-writing-controls] label,.dm-main .mw [data-writing-controls] button{font-size:.78rem;min-height:35px;font-weight:500;line-height:1.3;padding:6px}
+.dm-main .mw [data-writing-controls] label{cursor:pointer;accent-color:#234ed6}
+.dm-main .mw .dm-rephrase,.dm-main .mw button[data-edit=proofread]{background:white;border:1px solid #d5deed}
+.dm-main .mw .dm-rephrase:hover,.dm-main .mw button[data-edit=proofread]:hover{color:#1349c6;border-color:#89adf0}
+.dm-main .mw .dm-tones{background:#e8eef6;display:flex;border-radius:9px;padding:2px}
+.dm-main .mw .dm-tones button{min-height:31px;border:0}
+.dm-main .mw .dm-tones [aria-pressed=true]{background:white;color:#1b45aa;box-shadow:0 1px 4px #0e295821}
+.dm-main .mw [data-writing-status]:empty{display:none}
+.dm-main .mw [data-writing-dialog]{border-radius:16px;box-shadow:0 16px 70px #11245324}
+.dm-main .mw [data-writing-dialog] mark{border-radius:3px;background:#d8f6e8}
+.dm-main .mw [data-writing-original] mark{background:#ffe5de}
+.dm-main .mw [data-writing-dialog] .primary-button{background:#244fcf;color:white;padding:10px 18px}
+@container editor (max-width:765px){
+ .dm-main .mw .mw-bar .mw-actions button span{display:none}
+ .dm-main .mw .mw-bar .mw-actions button{padding-inline:6px;min-width:35px}
+}
+@container editor (max-width:520px){
+ .dm-main .mw .mw-bar .mw-actions{gap:2px}
+ .dm-main .mw .mw-bar{gap:1px;padding:4px}
+ .dm-main .mw .mw-bar button{min-width:34px}
+ .dm-main .mw .mw-doc{min-height:78px}
+ .dm-main .mw .dm-tones{order:4;flex:auto;justify-content:space-evenly}
+ .dm-main .mw [data-writing-controls] button{white-space:normal}
+ .dm-main .mw [data-writing-controls] label{flex:1}
+ .dm-main .mw [data-writing-controls]>div:first-child{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .dm-main .mw [data-writing-controls] .dm-tones{grid-column:1/-1}
+ .dm-main .mw [data-writing-controls] .dm-rephrase{grid-column:1;grid-row:2}
+ .dm-main .mw [data-writing-controls] label{grid-column:1/-1;min-height:27px}
+}
+.dm-main .mw dialog[data-writing-dialog]{margin:auto;position:fixed;inset:0;width:min(760px,94vw);overflow:auto;max-height:86dvh;box-shadow:0 12px 70px #11245332}
+.dm-main .mw dialog[data-writing-dialog]::backdrop{background:#12274473;backdrop-filter:blur(3px)}
+.dm-main .mw dialog[data-writing-dialog] .primary-button{color:white;background:#2351cc}
+.dm-main .mw dialog[data-writing-dialog] p{font-size:.92rem;line-height:1.55}
+.dm-main .mw dialog[data-writing-dialog] .mt-4:last-child{justify-content:end;flex-direction:row-reverse}
+.mw-keys kbd{pointer-events:auto;cursor:pointer}
+.mw-keys kbd:hover{color:#164ac8;border-color:#94b3ed}
+@media(pointer:coarse){.mw-keys kbd{padding:6px 9px}}
