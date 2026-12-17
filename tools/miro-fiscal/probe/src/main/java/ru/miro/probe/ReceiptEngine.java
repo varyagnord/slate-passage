@@ -52,7 +52,23 @@ final class ReceiptEngine {
             this.supplier=supplier;
         }
     }
+    // Only for locally validated correction plans. Exchange rejects unsolicited correction jobs.
+    static final class Correction {
+        final String date,number,priorSign;
+        final boolean prescribed;
+        Correction(boolean prescribed,String date,String number,String priorSign) {
+            java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",java.util.Locale.ROOT);
+            fmt.setLenient(false);
+            fmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            java.util.Date parsed=fmt.parse(date,new java.text.ParsePosition(0));
+            if(parsed==null || !fmt.format(parsed).equals(date) || parsed.getTime()>System.currentTimeMillis()
+                || !number.matches("[A-Za-zА-Яа-яЁё0-9./-]{1,16}") || !priorSign.matches("[0-9]{0,10}"))
+                throw new IllegalArgumentException();
+            this.prescribed=prescribed;this.date=date;this.number=number;this.priorSign=priorSign;
+        }
+    }
     static final class Job {
+        final Correction correction;
         final java.util.List<Line> lines;
         final String operation,email;
         final boolean refund;
@@ -64,6 +80,10 @@ final class ReceiptEngine {
             this(source,id,refund,amount,email,new Line[]{new Line(amount,title,supplier)});
         }
         Job(String source,String id,boolean refund,long amount,String email,Line[] items){
+            this(source,id,refund,amount,email,items,null);
+        }
+        Job(String source,String id,boolean refund,long amount,String email,Line[] items,Correction correction){
+            this.correction=correction;
             if(!"mspos".equals(source) || !id.matches("[a-zA-Z0-9_:-]{1,96}") ||
                 items.length<1 || items.length>12 || amount<=0 || amount>100000000 ||
                 email.length()>64 || !CONTACT.matcher(email).matches()) throw new IllegalArgumentException();
@@ -100,7 +120,10 @@ final class ReceiptEngine {
         driver.invoke("SetTaxationUsing",2);
         // true is a no-op in FiscalCore. Never continue after an uncertain command.
         if(!paper)driver.invoke("ForcePrintForm",false);
-        driver.invoke("OpenRec",job.refund?3:1);
+        Correction correction=job.correction;
+        driver.invoke("OpenRec",correction==null?(job.refund?3:1):(job.refund?23:21));
+        if(correction!=null && !correction.priorSign.isEmpty())
+            driver.invoke("SetTagAttribute",1192,correction.priorSign);
         driver.invoke("SetTagAttribute",1125,"1");
         driver.invoke("SetTagAttribute",1187,"miropencart.ru");
         for(Line line:job.lines){
@@ -110,13 +133,15 @@ final class ReceiptEngine {
             if(line.supplier!=null)line.supplier.apply(driver);
             driver.invoke("PrintRecItem","1",BigDecimal.valueOf(line.amount,2).toPlainString(),line.title,"");
         }
+        if(correction!=null)
+            driver.invoke("AddCorrectionRecItem1_1",correction.prescribed?1:0,correction.date,correction.number);
         driver.invoke("SendClientAddress",job.email);
         driver.invoke("PrintRecTotal");
         if(new BigDecimal(driver.total()).compareTo(new BigDecimal(rub))!=0)
             return Shift.Action.REVIEW;
         driver.invoke("PrintRecItemPay",1,rub,"БЕЗНАЛИЧНЫМИ");
         driver.invoke("CloseRec");
-        if(!driver.idle() || driver.last()!=last+1 || driver.documentType()!=3)
+        if(!driver.idle() || driver.last()!=last+1 || driver.documentType()!=(correction==null?3:0x1f))
             return Shift.Action.REVIEW;
         long sign=driver.sign();
         if(sign<=0 || driver.last()!=last+1)return Shift.Action.REVIEW;

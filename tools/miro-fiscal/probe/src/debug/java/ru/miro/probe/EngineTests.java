@@ -6,6 +6,7 @@ import static ru.miro.probe.Shift.Action.*;
 final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
     long fd=117;
     int type=5,fail=0;
+    int rec;
     boolean opened,busy,review,broken;
     String pending;
     final Set<String> seen=new HashSet<>();
@@ -13,8 +14,8 @@ final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
     static void check(boolean ok){if(!ok)throw new AssertionError();}
     public void invoke(String method,Object... args) throws Exception {
         calls.add(method);
-        if(method.equals("OpenRec"))busy=true;
-        if(method.equals("CloseRec")){busy=false;fd++;type=3;}
+        if(method.equals("OpenRec")){busy=true;rec=(int)args[0];}
+        if(method.equals("CloseRec")){busy=false;fd++;type=rec>=21?31:3;}
         if(fail==calls.size())throw new java.io.IOException();
     }
     public void change(boolean open) throws Exception {
@@ -56,6 +57,17 @@ final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
         }
         ReceiptEngine.Supplier agent=new ReceiptEngine.Supplier("ООО Тест","7707083893","+79990000001");
         ReceiptEngine.Line[] lines={new ReceiptEngine.Line(501,title,agent),new ReceiptEngine.Line(499,label,null)};
+        for(boolean refund:new boolean[]{false,true}){
+            EngineTests c=new EngineTests();c.opened=true;
+            ReceiptEngine.Correction plan=new ReceiptEngine.Correction(refund,"2025-02-28T19:12:03.000Z","32","12345");
+            ReceiptEngine.Job correction=new ReceiptEngine.Job("mspos","correction",refund,1000,email,lines,plan);
+            check(c.tick(0,correction,false)==ACCEPT && c.rec==(refund?23:21));
+            check(c.calls.indexOf("AddCorrectionRecItem1_1")>c.calls.lastIndexOf("PrintRecItem"));
+            check(c.calls.indexOf("AddCorrectionRecItem1_1")<c.calls.indexOf("PrintRecTotal"));
+            check(c.tick(0,correction,false)==REVIEW);
+        }
+        try{new ReceiptEngine.Correction(false,"2025-02-30T00:00:00.000Z","32","1234");throw new AssertionError();}
+        catch(IllegalArgumentException expected){}
         try{new ReceiptEngine.Job("mspos","mixed",false,999,email,lines);throw new AssertionError();}
         catch(IllegalArgumentException expected){}
         for(boolean refund:new boolean[]{false,true}){

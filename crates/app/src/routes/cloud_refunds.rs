@@ -31,7 +31,7 @@ fn financial(value: i64) -> String {
 const ORDER: &str = "
     SELECT o.id,o.buyer_id,m.title,o.status,o.total_kopecks,p.refunded_kopecks,
            p.is_test,p.smoke,p.terminal_public_id,o.external_payment_id AS transaction,
-           ((NOT p.smoke OR m.slug='store-contact-schema') AND i.sale_legal_model='direct_platform' AND i.qty=1
+           ((NOT p.smoke OR m.slug='store-contact-schema') AND (i.sale_legal_model='direct_platform' OR (NOT p.smoke AND i.sale_legal_model='agent')) AND i.qty=1
              AND EXISTS (SELECT FROM mspos_jobs j JOIN cloudkassir_receipts r ON r.order_id=j.order_id
                AND r.source='mspos' AND r.kind='Income' AND r.amount_kopecks=j.amount AND r.confirmed_at IS NOT NULL
                WHERE j.order_id=o.id AND j.operation='sale' AND j.kind='Income' AND j.amount=o.total_kopecks
@@ -82,7 +82,7 @@ impl Order {
                 financial(seller),
                 financial(platform)
             ),
-            items == 1
+            (items == 1 || self.local_kkt && items>1 && items<=12)
                 && seller >= 0
                 && platform >= 0
                 && seller.checked_add(platform) == Some(self.refunded_kopecks),
@@ -155,7 +155,7 @@ pub async fn editor(
         None
     };
     let mut template = AdminCloudRefundTemplate {
-        tracking: false, gateway: String::new(), ofd: String::new(),
+        choices: Vec::new(), tracking: false, gateway: String::new(), ofd: String::new(),
         lang,
         order_id: String::new(),
         title: String::new(),
@@ -193,6 +193,11 @@ pub async fn editor(
                 Some("Остановлено до сверки позиций заказа и проводок с возвратами банка.");
         }
         template.title = order.title.clone();
+        if order.local_kkt && order.fiscal["cloudpayments"]["customerReceipt"]["Items"].as_array().is_some_and(|x|x.len()>1){
+            template.title="Заказ из нескольких лицензий".into();
+            let rows: Vec<(Uuid,String,i64)>=sqlx::query_as("SELECT i.id, concat(i.receipt_position+1,' · ',m.title,' ',i.bound_domains[1]),i.line_total_kopecks FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=$1 AND i.refunded_by IS NULL ORDER BY i.receipt_position").bind(order.id).fetch_all(&state.db).await?;
+            template.choices=rows.into_iter().map(|(id,name,sum)|(id.to_string(),name,Kopecks(sum))).collect();
+        }
         template.is_test = order.is_test;
         template.receipt = if order.npd_kkt {
             "Чек НПД и корректировку дохода проверьте отдельно".into()
@@ -283,6 +288,7 @@ pub async fn editor(
 
 #[derive(Deserialize)]
 pub struct RefundForm {
+    #[serde(default)] selection:String,
     order_id: Uuid,
     request_id: Uuid,
     amount: String,
@@ -359,12 +365,24 @@ pub async fn submit(
         .bind(&state.config.cloudpayments_public_id).fetch_one(&mut *tx).await?) {
         return Err(AppError::BadRequest("Для возврата проверьте подключение исходной кассы.".into()));
     }
+    let mut selected=Vec::new();
+    if order.local_kkt && order.fiscal["cloudpayments"]["customerReceipt"]["Items"].as_array().is_some_and(|x|x.len()>1){
+        if admin.user_id!=super::admin_access::OWNER{return Err(AppError::Forbidden)}
+        super::payouts::strong(&mut tx,admin).await?;
+        let rows:Vec<(Uuid,i64)>=sqlx::query_as("SELECT id,line_total_kopecks FROM order_items WHERE order_id=$1 AND refunded_by IS NULL AND receipt_position IS NOT NULL ORDER BY receipt_position FOR UPDATE")
+            .bind(order.id).fetch_all(&mut *tx).await?;
+        let mut sum=0;
+        for (id,n) in rows {
+            if form.selection=="all" || form.selection==id.to_string(){selected.push(id);sum+=n;}
+        }
+        if selected.is_empty() || sum!=refund{return Err(AppError::BadRequest("Сумма должна совпадать со стоимостью выбранных лицензий.".into()))}
+    }
     let payload = refund_payload(transaction, refund, order.total_kopecks, &order.fiscal,
         order.local_kkt, order.npd_kkt)?;
     let reserved = sqlx::query(
-        "INSERT INTO cloudpayments_refund_requests(id,order_id,actor_id,amount_kopecks,prior_refunded_kopecks,status,operator_reason)
-         VALUES($1,$2,$3,$4,$5,'sending',$6) ON CONFLICT DO NOTHING",
-    ).bind(form.request_id).bind(order.id).bind(admin.user_id).bind(refund).bind(order.refunded_kopecks).bind(note)
+        "INSERT INTO cloudpayments_refund_requests(id,order_id,actor_id,amount_kopecks,prior_refunded_kopecks,status,operator_reason,selected_items)
+         VALUES($1,$2,$3,$4,$5,'sending',$6,$7) ON CONFLICT DO NOTHING",
+    ).bind(form.request_id).bind(order.id).bind(admin.user_id).bind(refund).bind(order.refunded_kopecks).bind(note).bind(selected)
         .execute(&mut *tx).await?.rows_affected();
     tx.commit().await?;
     if reserved == 0 {

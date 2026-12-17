@@ -50,6 +50,12 @@
     <label class="block text-sm">Основание или номер обращения
       <input class="field-input mt-1" name="reason" minlength="4" maxlength="300" required placeholder="Без персональных данных и реквизитов">
     </label>
+    {% if !choices.is_empty() %}
+    <label class="block">Лицензия для возврата
+    <select required name="selection" class="field-input"><option value="">Выберите позицию</option>
+    {% for (id,name,cost) in choices %}<option value="{{ id }}">{{ name }} · {{ cost }}</option>{% endfor %}
+    <option value="all">Весь остаток · {{ remaining }}</option></select></label>
+    {% endif %}
     <p class="text-sm">Для полного возврата укажите весь остаток. Для частичного проверьте состав исходного чека. После отправки дождитесь подтверждения банка и проверьте чек.</p>
     <label class="block text-sm">Сумма возврата в рублях
       <input class="field-input mt-1 max-w-48" name="amount" inputmode="decimal" required maxlength="14">

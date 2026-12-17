@@ -103,7 +103,7 @@ pub(super) async fn permits_order(
              AND NOT EXISTS(SELECT FROM seller_tax_schedules t WHERE t.seller_id=i.seller_id AND t.valid_during @> now() AND t.vat_code IS NOT NULL)))
           AND sp.selling_state IN ('active','grace_period') AND sp.payout_state='ready',false)),false)
           FROM order_items i LEFT JOIN seller_agreements a ON a.id=i.seller_agreement_id AND a.user_id=i.seller_id
-          LEFT JOIN seller_profiles sp ON sp.user_id=i.seller_id LEFT JOIN npd_orders n ON n.order_id=i.order_id WHERE i.order_id=$1")
+          LEFT JOIN seller_profiles sp ON sp.user_id=i.seller_id LEFT JOIN npd_orders n ON n.order_id=i.order_id WHERE i.order_id=$1 AND i.sale_legal_model<>'direct_platform'")
           .bind(id).bind(p.ip).bind(p.ooo).bind(p.shared_npd).bind(shared_seller).bind(local).fetch_one(&mut **tx).await?;
         if !authorized
             || !reconciliation(&mut **tx).await?

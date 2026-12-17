@@ -100,6 +100,7 @@ final class Driver implements ReceiptEngine.Port {
         switch(method){
         case "SetTaxationUsing": identify();core.SetTaxationUsing((int)v[0],errors);break;
         case "ForcePrintForm": core.ForcePrintForm((boolean)v[0],errors);break;
+        case "AddCorrectionRecItem1_1": core.AddCorrectionRecItem1_1((int)v[0],(String)v[1],(String)v[2],errors);break;
         case "OpenRec": core.OpenRec((int)v[0],errors);break;
         case "SetSTLVTagAttribute": core.SetSTLVTagAttribute((int)v[0],(int[])v[1],(String[])v[2],errors);break;
         case "SetTagAttribute": core.SetTagAttribute((int)v[0],(String)v[1],errors);break;

@@ -1,0 +1,33 @@
+{% extends "admin_shell.html" %}
+{% block title %}Фискальные расхождения — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<a class="admin-link" href="/admin/payments">← Эквайринг и чеки</a>
+<h1 class="mt-2 text-3xl font-bold">Фискальные расхождения</h1>
+<p class="my-4 text-slate-600">До 100 документов, сначала отмеченные. Статус передачи сообщает касса. Перед коррекцией проверьте документ в Контур.ОФД. Проверка черновика не отправляет команду на кассу.</p>
+{% for r in rows %}
+<section class="surface mb-4 space-y-3">
+<div class="flex flex-wrap justify-between gap-3"><strong>{{ r.kind }} · {{ r.sum }} ₽ · ФД {{ r.fd }}</strong><span>{{ r.status }}</span></div>
+<a class="admin-link break-all" href="/admin/payments/refunds?order={{ r.order }}">Заказ {{ r.order }}</a>
+{% if r.id.is_empty() %}
+<details><summary class="cursor-pointer py-3">Зафиксировать расхождение</summary>
+<form method="post" class="grid gap-3">
+<input type="hidden" name="id" value="{{ r.job }}">
+<label>Причина <select name="problem" class="input" required><option value="">Выберите</option><option value="missing">Чек отсутствует</option><option value="wrong">Ошибка в реквизитах</option><option value="duplicate">Повторный чек</option></select></label>
+<label>Основание и необходимые исправления<textarea class="input w-full" name="reason" minlength="12" maxlength="500" required></textarea></label>
+<button class="btn-primary" name="action" value="draft">Создать черновик</button>
+</form></details>
+{% else %}
+<p><strong>{{ r.stage }}</strong> · {{ r.reason }}</p>
+{% if r.stage == "Черновик" %}
+<form method="post" class="flex flex-wrap gap-3 items-center">
+<input type="hidden" name="id" value="{{ r.id }}">
+<label><input name="verified" value="yes" type="checkbox" required> Сверил документ с ОФД и проверил основание</label>
+<button class="btn-primary" name="action" value="review">Подтвердить проверку</button>
+<button class="admin-link" formnovalidate name="action" value="dismiss">Отклонить</button>
+</form>
+{% endif %}
+{% endif %}
+</section>
+{% endfor %}
+{% if rows.is_empty() %}<p>Документов кассы пока нет.</p>{% endif %}
+{% endblock %}

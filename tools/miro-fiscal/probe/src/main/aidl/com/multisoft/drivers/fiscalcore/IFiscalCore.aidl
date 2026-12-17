@@ -63,6 +63,7 @@ interface IFiscalCore {
     void SetUserName(String name,IExceptionCallback cb) = 115;
     void SendClientAddress(String email,IExceptionCallback cb) = 117;
     void ForcePrintForm(boolean on,IExceptionCallback cb) = 126;
+    void AddCorrectionRecItem1_1(int correctionType,String docDate,String docNum,IExceptionCallback cb) = 165;
     void SetTagAttribute(int tag,String value,IExceptionCallback cb) = 132;
     void SetSTLVTagAttribute(int tag, in int[] tlv, in String[] value, IExceptionCallback cb) = 174;
     String FDI_GetDate() = 138;

@@ -1,4 +1,5 @@
 pub(crate) mod sales;
+pub(crate) mod fiscal_review;
 pub(crate) mod mspos;
 pub(crate) mod npd;
 pub(crate) mod staff_email;
@@ -279,6 +280,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/payments/fiscal",post(mspos::change).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/payments/acquiring",post(payments::acquiring))
         .route("/admin/payments/support",get(subscriptions::stages).post(subscriptions::attest).layer(DefaultBodyLimit::max(4096)))
+        .route("/admin/payments/journal", get(fiscal_review::show).post(fiscal_review::save).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/payments/refunds", get(cloud_refunds::editor).post(cloud_refunds::submit).layer(DefaultBodyLimit::max(4096)))
         .route(
             "/admin/payments",
@@ -436,7 +438,7 @@ pub fn main_router(state: AppState) -> Router {
             "/checkout/{slug}",
             get(payments::checkout).post(payments::submit),
         )
-        .route("/cart", get(basket::show))
+        .route("/cart", get(basket::show).post(basket::place).layer(DefaultBodyLimit::max(32768)))
         .route("/checkout/demo/{id}", get(payments::result))
         .route(
             "/admin/login",

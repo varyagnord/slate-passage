@@ -124,7 +124,7 @@ async fn deliver(state: &AppState, http: &reqwest::Client) -> anyhow::Result<boo
     let skus: Vec<_> = state.config.activation_issuers.keys().collect();
     let mut tx = state.db.begin().await?;
     let event: Option<Event> = sqlx::query_as(
-        "SELECT a.id,a.item_id,a.domain,a.kind,m.activation_sku AS sku,(o.status='paid') AS active_purchase
+        "SELECT a.id,a.item_id,a.domain,a.kind,m.activation_sku AS sku,(o.status='paid' AND i.refunded_by IS NULL) AS active_purchase
          FROM marketplace_activation_events a JOIN order_items i ON i.id=a.item_id
          JOIN modules m ON m.id=i.module_id JOIN orders o ON o.id=i.order_id
          WHERE a.delivered_at IS NULL AND a.next_attempt_at<=now() AND m.activation_sku=ANY($1)

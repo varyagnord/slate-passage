@@ -3,6 +3,7 @@
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Эквайринг и чеки</h1>
 <a class="admin-link inline-flex min-h-11 items-center" href="/admin/payments/settlement">Расчёты всей платформы →</a>
+{% if ""|admin_owner %}<a class="admin-link ml-4" href="/admin/payments/journal">Фискальные расхождения →</a>{% endif %}
 <section id="sales" class="surface mt-5 space-y-4">
 <div class="flex flex-wrap items-center justify-between gap-3">
 <h2 class="text-xl font-bold">Продажа модулей картой</h2>

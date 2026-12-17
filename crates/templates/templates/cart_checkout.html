@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Оформление заказа · Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/cart-checkout.js"|asset }}"></script>{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-6xl">
+<a class="admin-link inline-flex min-h-11 items-center" href="{{ ""|locale_prefix }}/catalog">← В каталог</a>
+<h1 class="mb-6 text-3xl font-extrabold tracking-tight sm:text-4xl">Оформление заказа</h1>
+{% if preview %}<p role="status" class="surface mb-4">Предпросмотр владельца. Заказ не создаётся, оплата отключена.</p>{% endif %}
+<form {% if preview %}data-preview{% endif %} data-unified data-basket-submit method="post" class="grid items-start gap-6 lg:grid-cols-[1fr_23rem]">
+<input name="request" type="hidden" value="{{ request }}"><input name="licenses" type="hidden">
+<div class="grid min-w-0 gap-5">
+<section class="surface min-w-0"><h2 class="text-xl font-bold">Модули и лицензии</h2>
+{% for line in lines %}
+<article class="border-b border-(--border) py-5 last:border-0 last:pb-0" data-product="{{ line.product.slug }}" data-price="{{ line.product.price.0 }}">
+<div class="flex flex-wrap items-center gap-3">
+<div class="flex min-w-0 grow items-center gap-3">
+{% if !line.cover.is_empty() %}<img width="56" height="56" class="size-14 rounded-xl object-cover" alt="" src="{{ line.cover }}">{% else %}<img width="48" height="48" alt="" src="/static/brand.svg">{% endif %}
+<div class="min-w-0"><h3 class="font-bold wrap-anywhere">{{ line.product.title }}</h3>
+<span class="text-sm text-(--muted)">{{ line.product.price }} за лицензию</span></div></div>
+<div class="flex grow items-center justify-between gap-2 sm:grow-0">
+<div class="flex items-center rounded-xl border border-(--border)">
+<button type="button" class="size-11 cursor-pointer text-xl disabled:opacity-30" data-less aria-label="Уменьшить количество · {{ line.product.title }}">−</button>
+<output class="w-6 text-center font-bold" data-count>1</output>
+<button type="button" class="size-11 cursor-pointer text-xl disabled:opacity-30" data-more aria-label="Добавить лицензию · {{ line.product.title }}">+</button></div>
+<strong data-subtotal class="min-w-20 text-right tabular-nums">{{ line.product.price }}</strong>
+<button class="size-11 cursor-pointer rounded-xl text-xl hover:bg-red-50 hover:text-red-700" type="button" data-remove="{{ line.product.slug }}" data-cart="{{ ""|locale_prefix }}/cart{% if preview %}?preview{% endif %}" aria-label="Удалить · {{ line.product.title }}">×</button></div>
+</div>
+<div class="mt-4 grid gap-2" data-slots></div>
+<template>
+<fieldset class="rounded-xl bg-slate-50 p-3">
+<legend class="sr-only">{{ line.product.title }}</legend>
+<div class="flex flex-wrap items-center justify-between gap-2">
+<strong class="text-sm" data-label></strong>
+{% if line.domains %}
+{% if line.later %}<label class="inline-flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" data-later> Указать после покупки</label>{% endif %}
+<label class="min-w-0 grow"><span class="sr-only">Домен магазина</span><input data-main required class="field-input w-full bg-white" maxlength="253" placeholder="Домен магазина, например shop.ru" inputmode="url" autocomplete="off" spellcheck="false"></label>
+{% endif %}</div>
+{% if line.domains && line.test %}<details class="mt-1 text-sm"><summary class="cursor-pointer py-2 text-blue-700">Добавить тестовый домен</summary><input class="field-input w-full bg-white" maxlength="253" placeholder="test.shop.ru" aria-label="Тестовый домен" data-test autocomplete="off"></details>{% endif %}
+</fieldset></template>
+{% if line.domains %}<p class="mt-2 text-sm text-(--muted)">Одна лицензия на один магазин{% if line.test %} и один тестовый домен{% endif %}.</p>{% endif %}
+</article>{% endfor %}
+</section>
+<section class="surface space-y-3"><h2 class="text-xl font-bold">Оплата</h2><p class="rounded-xl border border-blue-200 bg-blue-50 p-4 font-semibold">Банковская карта · CloudPayments</p>
+<p class="text-sm text-(--muted)">Электронный чек отправим на <strong class="wrap-anywhere">{{ email }}</strong></p></section>
+</div>
+<aside class="surface min-w-0 space-y-5 lg:sticky lg:top-24">
+<h2 class="text-xl font-bold">Ваш заказ</h2>
+{% for line in lines %}<div class="flex items-center justify-between gap-3"><div class="min-w-0"><strong class="wrap-anywhere">{{ line.product.title }}</strong><p class="text-sm text-(--muted)" data-math></p></div><strong data-sum class="shrink-0">{{ line.product.price }}</strong></div>{% endfor %}
+<div class="flex justify-between border-t border-(--border) pt-4 text-2xl font-bold" aria-live="polite">Итого <output data-total>{{ total }}</output></div>
+<noscript>Включите JavaScript для настройки лицензий.</noscript>
+<button class="primary-button min-h-12 w-full" disabled data-pay>К оплате</button>
+<p class="text-sm text-(--muted)">Продолжая, вы принимаете <a class="admin-link" href="{{ ""|locale_prefix }}/legal/offer" target="_blank" rel="noopener">публичную оферту</a>. После оплаты лицензии появятся в кабинете.</p>
+</aside>
+</form>
+</div>
+{% endblock %}

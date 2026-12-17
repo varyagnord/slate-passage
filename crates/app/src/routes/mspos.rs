@@ -154,7 +154,11 @@ pub(super) async fn queue(
             format!("cloud:{reference}"),
             "IncomeReturn",
             n,
-            super::cloud_refunds::refund_snapshot(&raw, total, n)?,
+            if raw["cloudpayments"]["customerReceipt"]["Items"].as_array().is_some_and(|x|x.len()>1){
+                let positions:Vec<i32>=sqlx::query_scalar("SELECT receipt_position FROM order_items WHERE order_id=$1 AND refunded_by=$2 ORDER BY receipt_position")
+                .bind(id).bind(reference).fetch_all(&mut **tx).await?;
+                super::basket::selected_receipt(raw,&positions,n)?
+            } else {super::cloud_refunds::refund_snapshot(&raw, total, n)?},
         )
     } else {
         ("sale".into(), "Income", total, raw)

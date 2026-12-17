@@ -995,6 +995,7 @@ pub struct AdminPaymentsTemplate {
 #[derive(Template)]
 #[template(path = "admin_cloud_refund.html")]
 pub struct AdminCloudRefundTemplate {
+    pub choices:Vec<(String,String,Kopecks)>,
     pub tracking: bool,
     pub gateway: String,
     pub ofd: String,
@@ -1358,6 +1359,7 @@ pub struct DownloadView {
 #[derive(Template)]
 #[template(path = "cloud_order.html")]
 pub struct CloudOrderTemplate {
+    pub cart_lines:Vec<(String,String,String,Kopecks,bool)>,
     pub view: &'static str,
     pub ordered: String,
     pub review_url: Option<String>,
@@ -1391,6 +1393,7 @@ pub struct CloudOrderTemplate {
 #[derive(Template)]
 #[template(path = "cloud_order.html", block = "order_card")]
 pub struct CloudOrderCardBlockTemplate {
+    pub cart_lines:Vec<(String,String,String,Kopecks,bool)>,
     pub view: &'static str,
     pub ordered: String,
     pub review_url: Option<String>,
@@ -1821,3 +1824,41 @@ pub struct BasketItem { pub slug:String, pub title:String, pub price:Kopecks }
 #[derive(Template)]
 #[template(path="basket.html")]
 pub struct Basket { pub lang:String, pub items:Vec<BasketItem>, pub total:Kopecks }
+
+#[derive(Template)]
+#[template(path = "fiscal_review.html")]
+pub struct FiscalReview {
+    pub lang: String,
+    pub rows: Vec<ReviewRow>,
+}
+
+pub struct ReviewRow {
+    pub job: String,
+    pub order: String,
+    pub kind: String,
+    pub sum: String,
+    pub fd: String,
+    pub status: String,
+    pub id: String,
+    pub reason: String,
+    pub stage: String,
+}
+
+#[derive(Template)]
+#[template(path = "cart_checkout.html")]
+pub struct CartCheckout {
+    pub preview:bool,
+    pub lang: String,
+    pub email: String,
+    pub request: String,
+    pub lines: Vec<CartModule>,
+    pub total: Kopecks,
+}
+
+pub struct CartModule {
+    pub product: BasketItem,
+    pub cover: String,
+    pub domains: bool,
+    pub test: bool,
+    pub later: bool,
+}

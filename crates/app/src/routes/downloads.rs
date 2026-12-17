@@ -113,7 +113,7 @@ pub(super) async fn entitled(
         "SELECT i.id FROM order_items i JOIN orders o ON o.id=i.order_id
          LEFT JOIN cloudpayments_orders p ON p.order_id=o.id
          LEFT JOIN business_orders b ON b.order_id=o.id
-         WHERE i.module_id=$1 AND o.buyer_id=$2 AND o.status='paid'
+         WHERE i.module_id=$1 AND o.buyer_id=$2 AND i.refunded_by IS NULL AND o.status='paid'
            AND ((o.provider='cloudpayments' AND NOT p.is_test)
                 OR (o.provider='bank_invoice' AND NOT b.is_test AND b.reconciliation='verified'))
          ORDER BY o.paid_at DESC LIMIT 1",
@@ -171,7 +171,7 @@ pub async fn download(
          (status='draft' AND NOT is_free AND EXISTS (
             SELECT 1 FROM order_items i JOIN orders o ON o.id=i.order_id
             JOIN cloudpayments_orders p ON p.order_id=o.id
-            WHERE i.module_id=m.id AND o.buyer_id=$2 AND o.status='paid' AND p.smoke AND NOT p.is_test
+            WHERE i.module_id=m.id AND o.buyer_id=$2 AND i.refunded_by IS NULL AND o.status='paid' AND p.smoke AND NOT p.is_test
          )))",
     ).bind(slug).bind(buyer).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
     let entitlement_fut = async {
@@ -219,7 +219,7 @@ pub async fn download(
         let mut include = commercial;
         if let Some(item) = entitlement {
             let smoke: Option<bool> = sqlx::query_scalar("UPDATE order_items i SET downloads_count=downloads_count+1,first_downloaded_at=coalesce(first_downloaded_at,now()),last_downloaded_version=$2
-                FROM orders o WHERE i.id=$1 AND o.id=i.order_id AND o.status='paid'
+                FROM orders o WHERE i.id=$1 AND o.id=i.order_id AND i.refunded_by IS NULL AND o.status='paid'
                 RETURNING coalesce((SELECT smoke FROM cloudpayments_orders WHERE order_id=o.id),false)")
                 .bind(item).bind(&file.version).fetch_optional(&mut *tx).await?;
             include &= !smoke.ok_or(AppError::NotFound)?;
@@ -271,7 +271,7 @@ pub async fn download(
         let mut include = commercial;
         if let Some(item) = entitlement {
             let smoke: Option<bool> = sqlx::query_scalar("UPDATE order_items i SET downloads_count=downloads_count+1,first_downloaded_at=coalesce(first_downloaded_at,now()),last_downloaded_version=$2
-                FROM orders o WHERE i.id=$1 AND o.id=i.order_id AND o.status='paid'
+                FROM orders o WHERE i.id=$1 AND o.id=i.order_id AND i.refunded_by IS NULL AND o.status='paid'
                 RETURNING coalesce((SELECT smoke FROM cloudpayments_orders WHERE order_id=o.id),false)")
                 .bind(item).bind(&file.version).fetch_optional(&mut *tx).await?;
             include &= !smoke.ok_or(AppError::NotFound)?;

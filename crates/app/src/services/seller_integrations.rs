@@ -239,6 +239,10 @@ pub async fn record_purchase(
     order: Uuid,
     event: PurchaseEvent<'_>,
 ) -> Result<(), AppError> {
+    record_selected(tx,order,event,None).await
+}
+
+pub async fn record_selected(tx:&mut DbTx<'_>,order:Uuid,event:PurchaseEvent<'_>,selected:Option<Uuid>)->Result<(),AppError>{
     let items = sqlx::query_as::<_,Purchase>(
         "SELECT i.id,i.module_id,i.seller_id,m.title,i.qty,i.unit_price_kopecks,i.line_total_kopecks,
                 i.platform_fee_kopecks,i.seller_net_kopecks,
@@ -250,8 +254,8 @@ pub async fn record_purchase(
          FROM order_items i JOIN modules m ON m.id=i.module_id AND m.seller_id=i.seller_id
          JOIN seller_module_integrations s ON s.module_id=m.id
          JOIN users u ON u.id=i.seller_id AND u.is_seller AND u.seller_status='approved' AND NOT u.is_anonymized
-         WHERE i.order_id=$1",
-    ).bind(order).fetch_all(&mut **tx).await?;
+         WHERE i.order_id=$1 AND ($2::uuid IS NULL OR i.id=$2)",
+    ).bind(order).bind(selected).fetch_all(&mut **tx).await?;
     for item in items {
         let (kind, key, status) = match &event {
             PurchaseEvent::Paid => ("order.paid", format!("paid:{}", item.id), "paid"),

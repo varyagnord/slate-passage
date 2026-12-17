@@ -183,6 +183,7 @@ pub fn available(state: &AppState) -> bool {
 
 #[derive(sqlx::FromRow)]
 struct Product {
+    cover_url:Option<String>,
     current_version:String,
     id: Uuid,
     seller_id: Uuid,
@@ -225,7 +226,7 @@ impl Product {
     }
 }
 
-const PRODUCT_SQL:&str = "SELECT current_version,id,seller_id,category_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
+const PRODUCT_SQL:&str = "SELECT cover_url,current_version,id,seller_id,category_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
         coalesce(domain_policy, CASE WHEN protection_type <> 'none' THEN 'main_and_test' ELSE 'none' END) AS domain_policy,
         licensing_mode='builtin_ed25519' AS builtin_license, allow_subdomains,
         (licensing_mode='builtin_ed25519' AND activation_sku IS NULL AND (allow_deferred_domains OR domain_policy='optional_after_purchase')) AS allow_deferred_domains,
@@ -403,11 +404,40 @@ pub async fn submit(
     headers: HeaderMap,
     form: super::payments::CheckoutForm,
 ) -> Result<Response, AppError> {
+    place(state,headers,vec![(slug,form)],false).await
+}
+
+pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String,super::payments::CheckoutForm)>,basket:bool)->Result<Response, AppError>{
+    if lines.is_empty() || lines.len()>12{return Err(AppError::Forbidden)}
+    let request_id=lines[0].1.request_id;
+    let order_url=format!("/account/orders/{request_id}");
     let Some(buyer) = customer::current(&state, &headers).await? else {
         return Ok(visitor::no_store(Redirect::to("/auth/login")));
     };
     let email = buyer.email.as_deref().filter(|_| buyer.email_verified)
         .ok_or_else(|| AppError::BadRequest("Подтвердите почту в кабинете.".into()))?;
+    let card_test=state.config.cloudpayments_mode=="test";
+    let mut tx=state.db.begin().await?;
+    let policy=super::sales::load(&state,&mut *tx,true).await?;
+    let mut seen=std::collections::HashSet::new();
+    let mut bank_route=None;
+    let mut combined=serde_json::Value::Null;
+    let mut total=0_i64;
+
+    let mut tracked=Vec::new();
+    let multiple=lines.len()>1;
+    lines.sort_by(|x,y|x.0.cmp(&y.0));
+    let fingerprint=if basket {
+        use sha2::Digest;
+        let payload:Vec<_>=lines.iter().map(|(slug,f)|json!([slug,f.displayed_kopecks,f.quantity,f.domains,f.test_domains,f.deferred_activation,f.payment_method,f.promo])).collect();
+        Some(Sha256::digest(serde_json::Value::Array(payload).to_string().as_bytes()).to_vec())
+    } else {None};
+    if basket {
+        if card_test || policy.scope=="smoke" || super::mspos::mode(&mut tx,&state).await?!="mspos" {return Err(AppError::Forbidden)}
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(buyer.id.to_string()).execute(&mut *tx).await?;
+    }
+    for (pos,(slug,form)) in lines.into_iter().enumerate(){
+    if form.request_id!=request_id || basket && (form.payment_method!="card" || form.quantity!=1 || !form.promo.is_empty()){return Err(AppError::Forbidden)}
     let method = match form.payment_method.as_str() {
         "" | "card" => "card",
         "company_card" => "company_card",
@@ -415,9 +445,6 @@ pub async fn submit(
         _ => return Err(AppError::BadRequest("Выберите способ оплаты.".into())),
     };
     let is_bank = method=="bill";
-    let card_test=state.config.cloudpayments_mode=="test";
-    let mut tx = state.db.begin().await?;
-    let policy=super::sales::load(&state,&mut *tx,true).await?;
     let product = get_product(&mut *tx, &slug, true, policy.scope=="smoke" && smoke_target(&state,&slug,&buyer)).await?;
     let smoke = policy.scope=="smoke" && closed_test_card(&state,&product,&slug,&buyer);
     if smoke {
@@ -434,13 +461,15 @@ pub async fn submit(
             return Ok(visitor::no_store(Redirect::to(&format!("/account/orders/{order}"))));
         }
     }
-    let existing: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT o.buyer_id,i.module_id FROM orders o JOIN order_items i ON i.order_id=o.id WHERE o.id=$1",
-    ).bind(form.request_id).fetch_optional(&mut *tx).await?;
-    let order_url = format!("/account/orders/{}", form.request_id);
-    if let Some((owner, module)) = existing {
-        if owner != buyer.id || module != product.id { return Err(AppError::NotFound); }
-        return Ok(visitor::no_store(Redirect::to(&order_url)));
+    if pos==0 {
+        let existing:Option<(Uuid,Uuid,Option<Vec<u8>>)>=sqlx::query_as(
+            "SELECT o.buyer_id,i.module_id,o.cart_digest FROM orders o JOIN order_items i ON i.order_id=o.id
+             WHERE o.id=$1 ORDER BY i.receipt_position,i.id LIMIT 1")
+            .bind(request_id).fetch_optional(&mut *tx).await?;
+        if let Some((owner,module,digest))=existing {
+            if owner!=buyer.id || module!=product.id || digest!=fingerprint{return Err(AppError::NotFound)}
+            return Ok(visitor::no_store(Redirect::to(&order_url)));
+        }
     }
     let not_available=|| AppError::Classified(StatusCode::BAD_REQUEST,"Этот способ оплаты сейчас недоступен.","payments_unconfigured");
     let mut company = if method!="card" {
@@ -461,6 +490,8 @@ pub async fn submit(
     let test=if is_bank {company.as_ref().is_some_and(|(_,s,_)|s.test)} else {!npd && card_test};
     if !is_bank && !test && !policy.permits(smoke,product.direct_seller,npd && !shared){return Err(not_available())}
     let buyer_kind = if company.is_some() { "b2b_entity" } else { "b2c_individual" };
+    if basket && (buyer.id==product.seller_id || npd && !shared){return Err(not_available())}
+    if multiple && npd {return Err(AppError::BadRequest("Для корректного учёта НПД оформите эту лицензию отдельно.".into()))}
     let pilot = if npd && !shared {
         let p=super::npd::pilot(&mut *tx,product.id).await?.ok_or_else(not_available)?;
         let permitted = if is_bank {
@@ -535,19 +566,26 @@ pub async fn submit(
     } else {
         ("immediate", 0, 0)
     };
+    if basket {
+        if !form.test_domains.is_empty() && (!product.supports_test_domains() || !needs_domain) {return Err(invalid_domain())}
+        for name in bound.iter().map(String::as_str).chain(pairs.iter().filter_map(|row|row["test"].as_str())){
+            if !seen.insert((product.id,name.to_owned())){return Err(AppError::BadRequest("Домен уже указан для этого модуля.".into()))}
+        }
+    }
     if product.builtin_license {crate::services::service_key("LICENSING_MASTER_KEY")?;}
     let active:Option<Uuid>=sqlx::query_scalar(
         "SELECT o.id FROM orders o JOIN order_items i ON i.order_id=o.id
          LEFT JOIN business_orders b ON b.order_id=o.id AND o.provider='bank_invoice'
          LEFT JOIN cloudpayments_orders p ON p.order_id=o.id
-         WHERE o.buyer_id=$1 AND i.module_id=$2 AND o.status='pending' AND i.qty=$3
+         WHERE o.buyer_id=$1 AND i.module_id=$2 AND o.status='pending' AND i.qty=$3 AND o.id<>$12 AND ($13 OR o.cart_digest IS NULL)
            AND coalesce(p.smoke,false)=$5 AND coalesce(p.is_test,b.is_test)=$6
            AND i.bound_domains=$4 AND i.license_domains=$7 AND o.provider=$8
            AND i.activation_mode=$9 AND i.builtin_license=$10 AND i.license_subdomains=$11 AND (
              b.order_id IS NOT NULL OR p.checked_at IS NOT NULL OR p.expires_at>now())
          ORDER BY o.created_at,o.id LIMIT 1"
     ).bind(buyer.id).bind(product.id).bind(form.quantity).bind(&bound).bind(smoke).bind(test).bind(serde_json::Value::Array(pairs.clone()))
-        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(activation_mode).bind(product.builtin_license).bind(product.allow_subdomains).fetch_optional(&mut *tx).await?;
+        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(activation_mode).bind(product.builtin_license).bind(product.allow_subdomains).bind(request_id).bind(basket).fetch_optional(&mut *tx).await?;
+    if basket && active.is_some(){return Err(AppError::BadRequest("У одной из лицензий уже есть неоплаченный заказ в кабинете.".into()))}
     if let Some(active)=active.filter(|_|!npd) {
         return Ok(visitor::no_store(Redirect::to(&format!("/account/orders/{active}"))));
     }
@@ -700,23 +738,36 @@ pub async fn submit(
         receipt["customerInfo"]=json!(details.name);
         receipt["customerInn"]=json!(details.inn);
     }
+    if basket && (!local_kkt || quote.promo.is_some()){return Err(not_available())}
+    if pos==0 {
+        total=quote.total;
+        combined=fiscal.clone();
     sqlx::query(
-        "INSERT INTO orders(id,buyer_id,provider,buyer_kind,total_kopecks,fiscal_receipt_status,fiscal_receipt_payload)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)"
+        "INSERT INTO orders(id,buyer_id,provider,buyer_kind,total_kopecks,fiscal_receipt_status,fiscal_receipt_payload,cart_digest)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)"
     ).bind(form.request_id).bind(buyer.id)
         .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(buyer_kind).bind(quote.total)
-        .bind(if is_bank {"not_required"} else {"pending_payment"}).bind(fiscal).execute(&mut *tx).await?;
+        .bind(if is_bank {"not_required"} else {"pending_payment"}).bind(fiscal).bind(&fingerprint).execute(&mut *tx).await?;
+    } else {
+        total=total.checked_add(quote.total).filter(|v|*v<=100000000).ok_or_else(not_available)?;
+        combined["cloudpayments"]["customerReceipt"]["Items"].as_array_mut().ok_or_else(not_available)?.push(fiscal["cloudpayments"]["customerReceipt"]["Items"][0].clone());
+        combined["cloudpayments"]["customerReceipt"]["amounts"]["electronic"]=json!(decimal(total));
+        sqlx::query("UPDATE orders SET total_kopecks=$2,fiscal_receipt_payload=$3 WHERE id=$1 AND status='pending'")
+            .bind(request_id).bind(total).bind(&combined).execute(&mut *tx).await?;
+    }
     sqlx::query(
-        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots,builtin_license,license_subdomains)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)"
+        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots,builtin_license,license_subdomains,receipt_position)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)"
     ).bind(form.request_id).bind(product.id).bind(product.seller_id).bind(form.quantity).bind(quote.unit)
         .bind(quote.percent).bind(quote.total).bind(split.platform_fee_total_kopecks).bind(split.seller_net_kopecks)
         .bind(fee_bps).bind(schedule_id).bind(applied_vat_code).bind(requires_agent_vat_journal)
         .bind(&sale_legal_model).bind(bound).bind(serde_json::Value::Array(pairs)).bind(seller_agreement_id)
-        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).bind(product.builtin_license).bind(product.allow_subdomains).execute(&mut *tx).await?;
+        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).bind(product.builtin_license).bind(product.allow_subdomains).bind(pos as i32).execute(&mut *tx).await?;
     if let Some(route)=settlement {
-        route.freeze(&mut tx,form.request_id).await?;
-        if local_kkt && sale_legal_model=="agent" {
+        let first=bank_route.is_none();
+        if first {route.freeze(&mut tx,form.request_id).await?;bank_route=Some((route.bank.clone(),route.mode.clone()));}
+        else if bank_route.as_ref()!=Some(&(route.bank.clone(),route.mode.clone())) || route.mode!="operating"{return Err(not_available())}
+        if first && local_kkt && sale_legal_model=="agent" {
             let (_,destination)=super::finance::selected(&mut tx).await?;
             if let Some((bank,digest))=destination {
                 let rows=sqlx::query("INSERT INTO cp_order_sources(sale,bank,digest)
@@ -726,7 +777,7 @@ pub async fn submit(
                   .bind(form.request_id).bind(bank).bind(digest).bind(&route.bank).execute(&mut *tx).await?;
                 if rows.rows_affected()!=1 {return Err(not_available())}
             } else if shared || std::env::var("MSPOS_SHARED_AGENCY").as_deref()==Ok("1"){return Err(not_available())}
-            if shared {
+            if shared && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM npd_orders WHERE order_id=$1)").bind(request_id).fetch_one(&mut *tx).await? {
                 let rows=sqlx::query("INSERT INTO npd_orders(order_id,kind,seller_inn,seller_agreement,account_digest,bank,source_bik,source_account)
                   SELECT $1,'b2c_individual',a.inn,a.id,encode(sha256(convert_to('bank-account-v1/'||(f.accounts->($2::text)->>'bik')||'/'||(f.accounts->($2::text)->>'account'),'UTF8')),'hex'),$2,f.accounts->($2::text)->>'bik',f.accounts->($2::text)->>'account'
                   FROM settlement_bindings b JOIN settlement_profiles f USING(revision) JOIN seller_agreements a ON a.id=$3
@@ -743,7 +794,7 @@ pub async fn submit(
                 seller_agreement_id.ok_or_else(not_available)?,&route.bank,&bank).await?;
         }
     }
-    if !is_bank {
+    if pos==0 && !is_bank {
         let terminal=if npd && !shared { super::npd::acquiring(&state).ok_or_else(not_available)?.0 }
             else { state.config.cloudpayments_public_id.clone() };
         sqlx::query("INSERT INTO cloudpayments_orders(order_id,is_test,email,promo_id,fiscal_source,terminal_public_id,smoke,embedded)
@@ -759,9 +810,11 @@ pub async fn submit(
             .bind(test).bind(if is_bank {quote.promo} else {None}).execute(&mut *tx).await?;
         if is_bank {elba::queue_document(&mut tx,form.request_id,&settings.organization,"bill",settings.bills).await?;}
     }
+    if !test && !smoke {tracked.push(product.id);}
+    }
     tx.commit().await?;
-    if !test && !smoke && let Ok(Some(visitor)) = super::promotion::visitor(&state,&headers).await {
-        let _ = crate::services::promotion::measurement::associate_order(&state,visitor,form.request_id,product.id).await;
+    if !tracked.is_empty() && let Ok(Some(visitor)) = super::promotion::visitor(&state,&headers).await {
+        for id in tracked {let _ = crate::services::promotion::measurement::associate_order(&state,visitor,request_id,id).await;}
     }
     Ok(visitor::no_store(Redirect::to(&order_url)))
 }
@@ -951,8 +1004,13 @@ pub async fn order(
          FROM orders o LEFT JOIN cloudpayments_orders p ON p.order_id=o.id
          LEFT JOIN business_orders b ON b.order_id=o.id
          JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
-         WHERE o.id=$1 AND o.buyer_id=$2 AND (p.order_id IS NOT NULL OR b.order_id IS NOT NULL)"
+         WHERE o.id=$1 AND o.buyer_id=$2 AND (p.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY i.refunded_by IS NOT NULL,i.receipt_position LIMIT 1"
     ).bind(id).bind(buyer.id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
+    let mut cart_lines:Vec<(String,String,String,i64,bool)>=sqlx::query_as(
+        "SELECT m.title,m.slug,coalesce(i.bound_domains[1],''),i.line_total_kopecks,i.refunded_by IS NOT NULL FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=$1 ORDER BY i.receipt_position")
+        .bind(id).fetch_all(&state.db).await?;
+    if cart_lines.len()<2{cart_lines.clear()}
+    let cart_lines:Vec<_>=cart_lines.into_iter().map(|(title,slug,domain,sum,back)|(title,slug,domain,Kopecks(sum),back)).collect();
     let view=result_view(&row.status,row.expires,row.checked,hint.payment.as_deref(),row.provider=="bank_invoice");
     let can_pay = matches!(view,"ready"|"unavailable") && row.provider=="cloudpayments" && row.status=="pending" && !row.expires
         && (!row.npd_kkt || super::npd::card_ready(&state))
@@ -1055,7 +1113,18 @@ pub async fn order(
         .map_err(AppError::from)
     };
     let files_fut = async {
-        if paid {
+        if paid && !cart_lines.is_empty(){
+            let products:Vec<(Uuid,String)>=sqlx::query_as("SELECT DISTINCT i.module_id,m.title FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=$1 AND i.refunded_by IS NULL ORDER BY m.title")
+                .bind(id).fetch_all(&state.db).await?;
+            let mut list=Vec::new();
+            for (module,title) in products {
+                for mut file in super::downloads::available(&state,module,false,Some(buyer.id)).await?{
+                    file.label=format!("{title} · {}",file.label);
+                    list.push(file);
+                }
+            }
+            Ok(list)
+        } else if paid {
             super::downloads::available(&state, row.module_id, false, Some(buyer.id)).await
         } else {
             Ok(Vec::new())
@@ -1112,6 +1181,7 @@ pub async fn order(
     });
     if headers.contains_key("hx-request") {
         let mut response = visitor::no_store(HtmlTemplate(CloudOrderCardBlockTemplate {
+        cart_lines,
             view, ordered: row.ordered,
             invoice,
             documents,
@@ -1142,6 +1212,7 @@ pub async fn order(
         return Ok(response);
     }
     let mut response = visitor::no_store(HtmlTemplate(CloudOrderTemplate {
+        cart_lines,
             view, ordered: row.ordered,
         lang,
         invoice,
@@ -1321,7 +1392,7 @@ pub async fn pay_link(
         .await?
         .ok_or(AppError::Unauthorized)?;
     let invoice: Invoice = sqlx::query_as(
-        "SELECT p.embedded,o.total_kopecks AS amount,m.title,p.email,o.fiscal_receipt_payload AS fiscal,
+        "SELECT p.embedded,o.total_kopecks AS amount,CASE WHEN EXISTS(SELECT FROM order_items x WHERE x.order_id=o.id AND x.receipt_position=1) THEN 'Лицензии на модули Мир OpenCart' ELSE m.title END AS title,p.email,o.fiscal_receipt_payload AS fiscal,
                 p.payment_url,p.is_test,(o.status='pending' AND p.checked_transaction_id IS NULL AND p.expires_at>clock_timestamp()) AS payable,
                 p.terminal_public_id,p.smoke,p.fiscal_source,p.fiscal_source='npd_kkt' AS npd_kkt,m.slug
          FROM orders o JOIN cloudpayments_orders p ON p.order_id=o.id
@@ -1736,7 +1807,7 @@ pub(crate) async fn complete_payment(
                WHERE i.sale_legal_model <> 'direct_platform') l
              WHERE i.order_id=$1 ON CONFLICT(idempotency_key) DO NOTHING"
         ).bind(order_id).bind(hold_days).execute(&mut **tx).await?;
-        sqlx::query("UPDATE modules m SET sales_count=sales_count+i.qty FROM order_items i WHERE m.id=i.module_id AND i.order_id=$1")
+        sqlx::query("UPDATE modules m SET sales_count=sales_count+i.qty FROM (SELECT module_id,sum(qty)::int qty FROM order_items WHERE order_id=$1 GROUP BY module_id) i WHERE m.id=i.module_id")
             .bind(order_id).execute(&mut **tx).await?;
         crate::services::licensing_hub::issue_paid_grants(tx,order_id).await?;
         activation_events(state,tx, order_id, "grant").await?;
@@ -1796,6 +1867,13 @@ async fn refund(
     let Some(sum) = sum.filter(|_| order.status == "paid") else {
         return Ok(13);
     };
+    let multi:bool=sqlx::query_scalar("SELECT count(*)>1 FROM order_items WHERE order_id=$1").bind(order.id).fetch_one(&mut **tx).await?;
+    if multi && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM cloudpayments_refund_requests
+        WHERE order_id=$1 AND transaction_id=$2 AND amount_kopecks=$3 AND prior_refunded_kopecks=$4
+        AND status IN ('sent','review') AND cardinality(selected_items)>0)")
+        .bind(order.id).bind(transaction).bind(amount).bind(order.refunded_kopecks).fetch_one(&mut **tx).await? {
+        return Ok(13)
+    }
     sqlx::query("INSERT INTO cloudpayments_refunds(transaction_id,order_id,amount_kopecks,occurred_at) VALUES($1,$2,$3,$4::text::timestamptz)")
         .bind(transaction).bind(order.id).bind(amount).bind(super::npd::provider_time(occurred_at)).execute(&mut **tx).await?;
     sqlx::query("UPDATE cloudpayments_orders SET refunded_kopecks=$2 WHERE order_id=$1")
@@ -1817,16 +1895,20 @@ async fn refund(
                      WHERE order_id=$1 AND kind<>'bill' AND status IN ('queued','approval','failed')")
             .bind(order.id).execute(&mut **tx).await?;
     }
+    if multi {
+        if order.is_test || order.fiscal_source!="mspos"{return Err(AppError::Forbidden)}
+        super::basket::reverse(tx,order.id,transaction,amount).await?;
+    }
     if sum == order.total_kopecks {
         sqlx::query("UPDATE orders SET status='refunded',fiscal_receipt_status='refund_submitted' WHERE id=$1")
             .bind(order.id).execute(&mut **tx).await?;
-        if !order.is_test {
+        if !order.is_test && !multi {
             activation_events(state,tx, order.id, "revoke").await?;
-            sqlx::query("UPDATE modules m SET sales_count=greatest(0,sales_count-i.qty) FROM order_items i WHERE m.id=i.module_id AND i.order_id=$1")
+            sqlx::query("UPDATE modules m SET sales_count=greatest(0,sales_count-i.qty) FROM (SELECT module_id,sum(qty)::int qty FROM order_items WHERE order_id=$1 GROUP BY module_id) i WHERE m.id=i.module_id")
                 .bind(order.id).execute(&mut **tx).await?;
         }
     }
-    if !order.is_test {
+    if !order.is_test && !multi {
         let sale_legal_model:String=sqlx::query_scalar("SELECT sale_legal_model FROM order_items WHERE order_id=$1")
             .bind(order.id).fetch_one(&mut **tx).await?;
         if sale_legal_model == "direct_platform" {
@@ -2215,4 +2297,44 @@ mod commerce_integration {
         tx.rollback().await?;
         Ok(())
     }
+}
+
+pub(super) async fn cart_modules(state:&AppState,items:Vec<miropencart_templates::BasketItem>)
+ -> Result<Vec<miropencart_templates::CartModule>,AppError>{
+    let keys=items.iter().map(|item|item.slug.as_str()).collect::<Vec<_>>();
+    let sql=format!("{PRODUCT_SQL} WHERE slug=ANY($1) AND status='published' AND NOT is_free AND NOT is_demo AND price_kopecks>0 ORDER BY array_position($1::text[],slug::text)");
+    let rows=sqlx::query_as::<_,Product>(sqlx::AssertSqlSafe(sql)).bind(&keys).fetch_all(&state.db).await?;
+    if rows.len()!=items.len(){return Err(AppError::NotFound)}
+    Ok(items.into_iter().zip(rows).map(|(product,p)|{
+        let test=p.supports_test_domains() && p.activation_sku.as_ref().is_none_or(|sku|
+            state.config.activation_issuers.get(sku).is_some_and(|i|i.test_domains));
+        miropencart_templates::CartModule{product,domains:p.requires_domains(),test,later:p.allow_deferred_domains,
+            cover:p.cover_url.filter(|path|path.starts_with("/media/images/")).unwrap_or_default()}
+    }).collect())
+}
+
+#[cfg(test)]
+pub(super) async fn exercise_basket_payment(state:&AppState,id:Uuid)->anyhow::Result<()>{
+    let mut tx=state.db.begin().await?;
+    let buyer:Uuid=sqlx::query_scalar("SELECT buyer_id FROM orders WHERE id=$1").bind(id).fetch_one(&mut *tx).await?;
+    let mut n=Notification{invoice_id:Some(id),account_id:Some(buyer),amount:"3000.00".into(),currency:Some("RUB".into()),test_mode:Some("0".into()),status:Some("Completed".into()),transaction_id:"77331199091".into(),payment_transaction_id:None,operation_type:Some("Payment".into()),date_time:None};
+    for event in ["check","check","pay","pay"]{
+        assert_eq!(handle_webhook(state,&mut tx,event,&n,CallbackTerminal::Current).await?,0,"{event}");
+    }
+    let item:Uuid=sqlx::query_scalar("SELECT id FROM order_items WHERE order_id=$1 AND bound_domains=ARRAY['two.ru']").bind(id).fetch_one(&mut *tx).await?;
+    n.operation_type=Some("Refund".into());
+    n.payment_transaction_id=Some(n.transaction_id.clone());
+    n.transaction_id="77331199092".into();
+    n.amount="1000".into();
+    assert_eq!(handle_webhook(state,&mut tx,"refund",&n,CallbackTerminal::Current).await?,13);
+    sqlx::query("INSERT INTO cloudpayments_refund_requests(id,order_id,actor_id,amount_kopecks,prior_refunded_kopecks,status,transaction_id,operator_reason,selected_items) VALUES(uuidv7(),$1,$2,100000,0,'sent','77331199092','fixture',ARRAY[$3::uuid])")
+        .bind(id).bind(super::admin_access::OWNER).bind(item).execute(&mut *tx).await?;
+    for _ in 0..2 {
+        assert_eq!(handle_webhook(state,&mut tx,"refund",&n,CallbackTerminal::Current).await?,0);
+    }
+    let jobs:Vec<(String,i64,i32)>=sqlx::query_as("SELECT kind,amount,jsonb_array_length(body->'Items') FROM mspos_jobs WHERE order_id=$1 ORDER BY kind").bind(id).fetch_all(&mut *tx).await?;
+    assert_eq!(jobs,vec![("Income".into(),300000,3),("IncomeReturn".into(),100000,1)]);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM order_items WHERE order_id=$1 AND refunded_by IS NULL").bind(id).fetch_one(&mut *tx).await?,2);
+    tx.rollback().await?;
+    Ok(())
 }

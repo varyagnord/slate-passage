@@ -73,3 +73,15 @@ for caps in [("MOVE",), ("UIDPLUS",)]:
     else:
         client.uid.assert_called_with("expunge", "31")
 print("PASS UID validity, scoped move, targeted expunge")
+
+with patch.object(dkim.DKIM, "verify", verify):
+    assert read(signed(b"", "report.csv", "cp.ru")) == []
+    reject(signed(b"", "report.csv", "other.cp.ru"))
+    columns = "Номер;Сайт;Номер заказа;Тип;Сумма операции;Валюта операции;Сумма комиссии;Сумма возмещения;Валюта возмещения;Дата возмещения;Статус операции;Сумма НДС (сверху) к сумме комиссии;Банк;Имя;Имя"
+    row = "1;example.org;abc;Payment;10;RUB;3,90;5,24;RUB;17.12.2026;Completed;0,86;bank;private;private"
+    def report(header):
+        return signed((header+"\r\n"+row).replace(";", "\t").encode("utf-16"), "report.csv", "cp.ru")
+    normalized, = read(report(columns))
+    assert "Завершена" in normalized and "# заказа" in normalized and "private" not in normalized
+    reject(report(columns.replace("Имя", "Сумма комиссии")))
+print("PASS signed UTF16 TSV, privacy, duplicate financial fields and signed empty statements")

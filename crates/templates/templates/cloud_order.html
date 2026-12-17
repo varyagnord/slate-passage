@@ -29,8 +29,16 @@
     </header>
     <div class="rounded-2xl border border-(--border) bg-(--surface-warm) p-4 sm:p-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
+        {% if !cart_lines.is_empty() %}
+        <div class="w-full divide-y divide-slate-200">
+        {% for (name,key,domain,cost,back) in cart_lines %}
+        <div class="flex flex-wrap justify-between gap-2 py-3"><div><a class="admin-link font-bold" href="{{ ""|locale_prefix }}/module/{{ key }}">{{ name }}</a>
+        {% if !domain.is_empty() %}<p>{{ domain }}</p>{% endif %}{% if *back %}<p>Возвращено</p>{% endif %}</div><strong>{{ cost }}</strong></div>
+        {% endfor %}</div>
+        {% else %}
         <div class="min-w-0 flex-1 basis-56"><h2 class="text-lg font-bold break-words">{{ title }}</h2>
           <p class="mt-1 text-sm text-(--muted)">{{ "Лицензии"|tr }} · {{ qty }} × {{ unit }}</p></div>
+        {% endif %}
         <div><p class="text-sm text-(--muted)">{{ "Итого"|tr }}</p><strong class="text-2xl tracking-tight tabular-nums">{{ total }}</strong></div>
       </div>
       {% if let Some(refund) = refunded %}<p class="mt-2 font-semibold">{{ "Возвращено"|tr }} · {{ refund }}</p>{% endif %}

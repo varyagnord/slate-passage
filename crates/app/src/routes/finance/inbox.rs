@@ -9,6 +9,8 @@ struct Message {
     uid: i64,
     files: Vec<String>,
     removed: bool,
+    #[serde(default)]
+    empty: bool,
 }
 
 pub(super) async fn status(
@@ -124,13 +126,18 @@ async fn poll(s: &AppState) -> Result<(), AppError> {
             Err(e) => return Err(e),
         }
     }
+    let empty = msg.uid > 0 && msg.empty && msg.files.is_empty();
+    if empty {
+        sqlx::query("INSERT INTO cp_mail_processed(epoch,uid) VALUES($1,$2) ON CONFLICT DO NOTHING")
+            .bind(msg.epoch).bind(msg.uid).execute(&mut *tx).await?;
+    }
     let written=sqlx::query("UPDATE cp_mail_status SET epoch=$1,last_uid=CASE WHEN $2>0 OR epoch<>$1 THEN $2 ELSE last_uid END,
         checked_at=now(), failed_at=NULL, received_at=CASE WHEN $2>0 THEN now() ELSE received_at END,
         accepted_at=CASE WHEN $3 THEN now() ELSE accepted_at END,
-        rejected_at=CASE WHEN $2>0 AND NOT $3 THEN now() ELSE rejected_at END,
-        accepted=accepted+$3::boolean::int,rejected=rejected+($2>0 AND NOT $3)::int,
+        rejected_at=CASE WHEN $2>0 AND NOT $3 AND NOT $6 THEN now() ELSE rejected_at END,
+        accepted=accepted+$3::boolean::int,rejected=rejected+($2>0 AND NOT $3 AND NOT $6)::int,
         next_poll=CASE WHEN $2>0 THEN now() ELSE next_poll END WHERE singleton AND epoch=$4 AND last_uid=$5")
-        .bind(msg.epoch).bind(msg.uid).bind(accepted).bind(epoch).bind(last).execute(&mut *tx).await?;
+        .bind(msg.epoch).bind(msg.uid).bind(accepted).bind(epoch).bind(last).bind(empty).execute(&mut *tx).await?;
     if written.rows_affected() == 1 {
         tx.commit().await?
     }

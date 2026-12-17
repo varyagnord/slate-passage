@@ -191,9 +191,13 @@ async fn alerts(s:&AppState)->Result<(),AppError>{
 
 mod inbox;
 pub async fn credit_worker(s:AppState){
+    let mut ofd_tick=0;
+
     loop {
         if super::cp_credits::collect(&s).await.is_err(){tracing::warn!("Settlement evidence refresh delayed");}
         if inbox::tick(&s).await.is_err(){tracing::warn!("Reimbursement monitor deferred");}
+        if ofd_tick==0 && super::fiscal_review::sync(&s).await.is_err(){tracing::warn!("Kontur OFD synchronization deferred");}
+        ofd_tick=(ofd_tick+1)%15;
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }
