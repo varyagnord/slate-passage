@@ -653,6 +653,7 @@ struct ModuleDetailRow {
     build_codes: Vec<String>,
     compatible_php: Vec<String>,
     activation_sku: Option<String>,
+    test_copy: bool,
     protection_type: String,
     download_source: String,
     current_version: String,
@@ -711,7 +712,7 @@ pub async fn module_detail(
                             LEFT JOIN cms_builds cms ON cms.code = build.code
                             ORDER BY build.position
                         ) AS builds,m.compatible_builds AS build_codes,
-                        m.compatible_php, m.activation_sku, m.protection_type, m.download_source, m.current_version,
+                        m.compatible_php, m.activation_sku, m.test_copy, m.protection_type, m.download_source, m.current_version,
                         m.license_type,m.seller_id,
                         coalesce(nullif(e.search_title,''),copy.fields->>'search-title','') AS search_title,
                         coalesce(nullif(e.search_description,''),copy.fields->>'search-description','') AS search_description,
@@ -1232,7 +1233,7 @@ pub async fn module_detail(
         is_free: module.is_free,
         is_demo: module.is_demo,
         checkout_available,
-        includes_test: module.activation_sku.as_ref().and_then(|sku| state.config.activation_issuers.get(sku)).is_some_and(|issuer|issuer.test_domains),
+        includes_test: module.test_copy && module.activation_sku.as_ref().and_then(|sku| state.config.activation_issuers.get(sku)).is_some_and(|issuer|issuer.test_domains),
         primary_category_url: format!("/catalog/{}",module.category_slug),
         base_price: (module.public_price<module.price_kopecks).then_some(Kopecks(module.price_kopecks)),
         price: Kopecks(if module.is_free {0} else {module.public_price}),

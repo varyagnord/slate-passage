@@ -62,6 +62,14 @@
       </select></label>
       <label class="block">Базовая цена (₽)<input class="field-input mt-1" name="price" inputmode="decimal" value="{{ item.price }}" placeholder="0 для бесплатного модуля" required></label>
     </div>
+    <fieldset id="test-copy" class="rounded-xl border border-(--border) bg-slate-50 p-4">
+      <legend class="px-1 font-semibold">Тестовая копия магазина</legend>
+      <div class="flex flex-wrap gap-x-6 text-sm font-medium">
+        <label class="inline-flex min-h-11 items-center gap-2"><input type="radio" name="test_copy" value="true"{% if test_copy %} checked{% endif %}>Включена в лицензию</label>
+        <label class="inline-flex min-h-11 items-center gap-2"><input type="radio" name="test_copy" value="false"{% if !test_copy %} checked{% endif %}>Только основной домен</label>
+      </div>
+      <p class="text-sm text-(--muted)">При доменной активации покупатель сможет указать один тестовый адрес бесплатно, если ваш сервис активации это поддерживает. Изменения действуют для новых заказов.</p>
+    </fieldset>
     <fieldset data-extra-sections hidden class="rounded-lg border border-(--border) px-4 py-2">
       <legend class="px-1 text-sm font-semibold">Дополнительные разделы</legend>
       <input type="hidden" name="extra_categories" disabled>

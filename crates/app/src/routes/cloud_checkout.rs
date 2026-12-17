@@ -198,7 +198,7 @@ struct Product {
     allow_subdomains: bool,
     allow_deferred_domains: bool,
     collect_domains: bool,
-    collect_test_domains: bool,
+    test_copy: bool,
     direct_seller: bool,
     seller_npd: bool,
     category: Option<String>,
@@ -220,10 +220,7 @@ impl Product {
     }
 
     fn supports_test_domains(&self) -> bool {
-        self.activation_sku.is_some() && self.domain_policy != "main_only"
-            || self.collect_test_domains
-            || self.domain_policy == "main_and_test"
-            || (self.protection_type != "none" && self.domain_policy != "main_only")
+        self.test_copy && self.requires_domains() && self.domain_policy != "main_only"
     }
 }
 
@@ -232,7 +229,7 @@ const PRODUCT_SQL:&str = "SELECT cover_url,current_version,id,seller_id,category
         licensing_mode='builtin_ed25519' AS builtin_license, allow_subdomains,
         (licensing_mode='builtin_ed25519' AND activation_sku IS NULL AND (allow_deferred_domains OR domain_policy='optional_after_purchase')) AS allow_deferred_domains,
         coalesce((SELECT collect_domains FROM seller_module_integrations WHERE module_id=modules.id),false) AS collect_domains,
-        coalesce((SELECT collect_test_domains FROM seller_module_integrations WHERE module_id=modules.id),false) AS collect_test_domains,
+        test_copy,
         (SELECT staff_fee_bps FROM users WHERE id=modules.seller_id) AS staff_fee_bps,
         modules.custom_commission_bps,
         EXISTS(SELECT FROM seller_profiles sp WHERE sp.user_id=modules.seller_id
@@ -779,13 +776,13 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
             .bind(request_id).bind(total).bind(&combined).execute(&mut *tx).await?;
     }
     sqlx::query(
-        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots,builtin_license,license_subdomains,receipt_position,npd_inn)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,CASE WHEN $24 THEN (SELECT inn FROM seller_agreements WHERE id=$17) END)"
+        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots,builtin_license,license_subdomains,receipt_position,npd_inn,test_copy)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,CASE WHEN $24 THEN (SELECT inn FROM seller_agreements WHERE id=$17) END,$25)"
     ).bind(form.request_id).bind(product.id).bind(product.seller_id).bind(form.quantity).bind(quote.unit)
         .bind(quote.percent).bind(quote.total).bind(split.platform_fee_total_kopecks).bind(split.seller_net_kopecks)
         .bind(fee_bps).bind(schedule_id).bind(applied_vat_code).bind(requires_agent_vat_journal)
         .bind(&sale_legal_model).bind(bound).bind(serde_json::Value::Array(pairs)).bind(seller_agreement_id)
-        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).bind(product.builtin_license).bind(product.allow_subdomains).bind(pos as i32).bind(npd).execute(&mut *tx).await?;
+        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).bind(product.builtin_license).bind(product.allow_subdomains).bind(pos as i32).bind(npd).bind(product.supports_test_domains() && product.activation_sku.as_ref().is_none_or(|sku| state.config.activation_issuers.get(sku).is_some_and(|issuer|issuer.test_domains))).execute(&mut *tx).await?;
     if let Some(route)=settlement {
         let first=bank_route.is_none();
         if first {route.freeze(&mut tx,form.request_id).await?;bank_route=Some((route.bank.clone(),route.mode.clone()));}

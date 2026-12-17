@@ -87,9 +87,9 @@
           <label class="block text-xs font-medium">{{ "Основной домен"|tr }}
             <input type="text" name="main_domain" placeholder="shop.ru" required class="field-input mt-1">
           </label>
-          <label class="block text-xs font-medium">{{ "Тестовый домен (опционально)"|tr }}
+          {% if lic.test_copy %}<label class="block text-xs font-medium">{{ "Тестовый домен (опционально)"|tr }}
             <input type="text" name="test_domain" placeholder="dev.shop.ru" class="field-input mt-1">
-          </label>
+          </label>{% endif %}
           <button type="submit" class="primary-button text-xs">{{ "Активировать домен"|tr }}</button>
         </form>
         {% else %}
@@ -106,9 +106,9 @@
             <label class="block">{{ "Новый основной домен"|tr }}
               <input type="text" name="new_main_domain" placeholder="new-shop.ru" required class="field-input mt-1">
             </label>
-            <label class="block">{{ "Новый тестовый домен"|tr }}
+            {% if lic.test_copy %}<label class="block">{{ "Новый тестовый домен"|tr }}
               <input type="text" name="new_test_domain" placeholder="stage.new-shop.ru" class="field-input mt-1">
-            </label>
+            </label>{% endif %}
             <label class="block">{{ "Причина (для автора)"|tr }}
               <input type="text" name="reason" maxlength="200" placeholder="Переезд на новый бренд" class="field-input mt-1">
             </label>

@@ -13,6 +13,8 @@ pub struct LibraryItem {
     pub files: Vec<DownloadView>,
 }
 pub struct ModuleRow {
+    pub cover:String,
+    pub code:String,
     pub id: String,
     pub title: String,
     pub status: String,
@@ -31,6 +33,7 @@ pub struct Day {
 #[derive(Template)]
 #[template(path="seller_activity.html",blocks=["report"])]
 pub struct Activity {
+    pub preset:u16,
     pub admin:bool,
     pub lang: String,
     pub start: String,

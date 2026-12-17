@@ -438,11 +438,11 @@ pub async fn assign_deferred_domain(
     let row: Option<(Uuid, Uuid, Uuid, Uuid, i16, String, i32)> = sqlx::query_as(
         "SELECT order_item_id, order_id, module_id, seller_id, slot_index, license_key_hash, rev_epoch
          FROM license_grants
-         WHERE id = $1 AND buyer_id = $2 AND status = 'pending_domain'
+         WHERE id = $1 AND buyer_id = $2 AND status = 'pending_domain' AND (NOT $3 OR EXISTS(SELECT FROM order_items i WHERE i.id=license_grants.order_item_id AND i.test_copy))
          FOR UPDATE",
     )
     .bind(license_id)
-    .bind(buyer_id)
+    .bind(buyer_id).bind(clean_test.is_some())
     .fetch_optional(&mut *tx)
     .await?;
 

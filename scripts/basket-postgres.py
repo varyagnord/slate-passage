@@ -80,6 +80,9 @@ def run():
             preview=admin.get(site+"/cart?preview",allow_redirects=False)
             assert preview.status_code==200 and "data-preview" in preview.text
             assert "data-preview" not in owner.get(site+"/cart?preview").text
+            for enabled, expected in [('false',1),('true',2)]:
+                sql(f"UPDATE modules SET test_copy={enabled} WHERE slug='strizh'")
+                assert owner.get(site+'/cart').text.count('data-test autocomplete') == expected
             for path in ['/cart?list','/cart','/checkout/strizh','/en/cart']:
                 resp=owner.get(site+path,allow_redirects=False)
                 print(path,resp.status_code,resp.headers.get('Location'),resp.text.count('data-cart-row'),resp.text.count('data-basket-submit'),resp.headers.get('cache-control'))
@@ -113,6 +116,8 @@ def run():
             subprocess.run(['cargo','test','--locked','-p','miropencart-app','routes::basket::one_','--','--ignored','--nocapture'],env={**{k:os.environ[k] for k in ("HOME","RUSTUP_HOME","CARGO_HOME") if k in os.environ},**env},check=True)
             order = sql("SELECT order_id FROM cloudpayments_refunds WHERE transaction_id='77331199092'")
             assert order
+            # A seller's new policy must not revoke a purchased entitlement.
+            sql("UPDATE modules SET test_copy=false WHERE slug IN ('strizh','indexnow')")
             page = owner.get(site + "/account/orders/" + order, timeout=5, allow_redirects=False)
             assert page.status_code == 200, page.status_code
             assert 'stage.two.ru' in page.text
@@ -143,6 +148,9 @@ def run():
                 with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
                     assert archive.read("upload/readme.txt") == b"fixture"
             print("PASS both paid downloads after partial refund, anonymous requests rejected")
+            if os.environ.get('MIRO_BROWSER_TEST') == '1':
+                sql(f"UPDATE users SET is_seller=true,seller_status='approved',role_code='seller' WHERE id='{user}'; UPDATE modules SET seller_id='{user}',title='IndexNow для OpenCart',status='published' WHERE slug='indexnow'")
+                subprocess.run(['node','scripts/author-dashboard.cjs'],check=True,text=True,input=json.dumps([site,owner.cookies.get_dict()]))
         finally:
             if proc:
                 proc.terminate()

@@ -92,6 +92,7 @@ pub async fn buyer_assign_domain(
     };
     let main = super::cloud_checkout::parse_domain(form.main_domain.trim())?;
     let test = (!form.test_domain.trim().is_empty()).then(||super::cloud_checkout::parse_domain(form.test_domain.trim())).transpose()?;
+    if test.as_ref()==Some(&main){return Err(AppError::BadRequest("Домены должны отличаться".into()));}
     let test_opt = test.as_deref();
     let domain = licensing_hub::assign_deferred_domain(
         &state,
@@ -146,10 +147,10 @@ pub async fn buyer_request_transfer(
         "SELECT g.seller_id, g.main_domain, g.test_domain, g.domain_changes_used, m.max_domain_changes, g.license_key_hash
          FROM license_grants g
          JOIN modules m ON m.id = g.module_id
-         WHERE g.id = $1 AND g.buyer_id = $2 AND g.status IN ('active', 'grace') FOR UPDATE OF g",
+         WHERE g.id = $1 AND g.buyer_id = $2 AND g.status IN ('active', 'grace') AND (NOT $3 OR EXISTS(SELECT FROM order_items i WHERE i.id=g.order_item_id AND i.test_copy)) FOR UPDATE OF g",
     )
     .bind(license_id)
-    .bind(buyer.id)
+    .bind(buyer.id).bind(new_test.is_some())
     .fetch_optional(&mut *tx)
     .await?;
 

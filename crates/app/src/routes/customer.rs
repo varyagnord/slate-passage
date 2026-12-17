@@ -625,7 +625,7 @@ pub async fn account(
                  LEFT JOIN business_orders b ON b.order_id=o.id
                  JOIN LATERAL (SELECT string_agg(m.title, ' · ' ORDER BY i.receipt_position,i.id) title
                     FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=o.id) l ON l.title IS NOT NULL
-                 WHERE o.buyer_id=$1 AND (c.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY o.created_at DESC,o.id LIMIT 21 OFFSET $2",
+                 WHERE o.buyer_id=$1 AND (c.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY o.created_at DESC,o.id DESC LIMIT 21 OFFSET $2",
             )
             .bind(user.id).bind(i64::from(orders_page - 1) * 20).fetch_all(&state.db).await.map_err(AppError::from)
         },
@@ -639,17 +639,17 @@ pub async fn account(
                     coalesce(string_agg(i.bound_domains[1] || coalesce(' · тестовый ' || (i.license_domains->0->>'test'),''),', ' ORDER BY i.receipt_position,i.id),'') domains
                     FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=o.id) l ON l.title IS NOT NULL
                  WHERE o.buyer_id=$1 AND o.status='pending' AND (c.expires_at>clock_timestamp() OR c.checked_at IS NOT NULL OR c.checked_transaction_id IS NOT NULL)
-                 ORDER BY o.created_at DESC,o.id LIMIT 3")
+                 ORDER BY o.created_at DESC,o.id DESC LIMIT 3")
             .bind(user.id)
             .fetch_all(&state.db)
             .await
             .map_err(AppError::from)
         },
         async {
-            sqlx::query_as::<_, (Uuid, String, String, String, Vec<u8>, String, Option<String>, Option<String>, i16, i16)>(
+            sqlx::query_as::<_, (Uuid, String, String, String, Vec<u8>, String, Option<String>, Option<String>, i16, i16, bool)>(
                 "SELECT g.id, m.title, m.slug, g.license_key_masked, g.license_key_cipher, g.status, g.main_domain, g.test_domain,
-                        g.domain_changes_used, m.max_domain_changes
-                 FROM license_grants g
+                        g.domain_changes_used, m.max_domain_changes,i.test_copy
+                 FROM license_grants g JOIN order_items i ON i.id=g.order_item_id
                  JOIN modules m ON m.id = g.module_id
                  WHERE g.buyer_id = $1 AND g.status <> 'revoked'
                  ORDER BY g.created_at DESC LIMIT 50",
@@ -703,7 +703,7 @@ pub async fn account(
     let licenses = raw_licenses
         .into_iter()
         .map(
-            |(id, module_title, module_slug, masked, sealed, status, main_domain, test_domain, domain_changes_used, max_domain_changes)| {
+            |(id, module_title, module_slug, masked, sealed, status, main_domain, test_domain, domain_changes_used, max_domain_changes,test_copy)| {
                 let status_label = match status.as_str() {
                     "pending_domain" => "Ждёт указания домена",
                     "active" => "Активна",
@@ -719,7 +719,7 @@ pub async fn account(
                     status,
                     status_label,
                     main_domain: main_domain.unwrap_or_default(),
-                    test_domain: test_domain.unwrap_or_default(),
+                    test_copy, test_domain: test_domain.unwrap_or_default(),
                     domain_changes_used,
                     max_domain_changes,
                 }
@@ -883,7 +883,7 @@ pub(super) async fn domain_pairs(state: &AppState, buyer: Uuid, order: Option<Uu
 {
     let rows = sqlx::query_as::<_, (Uuid, Uuid, String, String, String, bool, bool, bool)>(
         "SELECT i.id,o.id,m.title,d.main,coalesce(d.test,''),
-           coalesce(m.activation_sku=ANY($3) AND m.domain_policy IS DISTINCT FROM 'main_only'
+           coalesce(m.activation_sku=ANY($3) AND i.test_copy
              AND o.status='paid' AND i.refunded_by IS NULL AND NOT c.is_test AND NOT c.smoke
              AND NOT i.builtin_license AND d.test IS NULL AND EXISTS (SELECT FROM marketplace_activation_events a
                  WHERE a.item_id=i.id AND a.domain=d.main AND a.kind='grant'),false),
@@ -938,7 +938,7 @@ async fn attach_test(state:&AppState,buyer:Uuid,item:Uuid,form:TestDomainForm)->
         "SELECT o.id FROM orders o JOIN order_items i ON i.order_id=o.id
          JOIN cloudpayments_orders c ON c.order_id=o.id JOIN modules m ON m.id=i.module_id
          WHERE i.id=$1 AND o.buyer_id=$2 AND o.status='paid' AND NOT c.is_test AND NOT c.smoke
-           AND m.activation_sku=ANY($3) AND m.domain_policy IS DISTINCT FROM 'main_only'
+           AND m.activation_sku=ANY($3) AND i.test_copy
            AND i.refunded_by IS NULL AND NOT i.builtin_license
            AND EXISTS(SELECT FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.domain=$4 AND a.kind='grant')
          FOR UPDATE OF o")

@@ -180,6 +180,7 @@ impl Changes {
             search_description: None,
             faq: None,
             featured: None,
+            test_copy: None,
         }
     }
 }

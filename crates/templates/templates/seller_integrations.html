@@ -33,7 +33,7 @@
         <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="amounts" {% if config.amounts %}checked{% endif %}>{{ text.amounts }}</label>
         <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="domains" {% if config.domains %}checked{% endif %}>{{ text.domains }}</label>
         <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="collect" {% if config.collect %}checked{% endif %}>{{ text.collect }}</label>
-        <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="test_domains" {% if config.test_domains %}checked{% endif %}>{{ text.test_domains }}</label>
+        <p class="text-sm text-(--muted)">Условия для тестовой копии задаются в карточке модуля. Передачу доменов на ваш сервер настройте отдельно.</p>
       </div>
       <label class="block text-sm">{{ text.auto_reply }}
         <textarea name="reply" rows="4" maxlength="1500" class="field-input mt-1" aria-describedby="reply-help">{{ config.reply }}</textarea>

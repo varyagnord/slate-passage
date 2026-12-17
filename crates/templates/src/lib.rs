@@ -1030,6 +1030,7 @@ pub struct CustomerEntryTemplate {
 }
 
 pub struct AccountLicenseView {
+    pub test_copy: bool,
     pub id: String,
     pub module_title: String,
     pub module_slug: String,
@@ -1349,6 +1350,7 @@ pub struct PriceRuleView {
 #[derive(Template)]
 #[template(path = "seller_product.html")]
 pub struct SellerProductTemplate {
+    pub test_copy: bool,
     pub extra_categories: Vec<String>,
     pub lang: String,
     pub item: SellerProduct,
@@ -1685,6 +1687,7 @@ mod gallery_editor_tests {
     fn gallery_forms_submit_to_the_author_or_admin_route() {
         for prefix in ["/seller/modules", "/admin/modules"] {
             let editor = SellerProductTemplate {
+                test_copy: true,
                 lang: "ru".into(),
                 item: SellerProduct { id: "example".into(), ..Default::default() },
                 prefix, categories: vec![], extra_categories: vec![], volume: vec![],

@@ -111,6 +111,7 @@ pub async fn new(
         SellerProductTemplate {
             extra_categories: vec![],
             lang,
+            test_copy:true,
             item: SellerProduct::default(),
             prefix,
             categories,
@@ -171,7 +172,7 @@ async fn editor(
     id: Uuid,
     preview_input: Option<(i32, String)>,
 ) -> Result<axum::response::Response, AppError> {
-    let (slug, title, summary, content, cover, price, category, gallery, search_title, search_description, faq, featured): (
+    let (slug, title, summary, content, cover, price, category, gallery, search_title, search_description, faq, featured, test_copy): (
         String,
         String,
         String,
@@ -183,11 +184,11 @@ async fn editor(
         String,
         String,
         Json<Faq>,
-        bool,
+        bool, bool,
     ) = sqlx::query_as(
         "SELECT m.slug,m.title,m.short_summary,m.description_html,
                 coalesce(m.cover_url,''),m.price_kopecks,m.category_id::text,m.gallery_media,
-                coalesce(e.search_title,''),coalesce(e.search_description,''),coalesce(e.faq,'[]'::jsonb),m.is_featured
+                coalesce(e.search_title,''),coalesce(e.search_description,''),coalesce(e.faq,'[]'::jsonb),m.is_featured,m.test_copy
             FROM modules m LEFT JOIN module_editorial e ON e.module_id=m.id AND e.lang=m.source_lang
             WHERE m.id=$1 AND ($2::uuid IS NULL OR m.seller_id=$2)",
     )
@@ -225,6 +226,7 @@ async fn editor(
             prefix,
             categories: cats,
             extra_categories,
+            test_copy,
             item: SellerProduct {
                 search_title,
                 search_description,
@@ -460,6 +462,7 @@ pub struct ProductForm {
     pub(super) search_description: Option<String>,
     pub(super) faq: Option<String>,
     pub(super) featured: Option<bool>,
+    pub(super) test_copy: Option<bool>,
 }
 
 fn parse_faq(input: &str) -> Result<Json<Faq>, AppError> {
@@ -637,6 +640,10 @@ async fn save(
         ).bind(actor_id).bind(product.category_id).bind(product.slug).bind(product.title).bind(product.summary).bind(&product.content).bind(product.price).bind(product.video).bind(&product.description_videos)
         .fetch_optional(&mut *tx).await?.ok_or_else(|| AppError::BadRequest("Этот адрес модуля уже занят".into()))?
     };
+    if let Some(enabled)=form.test_copy {
+        sqlx::query("UPDATE modules SET test_copy=$2 WHERE id=$1 AND test_copy<>$2 AND ($3::uuid IS NULL OR seller_id=$3)")
+            .bind(id).bind(enabled).bind(owner_filter).execute(&mut *tx).await?;
+    }
     if search_title.is_some() || search_description.is_some() || faq.is_some() {
         sqlx::query(
             "INSERT INTO module_editorial(module_id,lang,search_title,search_description,faq)

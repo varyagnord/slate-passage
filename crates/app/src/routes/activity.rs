@@ -113,17 +113,30 @@ async fn report(
     } else {
         "Мои модули".to_owned()
     };
-    let raw:Vec<(Uuid,String,String,bool,i64,i64,i64,i64)>=sqlx::query_as("WITH downloads AS (
-      SELECT module_id,sum(total)::bigint n FROM module_issue_days WHERE seller_id=$1 AND day BETWEEN $2::text::date AND $3::text::date GROUP BY module_id),
-      trade AS(SELECT module_id,count(DISTINCT order_id) FILTER(WHERE kind='sale') orders,sum(qty)::bigint qty,sum(gross)::bigint gross FROM seller_trade_operations
-      WHERE seller_id=$1 AND at>=($2::text::date::timestamp AT TIME ZONE 'Europe/Moscow') AND at<(($3::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow') GROUP BY module_id)
-      SELECT m.id,m.title,m.status,m.is_free,coalesce(d.n,0),coalesce(t.orders,0),coalesce(t.qty,0),coalesce(t.gross,0)
-      FROM modules m LEFT JOIN downloads d ON d.module_id=m.id LEFT JOIN trade t ON t.module_id=m.id WHERE m.seller_id=$1 AND ($4::uuid IS NULL OR m.id=$4) ORDER BY m.updated_at DESC,m.id")
-      .bind(owner).bind(&start).bind(&end).bind(id).fetch_all(&mut *tx).await?;
+    let raw:Vec<(Uuid,String,String,bool,i64,i64,i64,i64,Option<String>,i64,i64,i64,i64,i64)>=sqlx::query_as(
+        "WITH downloads AS (
+           SELECT module_id,sum(total)::bigint n FROM module_issue_days
+           WHERE seller_id=$1 AND ($4::uuid IS NULL OR module_id=$4) AND day BETWEEN $2::text::date AND $3::text::date GROUP BY module_id),
+         trade AS MATERIALIZED (
+           SELECT module_id,count(DISTINCT order_id) FILTER(WHERE kind='sale') orders,sum(qty)::bigint qty,
+                  sum(gross)::bigint gross,sum(refund)::bigint refunds,sum(credit)::bigint credit
+           FROM author_trades($1,$4) WHERE seller_id=$1 AND ($4::uuid IS NULL OR module_id=$4)
+             AND at>=($2::text::date::timestamp AT TIME ZONE 'Europe/Moscow')
+             AND at<(($3::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow')
+           GROUP BY GROUPING SETS ((module_id),()))
+         SELECT m.id,m.title,m.status,m.is_free,coalesce(d.n,0),coalesce(t.orders,0),coalesce(t.qty,0),coalesce(t.gross,0),m.cover_url,
+                total.orders,coalesce(total.qty,0),coalesce(total.gross,0),coalesce(total.refunds,0),coalesce(total.credit,0)
+         FROM modules m LEFT JOIN downloads d ON d.module_id=m.id LEFT JOIN trade t ON t.module_id=m.id
+         CROSS JOIN trade total WHERE total.module_id IS NULL AND m.seller_id=$1 AND ($4::uuid IS NULL OR m.id=$4)
+         ORDER BY m.updated_at DESC,m.id DESC")
+        .bind(owner).bind(&start).bind(&end).bind(id).fetch_all(&mut *tx).await?;
+    let (orders,qty,gross,refunds,credit)=raw.first().map(|r|(r.9,r.10,r.11,r.12,r.13)).unwrap_or_default();
     let rows: Vec<_> = raw
         .into_iter()
         .map(
-            |(id, title, status, free, downloads, orders, qty, gross)| ModuleRow {
+            |(id, title, status, free, downloads, orders, qty, gross,cover,..)| ModuleRow {
+                cover: super::cloud_checkout::cover_path(cover),
+                code:status.clone(),
                 id: id.to_string(),
                 title,
                 status: match status.as_str() {
@@ -142,7 +155,6 @@ async fn report(
             },
         )
         .collect();
-    let (orders,qty,gross,refunds,credit):(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT count(DISTINCT order_id) FILTER(WHERE kind='sale'),coalesce(sum(qty),0)::bigint,coalesce(sum(gross),0)::bigint,coalesce(sum(refund),0)::bigint,coalesce(sum(credit),0)::bigint FROM seller_trade_operations WHERE seller_id=$1 AND ($4::uuid IS NULL OR module_id=$4) AND at>=($2::text::date::timestamp AT TIME ZONE 'Europe/Moscow') AND at<(($3::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow')").bind(owner).bind(&start).bind(&end).bind(id).fetch_one(&mut *tx).await?;
     let tracking:String=sqlx::query_scalar("SELECT to_char(started_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') FROM download_tracking").fetch_one(&mut *tx).await?;
     let path = id.map_or("/seller/modules".into(), |id| {
         format!("/seller/modules/{id}/statistics")
@@ -165,7 +177,7 @@ async fn report(
         versions=sqlx::query_as("SELECT version,label,sum(total)::bigint FROM module_issue_days WHERE seller_id=$1 AND module_id=$2 AND day BETWEEN $3::text::date AND $4::text::date GROUP BY version,label ORDER BY sum(total) DESC,version,label").bind(owner).bind(id).bind(&start).bind(&end).fetch_all(&mut *tx).await?;
         let timeline:Vec<(String,i64,i64)>=sqlx::query_as("WITH span AS (SELECT ($3::text::date+i) AS day FROM generate_series(0,$4::text::date-$3::text::date) i),
         d AS (SELECT day,sum(total)::bigint n FROM module_issue_days WHERE seller_id=$1 AND module_id=$2 AND day BETWEEN $3::text::date AND $4::text::date GROUP BY day),
-        t AS (SELECT (at AT TIME ZONE 'Europe/Moscow')::date AS day,count(DISTINCT order_id) n FROM seller_trade_operations WHERE seller_id=$1 AND module_id=$2 AND kind='sale' AND at>=($3::text::date::timestamp AT TIME ZONE 'Europe/Moscow') AND at<(($4::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow') GROUP BY 1)
+        t AS (SELECT (at AT TIME ZONE 'Europe/Moscow')::date AS day,count(DISTINCT order_id) n FROM author_trades($1,$2) WHERE seller_id=$1 AND module_id=$2 AND kind='sale' AND at>=($3::text::date::timestamp AT TIME ZONE 'Europe/Moscow') AND at<(($4::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow') GROUP BY 1)
         SELECT span.day::text,coalesce(d.n,0),coalesce(t.n,0) FROM span LEFT JOIN d USING(day) LEFT JOIN t USING(day) ORDER BY span.day DESC").bind(owner).bind(id).bind(&start).bind(&end).fetch_all(&mut *tx).await?;
         let peak = timeline
             .iter()
@@ -182,7 +194,7 @@ async fn report(
                 width: (downloads + sales) * 100 / peak,
             })
             .collect();
-        let data:Vec<(String,String,Uuid,i64,i64,i64,String,i32)>=sqlx::query_as("SELECT to_char(at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),kind,order_id,gross,refund,credit,reference,qty FROM seller_trade_operations WHERE seller_id=$1 AND module_id=$2 AND at>=($3::text::date::timestamp AT TIME ZONE 'Europe/Moscow') AND at<(($4::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow') ORDER BY at DESC,reference,kind LIMIT 26 OFFSET $5").bind(owner).bind(id).bind(&start).bind(&end).bind(i64::from(page-1)*25).fetch_all(&mut *tx).await?;
+        let data:Vec<(String,String,Uuid,i64,i64,i64,String,i32)>=sqlx::query_as("SELECT to_char(at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),kind,order_id,gross,refund,credit,reference,qty FROM author_trades($1,$2) WHERE seller_id=$1 AND module_id=$2 AND at>=($3::text::date::timestamp AT TIME ZONE 'Europe/Moscow') AND at<(($4::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow') ORDER BY at DESC,reference,kind LIMIT 26 OFFSET $5").bind(owner).bind(id).bind(&start).bind(&end).bind(i64::from(page-1)*25).fetch_all(&mut *tx).await?;
         if data.len() > 25 {
             next = link(page + 1);
         }
@@ -215,6 +227,7 @@ async fn report(
         admin:super::auth::admin_session(&s,&h).await?.is_some(),
         lang,
         path,
+        preset:if p.from.is_some(){0}else{p.days.unwrap_or(30)},
         title,
         start,
         end,
@@ -256,7 +269,7 @@ pub async fn library(
 ) -> Result<(Vec<LibraryItem>, bool), AppError> {
     let rows:Vec<(Uuid,String,String,String,String,String,bool,bool,Option<Uuid>,Option<String>,bool)>=sqlx::query_as("WITH entries AS (
       SELECT module_id,last_issued at,NULL::uuid ord,false active FROM buyer_free_modules WHERE buyer_id=$1 UNION ALL
-      SELECT i.module_id,o.paid_at,o.id,o.status='paid' FROM orders o JOIN order_items i ON i.order_id=o.id LEFT JOIN cloudpayments_orders c ON c.order_id=o.id LEFT JOIN business_orders b ON b.order_id=o.id WHERE o.buyer_id=$1 AND o.paid_at IS NOT NULL AND o.status IN ('paid','refunded') AND ((o.provider='cloudpayments' AND NOT c.is_test AND NOT c.smoke) OR (o.provider='bank_invoice' AND NOT b.is_test AND b.reconciliation='verified'))),
+      SELECT i.module_id,o.paid_at,o.id,o.status='paid' AND i.refunded_by IS NULL FROM orders o JOIN order_items i ON i.order_id=o.id LEFT JOIN cloudpayments_orders c ON c.order_id=o.id LEFT JOIN business_orders b ON b.order_id=o.id WHERE o.buyer_id=$1 AND o.paid_at IS NOT NULL AND o.status IN ('paid','refunded') AND ((o.provider='cloudpayments' AND NOT c.is_test AND NOT c.smoke) OR (o.provider='bank_invoice' AND NOT b.is_test AND b.reconciliation='verified'))),
       grouped AS (SELECT module_id,max(at) at,bool_or(active) AS active,(array_agg(ord ORDER BY active DESC,at DESC,ord) FILTER(WHERE ord IS NOT NULL))[1] ord FROM entries GROUP BY module_id)
       SELECT m.id,m.title,m.slug,coalesce(m.cover_url,''),m.current_version,m.status,m.public_archive,m.is_free,g.ord,(SELECT d.slug FROM module_docs_pages d WHERE d.module_id=m.id AND d.is_published ORDER BY d.sort_order,d.id LIMIT 1),((m.status='published' AND m.is_free) OR (g.active AND NOT m.is_free AND (m.status='published' OR (m.status='archived' AND m.public_archive))))
       FROM grouped g JOIN modules m ON m.id=g.module_id ORDER BY g.at DESC,m.id LIMIT 13 OFFSET $2")

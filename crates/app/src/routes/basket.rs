@@ -475,6 +475,10 @@ async fn one_refunded_license_mixed_sellers() -> anyhow::Result<()> {
             .await?
         );
     }
+    let adjustments: Vec<(Uuid,i64,i64)>=sqlx::query_as(
+        "SELECT seller_id,refund,credit FROM seller_trade_operations WHERE order_id=$1 AND kind='refund'")
+        .bind(order).fetch_all(&mut *tx).await?;
+    assert_eq!(adjustments,vec![(people[1],10000,-8500)]);
     let fiscal:Vec<(String,i64,i32,String)>=sqlx::query_as("SELECT kind,amount,jsonb_array_length(body->'Items'),body->'Items'->0->>'label' FROM mspos_jobs WHERE order_id=$1 ORDER BY kind").bind(order).fetch_all(&mut *tx).await?;
     assert_eq!(
         fiscal,

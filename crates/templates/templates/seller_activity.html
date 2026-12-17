@@ -1,21 +1,73 @@
 {% extends "base.html" %}
 {% block title %}{{ title|tr }} · {{ "Кабинет автора"|tr }}{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/author-report.js"|asset }}"></script>{% endblock %}
 {% block content %}
-<div class="mx-auto max-w-5xl space-y-6">
+<div class="mx-auto max-w-6xl space-y-5">
 {% include "workspace_nav.html" %}
 {% block report %}
-<section id="author-report" class="space-y-6">
-<header class="flex flex-wrap items-end justify-between gap-4"><div>{% if !id.is_empty() %}<a class="admin-link" href="{{ "/seller/modules"|local_path }}">← {{ "Мои модули"|tr }}</a>{% endif %}<h1 class="text-3xl font-bold">{{ title|tr }}</h1></div>
-{% if !id.is_empty() %}<div class="flex flex-wrap gap-2"><a class="primary-button" href="{{ ""|locale_prefix }}/seller/modules/{{ id }}">{{ "Редактировать модуль"|tr }}</a></div>{% endif %}</header>
-<form action="{{ path|local_path }}" method="get" hx-get="{{ path|local_path }}" hx-target="#author-report" hx-swap="outerMorph transition:true" hx-push-url="true" hx-sync="this:abort" hx-disable="find button" class="surface flex flex-wrap items-end gap-3">
-<label>{{ "С"|tr }}<input class="field-input" type="date" name="from" value="{{ start }}" required></label><label>{{ "По"|tr }}<input class="field-input" type="date" name="to" value="{{ end }}" required></label><button type="submit" class="primary-button">{{ "Показать"|tr }}</button>
-{% for n in [7,30,90] %}<a class="admin-link" href="{{ path|local_path }}?days={{ n }}" hx-get="{{ path|local_path }}?days={{ n }}" hx-target="#author-report" hx-swap="outerMorph transition:true" hx-push-url="true" hx-params="none" hx-preload="mousedown">{{ n }} {{ "дней"|tr }}</a>{% endfor %}</form>
-<dl class="grid grid-cols-2 gap-3 md:grid-cols-4">
-<div class="surface"><dt>{{ "Выдачи файлов"|tr }}</dt><dd class="text-2xl font-bold">{{ downloads }}</dd></div><div class="surface"><dt>{{ "Оплаченные заказы"|tr }}</dt><dd class="text-2xl font-bold">{{ orders }}</dd></div><div class="surface"><dt>{{ "Лицензии"|tr }}</dt><dd class="text-2xl font-bold">{{ qty }}</dd></div><div class="surface"><dt>{{ "Сумма продаж"|tr }}</dt><dd class="text-2xl font-bold">{{ gross }}</dd></div></dl>
-<p>{{ "Возвраты"|tr }} · {{ refunds }} &nbsp; {{ "Оборот после возвратов"|tr }} · {{ net }} &nbsp; {{ "Начислено автору с учётом возвратов"|tr }} · {{ credit }}</p>
+<section id="author-report" class="space-y-4 wrap-anywhere">
+  {% if !id.is_empty() %}<a class="admin-link" href="{{ "/seller/modules"|local_path }}?from={{ start }}&amp;to={{ end }}">← {{ "Мои модули"|tr }}</a>{% endif %}
+  <header class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-2xl font-bold tracking-tight sm:text-4xl">{{ title|tr }}</h1>
+    {% if !id.is_empty() %}<a class="primary-button" href="{{ ""|locale_prefix }}/seller/modules/{{ id }}">{{ "Редактировать модуль"|tr }}</a>{% endif %}
+    <nav class="author-range" aria-label="{{ "Период"|tr }}">
+      {% for n in [7u16,30,90] %}<a href="{{ path|local_path }}?days={{ n }}" hx-get="{{ path|local_path }}?days={{ n }}" hx-target="#author-report" hx-swap="outerMorph" hx-push-url="true" hx-sync="#author-report:replace" {% if preset==*n %}aria-current="true"{% endif %}>{{ n }} {{ "дней"|tr }}</a>{% endfor %}
+      <details><summary>{{ "Период"|tr }}</summary>
+        <form action="{{ path|local_path }}" method="get" hx-get="{{ path|local_path }}" hx-target="#author-report" hx-swap="outerMorph" hx-push-url="true" hx-sync="#author-report:replace" class="surface">
+          <label>{{ "С"|tr }}<input class="field-input" type="date" name="from" value="{{ start }}" required></label>
+          <label>{{ "По"|tr }}<input class="field-input" type="date" name="to" value="{{ end }}" required></label>
+          <button type="submit" class="primary-button">{{ "Показать"|tr }}</button>
+        </form>
+      </details>
+    </nav>
+  </header>
+  <dl class="author-totals">
+    <div><dt>{{ "Начислено вам"|tr }}</dt><dd>{{ credit }}</dd></div>
+    <div><dt>{{ "Продажи"|tr }}</dt><dd>{{ gross }}</dd></div>
+    <div><dt>{{ "Заказы"|tr }}</dt><dd>{{ orders }}</dd></div>
+    <div><dt>{{ "Скачивания"|tr }}</dt><dd>{{ downloads }}</dd></div>
+  </dl>
+  <div class="space-y-1 text-sm">
+    <p class="flex flex-wrap gap-x-5 gap-y-1"><span>{{ "Лицензии"|tr }} · {{ qty }}</span><span>{{ "Возвраты"|tr }} · {{ refunds }}</span><span>{{ "Оборот после возвратов"|tr }} · {{ net }}</span></p>
+    <details class="text-(--muted)"><summary class="cursor-pointer py-1">{{ start }} — {{ end }} · МСК · {{ "Как считаем"|tr }}</summary>
+      <p>{{ "Начисления учитывают возвраты. Заказ с несколькими модулями считается один раз в общей сводке."|tr }}</p>
 <p class="text-sm text-(--muted)">{{ "Выдачи файлов учитываются с"|tr }} {{ tracking }} {{ "по Москве. Повторное скачивание считается отдельно."|tr }}{% if historic>0 %} {{ "Ранее учтено платных скачиваний без разбивки по датам"|tr }} · {{ historic }}.{% endif %}</p>
-{% if id.is_empty() %}<ul class="surface divide-y">{% for row in rows %}<li class="flex flex-wrap items-center justify-between gap-3 py-4"><div><a class="font-bold underline" href="{{ ""|locale_prefix }}/seller/modules/{{ row.id }}/statistics?from={{ start }}&amp;to={{ end }}">{{ row.title }}</a><p class="text-sm text-(--muted)">{{ row.status|tr }} · {{ "Выдачи"|tr }} {{ row.downloads }}{% if !row.free || row.orders>0 %} · {{ "Заказы"|tr }} {{ row.orders }} · {{ "Лицензии"|tr }} {{ row.qty }} · {{ row.gross }}{% endif %}</p></div><a class="admin-link" href="{{ ""|locale_prefix }}/seller/modules/{{ row.id }}">{{ "Редактировать"|tr }}</a></li>{% else %}<li>{{ "Здесь появятся созданные вами модули."|tr }}</li>{% endfor %}</ul>
+    </details>
+  </div>
+{% if id.is_empty() %}
+  {% if !rows.is_empty() %}
+  <div class="author-tools" hidden>
+    <input type="search" class="field-input" placeholder="{{ "Найти модуль"|tr }}" aria-label="{{ "Найти модуль"|tr }}" autocomplete="off">
+    <select class="field-input" aria-label="{{ "Статус модуля"|tr }}">
+      <option value="">{{ "Все статусы"|tr }}</option>
+      <option value="published">{{ "Опубликован"|tr }}</option>
+      <option value="draft">{{ "Черновик"|tr }}</option>
+      <option value="pending_review">{{ "На модерации"|tr }}</option>
+      <option value="archived">{{ "В архиве"|tr }}</option>
+      <option value="other">{{ "Отклонён"|tr }}</option>
+    </select>
+    <span role="status" class="text-sm text-(--muted)"></span>
+  </div>
+  {% endif %}
+  <div class="author-table">
+    <div class="author-line author-heading" aria-hidden="true"><span>{{ "Модуль"|tr }}</span><span>{{ "Скачивания"|tr }}</span><span>{{ "Заказы"|tr }}</span><span>{{ "Продажи"|tr }}</span></div>
+    {% for row in rows %}
+    <article class="author-line" data-phase="{{ row.code }}">
+      <div class="flex items-center gap-3">
+        {% if !row.cover.is_empty() %}<img width="48" height="48" src="{{ row.cover }}" loading="lazy" class="size-12 shrink-0 rounded-xl object-cover" alt="">{% endif %}
+        <div><h2 class="font-semibold">{{ row.title }}</h2><span class="author-status">{{ row.status|tr }}</span></div>
+      </div>
+      <div><small>{{ "Скачивания"|tr }}</small>{{ row.downloads }}</div>
+      <div><small>{{ "Заказы"|tr }}</small>{{ row.orders }}{% if row.qty!=row.orders %}<span class="block text-xs text-(--muted)">{{ "Лицензии"|tr }} · {{ row.qty }}</span>{% endif %}</div>
+      <div><small>{{ "Продажи"|tr }}</small>{% if row.free && row.orders==0 %}{{ "Бесплатно"|tr }}{% else %}{{ row.gross }}{% endif %}</div>
+      <div class="author-actions">
+        <a href="{{ ""|locale_prefix }}/seller/modules/{{ row.id }}/statistics?from={{ start }}&amp;to={{ end }}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16v-5m6 5V6m6 10V2"/></svg>{{ "Статистика"|tr }}<span class="sr-only"> {{ row.title }}</span></a>
+        <a href="{{ ""|locale_prefix }}/seller/modules/{{ row.id }}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3 13 10-10 4 4L7 17l-5 1zM11 5l4 4"/></svg>{{ "Изменить"|tr }}<span class="sr-only"> {{ row.title }}</span></a>
+      </div>
+    </article>
+    {% else %}<p class="p-5">{{ "Здесь появятся созданные вами модули."|tr }}</p>{% endfor %}
+  </div>
 {% else %}<section class="surface"><h2 class="text-xl font-bold">{{ "Скачивания по сборкам"|tr }}</h2>{% for (v,l,n) in versions %}<p>{{ v }} · {{ l }} — {{ n }}</p>{% else %}<p>{{ "За этот период выдач не было."|tr }}</p>{% endfor %}</section>
-<details class="surface"><summary class="cursor-pointer font-bold">{{ "Динамика по дням"|tr }}</summary><table class="mt-4 w-full text-start tabular-nums"><thead><tr><th>{{ "Дата"|tr }}</th><th>{{ "Выдачи"|tr }}</th><th>{{ "Заказы"|tr }}</th><th>{{ "Всего"|tr }}</th></tr></thead><tbody>{% for d in days %}<tr><td>{{ d.date }}</td><td>{{ d.downloads }}</td><td>{{ d.sales }}</td><td><meter aria-label="{{ d.date }}" min="0" max="100" value="{{ d.width }}"></meter></td></tr>{% endfor %}</tbody></table></details>
+<details class="surface overflow-x-auto"><summary class="cursor-pointer font-bold">{{ "Динамика по дням"|tr }}</summary><table class="mt-4 w-full text-start tabular-nums"><thead><tr><th>{{ "Дата"|tr }}</th><th>{{ "Выдачи"|tr }}</th><th>{{ "Заказы"|tr }}</th><th>{{ "Всего"|tr }}</th></tr></thead><tbody>{% for d in days %}<tr><td>{{ d.date }}</td><td>{{ d.downloads }}</td><td>{{ d.sales }}</td><td><meter aria-label="{{ d.date }}" min="0" max="100" value="{{ d.width }}"></meter></td></tr>{% endfor %}</tbody></table></details>
 <section id="operations" class="surface"><h2 class="text-xl font-bold">{{ "Операции"|tr }}</h2><ul class="divide-y">{% for (at,kind,order,amount,credit,reference,count) in operations %}<li class="py-3"><strong>{{ kind|tr }} · {{ amount }}</strong><p>{{ at }} МСК · {{ "Начисление автору"|tr }} {{ credit }}</p><details class="mt-1 text-sm"><summary class="cursor-pointer">{{ "Заказ"|tr }} {{ order }}</summary><p>{{ "Номер операции"|tr }} · {{ reference }}</p>{% if *count>0 %}<p>{{ "Лицензии"|tr }} · {{ count }}</p>{% endif %}</details></li>{% else %}<li>{{ "За этот период операций не было."|tr }}</li>{% endfor %}</ul>{% if !prev.is_empty() %}<a class="admin-link" href="{{ prev|local_path }}" hx-get="{{ prev|local_path }}" hx-target="#author-report" hx-select="#author-report" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">← {{ "Назад"|tr }}</a>{% endif %}{% if !next.is_empty() %}<a class="admin-link" href="{{ next|local_path }}" hx-get="{{ next|local_path }}" hx-target="#author-report" hx-select="#author-report" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">{{ "Дальше"|tr }} →</a>{% endif %}</section>{% endif %}
 </section>{% endblock %}</div>{% endblock %}
