@@ -586,6 +586,7 @@ pub async fn account(
         suggested,
         (library, library_more),
         purchases,
+        outstanding,
         raw_licenses,
         raw_subscriptions,
     ) = tokio::try_join!(
@@ -614,14 +615,30 @@ pub async fn account(
         },
         super::activity::library(&state, user.id, &lang, library_page),
         async {
-            sqlx::query_as::<_, (Uuid, String, String, bool)>(
-                "SELECT o.id,m.title,o.status,coalesce(c.is_test,b.is_test,true) FROM orders o LEFT JOIN cloudpayments_orders c ON c.order_id=o.id
+            sqlx::query_as::<_, (Uuid, String, String, bool, i64, String)>(
+                "SELECT o.id,l.title,CASE WHEN o.status='pending' AND (c.checked_at IS NOT NULL OR c.checked_transaction_id IS NOT NULL) THEN 'checking'
+                 WHEN o.status='pending' AND c.expires_at<=clock_timestamp() THEN 'expired' ELSE o.status END,
+                 coalesce(c.is_test,b.is_test,true),o.total_kopecks,to_char(o.created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')
+                 FROM orders o LEFT JOIN cloudpayments_orders c ON c.order_id=o.id
                  LEFT JOIN business_orders b ON b.order_id=o.id
-                 JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
-                 WHERE o.buyer_id=$1 AND (c.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY o.created_at DESC,o.id,i.id LIMIT 21 OFFSET $2",
+                 JOIN LATERAL (SELECT string_agg(m.title, ' · ' ORDER BY i.receipt_position,i.id) title
+                    FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=o.id) l ON l.title IS NOT NULL
+                 WHERE o.buyer_id=$1 AND (c.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY o.created_at DESC,o.id LIMIT 21 OFFSET $2",
             )
+            .bind(user.id).bind(i64::from(orders_page - 1) * 20).fetch_all(&state.db).await.map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_,(Uuid,String,Option<String>,String,i64,String,bool,bool)>(
+                "SELECT o.id,l.title,l.cover,l.domains,o.total_kopecks,to_char(c.expires_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),
+                 c.checked_at IS NOT NULL OR c.checked_transaction_id IS NOT NULL,c.is_test
+                 FROM orders o JOIN cloudpayments_orders c ON c.order_id=o.id
+                 JOIN LATERAL (SELECT string_agg(m.title,' · ' ORDER BY i.receipt_position,i.id) title,
+                    (array_agg(m.cover_url ORDER BY i.receipt_position,i.id))[1] cover,
+                    coalesce(string_agg(i.bound_domains[1],', ' ORDER BY i.receipt_position,i.id),'') domains
+                    FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=o.id) l ON l.title IS NOT NULL
+                 WHERE o.buyer_id=$1 AND o.status='pending' AND (c.expires_at>clock_timestamp() OR c.checked_at IS NOT NULL OR c.checked_transaction_id IS NOT NULL)
+                 ORDER BY o.created_at DESC,o.id LIMIT 3")
             .bind(user.id)
-            .bind(i64::from(orders_page - 1) * 20)
             .fetch_all(&state.db)
             .await
             .map_err(AppError::from)
@@ -674,12 +691,12 @@ pub async fn account(
         _ => "",
     };
     let orders_more=purchases.len()>20;
-    let purchases = purchases.into_iter().take(20).map(|(id,title,status,sandbox)| {
+    let purchases = purchases.into_iter().take(20).map(|(id,title,status,sandbox,total,date)| {
         let status = match status.as_str() {
-            "paid" => "Оплачен", "refunded" => "Возвращён", "pending" => "Ожидает оплаты",
+            "checking"=>"Проверяем платёж", "expired"=>"Срок оплаты истёк", "paid" => "Оплачен", "refunded" => "Возвращён", "pending" => "Ожидает оплаты",
             "failed" => "Оплата отклонена", _ => "Отменён",
         };
-        (id.to_string(),title,status,sandbox)
+        (id.to_string(),title,status,sandbox,Kopecks(total),date)
     }).collect();
     let licenses = raw_licenses
         .into_iter()
@@ -749,6 +766,8 @@ pub async fn account(
         vk_linked,
         sber_linked,
         note,
+        outstanding:outstanding.into_iter().map(|(id,title,cover,domains,total,until,checking,test)|
+            miropencart_templates::AccountPayment{id:id.to_string(),title,cover:super::cloud_checkout::cover_path(cover),domains,total:Kopecks(total),until,checking,test}).collect(),
         purchases,library,library_more,orders_more,library_page,orders_page,
         licenses,
         subscriptions,

@@ -125,6 +125,13 @@
         location.assign(next);
       } else {
         alert.textContent=data.error || 'Проверьте вход в кабинет и обновите корзину.';
+        if(result.status===409 && typeof data.pending==='string' && /^\/account\/orders\/[a-f0-9-]{36}$/.test(data.pending)){
+          const link=document.createElement('a');
+          link.href=data.pending;
+          link.textContent='Открыть заказ →';
+          link.className='admin-link block mt-2';
+          alert.append(link);
+        }
       }
     } catch {
       alert.textContent='Не получили ответ. Проверьте «Мои заказы» или повторите отправку этой формы.';
@@ -138,6 +145,7 @@
       }
     }
   };
+  form.addEventListener('input',()=>{alert.hidden=true});
   window.addEventListener('pageshow',()=>{form.inert=false;refresh()});
   refresh();
 })();

@@ -1,31 +1,67 @@
 {% extends "base.html" %}
 {% import "identity_controls.html" as identity %}
 {% block title %}{{ "Кабинет — Мир OpenCart"|tr }}{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/buyer.js"|asset }}"></script>{% endblock %}
 {% block content %}
-<div class="mx-auto max-w-4xl space-y-5">
+<div class="buyer mx-auto max-w-5xl space-y-5 wrap-anywhere">
   {% include "workspace_nav.html" %}
-  <header class="rounded-(--brand-radius) border border-(--border) bg-(--surface-warm) p-5"><h1 class="text-3xl font-bold tracking-tight">{{ "Кабинет покупателя"|tr }}</h1>
-  <p class="mt-1 text-(--ink-secondary)">{{ display_name }} · <a class="underline" href="/profile/photo/customer">{{ "Фото профиля"|tr }}</a></p></header>
+  <header class="flex flex-wrap items-center justify-between gap-2">
+    <h1 class="text-2xl sm:text-4xl font-bold tracking-tight">{{ "Кабинет покупателя"|tr }}</h1>
+    <p class="text-sm text-(--ink-secondary)">{{ display_name }} · <a class="underline" href="/profile/photo/customer">{{ "Фото профиля"|tr }}</a></p>
+  </header>
+  {% for pay in outstanding %}
+  <article class="flex flex-wrap items-center gap-4 rounded-2xl bg-blue-50 p-4 sm:p-6">
+    {% if !pay.cover.is_empty() %}<img class="size-14 sm:size-20 rounded-xl object-cover" src="{{ pay.cover }}" alt="">{% endif %}
+    <div class="min-w-0 flex-1">
+      <span class="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2 py-1 text-xs font-semibold text-blue-900">
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 5v5l4 2"/></svg>
+        {% if pay.checking %}{{ "Проверяем платёж"|tr }}{% else %}{{ "Ожидает оплаты"|tr }}{% endif %}{% if pay.test %} {{ "· тест"|tr }}{% endif %}
+      </span>
+      <h2 class="mt-2 font-bold sm:text-xl">{{ pay.title }}</h2>
+      <p class="text-sm text-(--ink-secondary)">{{ pay.domains }}{% if !pay.checking %} {% if !pay.domains.is_empty() %}· {% endif %}{{ "до"|tr }} {{ pay.until }} МСК{% endif %}</p>
+      <a class="inline-block py-2 font-medium text-blue-700" href="{{ ""|locale_prefix }}/account/orders/{{ pay.id }}">{{ "Детали заказа"|tr }} →</a>
+    </div>
+    {% if !pay.checking %}<a class="primary-button w-full sm:w-auto" data-continue="{{ pay.id }}" href="{{ ""|locale_prefix }}/account/orders/{{ pay.id }}">{{ "Оплатить"|tr }} {{ pay.total }}</a>{% else %}<strong>{{ pay.total }}</strong>{% endif %}
+  </article>
+  {% endfor %}
   {% if !note.is_empty() %}<p class="rounded-lg bg-blue-50 p-3 text-sm text-blue-950" role="status">{{ note|tr }}</p>{% endif %}
   {% if let Some(slug) = checkout %}<a class="primary-button" href="/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }}</a>{% endif %}
-  <section id="library" class="surface"><h2 class="text-xl font-bold">{{ "Мои модули"|tr }}</h2>
-  <ul class="divide-y">{% for item in library %}<li class="flex gap-4 py-4">{% if !item.cover.is_empty() %}<img class="h-14 w-16 rounded object-contain" src="{{ item.cover }}" width="64" height="56" loading="lazy" alt="">{% endif %}<div class="min-w-0">
-  <strong>{% if item.page %}<a href="{{ ""|locale_prefix }}/module/{{ item.slug }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}</strong><p>{{ item.status|tr }} · v{{ item.version }}</p>
-  {% if item.files.len()==1 %}{% for f in item.files %}<a class="primary-button" href="{{ f.href }}">{{ "Скачать"|tr }} · {{ f.version }}</a>{% endfor %}{% else if !item.files.is_empty() %}<details><summary class="admin-link cursor-pointer">{{ "Выбрать сборку"|tr }}</summary>{% for f in item.files %}<a class="admin-link" href="{{ f.href }}">{{ f.label }} · {{ f.version }} · {{ f.size }}</a>{% endfor %}</details>{% endif %}
-  {% if !item.docs.is_empty() %}<a class="admin-link" href="{{ item.docs }}">{{ "Документация"|tr }}</a>{% endif %}{% if !item.order.is_empty() %}<a class="admin-link" href="{{ ""|locale_prefix }}/account/orders/{{ item.order }}">{{ "Открыть заказ"|tr }}</a>{% endif %}</div></li>{% else %}<li class="py-3">{{ "Здесь появятся купленные модули и бесплатные файлы, которые вы скачали после входа."|tr }}</li>{% endfor %}</ul>
+  <nav class="buyer-tabs" aria-label="{{ "Разделы кабинета"|tr }}">
+    <a href="#library">{{ "Модули"|tr }}</a>
+    <a href="#orders">{{ "Заказы"|tr }}</a>
+    {% if !licenses.is_empty() %}<a href="#licenses">{{ "Лицензии"|tr }}</a>{% endif %}
+    {% if !subscriptions.is_empty() %}<a href="#subscriptions">{{ "Подписки"|tr }}</a>{% endif %}
+    <a href="#settings">{{ "Настройки"|tr }}</a>
+  </nav>
+  <section id="library"><h2 class="text-xl font-bold">{{ "Мои модули"|tr }}</h2>
+  <ul class="mt-4 space-y-3">{% for item in library %}
+    <li class="flex flex-wrap items-center gap-3 sm:gap-5 rounded-2xl border border-(--border) p-4">
+      {% if !item.cover.is_empty() %}<img class="size-14 sm:size-16 rounded-xl object-cover" src="{{ item.cover }}" width="64" height="64" loading="lazy" alt="">{% endif %}
+      <div class="min-w-0 flex-1 basis-36">
+        <strong>{% if item.page %}<a href="{{ ""|locale_prefix }}/module/{{ item.slug }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}</strong>
+        <p class="text-sm text-(--ink-secondary)">{{ item.status|tr }} · v{{ item.version }}</p>
+        {% if !item.order.is_empty() %}<a class="text-sm text-blue-700" href="{{ ""|locale_prefix }}/account/orders/{{ item.order }}">{{ "Открыть заказ"|tr }}</a>{% endif %}
+      </div>
+      <div class="flex flex-wrap items-center gap-x-4 text-sm font-medium text-blue-700">
+        {% if !item.docs.is_empty() %}<a class="py-3" href="{{ item.docs }}">{{ "Документация"|tr }} ↗</a>{% endif %}
+        {% if item.files.len()==1 %}{% for f in item.files %}<a class="rounded-xl border border-blue-200 p-3" href="{{ f.href }}">↓ {{ "Скачать"|tr }} · {{ f.version }}</a>{% endfor %}
+        {% else if !item.files.is_empty() %}<details><summary class="admin-link cursor-pointer">{{ "Выбрать сборку"|tr }}</summary>{% for f in item.files %}<a class="admin-link" href="{{ f.href }}">{{ f.label }} · {{ f.version }} · {{ f.size }}</a>{% endfor %}</details>{% endif %}
+      </div>
+    </li>{% else %}<li class="py-3">{{ "Здесь появятся купленные модули и бесплатные файлы, которые вы скачали после входа."|tr }}</li>{% endfor %}</ul>
   {% if library_page>1 %}<a class="admin-link" href="?library_page={{ library_page-1 }}&amp;orders_page={{ orders_page }}#library" hx-get="?library_page={{ library_page-1 }}&amp;orders_page={{ orders_page }}" hx-target="#library" hx-select="#library" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">← {{ "Назад"|tr }}</a>{% endif %}{% if library_more %}<a class="admin-link" href="?library_page={{ library_page+1 }}&amp;orders_page={{ orders_page }}#library" hx-get="?library_page={{ library_page+1 }}&amp;orders_page={{ orders_page }}" hx-target="#library" hx-select="#library" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">{{ "Дальше"|tr }} →</a>{% endif %}</section>
-  {% if !purchases.is_empty() || orders_page>1 %}
+
   <section class="surface" id="orders">
     <h2 class="text-lg font-bold">{{ "Мои заказы"|tr }}</h2>
     <ul class="mt-2 divide-y divide-slate-200">
-      {% for (id,title,status,sandbox) in purchases %}
-      <li><a href="{{ ""|locale_prefix }}/account/orders/{{ id }}" hx-preload="mousedown" class="flex flex-wrap justify-between gap-2 py-3 hover:underline">{{ title }}
-        <span class="text-sm text-slate-600">{{ status|tr }}{% if *sandbox %} {{ "· тест"|tr }}{% endif %}</span></a></li>
+      {% for (id,title,status,sandbox,total,date) in purchases %}
+      <li><a href="{{ ""|locale_prefix }}/account/orders/{{ id }}" hx-preload="mousedown" class="flex flex-wrap justify-between items-center gap-3 py-4 hover:underline">
+        <span class="flex-1 basis-48"><strong>{{ title }}</strong><small class="block text-(--ink-secondary)">{{ date }} МСК · № {{ id }}</small></span>
+        <span class="text-sm text-slate-600">{{ status|tr }}{% if *sandbox %} {{ "· тест"|tr }}{% endif %}</span><strong>{{ total }} →</strong></a></li>
+      {% else %}<li class="py-4">{{ "Заказов пока нет"|tr }}</li>
       {% endfor %}
     </ul>
     {% if orders_page>1 %}<a class="admin-link" href="?orders_page={{ orders_page-1 }}&amp;library_page={{ library_page }}#orders" hx-get="?orders_page={{ orders_page-1 }}&amp;library_page={{ library_page }}" hx-target="#orders" hx-select="#orders" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">← {{ "Назад"|tr }}</a>{% endif %}{% if orders_more %}<a class="admin-link" href="?orders_page={{ orders_page+1 }}&amp;library_page={{ library_page }}#orders" hx-get="?orders_page={{ orders_page+1 }}&amp;library_page={{ library_page }}" hx-target="#orders" hx-select="#orders" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">{{ "Дальше"|tr }} →</a>{% endif %}
   </section>
-  {% endif %}
   {% if !licenses.is_empty() %}
   <section class="surface space-y-3" id="licenses">
     <h2 class="text-lg font-bold">{{ "Мои лицензии и домены"|tr }}</h2>
@@ -107,6 +143,7 @@
     </ul>
   </section>
   {% endif %}
+  <div id="settings" class="space-y-4">
   <section class="surface space-y-3">
     <h2 class="text-lg font-bold">{{ "Почта аккаунта"|tr }}</h2>
     {% if verified %}
@@ -155,5 +192,6 @@
     </ul>
   </section>
   {% endif %}
+  </div>
 </div>
 {% endblock %}

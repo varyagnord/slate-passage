@@ -1351,3 +1351,16 @@ h1, h2, h3, h4 {
 .forum-selection button{font-size:14px;min-height:44px;padding:0 10px;border-radius:9px;cursor:pointer}
 .forum-selection button:first-child{background:#244edd}
 .forum-selection button:hover,.forum-selection button:focus-visible{background:#405b95;outline:2px solid white}
+
+.buyer-tabs {
+  display:flex;
+  flex-wrap:wrap;
+  column-gap:clamp(.65rem,3vw,2.5rem);
+  border-bottom:1px solid var(--border);
+  color:var(--ink-secondary);
+  font-size:clamp(.875rem,2vw,1.05rem);
+  font-weight:600;
+}
+.buyer-tabs a {display:flex;align-items:center;min-height:48px;border-bottom:3px solid transparent}
+.buyer-tabs a:is(:hover,[aria-current]) {color:var(--brand-primary,#2449df);border-color:currentColor}
+.buyer [hidden] {display:none!important}

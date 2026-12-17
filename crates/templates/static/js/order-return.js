@@ -63,5 +63,12 @@
     }
     reload();
   });
+  try {
+    const [order,time]=JSON.parse(sessionStorage.getItem("continueOrder") || "[]");
+    sessionStorage.removeItem("continueOrder");
+    if(order===id && Date.now()>=time && Date.now()-time<15000 && document.referrer && new URL(document.referrer).origin===location.origin) {
+      card().querySelector("form[data-order-pay]")?.requestSubmit();
+    }
+  } catch {}
   window.addEventListener('pageshow',event=>{if(event.persisted)reload()});
 })();

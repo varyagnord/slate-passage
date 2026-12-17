@@ -9,6 +9,12 @@ await c.addCookies(Object.entries(cookies).map(([name,value])=>({name,value,url:
 const page=await c.newPage();page.setDefaultTimeout(4000);
 await page.route('**/*',r=>r.request().url().startsWith(site+'/')?r.continue():r.abort());
 page.on('pageerror',e=>console.log(e.message.slice(0,120)));
+await page.goto(site+'/account');
+await page.locator('.buyer-tabs a[href="#orders"]').click();
+assert(await page.locator('#orders').isVisible());
+assert(!await page.locator('#library').isVisible());
+await page.goBack();
+await page.locator('#library').waitFor();
 await page.goto(site+'/cart');
 assert.equal(await page.locator('[data-product]').count(),2);
 const main=page.locator('[data-main]');
@@ -23,6 +29,7 @@ let body, accept=false;
 const path='/account/orders/01800000-0000-7000-8000-000000000001';
 await page.route('**/cart',async r=>{
   body=JSON.parse(new URLSearchParams(r.request().postData()).get('licenses'));
+  if(accept==='conflict')return r.fulfill({status:409,json:{pending:path,error:'Лицензия уже в заказе'}});
   if(accept)return r.fulfill({status:200,json:{next:path,widget:true}});
   await r.fulfill({status:400,json:{error:'Проверьте заказ'}})
 });
@@ -32,6 +39,12 @@ assert.equal(await main.first().inputValue(),'shop.ru');
 assert.equal(body.length,3);assert.equal(body[0].main,'shop.ru');assert.equal(body[2].main,'shop.ru');
 assert.equal(body[1].main,'xn--80aairftm.xn--p1ai');
 assert(!await page.locator('[data-pay]').isDisabled());
+accept='conflict';
+await page.locator('[data-pay]').click();
+const existing=page.locator('[data-cart-error] a');
+await existing.waitFor();
+assert.equal(await existing.getAttribute('href'),path);
+assert.equal(await main.first().inputValue(),'shop.ru');
 accept=true;
 const sdk='https://widget.cloudpayments.ru/bundles/cloudpayments.js';
 let intents=0,loads=0;

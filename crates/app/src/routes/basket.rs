@@ -319,6 +319,10 @@ pub async fn place(
                 .and_then(|s| s.strip_prefix("/account/orders/"))
                 .and_then(|s| uuid::Uuid::parse_str(s).ok())
             {
+                Some(order) if let Some(conflict) = response.extensions().get::<super::cloud_checkout::PendingConflict>() => (
+                    StatusCode::CONFLICT,
+                    serde_json::json!({"pending":format!("/account/orders/{order}"),"error":conflict.0}),
+                ),
                 Some(order) => (
                     StatusCode::OK,
                     serde_json::json!({"next":format!("/account/orders/{order}"),
@@ -569,7 +573,7 @@ async fn one_cart_placement() -> anyhow::Result<()> {
         .bind(super::admin_access::OWNER)
         .execute(&db)
         .await?;
-    for (attempt, json) in [true, true, false].into_iter().enumerate() {
+    for (attempt, json) in [true, true, false, true, true].into_iter().enumerate() {
         let licenses = serde_json::json!([
             {"slug":"strizh","main":"shop.ru","test":"","later":false,"price":100000},
             {"slug":"strizh","main":"two.ru","test":"","later":false,"price":100000},
@@ -584,16 +588,22 @@ async fn one_cart_placement() -> anyhow::Result<()> {
             State(state.clone()),
             headers,
             axum::Form(CartForm {
-                request: id,
-                licenses,
+                request: if attempt >= 3 { uuid::Uuid::now_v7() } else { id },
+                licenses: if attempt == 4 { licenses.replace("two.ru", "third.ru") } else { licenses },
             }),
         )
         .await?;
-        if json {
+        if attempt == 4 {
+            assert_eq!(reply.status(), 409);
+            let body = axum::body::to_bytes(reply.into_body(), 2048).await?;
+            let reply = serde_json::from_slice::<serde_json::Value>(&body)?;
+            assert_eq!(reply["pending"], format!("/account/orders/{id}"));
+            assert!(reply.get("next").is_none());
+        } else if json {
             assert_eq!(reply.status(), 200);
             let body = axum::body::to_bytes(reply.into_body(), 1024).await?;
             let reply = serde_json::from_slice::<serde_json::Value>(&body)?;
-            assert_eq!(reply["widget"], attempt == 0);
+            assert_eq!(reply["widget"], matches!(attempt, 0 | 3));
             assert_eq!(reply["next"], format!("/account/orders/{id}"));
         } else {
             assert_eq!(reply.status(), 303);

@@ -576,21 +576,35 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
         }
     }
     if product.builtin_license {crate::services::service_key("LICENSING_MASTER_KEY")?;}
-    let active:Option<Uuid>=sqlx::query_scalar(
-        "SELECT o.id FROM orders o JOIN order_items i ON i.order_id=o.id
+    let active:Option<(Uuid,bool,bool,bool,String)>=sqlx::query_as(
+        "SELECT o.id,coalesce(o.cart_digest=$14 AND p.fiscal_source='mspos',false),
+                coalesce(p.embedded AND p.payment_url IS NULL,false),
+                p.checked_at IS NOT NULL OR p.checked_transaction_id IS NOT NULL,
+                coalesce(to_char(p.expires_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),'')
+         FROM orders o JOIN order_items i ON i.order_id=o.id
          LEFT JOIN business_orders b ON b.order_id=o.id AND o.provider='bank_invoice'
          LEFT JOIN cloudpayments_orders p ON p.order_id=o.id
          WHERE o.buyer_id=$1 AND i.module_id=$2 AND o.status='pending' AND i.qty=$3 AND o.id<>$12 AND ($13 OR o.cart_digest IS NULL)
            AND coalesce(p.smoke,false)=$5 AND coalesce(p.is_test,b.is_test)=$6
            AND i.bound_domains=$4 AND i.license_domains=$7 AND o.provider=$8
            AND i.activation_mode=$9 AND i.builtin_license=$10 AND i.license_subdomains=$11 AND (
-             b.order_id IS NOT NULL OR p.checked_at IS NOT NULL OR p.expires_at>now())
+             b.order_id IS NOT NULL OR p.checked_at IS NOT NULL OR p.checked_transaction_id IS NOT NULL OR p.expires_at>clock_timestamp())
          ORDER BY o.created_at,o.id LIMIT 1"
     ).bind(buyer.id).bind(product.id).bind(form.quantity).bind(&bound).bind(smoke).bind(test).bind(serde_json::Value::Array(pairs.clone()))
-        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(activation_mode).bind(product.builtin_license).bind(product.allow_subdomains).bind(request_id).bind(basket).fetch_optional(&mut *tx).await?;
-    if basket && active.is_some(){return Err(AppError::BadRequest("У одной из лицензий уже есть неоплаченный заказ в кабинете.".into()))}
-    if let Some(active)=active.filter(|_|!npd) {
-        return Ok(visitor::no_store(Redirect::to(&format!("/account/orders/{active}"))));
+        .bind(if is_bank {"bank_invoice"} else {"cloudpayments"}).bind(activation_mode).bind(product.builtin_license).bind(product.allow_subdomains).bind(request_id).bind(basket).bind(&fingerprint).fetch_optional(&mut *tx).await?;
+    if let Some((id,same,embedded,checking,until))=active.filter(|_|basket || !npd) {
+        // A later matching line can follow uncommitted inserts. Drop the whole new transaction.
+        tx.rollback().await?;
+        let mut reply=visitor::no_store(Redirect::to(&format!("/account/orders/{id}")));
+        if basket && (!same || checking) {
+            let item=match bound.first(){Some(domain)=>format!("{} · {domain}",product.title),None=>product.title.clone()};
+            let reason=if checking {format!("{item} — проверяем платёж. Не оплачивайте повторно.")}
+                else {format!("{item} уже в другом заказе до {until} МСК. Откройте его или уберите эту лицензию из корзины.")};
+            reply.extensions_mut().insert(PendingConflict(reason));
+        } else if basket && embedded {
+            reply.extensions_mut().insert(FreshWidget);
+        }
+        return Ok(reply);
     }
     let quote = if smoke {
         pricing::Quote { unit: CLOSED_TEST_PRICE, total: CLOSED_TEST_PRICE, percent: 0, promo: None }
@@ -820,7 +834,7 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
         for id in tracked {let _ = crate::services::promotion::measurement::associate_order(&state,visitor,request_id,id).await;}
     }
     let mut reply=visitor::no_store(Redirect::to(&order_url));
-    // Only the transaction that created this order may auto-open a widget.
+    // Replays of the same request ID never launch a widget.
     if basket && launch_widget { reply.extensions_mut().insert(FreshWidget); }
     Ok(reply)
 }
@@ -828,7 +842,10 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
 #[derive(Clone)]
 pub(super) struct FreshWidget;
 
-fn cover_path(cover:Option<String>)->String {
+#[derive(Clone)]
+pub(super) struct PendingConflict(pub String);
+
+pub(super) fn cover_path(cover:Option<String>)->String {
     cover.filter(|path| (path.starts_with("/media/images/") || path.starts_with("/static/products/"))
         && !path.contains("..") && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))).unwrap_or_default()
 }

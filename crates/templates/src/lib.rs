@@ -1053,6 +1053,17 @@ pub struct AccountSubscriptionView {
     pub cancel_at_period_end: bool,
 }
 
+pub struct AccountPayment {
+    pub id: String,
+    pub title: String,
+    pub cover: String,
+    pub domains: String,
+    pub total: Kopecks,
+    pub until: String,
+    pub checking: bool,
+    pub test: bool,
+}
+
 #[derive(Template)]
 #[template(path = "customer_account.html")]
 pub struct CustomerAccountTemplate {
@@ -1072,7 +1083,8 @@ pub struct CustomerAccountTemplate {
     pub note: &'static str,
     pub library: Vec<activity::LibraryItem>,
     pub orders_page:u32,pub library_page:u32,pub orders_more:bool,pub library_more:bool,
-    pub purchases: Vec<(String, String, &'static str, bool)>,
+    pub outstanding: Vec<AccountPayment>,
+    pub purchases: Vec<(String, String, &'static str, bool, Kopecks, String)>,
     pub licenses: Vec<AccountLicenseView>,
     pub subscriptions: Vec<AccountSubscriptionView>,
     pub seller: bool,
