@@ -76,8 +76,15 @@ data-writing-key="${'12'.repeat(32)}" data-writing-style="/writing.css"></script
   await face(1);
   await picker.getByText('✅ Отметить строки').click();
   assert.deepEqual(await doc(1).locator('li').allTextContents(),['✅ Первый','✅ Второй']);
+  await doc(2).click();
+  await page.keyboard.insertText('/совет');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('Тест');
+  assert.match(await field(2).inputValue(),/^> .*Совет[\s\S]*> Тест/);
+  await page.reload();
   await face(0);
   await picker.getByText('💡 Совет').click();
+  await page.waitForFunction(()=>document.querySelector('.mw-doc')===document.activeElement);
   await page.keyboard.insertText('Пример');
   assert.match(await field(0).inputValue(),/<blockquote>.*Совет.*Пример.*<\/blockquote>/);
   await page.reload();
