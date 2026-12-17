@@ -54,6 +54,21 @@ final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
             catalog.expected="900.00";
             check(catalog.tick(0,new ReceiptEngine.Job("mspos","catalog",refund,90000,label,email),false)==ACCEPT);
         }
+        ReceiptEngine.Supplier agent=new ReceiptEngine.Supplier("ООО Тест","7707083893","+79990000001");
+        ReceiptEngine.Line[] lines={new ReceiptEngine.Line(501,title,agent),new ReceiptEngine.Line(499,label,null)};
+        try{new ReceiptEngine.Job("mspos","mixed",false,999,email,lines);throw new AssertionError();}
+        catch(IllegalArgumentException expected){}
+        for(boolean refund:new boolean[]{false,true}){
+            EngineTests mixed=new EngineTests();
+            mixed.opened=true;
+            ReceiptEngine.Job cart=new ReceiptEngine.Job("mspos","mixed",refund,1000,email,lines);
+            check(mixed.tick(0,cart,false)==ACCEPT);
+            check(java.util.Collections.frequency(mixed.calls,"PrintRecItem")==2);
+            check(java.util.Collections.frequency(mixed.calls,"SetSTLVTagAttribute")==1);
+            check(java.util.Collections.frequency(mixed.calls,"PrintRecItemPay")==1);
+            check(java.util.Collections.frequency(mixed.calls,"CloseRec")==1);
+            check(mixed.tick(0,cart,false)==REVIEW);
+        }
         for(String bad:new String[]{"",label+" x","Право использования модуля « »",label.replace("Банк","\n")}){
             try{new ReceiptEngine.Job("mspos","bad",false,90000,bad,email);throw new AssertionError();}
             catch(IllegalArgumentException expected){}
@@ -114,8 +129,8 @@ final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
         check(e.tick(0,null,false)==WAIT);
         check(e.tick(0,job,true)==OPEN);
         check(e.tick(0,new ReceiptEngine.Job("mspos","refund",true,1000,title,email),true)==ACCEPT);
-        check(Collections.frequency(e.calls,"SendClientAddress")==2);
-        check(Collections.frequency(e.calls,"ForcePrintForm")==1);
+        check(java.util.Collections.frequency(e.calls,"SendClientAddress")==2);
+        check(java.util.Collections.frequency(e.calls,"ForcePrintForm")==1);
         check(e.calls.indexOf("ForcePrintForm")<e.calls.indexOf("OpenRec"));
         check(Shift.decide(false,false,0,true,false,true,false)==REVIEW);
         check(Shift.decide(true,true,-1,true,false,true,false)==REVIEW);

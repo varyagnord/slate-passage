@@ -6,9 +6,14 @@ import java.util.TimeZone;
 /** Use only on a verified and leased register. No arbitrary Binder dispatch. */
 final class Driver implements ReceiptEngine.Port {
     private final IFiscalCore core;
+    private final boolean reports;
     private final String cashier,inn,fn,rn;
     private final FiscalReader.Errors errors=new FiscalReader.Errors();
     Driver(IFiscalCore core,String cashier,String inn,String fn,String rn){
+        this(core,cashier,inn,fn,rn,true);
+    }
+    Driver(IFiscalCore core,String cashier,String inn,String fn,String rn,boolean printReports){
+        this.reports=printReports;
         if(!cashier.matches("[А-Яа-яЁё .-]{4,60}") || !inn.matches("[0-9]{12}")
                 || !fn.matches("[0-9]{16}") || !rn.matches("[0-9]{16}"))
             throw new IllegalArgumentException();
@@ -61,6 +66,7 @@ final class Driver implements ReceiptEngine.Port {
     public void change(boolean open)throws Exception{
         if(!(open?ready():identity()) || !idle() || open()==open)throw new IllegalStateException();
         identify();
+        if(!reports){core.ForcePrintForm(false,errors);verify();}
         if(open)core.OpenDay(cashier,errors);else core.CloseDay(cashier,errors);
         verify();
     }

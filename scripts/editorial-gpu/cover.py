@@ -38,7 +38,7 @@ def job(home, name):
         plain = items.pop("plain", 0)
         if type(plain) is not int or not 0 <= plain <= 6:
             raise ValueError("Invalid batch partition")
-        if set(items) != {"profile", "briefs"} or items["profile"] != "z":
+        if set(items) != {"profile", "briefs"} or items["profile"] not in ("z","base"):
             raise ValueError("Invalid profile")
         profile, items = items["profile"], items["briefs"]
     if (
@@ -87,7 +87,8 @@ def main():
     name, profile, plain, briefs = job(home, sys.argv[1])
     run = home / "results" / name
     start = time.monotonic()
-    plan = next(
+    base = profile == "base"
+    plan = json.loads((home / "bin/z-base.lock.json").read_text()) if base else next(
         m
         for m in json.loads((home / "bin/models.lock.json").read_text())
         if m["profile"] == profile
@@ -166,9 +167,10 @@ def main():
             pipe.encode_prompt(
                 q if idx < plain else styled(q),
                 device=torch.device("cuda"),
-                do_classifier_free_guidance=False,
+                do_classifier_free_guidance=base,
+                negative_prompt="" if base else None,
                 max_sequence_length=256,
-            )[0]
+            )
             for idx, q in enumerate(briefs)
         ]
     mark("encode_batch")
@@ -231,9 +233,10 @@ def main():
         torch.manual_seed(416 + i)
         with torch.inference_mode():
             params = {
-                "prompt_embeds": encoded[i],
-                "guidance_scale": 0.0,
-                "num_inference_steps": 9,
+                "prompt_embeds": encoded[i][0],
+                "negative_prompt_embeds": encoded[i][1] if base else None,
+                "guidance_scale": 4.0 if base else 0.0,
+                "num_inference_steps": 30 if base else 9,
             }
             image = pipe(
                 **params,

@@ -172,7 +172,7 @@
         ready:'Обложка готова. Выберите её и сохраните черновик. Новый вариант заменит этот предпросмотр.'
       })[phase];
       if(!online && (busy||phase==='empty'))state.textContent+=' Red пока не на связи.';
-      image.hidden=apply.hidden=phase!=='ready';
+      image.hidden=apply.hidden=document.getElementById('edit-art').hidden=phase!=='ready';
       if(phase==='ready')image.src='/admin/blog/illustrations/'+job;
       if(busy)timer=setTimeout(check,12000);
     }catch{
@@ -180,13 +180,17 @@
       timer=setTimeout(check,60000);
     }finally{pending=false}
   }
-  button.onclick=async()=>{
+  document.getElementById('edit-run').onclick=()=>submitArt(true);
+  button.onclick=()=>submitArt(false);
+  async function submitArt(edit){
     if(saving||pending)return;
-    const prompt=[document.getElementById('post-title').value,document.getElementById('art-scene').value].map(x=>x.trim()).filter(Boolean).join('. ').replace(/\s+/g,' ').slice(0,900);
+    const prompt=edit?document.getElementById('edit-instruction').value.trim():[document.getElementById('post-title').value,document.getElementById('art-scene').value].map(x=>x.trim()).filter(Boolean).join('. ').replace(/\s+/g,' ').slice(0,900);
     if(prompt.length<8){state.textContent='Опишите сюжет подробнее, хотя бы в 8 символах.';return}
     saving=button.disabled=apply.disabled=true;
     try{
-      const res=await fetch(url,{method:'POST',body:new URLSearchParams({prompt})});
+      const res=await fetch(url,{method:'POST',body:new URLSearchParams(edit?{
+        prompt,source:image.src.split('/').pop(),quality:document.getElementById('edit-quality').value
+      }:{prompt})});
       if(!res.ok && res.status!==409)throw Error();
       await res.json().catch(()=>null);
     }catch{state.textContent='Не удалось отправить задание. Проверьте вход в кабинет.';button.disabled=false;return}

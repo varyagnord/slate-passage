@@ -109,7 +109,7 @@ final class DriverTests extends IFiscalCore.Default {
                 try{ Exchange.decode(jobData);throw new AssertionError(); }catch(IllegalArgumentException expected){}
                 item.put("AgentSign",64);
                 vendor.put("Inn","500100732259");
-                check(Exchange.decode(jobData).supplier.inn.equals("500100732259"));
+                check(Exchange.decode(jobData).lines.get(0).supplier.inn.equals("500100732259"));
                 vendor.put("Inn","7707083893");
                 ReceiptEngine.Job a=Exchange.decode(jobData);
                 check(SharedTerminal.cycle(driver,j,fn,0,a,false)==ACCEPT);

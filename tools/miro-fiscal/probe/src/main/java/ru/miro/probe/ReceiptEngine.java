@@ -3,7 +3,7 @@ package ru.miro.probe;
 import java.math.BigDecimal;
 import java.util.regex.Pattern;
 
-/** Single licence sales. Server must allocate one permanent fiscal source before payment. */
+/** Position-level licence attribution. Server must allocate one permanent fiscal source before payment. */
 final class ReceiptEngine {
     interface Port extends Shift.Core {
         void invoke(String method, Object... args) throws Exception;
@@ -38,25 +38,42 @@ final class ReceiptEngine {
             driver.invoke("SetSTLVTagAttribute",1224,new int[]{1171,1225},new String[]{phone,name});
         }
     }
-    static final class Job {
+    static final class Line {
         final Supplier supplier;
-        final String operation,email,title;
+        final long amount;
+        final String title;
+        Line(long amount,String title,Supplier supplier){
+            if(amount<=0 || amount>100000000 || title.length()>128 ||
+                !title.matches("Право использования модуля «[ -~А-Яа-яЁё№–—]+»") ||
+                title.substring(title.indexOf('«')+1,title.length()-1).trim().isEmpty())
+                throw new IllegalArgumentException();
+            this.amount=amount;
+            this.title=title.replace('«','"').replace('»','"');
+            this.supplier=supplier;
+        }
+    }
+    static final class Job {
+        final java.util.List<Line> lines;
+        final String operation,email;
         final boolean refund;
         final long amount;
         Job(String source,String id,boolean refund,long amount,String title,String email){
             this(source,id,refund,amount,title,email,null);
         }
         Job(String source,String id,boolean refund,long amount,String title,String email,Supplier supplier){
-            this.supplier=supplier;
+            this(source,id,refund,amount,email,new Line[]{new Line(amount,title,supplier)});
+        }
+        Job(String source,String id,boolean refund,long amount,String email,Line[] items){
             if(!"mspos".equals(source) || !id.matches("[a-zA-Z0-9_:-]{1,96}") ||
-                amount<=0 || amount>100000000 || title.length()>128 ||
-                !title.matches("Право использования модуля «[ -~А-Яа-яЁё№–—]+»") ||
-                title.substring(title.indexOf('«')+1,title.length()-1).trim().isEmpty() ||
+                items.length<1 || items.length>12 || amount<=0 || amount>100000000 ||
                 email.length()>64 || !CONTACT.matcher(email).matches()) throw new IllegalArgumentException();
+            lines=java.util.Collections.unmodifiableList(java.util.Arrays.asList(items.clone()));
+            long sum=0;
+            for(Line line:lines)sum+=line.amount;
+            if(sum!=amount)throw new IllegalArgumentException();
             this.operation=id;
             this.refund=refund;
             this.amount=amount;
-            this.title=title.replace('«','"').replace('»','"');
             this.email=email;
         }
     }
@@ -86,11 +103,13 @@ final class ReceiptEngine {
         driver.invoke("OpenRec",job.refund?3:1);
         driver.invoke("SetTagAttribute",1125,"1");
         driver.invoke("SetTagAttribute",1187,"miropencart.ru");
-        driver.invoke("SetItemTaxes",5);
-        driver.invoke("SetTagAttribute",1212,"9");
-        driver.invoke("SetTagAttribute",1214,"4");
-        if(job.supplier!=null)job.supplier.apply(driver);
-        driver.invoke("PrintRecItem","1",rub,job.title,"");
+        for(Line line:job.lines){
+            driver.invoke("SetItemTaxes",5);
+            driver.invoke("SetTagAttribute",1212,"9");
+            driver.invoke("SetTagAttribute",1214,"4");
+            if(line.supplier!=null)line.supplier.apply(driver);
+            driver.invoke("PrintRecItem","1",BigDecimal.valueOf(line.amount,2).toPlainString(),line.title,"");
+        }
         driver.invoke("SendClientAddress",job.email);
         driver.invoke("PrintRecTotal");
         if(new BigDecimal(driver.total()).compareTo(new BigDecimal(rub))!=0)

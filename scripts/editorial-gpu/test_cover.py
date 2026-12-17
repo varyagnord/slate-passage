@@ -49,7 +49,7 @@ class CoverTests(unittest.TestCase):
             key = "b"*32
             path = home/"jobs"/(key+".json")
             briefs = ["a small shop"]*6
-            for profile in ["z"]:
+            for profile in ["z","base"]:
                 path.write_text(json.dumps(dict(profile=profile,briefs=briefs)))
                 self.assertEqual(job(home,key),(key,profile,0,briefs))
             path.write_text(json.dumps(dict(profile="z",briefs=briefs*2)))

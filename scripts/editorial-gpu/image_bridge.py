@@ -16,18 +16,45 @@ ROOT = Path.home() / "miro-art"
 Image.MAX_IMAGE_PIXELS = 4096 * 4096
 
 
-def normalize(data):
-    raw = base64.b64decode(data,validate=True)
+def raster(data, mask=False):
+    raw = base64.b64decode(data, validate=True)
     if not 1 <= len(raw) <= 4194304:
         raise ValueError("Invalid file")
-    with Image.open(io.BytesIO(raw),formats=["PNG","JPEG","WEBP"]) as img:
+    formats = ["PNG"] if mask else ["PNG","JPEG","WEBP"]
+    with Image.open(io.BytesIO(raw), formats=formats) as img:
         if img.n_frames != 1 or max(img.size)>4096 or min(img.size)<64:
             raise ValueError("Invalid dimensions")
-        rgb=ImageOps.exif_transpose(img).convert("RGB")
-        image=ImageOps.pad(rgb,(1280,720),color="white",method=Image.Resampling.LANCZOS)
-        out=io.BytesIO()
-        image.save(out,format="AVIF",quality=95)
-        return out.getvalue()
+        if mask and "A" not in img.getbands():
+            raise ValueError("Alpha channel required")
+        image = ImageOps.exif_transpose(img)
+        size = image.size
+        channel = image.getchannel("A") if mask else image.convert("RGB")
+        image = ImageOps.pad(channel,(1280,720),color=255 if mask else "white",
+                             method=Image.Resampling.NEAREST if mask else Image.Resampling.LANCZOS)
+        if mask and image.getextrema()[0] == 255:
+            raise ValueError("Empty edit region")
+        out = io.BytesIO()
+        image.save(out,format="PNG",compress_level=2)
+        return size, out.getvalue()
+
+
+def normalize(data):
+    if isinstance(data,str):
+        return raster(data)[1]
+    sources=data["images"]
+    quality=data["quality"]
+    if not isinstance(sources,list) or not 1 <= len(sources) <= 3 or quality not in ("high","medium","low"):
+        raise ValueError("Invalid settings")
+    size, main = raster(sources[0])
+    images=[main]+[raster(v)[1] for v in sources[1:]]
+    alpha=None
+    if data.get("mask") is not None:
+        shape, alpha = raster(data["mask"], True)
+        if shape != size:
+            raise ValueError("Misaligned mask")
+    encode=lambda raw:base64.b64encode(raw).decode("ascii")
+    return json.dumps(dict(images=list(map(encode,images)),mask=encode(alpha) if alpha else None,
+                           steps={"low":4,"medium":8,"high":40}[quality])).encode()
 
 
 class Server(HTTPServer):
@@ -55,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             n=int(self.headers["Content-Length"])
-            if not 0<n<=6*1024*1024 or self.headers.get("Transfer-Encoding"):
+            if not 0<n<=22*1024*1024 or self.headers.get("Transfer-Encoding"):
                 raise ValueError()
             payload=json.loads(self.rfile.read(n))
             action=payload["action"]
@@ -67,7 +94,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             value=art_queue.command(ROOT,**payload)
             if isinstance(value,bytes):
-                with Image.open(io.BytesIO(value),formats=["AVIF"]) as img:
+                with Image.open(io.BytesIO(value),formats=["AVIF","PNG"]) as img:
                     out=io.BytesIO()
                     img.convert("RGB").save(out,format="PNG",compress_level=2)
                     value=base64.b64encode(out.getvalue()).decode()

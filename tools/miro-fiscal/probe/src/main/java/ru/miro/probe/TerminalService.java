@@ -117,7 +117,7 @@ public final class TerminalService extends Service implements ServiceConnection 
             notifyState("Магазин на связи · ручной режим 1С");return;
         }
         String[] user=Vault.decrypt(p.getString("cashier","")).split("[|]");
-        Driver driver=new Driver(a,user[0],user[1],fn,rn);
+        Driver driver=new Driver(a,user[0],user[1],fn,rn,PrintPolicy.reports(this));
         if(p.getBoolean("handover",false) && !p.getBoolean("stop",false)){
             if(!driver.ready() || !driver.idle() || driver.open() || journal.unresolved()
                 || journal.pending()!=null || journal.get("task")!=null)throw new IllegalStateException();

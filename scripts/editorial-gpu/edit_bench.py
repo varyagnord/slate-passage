@@ -55,9 +55,9 @@ def ahead(path, start=0, stop=None):
             job.result()
 
 
-def read_prompt(src):
+def read_prompt(src, limit_bytes=2097152):
     brief = src.with_suffix(".txt")
-    for item, limit in ((src, 2097152), (brief, 4096)):
+    for item, limit in ((src, limit_bytes), (brief, 4096)):
         if (
             item.is_symlink()
             or not item.is_file()
@@ -126,7 +126,7 @@ def validate(home, argv, source=None, profile=None):
     task = argv[0]
     out = home / "results" / (profile or task)
     src = source or home / "jobs" / (task + ".avif")
-    prompt = read_prompt(src)
+    prompt = read_prompt(src, 4194304 if profile and re.fullmatch("[0-9a-f]{32}",profile) else 2097152)
     if out.exists() or out.is_symlink():
         raise ValueError("Result directory already exists")
     plan = next(
@@ -149,12 +149,33 @@ if __name__ == "__main__":
     api = bool(re.fullmatch("[0-9a-f]{32}",sys.argv[1]))
     lightning = sys.argv[1] in ("light4", "light8")
     steps = int(sys.argv[1][-1]) if lightning else 40
+    job_file_editorial = api and (root/"jobs"/(sys.argv[1]+".editorial")).is_file()
+    refs = []
+    preserve = None
+    if api:
+        job = root / "jobs" / sys.argv[1]
+        if job.with_suffix(".settings").exists():
+            steps = int(job.with_suffix(".settings").read_text())
+            if steps not in (4,8,40):
+                raise ValueError("Invalid step profile")
+            lightning = steps != 40
+            for suffix in [".ref1",".ref2",".alpha"]:
+                file=job.with_suffix(suffix)
+                if file.exists():
+                    with Image.open(file, formats=["PNG"]) as image:
+                        if image.size != (1280,720):
+                            raise ValueError("Invalid reference")
+                        if suffix == ".alpha":
+                            preserve=image.convert("L")
+                        else:
+                            refs.append(image.convert("RGB"))
     passes = 1 if lightning else 2
     if lightning:
         task = sys.argv[1]
         adapter = root / f"models/lightning/Qwen-Image-Edit-2511-Lightning-{steps}steps-V1.0-bf16.safetensors"
         if adapter.stat().st_size != 849608296:
             raise ValueError("Missing adapter")
+    if lightning and not api:
         indices = [1,4,8,13,14,16]
         sources = [root / f"experiments/cases/{i:02}.avif" for i in indices]
         inputs = [(src, read_prompt(src)) for src in sources]
@@ -179,7 +200,7 @@ if __name__ == "__main__":
     digest = signature(path.name, inputs)
     offset = 12 if sys.argv[1] == "text8" else 0
     for src, prompt in inputs:
-        with Image.open(src, formats=["AVIF"]) as original:
+        with Image.open(src, formats=["AVIF","PNG"]) as original:
             if original.size != (1280, 720) or original.n_frames != 1:
                 raise ValueError("Expected a single 1280x720 AVIF")
             cases.append((original.convert("RGB"), prompt))
@@ -525,7 +546,7 @@ if __name__ == "__main__":
                 w, h = calculate_dimensions(
                     CONDITION_IMAGE_SIZE, img.width / img.height
                 )
-                cond = [pipe.image_processor.resize(img, h, w)]
+                cond = [pipe.image_processor.resize(im, h, w) for im in [img,*refs]]
                 for prefix, instruction in [("", prompt), ("negative_", " ")][:passes]:
                     v, mask = pipe.encode_prompt(
                         prompt=instruction, image=cond, device=device
@@ -590,14 +611,14 @@ if __name__ == "__main__":
             mark(prefix + "start")
             latent = pipe(
                 output_type="latent",
-                image=[img],
+                image=[img,*refs],
                 **args,
                 width=1280,
                 height=720,
                 true_cfg_scale=1.0 if lightning else 4.0,
                 num_inference_steps=steps,
                 generator=torch.Generator(device=device).manual_seed(
-                    415 + indices[idx] if lightning else 416 + offset + idx
+                    415 + indices[idx] if lightning and not api else 416 + offset + idx
                 ),
                 callback_on_step_end=step,
             ).images
@@ -626,9 +647,11 @@ if __name__ == "__main__":
             image = pipe.image_processor.postprocess(pixels, output_type="pil")[0]
             if image.size != (1280, 720) or max(ImageStat.Stat(image).stddev) < 4:
                 raise RuntimeError("Invalid result")
+            if preserve is not None:
+                image=Image.composite(cases[i][0],image,preserve)
             image.save(
-                out / (f"{indices[i]:02}.avif" if lightning else f"{offset + i + 1:02}.avif" if suite else ("cover-0.avif" if api else "edited.avif")),
-                quality=86,
+                out / (f"{indices[i]:02}.avif" if lightning and not api else f"{offset + i + 1:02}.avif" if suite else ("cover-0.avif" if api else "edited.avif")),
+                format="PNG" if api and not job_file_editorial else "AVIF", quality=86,
             )
             if suite:
                 (out / f"latent-{i}.safetensors").unlink()

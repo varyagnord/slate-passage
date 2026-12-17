@@ -49,7 +49,7 @@ def command(home, action, owner, key, prompt=None, source=None):
         if action == "submit":
             if not isinstance(prompt, str) or not 8 <= len(prompt.strip()) <= len(prompt) <= 900:
                 raise ValueError("Invalid scene")
-            if source is not None and not 0 < len(source) <= 2097152:
+            if source is not None and not 0 < len(source) <= 17*1024*1024:
                 raise ValueError("Invalid source")
             digest = hashlib.sha256(prompt.encode() + (b"\0" + source if source else b"")).hexdigest()
             row = db.execute("SELECT id,digest FROM jobs WHERE owner=? AND idem=?", (owner,key)).fetchone()
@@ -60,7 +60,7 @@ def command(home, action, owner, key, prompt=None, source=None):
             count, own = db.execute("SELECT count(*),sum(owner=?) FROM jobs WHERE state IN ('queued','running','ready')", (owner,)).fetchone()
             if count >= 64 or (own or 0) >= 8 or db.execute("SELECT count(*) FROM jobs").fetchone()[0] >= 4096:
                 raise ValueError("Queue full")
-            job = uuid.uuid4().hex
+            job = hashlib.sha256((owner+key).encode()).hexdigest()[:32]
             db.execute("INSERT INTO jobs VALUES (?,?,?,?,?,'queued',NULL,?,?,NULL)",
                        (job,owner,key,digest,prompt,now,now))
             if source:

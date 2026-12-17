@@ -128,14 +128,9 @@ public final class Dashboard extends Activity {
                 +"  ·  ИНН "+("true".equals(b.getString("cashierInn"))?"задан":"не задан"),BLUE);
             card("Место расчётов  ·  1187",b.getString("place")+"\nДля чека в интернете проверьте передачу miropencart.ru и признака 1125.",ALERT);
         }
-        card("Электронный чек","Отправка покупателю обязательна. Настройка бумаги относится только к будущим интернет-чекам MSPOS.",BLUE);
-        Switch paper=new Switch(this);
-        paper.setText(R.string.paper);
-        paper.setTextColor(INK);
-        paper.setMinHeight(dp(56));
-        paper.setChecked(PrintPolicy.paper(this));
-        paper.setOnCheckedChangeListener((btn,on)->PrintPolicy.set(this,on));
-        list.addView(paper,new LinearLayout.LayoutParams(-1,-2));
+        card("Печать на бумаге","Электронные чеки и передача в ОФД работают независимо. Настройки действуют на следующие документы этого приложения.",BLUE);
+        printChoice(false);
+        printChoice(true);
         try(InputStream in=getAssets().open("preview.json"); BufferedReader reader=new BufferedReader(new InputStreamReader(in,"UTF-8"))){
             Preview p=new Preview(new JSONObject(reader.readLine()));
             String stamp=new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm",java.util.Locale.ROOT).format(new java.util.Date(p.at*1000));
@@ -236,5 +231,24 @@ public final class Dashboard extends Activity {
             card("Подтвердите личность","Имя из отчёта закрытия смены. ИНН предоставлен отдельно. Исправьте данные, если требуется.",ALERT);
             action.setText("Проверить кассира и передать сайту");
         }
+    }
+
+    private void printChoice(boolean report){
+        Switch sw=new Switch(this);
+        if(report)sw.setText("Открытие и закрытие смены");
+        else sw.setText(R.string.paper);
+        sw.setTextColor(INK);
+        sw.setMinHeight(dp(56));
+        sw.setSwitchMinWidth(dp(54));
+        sw.setSwitchPadding(dp(12));
+        int[][] states={{android.R.attr.state_checked},{}};
+        sw.setTrackTintList(new android.content.res.ColorStateList(states,new int[]{0xff234bdc,0xff64748b}));
+        sw.setThumbTintList(android.content.res.ColorStateList.valueOf(0xffffffff));
+        sw.setChecked(report?PrintPolicy.reports(this):PrintPolicy.paper(this));
+        sw.setOnCheckedChangeListener((btn,on)->{
+            if(report)PrintPolicy.setReports(this,on);
+            else PrintPolicy.set(this,on);
+        });
+        list.addView(sw,new LinearLayout.LayoutParams(-1,-2));
     }
 }

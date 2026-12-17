@@ -4,6 +4,7 @@
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">{% if post_id.is_empty() %}Новая статья{% else %}Редактировать статью{% endif %}</h1>
 {% include "brand_guide.html" %}
 <a class="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-blue-700 hover:underline" href="/blog">Открыть блог →</a>
+<script defer src="{{ "/static/js/cover-layout.js"|asset }}"></script>
 <script defer src="{{ "/static/js/blog-desk.js"|asset }}"></script>
 {% if owner %}
 <a href="/admin/newsroom" class="admin-link">Обзор новостей и источники →</a>
@@ -107,6 +108,18 @@
     <button type="button" class="admin-link" id="use-cover" hidden>Взять последнее загруженное изображение</button>
     <img id="blog-cover" class="rounded-xl w-full max-w-sm" alt="Предпросмотр обложки" hidden>
     <p class="text-sm text-(--muted)" id="cover-info" role="status">Для Дзена используйте оригинал шириной от 700 px. Рекомендуем 1440 × 810.</p>
+    <details id="compose" class="rounded-xl border p-4">
+      <summary class="cursor-pointer font-semibold">Заголовок на обложке</summary>
+      <label class="block mt-4">Текст обложки<input id="caption" class="field-input" maxlength="110"></label>
+      <label class="block mt-3">Расположение<select class="field-input" id="position">
+        <option value="auto">Подобрать автоматически</option><option value="tl">Слева сверху</option><option value="tr">Справа сверху</option><option value="bl">Слева снизу</option><option value="br">Справа снизу</option>
+      </select></label>
+      <canvas hidden id="composition" width="1280" height="720" class="w-full rounded-xl mt-3"></canvas>
+      <p id="composition-status" role="status" class="my-3 text-sm"></p>
+      <button type="button" class="primary-button" id="apply-caption" disabled>Применить копию</button>
+    </details>
+    <button type="button" class="admin-link" hidden id="undo-caption">Вернуть исходную обложку</button>
+
   </div>
   <div>
     <label for="post-text" class="mb-1 block text-sm font-medium">Текст статьи (Markdown)</label>
@@ -129,6 +142,15 @@
       <p id="art-state" class="text-sm" role="status"></p>
       <img id="art-result" hidden alt="Предложенная обложка" width="1280" height="720" class="rounded-xl w-full">
       <button id="apply-art" class="admin-link" type="button" hidden>Выбрать обложку</button>
+      <details hidden id="edit-art" class="rounded-xl border p-4">
+        <summary class="cursor-pointer font-semibold">Доработать этот вариант</summary>
+        <label class="block mt-3">Что изменить?<input id="edit-instruction" class="field-input" maxlength="897" placeholder="Например, уберите коробку справа и сохраните фон"></label>
+        <label class="block mt-3">Качество правки<select id="edit-quality" class="field-input">
+          <option value="high">Детально · 40 шагов</option><option value="medium">Быстро · 8 шагов</option><option value="low">Черновик · 4 шага</option>
+        </select></label>
+        <p class="my-3 text-sm">Новый вариант заменит предпросмотр. Сохранённая обложка статьи останется прежней.</p>
+        <button type="button" class="primary-button" id="edit-run">Внести правки</button>
+      </details>
     </div>
     {% else %}<p class="text-sm">Генерация доступна в сохранённом черновике редакции.</p>{% endif %}
     <label class="block">Задание на обложку<textarea class="field-input w-full" id="art-brief" rows="6" readonly></textarea></label>

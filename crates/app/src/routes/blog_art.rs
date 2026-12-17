@@ -17,6 +17,8 @@ use uuid::Uuid;
 #[derive(serde::Deserialize)]
 pub struct Brief {
     prompt: String,
+    source: Option<Uuid>,
+    quality: Option<String>,
 }
 
 pub async fn create(
@@ -32,6 +34,25 @@ pub async fn create(
         return Err(AppError::BadRequest(
             "Укажите сюжет в одной строке от 8 до 900 символов.".into(),
         ));
+    }
+    if let Some(source)=f.source {
+        let steps=match f.quality.as_deref(){
+            Some("low")=>4,
+            Some("medium")=>8,
+            Some("high")|None=>40,
+            _=>return Err(AppError::BadRequest("Выберите режим обработки.".into()))
+        };
+        // A pending row with an image keeps the verified input until the lease is fulfilled.
+        let instruction=format!("{steps} {p}");
+        if instruction.chars().count()>900 {
+            return Err(AppError::BadRequest("Сократите описание правки до 897 символов.".into()));
+        }
+        let job:Uuid=sqlx::query_scalar("UPDATE blog_art b SET job=uuidv7(),prompt=$4,queued=now(),
+            until_at=now(),lease=null,attempts=0,finished=null FROM ai_blog_drafts d
+            WHERE d.id=$1 AND d.author_id=$2 AND d.status='ready' AND b.draft=d.id AND b.job=$3
+              AND b.finished IS NOT NULL AND b.image IS NOT NULL RETURNING b.job")
+            .bind(id).bind(a.user_id).bind(source).bind(instruction).fetch_optional(&s.db).await?.ok_or(AppError::EditConflict)?;
+        return Ok(no_store(Json(json!({"job":job}))));
     }
     let job:Uuid=sqlx::query_scalar("INSERT INTO blog_art(draft,prompt)
  SELECT id,$3 FROM ai_blog_drafts WHERE id=$1 AND author_id=$2 AND status='ready'
@@ -94,9 +115,23 @@ pub async fn claim(State(s): State<AppState>, h: HeaderMap) -> Result<Response, 
     worker(&s, &h).await?;
     sqlx::query("UPDATE blog_art_worker SET seen_at=now() WHERE seen_at IS NULL OR seen_at<now()-interval '2 minutes'").execute(&s.db).await?;
     sqlx::query("DELETE FROM blog_art WHERE draft IN (SELECT draft FROM blog_art WHERE queued<now()-interval '14 days' LIMIT 50)").execute(&s.db).await?;
+    if h.get("x-art-edit").is_some_and(|v|v=="1") {
+        use base64::Engine;
+        let row:Option<(Uuid,Uuid,String,Vec<u8>)>=sqlx::query_as("WITH next AS (
+            SELECT b.draft FROM blog_art b JOIN ai_blog_drafts d ON d.id=b.draft
+            WHERE b.finished IS NULL AND b.image IS NOT NULL AND b.attempts<3
+              AND b.until_at<=now() AND d.status='ready'
+            ORDER BY b.until_at,b.queued LIMIT 1 FOR UPDATE OF b SKIP LOCKED)
+            UPDATE blog_art b SET attempts=attempts+1,lease=gen_random_uuid(),until_at=now()+interval '20 minutes'
+            FROM next WHERE next.draft=b.draft RETURNING job,lease,prompt,image")
+            .fetch_optional(&s.db).await?;
+        return Ok(no_store(Json(row.map(|(job,lease,command,image)| {
+            json!([job,lease,command,base64::engine::general_purpose::STANDARD.encode(image)])
+        }))));
+    }
     let rows: Vec<(Uuid,Uuid,String)>=sqlx::query_as("WITH batch AS (
  SELECT b.draft FROM blog_art b JOIN ai_blog_drafts d ON d.id=b.draft
- WHERE b.finished IS NULL AND b.attempts<3 AND b.until_at<=now() AND d.status='ready'
+ WHERE b.finished IS NULL AND b.image IS NULL AND b.attempts<3 AND b.until_at<=now() AND d.status='ready'
  ORDER BY b.until_at,b.queued LIMIT 6 FOR UPDATE OF b SKIP LOCKED)
  UPDATE blog_art b SET attempts=attempts+1,lease=gen_random_uuid(),until_at=now()+interval '20 minutes'
  FROM batch WHERE batch.draft=b.draft RETURNING job,lease,prompt").fetch_all(&s.db).await?;

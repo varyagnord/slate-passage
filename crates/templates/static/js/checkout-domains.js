@@ -1,44 +1,48 @@
-const domainFieldset = document.querySelector('[data-domain-fieldset]');
-if (domainFieldset) {
-  const deferredToggle = domainFieldset.querySelector('[data-deferred-toggle]');
-  const mainDomains = domainFieldset.querySelector('[data-main-domains]');
-  const inputsBox = domainFieldset.querySelector('[data-domain-inputs]');
-  const preview = domainFieldset.querySelector('[data-domain-preview]');
-
-  const canonicalize = (raw) =>
-    raw
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .replace(/\/.*$/, '')
-      .replace(/^www\./, '')
-      .replace(/\.$/, '');
-
-  const syncDeferred = () => {
-    if (!deferredToggle || !mainDomains || !inputsBox) return;
-    const isDeferred = deferredToggle.checked;
-    mainDomains.required = !isDeferred;
-    inputsBox.classList.toggle('opacity-50', isDeferred);
-  };
-
-  const syncPreview = () => {
-    if (!mainDomains || !preview) return;
-    const cleaned = mainDomains.value
-      .split(/\r?\n/)
-      .map(canonicalize)
-      .filter(Boolean);
-    preview.textContent = cleaned.length
-      ? `Нормализовано: ${cleaned.join(', ')}`
-      : '';
-    preview.hidden = cleaned.length === 0;
-  };
-
-  if (deferredToggle) {
-    deferredToggle.addEventListener('change', syncDeferred);
-    syncDeferred();
+(() => {
+  const box=document.querySelector('[data-domain-inputs]');
+  if(!box)return;
+  const form=box.closest('form'), qty=form.elements.quantity;
+  const deferred=form.querySelector('[data-deferred-toggle]');
+  const first=box.querySelector('[data-license]');
+  const rows=[first];
+  const fields=row=>Array.from(row.querySelectorAll('input'));
+  const hostname=value=>value.trim().toLowerCase().replace(/^https?:\/\//,'').split('/')[0].replace(/^www\./,'').replace(/\.$/,'');
+  function validate(){
+    const seen=new Set();
+    for(const row of rows)for(const field of fields(row)){
+      field.setCustomValidity('');
+      if(field.disabled||!field.value)continue;
+      const name=hostname(field.value);
+      if(!name||/[\s,;@?#]/.test(name)||!name.includes('.'))field.setCustomValidity('Введите один домен магазина');
+      else if(seen.has(name))field.setCustomValidity('Этот домен уже указан');
+      seen.add(name);
+    }
   }
-  if (mainDomains) {
-    mainDomains.addEventListener('input', syncPreview);
-    syncPreview();
+  function sync(){
+    const count=Math.max(1,Math.min(100,Math.trunc(Number(qty.value)||1)));
+    box.hidden=!!deferred?.checked;
+    while(rows.length<count){
+      const next=first.cloneNode(true);
+      for(const field of fields(next)){field.value='';field.removeAttribute('name')}
+      rows.at(-1).after(next);
+      rows.push(next);
+    }
+    rows.forEach((row,i)=>{
+      row.hidden=i>=count;
+      row.classList.toggle('hidden',row.hidden);
+      for(const field of fields(row))field.disabled=row.hidden||box.hidden;
+    });
+    validate();
   }
-}
+  form.addEventListener('formdata',e=>{
+    for(const [name,selector] of [['domains','[data-main-domains]'],['test_domains','[data-test-domain]']]){
+      const values=Array.from(box.querySelectorAll(selector)).filter(f=>!f.disabled).map(f=>f.value.trim());
+      e.formData.set(name,values.join('\n'));
+    }
+  });
+  box.addEventListener('input',validate);
+  qty.addEventListener('input',sync);
+  deferred?.addEventListener('change',sync);
+  window.addEventListener('pageshow',sync);
+  sync();
+})();

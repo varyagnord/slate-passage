@@ -1,4 +1,5 @@
 """One private queue on Red. Only draft scenes and opaque leases cross the link."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -19,16 +20,18 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args):
         return None
 
-def post(path,body=b'',lease=None):
+def post(path,body=b'',lease=None,edit=False):
     key=(home/'.worker-key').read_text().strip()
     if not re.fullmatch('[a-f0-9]{64}',key):
         raise ValueError('Bad key')
     headers={'Authorization':'Bearer '+key,'Content-Type':'application/octet-stream'}
+    if edit:
+        headers['X-Art-Edit']='1'
     if lease:
         headers['X-Art-Lease']=str(uuid.UUID(lease))
     req=Request(base+path,data=body,headers=headers)
     with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=25) as r:
-        return json.loads(r.read(65536))
+        return json.loads(r.read(3000000 if edit else 65536))
 
 def store(path,value):
     tmp=path.with_suffix('.tmp')
@@ -60,7 +63,7 @@ def tick():
                         raise
         (home/'jobs'/(key+'.json')).unlink(missing_ok=True)
         if info.get('edit'):
-            for ext in ('.avif','.txt'):
+            for ext in ('.avif','.txt','.settings','.ref1','.ref2','.alpha','.editorial'):
                 (home/'jobs'/(key+ext)).unlink(missing_ok=True)
             (run/'stats.json').unlink(missing_ok=True)
         pending.unlink()
@@ -85,6 +88,7 @@ def tick():
         raise RuntimeError("Z-Image not verified")
     key=uuid.uuid4().hex
     # Do not lease a market batch while a long edit is executing.
+    legacy_rows=None
     turn = home/'jobs'/'after-edit'
     if turn.exists():
         turn.unlink()
@@ -92,14 +96,42 @@ def tick():
         editing=art_queue.claim_edit(home,key)
         if editing:
             job,prompt,source=editing
+            if source.startswith(b'{'):
+                data=json.loads(source)
+                refs=data["images"]
+                source=base64.b64decode(refs[0], validate=True)
+                for i,ref in enumerate(refs[1:],1):
+                    (home/'jobs'/f'{key}.ref{i}').write_bytes(base64.b64decode(ref,validate=True))
+                if data["mask"]:
+                    (home/'jobs'/(key+'.alpha')).write_bytes(base64.b64decode(data["mask"],validate=True))
+                (home/'jobs'/(key+'.settings')).write_text(str(data["steps"]))
             (home/'jobs'/(key+'.avif')).write_bytes(source)
             (home/'jobs'/(key+'.txt')).write_text(prompt)
             turn.touch()
             store(pending,dict(start=time.time(),key=key,tickets=[],local=[job],edit=True))
             print(key)
             return
+        try:
+            request=post('claim',edit=True)
+        except OSError:
+            request=None
+        if request and isinstance(request[0],list):
+            legacy_rows,request=request,None
+        if request:
+            job,lease,command,encoded=request
+            steps,scene=command.split(" ",1)
+            if steps not in ("4","8","40") or not 8<=len(scene)<=897:
+                raise ValueError("Invalid editorial edit")
+            (home/'jobs'/(key+'.avif')).write_bytes(base64.b64decode(encoded,validate=True))
+            (home/'jobs'/(key+'.txt')).write_text(scene)
+            (home/'jobs'/(key+'.settings')).write_text(steps)
+            (home/'jobs'/(key+'.editorial')).touch()
+            turn.touch()
+            store(pending,dict(start=time.time(),key=key,tickets=[[job,lease]],local=[],edit=True))
+            print(key)
+            return
     try:
-        rows=post('claim')
+        rows=legacy_rows if legacy_rows is not None else post('claim')
     except OSError:
         if not (home/'jobs/images.sqlite').exists():
             raise

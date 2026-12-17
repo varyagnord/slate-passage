@@ -1,23 +1,14 @@
 {% extends "base.html" %}
-{% block title %}{% if demo || test %}{{ "Тестовое оформление"|tr }}{% else %}{{ "Оформление лицензии"|tr }}{% endif %} {{ "— Мир OpenCart"|tr }}{% endblock %}
+{% block title %}{% if demo || test %}{{ "Тестовое оформление"|tr }}{% else %}{{ "Оформление заказа"|tr }}{% endif %} {{ "— Мир OpenCart"|tr }}{% endblock %}
 {% block content %}
 <div class="mx-auto grid max-w-5xl items-start gap-5 lg:grid-cols-[minmax(0,1fr)_21rem]">
   <a href="{{ ""|locale_prefix }}/module/{{ slug }}" class="lg:col-span-2 inline-flex min-h-11 items-center text-sm font-medium text-blue-700 hover:underline">{{ "← К товару"|tr }}</a>
   <section class="surface min-w-0">
-    <h1 class="text-2xl font-bold tracking-tight text-slate-900">{% if demo || test %}{{ "Тестовое оформление"|tr }}{% else %}{{ "Оформление лицензии"|tr }}{% endif %}</h1>
+    <h1 class="text-2xl font-bold tracking-tight text-slate-900">{% if demo || test %}{{ "Тестовое оформление"|tr }}{% else %}{{ "Оформление заказа"|tr }}{% endif %}</h1>
     <p class="mt-3 font-semibold">{{ title }}</p>
     <p class="mt-1 text-sm text-slate-600">{{ unit_price }} {{ "за лицензию"|tr }}</p>
     {% if demo || test %}<p class="mt-4 rounded-lg bg-blue-50 p-3 text-sm text-blue-950">{{ "Это тестовый заказ. Списаний и доступа к платным файлам не будет."|tr }}</p>{% endif %}
     {% if smoke %}<p class="mt-4 text-sm text-(--muted)">{{ "Закрытая проверка. Оплата настоящая, к оплате"|tr }} {{ unit_price }}.</p>{% endif %}
-    {% if !demo && !test %}
-    <div class="mt-4 border-t border-(--border) pt-3 text-sm text-(--muted)">
-      <p>{{ "Организатор площадки"|tr }} · ООО «АЛЬФА - ИТ» · {{ "ИНН"|tr }} 2900000310</p>
-      <div class="mt-1 flex flex-wrap gap-x-4">
-        <a class="admin-link inline-flex min-h-11 items-center" href="{{ ""|locale_prefix }}/legal/offer">{{ "Публичная оферта"|tr }}</a>
-        <a class="admin-link inline-flex min-h-11 items-center" href="{{ ""|locale_prefix }}/contact-admin">{{ "Связь с администрацией"|tr }}</a>
-      </div>
-    </div>
-    {% endif %}
     {% if !smoke && !single_card && !discounts.is_empty() %}
     <ul class="mt-4 space-y-1 text-sm text-slate-600">
       {% for discount in discounts %}<li>{{ "От"|tr }} {{ discount.min_qty }} {{ "лицензий · скидка"|tr }} {{ discount.discount_percent }}%</li>{% endfor %}
@@ -37,28 +28,28 @@
       {% endif %}
       {% if needs_domain %}
       <fieldset class="space-y-3 rounded-lg border border-(--border) p-3.5" data-domain-fieldset>
-        <legend class="px-1 text-sm font-semibold">{{ "Домены для активации лицензии"|tr }}</legend>
+        <legend class="px-1 text-sm font-semibold">{{ "Где будет работать модуль"|tr }}</legend>
         {% if allow_deferred_domains %}
         <label class="flex cursor-pointer items-start gap-2.5 rounded-md bg-slate-50 p-2.5 text-sm">
           <input type="checkbox" name="deferred_activation" value="1" class="mt-0.5 h-4 w-4" data-deferred-toggle>
           <span>
-            <strong class="block font-medium text-slate-900">{{ "Укажу домены позже (отложенная активация)"|tr }}</strong>
-            <span class="mt-0.5 block text-xs text-slate-600">{{ "Удобно для студий и покупок впрок. В вебхук автору уйдёт activation_mode=deferred, а ключ сгенерируется автоматически сразу после привязки домена в /account."|tr }}</span>
+            <strong class="block font-medium text-slate-900">{{ "Укажу домены после покупки"|tr }}</strong>
+            <span class="mt-0.5 block text-xs text-slate-600">{{ "После оплаты привяжите магазин в личном кабинете."|tr }}</span>
           </span>
         </label>
         {% endif %}
-        <div class="space-y-3" data-domain-inputs>
-          <label class="block text-sm font-medium">{{ "Основные домены магазинов"|tr }}
-            <textarea name="domains" rows="3" maxlength="25500" class="field-input mt-1 font-mono text-sm" placeholder="shop.example.ru" data-main-domains required></textarea>
-            <span class="mt-1 block text-xs text-(--muted)">{{ "Протокол https:// и префикс www. удаляются автоматически. По одному уникальному домену на лицензию (каждый с новой строки)."|tr }}</span>
-            <span class="mt-1 block font-mono text-xs text-emerald-700" data-domain-preview hidden></span>
-          </label>
-          {% if needs_test_domain %}
-          <label class="block text-sm font-medium">{{ "Тестовые домены (dev / stage, необязательно)"|tr }}
-            <textarea name="test_domains" rows="3" maxlength="25500" class="field-input mt-1 font-mono text-sm" placeholder="stage.example.ru" aria-describedby="test-domains-help"></textarea>
-            <span id="test-domains-help" class="mt-1 block text-xs text-(--muted)">{{ "Порядок строк совпадает с рабочими доменами. Оставьте строку пустой, если для лицензии не нужен тестовый домен."|tr }}</span>
-          </label>
-          {% endif %}
+        <div class="space-y-4" data-domain-inputs>
+          <div class="grid gap-3 sm:grid-cols-2" data-license>
+            <label class="block text-sm font-medium">{{ "Домен магазина"|tr }}
+              <input type="text" name="domains" data-main-domains required maxlength="253" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" class="field-input mt-1" placeholder="shop.ru">
+            </label>
+            {% if needs_test_domain %}
+            <label class="block text-sm font-medium">{{ "Тестовый домен"|tr }} <span class="text-(--muted)">{{ "по желанию"|tr }}</span>
+              <input type="text" name="test_domains" data-test-domain maxlength="253" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" class="field-input mt-1" placeholder="test.shop.ru">
+            </label>
+            {% endif %}
+          </div>
+          <p class="text-sm text-(--muted)">{{ "Одна лицензия действует на один магазин."|tr }}{% if needs_test_domain %} {{ "Можно добавить его тестовую копию."|tr }}{% endif %}</p>
         </div>
       </fieldset>
       <script src="{{ "/static/js/checkout-domains.js"|asset }}" defer></script>
@@ -89,18 +80,28 @@
       {% if card && !receipt_email.is_empty() %}<p class="text-sm break-words text-(--muted)">{{ "Электронный чек при оплате картой придёт на"|tr }} <strong>{{ receipt_email }}</strong>.</p>{% endif %}
       <button class="primary-button w-full">{% if demo %}{{ "Оформить тестовый заказ"|tr }}{% else %}{{ "Рассчитать и проверить заказ"|tr }}{% endif %}</button>
     </form>
+    {% if !demo && !test %}
+    <div class="mt-6 border-t border-(--border) pt-3 text-sm text-(--muted)">
+      <p>{{ "Организатор площадки"|tr }} · ООО «АЛЬФА - ИТ» · {{ "ИНН"|tr }} 2900000310</p>
+      <div class="mt-1 flex flex-wrap gap-x-4">
+        <a class="admin-link inline-flex min-h-11 items-center" href="{{ ""|locale_prefix }}/legal/offer">{{ "Публичная оферта"|tr }}</a>
+        <a class="admin-link inline-flex min-h-11 items-center" href="{{ ""|locale_prefix }}/contact-admin">{{ "Связь с администрацией"|tr }}</a>
+      </div>
+    </div>
+    {% endif %}
+
     {% else %}<a class="primary-button mt-4" href="{{ ""|locale_prefix }}/account">{{ "Подтвердить почту для чека"|tr }}</a>{% endif %}
   </section>
   <aside class="surface min-w-0 space-y-5 lg:sticky lg:top-24">
     {% if let Some(b) = basket %}
       <a class="admin-link" href="{{ ""|locale_prefix }}/cart?list">← {{ "Корзина"|tr }} · {{ b.items.len() }}</a>
-      <p class="text-sm leading-6 text-(--muted)">{{ "На каждый модуль оформляется отдельный заказ. Цена за одну лицензию."|tr }}</p>
+      {% if b.items.len()>1 %}<p class="text-sm leading-6 text-(--muted)">{{ "На каждый модуль оформляется отдельный заказ. Цена за одну лицензию."|tr }}</p>{% endif %}
       {% for item in b.items %}
       {% if item.slug==slug %}<div class="rounded-xl bg-blue-50 p-4 text-blue-900"><strong>{{ title }}</strong><div class="mt-2 text-xl font-bold">{{ unit_price }}</div></div>
       {% else %}<a class="flex min-h-11 items-center justify-between gap-3 text-sm hover:text-blue-700" href="{{ ""|locale_prefix }}/checkout/{{ item.slug }}"><span class="wrap-anywhere">{{ item.title }}</span><strong class="whitespace-nowrap">{{ item.price }}</strong></a>{% endif %}
       {% endfor %}
-      <div class="flex items-center justify-between border-t border-(--border) pt-4"><span>{{ "Корзина"|tr }} · {{ "Итого"|tr }}</span><strong>{{ b.total }}</strong></div>
-      <button type="button" class="admin-link min-h-11" data-remove="{{ slug }}" data-cart="{{ ""|locale_prefix }}/cart">{{ "Удалить"|tr }} · {{ title }}</button>
+      {% if b.items.len()>1 %}<div class="flex items-center justify-between border-t border-(--border) pt-4"><span>{{ "Все товары по одной лицензии"|tr }}</span><strong>{{ b.total }}</strong></div>{% endif %}
+      <button type="button" class="admin-link min-h-11" aria-label="{{ "Удалить"|tr }} · {{ title }}" data-remove="{{ slug }}" data-cart="{{ ""|locale_prefix }}/cart">{{ "Убрать из корзины"|tr }}</button>
     {% else %}
       <p class="text-sm text-(--muted)">{{ "за лицензию"|tr }}</p>
       <strong class="block text-3xl">{{ unit_price }}</strong>
