@@ -264,7 +264,7 @@ pub async fn open_module_dm(
         form_action: format!("/messages/module/{module_id}"),
         staff: false,
         seller_view: false,
-        assistant: session.is_some() && writing::private_enabled(),
+        assistant: session.is_some() && writing::private_enabled(&state).await,
         copilot_enabled: false,
         buyer_purchased: false,
         module_version: module.version,
@@ -322,6 +322,7 @@ pub async fn send_module_dm(
     let (reply_to_id, quoted_excerpt) = resolve_verified_quote(
         &mut tx,
         thread,
+        &lang,
         form.reply_to_message_id.as_deref(),
         form.quoted_excerpt.as_deref(),
     )
@@ -549,7 +550,7 @@ pub async fn seller_thread(
         messages,
         staff: false,
         seller_view: true,
-        assistant: writing::private_enabled(),
+        assistant: writing::private_enabled(&state).await,
         copilot_enabled: true,
         buyer_purchased: meta.buyer_purchased,
         module_version: meta.version,
@@ -584,6 +585,7 @@ pub async fn seller_reply(
     let (reply_to_id, quoted_excerpt) = resolve_verified_quote(
         &mut tx,
         thread,
+        &lang,
         form.reply_to_message_id.as_deref(),
         form.quoted_excerpt.as_deref(),
     )
@@ -752,6 +754,7 @@ pub async fn reply(
     let (reply_to_id, quoted_excerpt) = resolve_verified_quote(
         &mut tx,
         thread,
+        &lang,
         form.reply_to_message_id.as_deref(),
         form.quoted_excerpt.as_deref(),
     )
@@ -904,6 +907,12 @@ async fn serve_thread_ws(
     _permit: OwnedSemaphorePermit,
 ) {
     let mut sub = state.chat_hub.subscribe_thread(thread);
+    if crate::i18n::is_supported(&lang) {
+        let _=sqlx::query("INSERT INTO conversation_locale(thread_id,user_id,lang)
+            SELECT id,$2,$3 FROM conversations WHERE id=$1 AND $2 IN (buyer_id,seller_id)
+            ON CONFLICT(thread_id,user_id) DO UPDATE SET lang=excluded.lang WHERE conversation_locale.lang<>excluded.lang")
+            .bind(thread).bind(viewer_id).bind(&lang).execute(&state.db).await;
+    }
     mark_thread_read(&state, thread, viewer_id).await;
     state.chat_hub.publish_thread_presence(thread);
 
@@ -931,6 +940,13 @@ async fn serve_thread_ws(
         tokio::select! {
             event = sub.recv() => {
                 let outbound = match event {
+                    Ok(ThreadEvent::Translated { id, lang:ref target }) if target==&lang => {
+                        match thread_message_by_id(&state, thread, id, viewer_id, &lang).await {
+                            Ok(Some(msg)) => Some(json!({ "type": "translated", "message": msg })),
+                            _ => None,
+                        }
+                    }
+                    Ok(ThreadEvent::Translated { .. }) => None,
                     Ok(ThreadEvent::NewMessage { id, .. }) => {
                         match thread_message_by_id(&state, thread, id, viewer_id, &lang).await {
                             Ok(Some(msg)) => Some(json!({ "type": "message", "message": msg })),
@@ -1253,6 +1269,7 @@ async fn thread_messages(
 async fn resolve_verified_quote(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
+    lang:&str,
     reply_to_raw: Option<&str>,
     excerpt_raw: Option<&str>,
 ) -> sqlx::Result<(Option<Uuid>, Option<String>)> {
@@ -1263,10 +1280,12 @@ async fn resolve_verified_quote(
         return Ok((None, None));
     };
     let parent_body: Option<String> = sqlx::query_scalar(
-        "SELECT body FROM direct_messages WHERE id = $1 AND conversation_id = $2",
+        "SELECT coalesce(t.translated_body,m.body) FROM direct_messages m
+         LEFT JOIN direct_message_translations t ON t.message_id=m.id AND t.lang=$3
+         WHERE m.id = $1 AND m.conversation_id = $2",
     )
     .bind(parent_id)
-    .bind(thread)
+    .bind(thread).bind(lang)
     .fetch_optional(&mut **tx)
     .await?;
 

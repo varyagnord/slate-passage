@@ -1,0 +1,26 @@
+[Unit]
+Description=Validate staged Qwen Edit ConvRot checkpoint and comparison fixtures
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/home/varyagnord/miro-art/experiments/convrot/verified.json
+
+[Service]
+Type=oneshot
+User=varyagnord
+WorkingDirectory=/home/varyagnord/miro-art
+ExecStart=/usr/bin/python3 -Bu bin/fetch_convrot.py
+ExecStart=/usr/bin/python3 -Bu bin/convrot_preflight.py
+TimeoutStartSec=infinity
+MemoryMax=512M
+MemorySwapMax=0
+Nice=18
+IOSchedulingClass=idle
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/varyagnord/miro-art/experiments/convrot
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

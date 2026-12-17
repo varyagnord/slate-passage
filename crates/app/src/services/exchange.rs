@@ -591,6 +591,7 @@ pub async fn submit_bid(
     price_kopecks: i64,
     days: i32,
     pitch: &str,
+    lang:&str,
     boost: bool,
 ) -> Result<Uuid, AppError> {
     if boost { return Err(AppError::BadRequest("Платное продвижение пока недоступно.".into())); }
@@ -638,8 +639,8 @@ pub async fn submit_bid(
     let boost_paid = if boost { settings.bid_boost_kopecks } else { 0 };
     let bid_id: Uuid = sqlx::query_scalar(
         "INSERT INTO exchange_bids
-            (task_id, executor_id, price_kopecks, days, pitch, is_boosted, boost_paid_kopecks, contact_leak_flagged)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            (task_id, executor_id, price_kopecks, days, pitch, is_boosted, boost_paid_kopecks, contact_leak_flagged,source_lang)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8,$9)
          RETURNING id",
     )
     .bind(task_id)
@@ -649,7 +650,7 @@ pub async fn submit_bid(
     .bind(pitch_clean)
     .bind(boost)
     .bind(boost_paid)
-    .bind(!leaks.is_empty())
+    .bind(!leaks.is_empty()).bind(lang)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -1185,23 +1186,23 @@ pub async fn accept_milestone(
 
 pub async fn load_deal_messages(
     db: &PgPool,
-    deal_id: Uuid,
+    deal_id: Uuid,lang:&str,
 ) -> Result<Vec<ExchangeDealMessageRow>, AppError> {
     let rows = sqlx::query_as::<_, ExchangeDealMessageRow>(
         "SELECT m.id,
                 m.sender_id,
                 coalesce(u.photo_id::text,'') AS sender_photo, coalesce(u.display_name, 'Участник') AS sender_name,
-                m.body,
+                coalesce(tr.translated_body,m.body) AS body,
                 m.origin_channel,
                 m.contact_leak_flagged,
                 to_char(m.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI') AS created_at_label
-         FROM exchange_deal_messages m
+         FROM exchange_deal_messages m LEFT JOIN exchange_message_translations tr ON tr.message_id=m.id AND tr.lang=$2
          JOIN users u ON u.id = m.sender_id
          WHERE m.deal_id = $1
          ORDER BY m.created_at ASC, m.id ASC
          LIMIT 120",
     )
-    .bind(deal_id)
+    .bind(deal_id).bind(lang)
     .fetch_all(db)
     .await?;
     Ok(rows)
@@ -1212,7 +1213,7 @@ pub async fn create_deal_message(
     deal_id: Uuid,
     sender_id: Uuid,
     raw_body: &str,
-    milestone_id: Option<Uuid>,
+    milestone_id: Option<Uuid>,lang:&str,
 ) -> Result<Uuid, AppError> {
     let body = raw_body.trim();
     let len = body.chars().count();
@@ -1258,15 +1259,15 @@ pub async fn create_deal_message(
 
     let (msg_id, written_at): (Uuid, String) = sqlx::query_as(
         "INSERT INTO exchange_deal_messages
-            (deal_id, sender_id, milestone_id, body, contact_leak_flagged, origin_channel)
-         VALUES ($1, $2, $3, $4, $5, 'web')
+            (deal_id, sender_id, milestone_id, body, contact_leak_flagged, origin_channel,source_lang)
+         VALUES ($1, $2, $3, $4, $5, 'web',$6)
          RETURNING id, to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI')",
     )
     .bind(deal_id)
     .bind(sender_id)
     .bind(valid_ms)
     .bind(body)
-    .bind(flagged)
+    .bind(flagged).bind(lang)
     .fetch_one(&mut *tx)
     .await?;
 

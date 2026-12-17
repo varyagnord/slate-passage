@@ -74,7 +74,7 @@ pub(crate) mod editorial_ai;
 pub(crate) mod licensing_hub;
 pub(crate) mod subscriptions;
 pub(crate) mod visitor;
-mod writing;
+pub(crate) mod writing;
 
 use crate::state::AppState;
 use axum::{
@@ -325,6 +325,7 @@ pub fn main_router(state: AppState) -> Router {
         ));
 
     let public_pages = Router::new()
+        .route("/api/v1/locales/watch",get(crate::services::public_locales::watch::<false>))
         .route("/api/v1/promotion/config", get(promotion::config))
         .route("/api/v1/editorial/signal", post(editorial::signal).layer(DefaultBodyLimit::max(1024)))
         .route("/api/v1/promotion/choice", post(promotion::choice).layer(DefaultBodyLimit::max(2048)))

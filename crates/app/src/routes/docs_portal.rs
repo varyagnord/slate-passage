@@ -19,6 +19,7 @@ use crate::{
 /// Роутер поддомена docs.miropencart.ru
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/api/v1/locales/watch",get(crate::services::public_locales::watch::<true>))
         .route("/api/v1/promotion/config", get(super::promotion::config))
         .route("/api/v1/promotion/choice", post(super::promotion::choice).layer(axum::extract::DefaultBodyLimit::max(2048)))
         .route("/api/v1/promotion/attribution", post(super::promotion::capture).layer(axum::extract::DefaultBodyLimit::max(2048)))

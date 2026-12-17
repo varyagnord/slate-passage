@@ -264,6 +264,7 @@
   </aside>
   {% endif %}
   <div id="live-toast-stack" class="live-toast-stack" aria-live="polite" aria-atomic="true"></div>
+<script defer src="{{ "/static/js/locale-live.js"|asset }}"></script>
 <script defer src="{{ "/static/js/writing-loader.js"|asset }}" data-symbols="{% if lang == "ru" %}{{ "/static/js/symbols.min.js"|asset }}{% else %}{{ "/static/js/symbols-{}.min.js"|format(lang)|ref|asset }}{% endif %}" data-writing-package="{{ "/static/js/writing.min.js"|asset }}" data-writing-style="{{ "/static/css/writing.css"|asset }}"{% if !page.writing_key.is_empty() %} data-writing-key="{{ page.writing_key }}"{% endif %}></script>
 </body>
 </html>

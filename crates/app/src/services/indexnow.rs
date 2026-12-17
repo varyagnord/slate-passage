@@ -180,12 +180,18 @@ async fn deliver(state: &AppState, on_docs: bool, key: &str) -> anyhow::Result<(
     Ok(())
 }
 
+static UPDATED:tokio::sync::Notify=tokio::sync::Notify::const_new();
+pub fn wake(){UPDATED.notify_one()}
+
 pub async fn run(state: AppState) {
     loop {
         if let Err(error) = tick(&state).await {
             tracing::warn!(error = %error, "IndexNow worker");
         }
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::select! {
+            _=UPDATED.notified()=>tokio::time::sleep(Duration::from_secs(5)).await,
+            _=tokio::time::sleep(Duration::from_secs(60))=>{}
+        }
     }
 }
 

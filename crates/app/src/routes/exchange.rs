@@ -531,36 +531,39 @@ pub async fn task_detail(
     }
 
     let task_id = task.id;
-    let load_bids_from_db = |pool: sqlx::PgPool, tid: Uuid| async move {
+    let load_bids_from_db = |pool: sqlx::PgPool, tid: Uuid, locale:String| async move {
         sqlx::query_as::<_, ExchangeBidRow>(
             "SELECT b.id, b.executor_id, coalesce(u.photo_id::text,'') AS executor_photo, coalesce(u.display_name, 'Исполнитель') AS executor_name,
                     (s.seller_id IS NOT NULL) AS executor_pro,
-                    b.price_kopecks, b.days, b.pitch, b.is_boosted, b.contact_leak_flagged, b.status,
+                    b.price_kopecks, b.days, coalesce(tr.title,b.pitch) AS pitch, b.is_boosted, b.contact_leak_flagged, b.status,
                     to_char(b.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created_at_label
              FROM exchange_bids b
+             JOIN exchange_tasks et ON et.id=b.task_id
+             LEFT JOIN community_ready tr ON tr.path='/exchange/tasks/'||et.slug||'#bid-'||b.id AND tr.lang=$2
              JOIN users u ON u.id = b.executor_id
              LEFT JOIN exchange_pro_subscriptions s
                ON s.seller_id = b.executor_id AND s.status = 'active' AND s.expires_at > now()
              WHERE b.task_id = $1
              ORDER BY b.is_boosted DESC, b.created_at ASC",
         )
-        .bind(tid)
+        .bind(tid).bind(locale)
         .fetch_all(&pool)
         .await
         .map_err(AppError::from)
     };
 
-    let bids = if task.is_private_nda {
-        load_bids_from_db(state.db.clone(), task_id).await?
+    let mut bids = if task.is_private_nda {
+        load_bids_from_db(state.db.clone(), task_id,lang.clone()).await?
     } else {
-        let key = format!("exchange:bids:{}:{}", state.cache.exchange_epoch(), task_id);
+        let locale=lang.clone();
+        let key = format!("exchange:bids:{lang}:{}:{}:{}",state.cache.locale_epoch(), state.cache.exchange_epoch(), task_id);
         let db = state.db.clone();
         let cached = state
             .cache
             .get_or_load(
                 key,
                 |v: &Vec<ExchangeBidRow>| (v.len() * 256 + 64) as u32,
-                move || load_bids_from_db(db, task_id),
+                move || load_bids_from_db(db, task_id,locale),
             )
             .await?;
         (*cached).clone()
@@ -584,6 +587,24 @@ pub async fn task_detail(
             task.title=title;
             task.summary=summary;
             task.brief=brief;
+        }
+    }
+    if task.is_private_nda && let Some(user)=viewer.as_ref() {
+        let translations:Vec<(String,Uuid,String)>=sqlx::query_as(
+            "SELECT r.kind,r.item_id,r.translated_body FROM private_task_translations r
+             JOIN private_task_inputs i ON i.task_id=r.task_id AND i.kind=r.kind AND i.item_id=r.item_id
+               AND i.lang=r.lang AND md5(i.body)=r.revision
+             WHERE r.task_id=$1 AND r.lang=$2 AND EXISTS(SELECT FROM exchange_tasks t
+                 WHERE t.id=$1 AND (t.buyer_id=$3 OR EXISTS(SELECT FROM exchange_bids b WHERE b.task_id=t.id AND b.executor_id=$3)))")
+             .bind(task_id).bind(&lang).bind(user.id).fetch_all(&state.db).await?;
+        for (kind,id,value) in translations {
+            match kind.as_str(){
+                "title"=>task.title=value,
+                "summary"=>task.summary=value,
+                "brief"=>task.brief=value,
+                "bid" if is_buyer=>if let Some(b)=bids.iter_mut().find(|b|b.id==id){b.pitch=value},
+                _=>{}
+            }
         }
     }
     let tpl = ExchangeTaskDetailTemplate {
@@ -685,6 +706,7 @@ pub async fn post_bid(
         price_kopecks,
         days,
         &form.pitch,
+        &lang,
         checked(&form.boost),
     )
     .await?;
@@ -693,16 +715,18 @@ pub async fn post_bid(
         let rows = sqlx::query_as::<_, ExchangeBidRow>(
             "SELECT b.id, b.executor_id, coalesce(u.photo_id::text,'') AS executor_photo, coalesce(u.display_name, 'Исполнитель') AS executor_name,
                     (s.seller_id IS NOT NULL) AS executor_pro,
-                    b.price_kopecks, b.days, b.pitch, b.is_boosted, b.contact_leak_flagged, b.status,
+                    b.price_kopecks, b.days, coalesce(tr.title,b.pitch) AS pitch, b.is_boosted, b.contact_leak_flagged, b.status,
                     to_char(b.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created_at_label
              FROM exchange_bids b
+             JOIN exchange_tasks et ON et.id=b.task_id
+             LEFT JOIN community_ready tr ON tr.path='/exchange/tasks/'||et.slug||'#bid-'||b.id AND tr.lang=$2
              JOIN users u ON u.id = b.executor_id
              LEFT JOIN exchange_pro_subscriptions s
                ON s.seller_id = b.executor_id AND s.status = 'active' AND s.expires_at > now()
              WHERE b.task_id = $1
              ORDER BY b.is_boosted DESC, b.created_at ASC",
         )
-        .bind(task_id)
+        .bind(task_id).bind(&lang)
         .fetch_all(&state.db)
         .await?;
         let bids = rows
@@ -807,7 +831,7 @@ pub async fn deal_room(
 
     let (milestones, deal_messages) = tokio::try_join!(
         load_milestones_for_deal(&state, id),
-        exchange::load_deal_messages(&state.db, id),
+        exchange::load_deal_messages(&state.db, id,&lang),
     )?;
 
     let tpl = ExchangeDealTemplate {
@@ -994,10 +1018,10 @@ pub async fn post_deal_message(
     let user = customer::current(&state, &headers)
         .await?
         .ok_or(AppError::Unauthorized)?;
-    exchange::create_deal_message(&state, deal_id, user.id, &form.body, form.milestone_id).await?;
+    exchange::create_deal_message(&state, deal_id, user.id, &form.body, form.milestone_id,&lang).await?;
 
     if is_hx(&headers) {
-        let rows = exchange::load_deal_messages(&state.db, deal_id).await?;
+        let rows = exchange::load_deal_messages(&state.db, deal_id,&lang).await?;
         let messages = rows
             .into_iter()
             .map(|m| ExchangeDealMessageView {

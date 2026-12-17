@@ -20,8 +20,10 @@ pub(super) type CachedReviewRow = (Uuid, String, i16, String, bool, Option<Strin
 pub(super) async fn load_module_reviews_cached(
     state: &AppState,
     module_id: Uuid,
+    lang: &str,
 ) -> Result<Vec<CachedReviewRow>, AppError> {
-    let rev_key = format!("mod:rev:{module_id}:{}", state.cache.reviews_epoch());
+    let rev_key = format!("mod:rev:{module_id}:{lang}:{}:{}", state.cache.reviews_epoch(),state.cache.locale_epoch());
+    let lang=lang.to_owned();
     let db_rev = state.db.clone();
     let cached = state
         .cache
@@ -30,12 +32,15 @@ pub(super) async fn load_module_reviews_cached(
             |rows| (rows.len() * 384 + 128) as u32,
             move || async move {
                 let rows = sqlx::query_as(
-                    "SELECT r.id, u.display_name, r.rating, r.body, r.is_verified_buyer, r.seller_reply,
+                    "SELECT r.id, u.display_name, r.rating,coalesce(rt.title,r.body), r.is_verified_buyer,coalesce(st.title,r.seller_reply),
                             r.reviewed_free, r.reviewed_version,coalesce(u.photo_id::text,'')
                      FROM module_reviews r JOIN users u ON u.id = r.author_id
+                     JOIN modules m ON m.id=r.module_id
+                     LEFT JOIN community_ready rt ON rt.path='/module/'||m.slug||'#review-'||r.id AND rt.lang=$2
+                     LEFT JOIN community_ready st ON st.path='/module/'||m.slug||'#reply-'||r.id AND st.lang=$2
                      WHERE r.module_id = $1 ORDER BY r.created_at DESC, r.id DESC",
                 )
-                .bind(module_id)
+                .bind(module_id).bind(lang)
                 .fetch_all(&db_rev)
                 .await?;
                 Ok(rows)
@@ -48,6 +53,7 @@ pub(super) async fn load_module_reviews_cached(
 async fn render_reviews_partial(
     state: &AppState,
     slug: &str,
+    lang: &str,
     viewer_id: Option<Uuid>,
     notice: &str,
     toast: &str,
@@ -61,7 +67,7 @@ async fn render_reviews_partial(
     .ok_or(AppError::NotFound)?;
 
     let (rows, can_rev, is_admin) = tokio::try_join!(
-        load_module_reviews_cached(state, module_id),
+        load_module_reviews_cached(state, module_id,lang),
         can_review(state, slug, viewer_id),
         async {
             if let Some(uid) = viewer_id {
@@ -177,8 +183,8 @@ pub(super) async fn post(
         return Err(AppError::BadRequest("Укажите оценку от 1 до 5 и напишите от 5 до 2 000 символов.".into()));
     }
     let sql = format!("INSERT INTO module_reviews
-        (module_id,author_id,rating,body,is_verified_buyer,reviewed_free,reviewed_version)
-        SELECT id,$2,$3,$4,paid,free,version FROM ({ELIGIBLE}) AS eligible
+        (module_id,author_id,rating,body,is_verified_buyer,reviewed_free,reviewed_version,source_lang)
+        SELECT id,$2,$3,$4,paid,free,version,$5 FROM ({ELIGIBLE}) AS eligible
         ON CONFLICT (module_id,author_id) DO NOTHING");
     let mut tx = state.db.begin().await?;
     let (module, seller_id, module_title): (Uuid, Uuid, String) = sqlx::query_as(
@@ -188,7 +194,7 @@ pub(super) async fn post(
         .bind(&slug)
         .bind(buyer.id)
         .bind(form.rating)
-        .bind(body)
+        .bind(body).bind(&lang)
         .execute(&mut *tx)
         .await?;
     if change.rows_affected() != 1 {
@@ -221,6 +227,7 @@ pub(super) async fn post(
         return render_reviews_partial(
             &state,
             &slug,
+            &lang,
             Some(buyer.id),
             "Спасибо! Ваш отзыв опубликован и учтён в рейтинге.",
             "Отзыв опубликован",
@@ -252,14 +259,14 @@ pub(super) async fn reply(
         return Err(AppError::BadRequest("Напишите ответ длиной до 2 000 символов.".into()));
     }
     let changed = sqlx::query(
-        "UPDATE module_reviews r SET seller_reply=$4,seller_replied_at=now()
+        "UPDATE module_reviews r SET seller_reply=$4,reply_lang=$5,seller_replied_at=now()
          FROM modules m WHERE r.id=$1 AND m.id=r.module_id AND m.slug=$2
            AND m.seller_id=$3 AND m.status='published' AND NOT m.is_demo",
     )
     .bind(review_id)
     .bind(&slug)
     .bind(actor)
-    .bind(reply)
+    .bind(reply).bind(&lang)
     .execute(&state.db)
     .await?;
     if changed.rows_affected() != 1 { return Err(AppError::NotFound); }
@@ -268,6 +275,7 @@ pub(super) async fn reply(
         return render_reviews_partial(
             &state,
             &slug,
+            &lang,
             Some(actor),
             "Ответ автора добавлен к отзыву.",
             "Ответ автора опубликован",

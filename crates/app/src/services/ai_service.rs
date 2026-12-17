@@ -3,7 +3,7 @@ use sqlx::postgres::PgListener;
 use std::time::Duration;
 use uuid::Uuid;
 
-use crate::{i18n::SUPPORTED_LANGS, state::AppState};
+use crate::state::AppState;
 
 #[derive(Serialize)]
 struct OpenAiChatRequest {
@@ -117,31 +117,6 @@ async fn translate_text(
     }
 }
 
-/// Постановка статьи блога в очередь автоперевода на все остальные 11 языков сайта
-pub async fn enqueue_blog_translations(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    post_id: Uuid,
-    source_lang: &str,
-) -> sqlx::Result<()> {
-    for (lang, _) in SUPPORTED_LANGS {
-        if *lang == source_lang {
-            continue;
-        }
-        let payload = serde_json::json!({
-            "post_id": post_id,
-            "source_lang": source_lang,
-            "target_lang": lang
-        });
-        sqlx::query(
-            "INSERT INTO background_jobs (job_type, payload) VALUES ('translate_blog_post', $1)",
-        )
-        .bind(payload)
-        .execute(&mut **tx)
-        .await?;
-    }
-    Ok(())
-}
-
 const JOB_CHANNEL: &str = "miropencart_background_jobs";
 const MAX_ATTEMPTS: i32 = 3;
 const SAFETY_POLL: Duration = Duration::from_secs(30);
@@ -226,7 +201,7 @@ async fn process_next_job(state: &AppState) -> anyhow::Result<bool> {
             SELECT id FROM background_jobs
             WHERE (status='queued' AND run_after <= now())
                OR (status='running' AND lease_until <= now() AND attempts < $1)
-            ORDER BY created_at, id
+            ORDER BY CASE WHEN created_at<now()-interval '15 minutes' THEN 5 ELSE locale_priority END DESC,created_at,id
             FOR UPDATE SKIP LOCKED LIMIT 1
          )
          UPDATE background_jobs j SET status='running', attempts=j.attempts+1, lease_until=now()+interval '10 minutes'
@@ -260,13 +235,21 @@ async fn process_next_job(state: &AppState) -> anyhow::Result<bool> {
                 .await?;
         }
         Err(e) => {
+            if matches!(job_type.as_str(),"translate_public_locale"|"translate_dm")
+                && e.downcast_ref::<reqwest::Error>().and_then(|e|e.status()).is_some_and(|s|s.as_u16()==503) {
+                sqlx::query("UPDATE background_jobs SET status='queued',lease_until=NULL,attempts=attempts-1,run_after=now()+interval '60 seconds'
+                    WHERE id=$1 AND status='running' AND attempts=$2")
+                    .bind(job_id).bind(attempts).execute(&state.db).await?;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                return Ok(true)
+            }
             tracing::warn!(job = %job_id, kind = %job_type, "Запрос ИИ завершился ошибкой");
             let retry = attempts < MAX_ATTEMPTS
-                && e.chain().any(|cause| {
+                && (matches!(job_type.as_str(),"translate_public_locale"|"translate_dm") || e.chain().any(|cause| {
                     cause
                         .downcast_ref::<reqwest::Error>()
                         .is_some_and(|error| error.is_connect() || error.is_timeout())
-                });
+                }));
             let mut finalize = state.db.begin().await?;
             let changed = sqlx::query("UPDATE background_jobs
                 SET status=CASE WHEN $3 THEN 'queued' ELSE 'failed' END,
@@ -346,20 +329,56 @@ async fn handle_dm_translation(
     job: Uuid,
     payload: &serde_json::Value,
 ) -> anyhow::Result<()> {
-    let msg_id: Uuid = serde_json::from_value(payload["message_id"].clone())?;
-    let source_lang = payload["source_lang"].as_str().unwrap_or("ru");
-    let target_lang = payload["target_lang"].as_str().unwrap_or("en");
-    let body = payload["body"].as_str().unwrap_or_default();
-
-    let translated = translate_text(state, job, "message", source_lang, target_lang, body).await?;
-    sqlx::query(
-        "INSERT INTO direct_message_translations (message_id, lang, translated_body) \
-         VALUES ($1, $2, $3) ON CONFLICT (message_id, lang) DO NOTHING",
-    )
-    .bind(msg_id)
-    .bind(target_lang)
-    .bind(translated)
-    .execute(&state.db)
-    .await?;
+    let Some(kind @ ("dm"|"deal"|"title"|"summary"|"brief"|"bid"))=payload["kind"].as_str() else{return Ok(())};
+    let msg_id:Uuid=serde_json::from_value(payload["message_id"].clone())?;
+    let target=payload["target_lang"].as_str().unwrap_or_default();
+    let rev=payload["revision"].as_str().unwrap_or_default();
+    let settings=super::ai_provider::settings(state).await?;
+    if !settings.translation || kind!="dm" && !settings.exchange_translation {return Ok(())}
+    let task=!matches!(kind,"dm"|"deal");
+    let query=if task {"SELECT source_lang,body FROM private_task_inputs WHERE kind=$1 AND item_id=$2 AND lang=$3 AND md5(body)=$4 LIMIT 1"}
+        else {"SELECT source_lang,body FROM private_locale_inputs WHERE kind=$1 AND id=$2 AND lang=$3 AND md5(body)=$4"};
+    let Some((source,body))=sqlx::query_as::<_,(String,String)>(query)
+        .bind(kind).bind(msg_id).bind(target).bind(rev).fetch_optional(&state.db).await? else{return Ok(())};
+    anyhow::ensure!(crate::i18n::is_supported(target)&&crate::i18n::is_supported(&source),"Unsupported locale");
+    let attempt:i32=sqlx::query_scalar("SELECT attempts FROM background_jobs WHERE id=$1").bind(job).fetch_one(&state.db).await?;
+    let mut parts=Vec::new();
+    super::public_locales::segment_text(&body,match attempt {1=>2900,2=>1500,_=>800},&mut parts);
+    let mut text=String::new();
+    for part in parts {
+        if part.trim().is_empty(){text.push_str(part);continue}
+        anyhow::ensure!(super::ai_provider::reserve(state,&settings,None,part.len() as i64+3100).await?,"Translation limit");
+        let value=crate::routes::writing::local_translation(&source,target,part).await?;
+        anyhow::ensure!(super::public_locales::faithful(part,&value,target),"Translation quality");
+        text.push_str(value.trim());
+        text.push_str(&part[part.trim_end().len()..]);
+    }
+    let sql=if task {
+        "INSERT INTO private_task_translations(task_id,kind,item_id,lang,revision,translated_body)
+         SELECT task_id,kind,item_id,lang,$4,$5 FROM private_task_inputs
+         WHERE kind=$1 AND item_id=$2 AND lang=$3 AND md5(body)=$4
+         ON CONFLICT(task_id,kind,item_id,lang) DO UPDATE SET revision=excluded.revision,translated_body=excluded.translated_body"
+    }else if kind=="dm" {
+        "INSERT INTO direct_message_translations(message_id,lang,translated_body)
+         SELECT id,lang,$5 FROM private_locale_inputs WHERE kind=$1 AND id=$2 AND lang=$3 AND md5(body)=$4
+         ON CONFLICT DO NOTHING"
+    }else{
+        "INSERT INTO exchange_message_translations(message_id,lang,translated_body)
+         SELECT id,lang,$5 FROM private_locale_inputs WHERE kind=$1 AND id=$2 AND lang=$3 AND md5(body)=$4
+         ON CONFLICT DO NOTHING"
+    };
+    let changed=sqlx::query(sql).bind(kind).bind(msg_id).bind(target).bind(rev).bind(&text).execute(&state.db).await?;
+    if changed.rows_affected()>0 && task
+        && let Some(id)=sqlx::query_scalar("SELECT task_id FROM private_task_translations WHERE item_id=$1 AND kind=$2 LIMIT 1").bind(msg_id).bind(kind).fetch_optional(&state.db).await? {
+        state.chat_hub.publish_exchange_task(id,super::chat_hub::ExchangeTaskEvent::Translated{lang:target.to_owned()});
+    } else if changed.rows_affected()>0 && kind=="dm"
+        && let Some(thread)=sqlx::query_scalar("SELECT conversation_id FROM direct_messages WHERE id=$1")
+        .bind(msg_id).fetch_optional(&state.db).await? {
+        state.chat_hub.translated(thread,msg_id,target.to_owned());
+    } else if changed.rows_affected()>0 && kind=="deal"
+        && let Some(deal)=sqlx::query_scalar("SELECT deal_id FROM exchange_deal_messages WHERE id=$1")
+        .bind(msg_id).fetch_optional(&state.db).await? {
+        state.chat_hub.publish_exchange_deal(deal,super::chat_hub::ExchangeDealEvent::Translated{id:msg_id,lang:target.to_owned(),body:text});
+    }
     Ok(())
 }

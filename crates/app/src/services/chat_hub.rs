@@ -28,6 +28,7 @@ pub enum CommunityEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThreadEvent {
+    Translated {id:Uuid,lang:String},
     NewMessage { id: Uuid, sender_id: Uuid },
     Typing { sender_id: Uuid, author: String },
     Read { reader_id: Uuid, read_at: String },
@@ -80,6 +81,7 @@ pub enum ExchangeFeedEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExchangeTaskEvent {
+    Translated{lang:String},
     BidAdded {
         id: String,
         executor_name: String,
@@ -100,6 +102,7 @@ pub enum ExchangeTaskEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExchangeDealEvent {
+    Translated{id:Uuid,lang:String,body:String},
     MessageAdded {
         rendered: String,
         id: String,
@@ -375,6 +378,10 @@ impl ChatHub {
             thread_id,
             rx: Some(rx),
         }
+    }
+
+    pub fn translated(&self,thread:Uuid,id:Uuid,lang:String){
+        Self::publish_map(&self.threads,thread,ThreadEvent::Translated{id,lang});
     }
 
     pub fn publish_thread_message(&self, thread_id: Uuid, id: Uuid, sender_id: Uuid) {

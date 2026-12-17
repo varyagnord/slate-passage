@@ -79,6 +79,14 @@ def run():
             print(sql(f"select role_code from users where id='{user}'; update users set email_verified_at=now() where id='{user}';insert into customer_sessions values(decode('{digest}','hex'),'{user}',now()+interval '10 minutes',now()+interval '30 days')"))
             owner=requests.Session()
             owner.cookies.set('miropencart-customer',base64.urlsafe_b64encode(raw).decode().rstrip('='))
+            if os.environ.get("MIRO_LOCALE_TEST") == "1":
+                import locale_fixture
+                proc.terminate()
+                proc.wait(timeout=10)
+                stream_server = locale_fixture.configure(env, sql)
+                start_app()
+                locale_fixture.verify(sql, site, user)
+                return
             if os.environ.get("MIRO_STREAM_TEST") == "1":
                 import compose_stream_fixture
                 sql("INSERT INTO ai_settings (settings) VALUES (jsonb_build_object('writing',true)) ON CONFLICT(singleton) DO UPDATE SET settings=excluded.settings")

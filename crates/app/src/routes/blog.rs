@@ -14,7 +14,7 @@ use super::auth::AdminSession;
 use crate::{
     error::{AppError, HtmlTemplate},
     i18n::{ActiveLang, is_supported},
-    services::{ai_provider, ai_service},
+    services::ai_provider,
     state::AppState,
 };
 
@@ -665,7 +665,6 @@ pub async fn edit_post(
     let revision = form.revision.ok_or_else(|| AppError::BadRequest("Отсутствует ревизия статьи".into()))?;
     let html = article_fields(&form.title, &form.excerpt, &form.content)?;
     validate_export(&state,&form,&html).await?;
-    let translate = ai_provider::configured_translation(&state).await?;
     let mut tx = state.db.begin().await?;
     let (slug, lang): (String, String) = sqlx::query_as(
         "UPDATE blog_posts SET updated_at=clock_timestamp(),cover_url=nullif($3,''),dzen_draft=$4
@@ -680,9 +679,6 @@ pub async fn edit_post(
     attach_evidence(&mut tx,admin.user_id,None,Some(id),&form.evidence,&form.content).await?;
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
     crate::services::editorial::enqueue(&mut tx).await?;
-    if translate {
-        ai_service::enqueue_blog_translations(&mut tx, id, &lang).await?;
-    }
     tx.commit().await?;
     state.cache.bump_content();
     Ok(Redirect::to(&format!("/blog/{slug}")))
@@ -795,9 +791,6 @@ pub async fn publish_post(
     attach_evidence(&mut tx,admin.user_id,form.draft_id,Some(id),&form.evidence,&form.content).await?;
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
     crate::services::editorial::enqueue(&mut tx).await?;
-    if crate::services::ai_provider::configured_translation(&state).await? {
-        ai_service::enqueue_blog_translations(&mut tx, id, &form.source_lang).await?;
-    }
     tx.commit().await?;
     state.cache.bump_content();
     Ok(Redirect::to(&format!("/blog/{slug}")))

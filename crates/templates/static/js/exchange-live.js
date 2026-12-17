@@ -231,7 +231,9 @@
   if (taskWrap) {
     const slug = taskWrap.dataset.exchangeTaskSlug;
     openRoomWs(`/exchange/ws/tasks/${encodeURIComponent(slug)}`, (frame) => {
-      if (frame.type === 'bid_added') {
+      if (frame.type === 'translated' && frame.lang === document.documentElement.lang) {
+        document.dispatchEvent(new Event('miro:translation'));
+      } else if (frame.type === 'bid_added') {
         const already = frame.id && document.querySelector(`[data-bid-id="${CSS.escape(frame.id)}"]`);
         if (!already && typeof window.htmx?.ajax === 'function') {
           window.htmx.ajax('GET', window.location.pathname, {
@@ -257,7 +259,7 @@
 
   // 3) Exchange Deal Room WS
   const dealWrap = document.querySelector('[data-deal-id]');
-  if (dealWrap && document.querySelector('[data-deal-chat-list]')) {
+  if (dealWrap) {
     const dealId = dealWrap.dataset.dealId;
     openRoomWs(`/exchange/ws/deals/${encodeURIComponent(dealId)}`, (frame) => {
       if (frame.type === 'presence') {
@@ -266,11 +268,20 @@
           const n = Number(frame.viewers || 1);
           badge.textContent = n > 1 ? `${label(18)}: ${n}` : label(11);
         }
+      } else if (frame.type === 'translated' && frame.lang === document.documentElement.lang) {
+        const node = document.getElementById('deal-msg-' + frame.id)?.querySelector('[data-formatted]');
+        if (node) node.textContent = frame.body;
       } else if (frame.type === 'message_added' && frame.id) {
-        const list = document.querySelector('[data-deal-chat-list]');
-        if (!list || document.getElementById(`deal-msg-${frame.id}`)) return;
-        const empty = document.querySelector('[data-deal-chat-empty]');
-        if (empty) empty.remove();
+        let list = document.querySelector('[data-deal-chat-list]');
+        if (!list) {
+          const empty = document.querySelector('[data-deal-chat-empty]');
+          if (!empty) return;
+          list = document.createElement('ol');
+          list.dataset.dealChatList = '';
+          list.className = 'space-y-2.5 max-h-96 overflow-y-auto pr-1';
+          empty.replaceWith(list);
+        }
+        if (document.getElementById('deal-msg-' + frame.id)) return;
         const li = document.createElement('li');
         li.id = `deal-msg-${frame.id}`;
         li.dataset.dealMsgId = frame.id;

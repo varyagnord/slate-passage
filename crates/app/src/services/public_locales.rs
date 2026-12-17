@@ -18,31 +18,71 @@ struct Job {
     revision: String,
 }
 
+static READERS: LazyLock<moka::future::Cache<(bool,String,String),()>> = LazyLock::new(||
+    moka::future::Cache::builder().max_capacity(4096).time_to_live(Duration::from_secs(180)).build());
+static READY: LazyLock<tokio::sync::broadcast::Sender<(bool,String,String)>> =
+    LazyLock::new(||tokio::sync::broadcast::channel(256).0);
+
 pub async fn scheduler(state: AppState) {
-    let mut tick = tokio::time::interval(Duration::from_secs(120));
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now()+Duration::from_secs(120),Duration::from_secs(120));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        tick.tick().await;
-        if let Err(error) = schedule(&state).await {
-            tracing::warn!(%error, "Public locale scheduling failed");
+        let listen = async {
+            let mut l = sqlx::postgres::PgListener::connect(&state.config.database_url).await?;
+            l.eager_reconnect(false);
+            l.listen("miro_locale_change").await?;
+            Ok::<_,sqlx::Error>(l)
+        };
+        let Ok(mut listener) = listen.await else {
+            let _ = schedule(&state,true).await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            continue;
+        };
+        let mut sweep = true;
+        loop {
+            if let Err(error) = schedule(&state,sweep).await {
+                tracing::warn!(%error, "Public locale scheduling failed");
+            }
+            tokio::select! {
+                _ = tick.tick() => sweep=true,
+                event = listener.try_recv() => {
+                    if !matches!(event,Ok(Some(_))) {break}
+                    sweep=false;
+                }
+            }
         }
     }
 }
 
-async fn schedule(state: &AppState) -> anyhow::Result<()> {
+async fn schedule(state: &AppState, sweep:bool) -> anyhow::Result<()> {
     if !ai_provider::configured_translation(state).await? {
         return Ok(());
     }
     let settings = ai_provider::settings(state).await?;
     let langs: Vec<_> = SUPPORTED_LANGS.iter().map(|(code, _)| *code).collect();
+    let mut tx=state.db.begin().await?;
+    if !sweep && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM locale_outbox)").fetch_one(&mut *tx).await? {
+        return Ok(());
+    }
+    if sweep {
+        sqlx::query("DELETE FROM locale_memory WHERE ctid IN (SELECT ctid FROM locale_memory WHERE saved_at<now()-interval '30 days' LIMIT 1000)").execute(&mut *tx).await?;
+    }
+    let demand:Vec<String>=READERS.iter().map(|(key,_)|format!("{}:{}:{}",key.0,key.1,key.2)).collect();
     sqlx::query(
-        "WITH sources AS MATERIALIZED (
-            SELECT on_docs,path,source_lang,md5(content::text) AS revision
-            FROM translated_locale_inputs
-            WHERE (on_docs OR $2 OR path NOT LIKE '/forum/%')
-              AND (on_docs OR $3 OR path NOT LIKE '/exchange/%')
+        "WITH events AS (
+            DELETE FROM locale_outbox RETURNING on_docs,path,preferred
+         ), sources AS MATERIALIZED (
+            SELECT i.*,e.preferred FROM (
+              SELECT on_docs,path,source_lang,md5(content::text) AS revision
+              FROM translated_locale_inputs
+            ) i LEFT JOIN events e ON i.on_docs=e.on_docs AND split_part(i.path,'#',1)=e.path
+            WHERE ($4 OR e.path IS NOT NULL AND e.path<>'') AND (i.on_docs OR $2 OR i.path NOT LIKE '/forum/%')
+              AND (i.on_docs OR $3 OR i.path NOT LIKE '/exchange/%')
          )
-         INSERT INTO background_jobs(job_type,payload)
-         SELECT 'translate_public_locale',jsonb_build_object('host',s.on_docs,'path',s.path,'lang',l.lang,'revision',s.revision)
+         INSERT INTO background_jobs(job_type,payload,locale_priority)
+         SELECT 'translate_public_locale',jsonb_build_object('host',s.on_docs,'path',s.path,'lang',l.lang,'revision',s.revision),
+          CASE WHEN l.lang=s.preferred THEN 3 WHEN s.on_docs::text||':'||split_part(s.path,'#',1)||':'||l.lang=ANY($5) THEN 2
+          WHEN NOT $4 THEN 1 ELSE 0 END AS rank
          FROM sources s CROSS JOIN unnest($1::text[]) WITH ORDINALITY AS l(lang,priority)
          WHERE l.lang<>s.source_lang
            AND (s.on_docs OR s.path NOT LIKE '/blog/%' OR NOT EXISTS (SELECT 1 FROM public_locale_ready r WHERE r.on_docs=s.on_docs AND r.path=s.path AND r.lang=l.lang))
@@ -53,12 +93,13 @@ async fn schedule(state: &AppState) -> anyhow::Result<()> {
                  =(s.on_docs::text,s.path,l.lang,s.revision)
                AND (j.status IN ('queued','running') OR (j.status='failed' AND j.created_at>now()-interval '6 hours'))
            )
-         ORDER BY (s.path LIKE '/module/%#copy' OR s.path LIKE '/authors#bio/%') DESC,l.priority,s.on_docs,s.path LIMIT 32
+         ORDER BY rank DESC,(s.path LIKE '/module/%#copy' OR s.path LIKE '/authors#bio/%') DESC,l.priority,s.on_docs,s.path LIMIT 128
          ON CONFLICT ((payload->>'host'),(payload->>'path'),(payload->>'lang'),(payload->>'revision'))
              WHERE job_type='translate_public_locale' AND status IN ('queued','running','done')
-         DO UPDATE SET status='queued',attempts=0,run_after=now(),created_at=now(),last_error=NULL
+         DO UPDATE SET status='queued',locale_priority=excluded.locale_priority,attempts=0,run_after=now(),created_at=now(),last_error=NULL
              WHERE background_jobs.status='done' ",
-    ).bind(langs).bind(settings.forum_translation).bind(settings.exchange_translation).execute(&state.db).await?;
+    ).bind(langs).bind(settings.forum_translation).bind(settings.exchange_translation).bind(sweep).bind(demand).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -104,9 +145,9 @@ pub async fn translate(state: &AppState, job_id: Uuid, payload: &Value) -> anyho
         job.lang,
     );
     // A malformed array should not repeatedly block a whole page.
-    let retry: bool = sqlx::query_scalar("SELECT attempts>1 FROM background_jobs WHERE id=$1")
-        .bind(job_id).fetch_optional(&state.db).await?.unwrap_or(false);
-    let (bytes, count) = if retry {(850, 8)} else {(1900,24)};
+    let attempt: i32 = sqlx::query_scalar("SELECT attempts FROM background_jobs WHERE id=$1")
+        .bind(job_id).fetch_optional(&state.db).await?.unwrap_or(1);
+    let (bytes,count)=match attempt {1=>(1900,24),2=>(850,8),_=>(420,2)};
     let mut segments = Vec::new();
     let ranges: Vec<_> = items.iter().map(|text| {
         let start = segments.len();
@@ -114,28 +155,46 @@ pub async fn translate(state: &AppState, job_id: Uuid, payload: &Value) -> anyho
         start..segments.len()
     }).collect();
     let items = segments;
-    let mut translations = Vec::with_capacity(items.len());
+    // Per-page de-duplication, one bulk lookup and one upsert per successful batch.
+    // User-authored fragments never seed translations of trusted documentation.
+    let scope=if job.host {"docs"} else if job.path.contains('#') || job.path.starts_with("/forum/") || job.path.starts_with("/exchange/") {"community"} else {"catalog"};
+    let namespace=format!("v1:{scope}:{source}");
+    let mut seen=std::collections::HashSet::new();
+    let unique:Vec<&str>=items.iter().map(|s|s.trim()).filter(|s|!s.is_empty() && seen.insert(*s)).collect();
+    let mut memory:std::collections::HashMap<String,String>=sqlx::query_as::<_,(String,String)>(
+        "SELECT part,translated FROM unnest($3::text[]) part JOIN locale_memory
+         ON source_lang=$1 AND lang=$2 AND digest=sha256(convert_to(part,'UTF8'))")
+        .bind(&namespace).bind(&job.lang).bind(&unique).fetch_all(&state.db).await?.into_iter()
+        .filter(|(k,v)| faithful(k,v,&job.lang)).collect();
+    let missing:Vec<_>=unique.into_iter().filter(|s|!memory.contains_key(*s)).collect();
     let mut start = 0;
-    while start < items.len() {
-        let mut end = start + 1;
-        let mut size = items[start].len();
-        while end < items.len() && size + items[end].len() < bytes && end - start < count {
-            size += items[end].len();
-            end += 1;
+    while start < missing.len() {
+        let mut end=start+1;
+        let mut size=missing[start].len();
+        while end<missing.len() && size+missing[end].len()<bytes && end-start<count {
+            size+=missing[end].len();end+=1;
         }
-        let input = serde_json::to_string(&items[start..end])?;
-        ensure!(ai_provider::reserve(state, &provider.settings, None,
-                (size / 2) as i64 + i64::from(provider.settings.output_tokens) + 300).await?,
-                "Daily translation limit reached");
-        let text = provider.complete(&format!("{job_id}:locale:{start}:{end}"), &system, &input).await?;
-        let normalized = text.trim().trim_start_matches("```json").trim_end_matches("```").trim();
-        let translated: Vec<String> = serde_json::from_str(normalized)?;
-        ensure!(translated.len() == end-start && items[start..end].iter().zip(&translated)
-                .all(|(from, to)| faithful(from,to,&job.lang)),
-                "Invalid translation batch");
-        translations.extend(translated);
-        start = end;
+        let batch=&missing[start..end];
+        let input=serde_json::to_string(batch)?;
+        ensure!(ai_provider::reserve(state,&provider.settings,None,
+            size as i64+i64::from(provider.settings.output_tokens)+300).await?,"Daily translation limit reached");
+        let text=if provider.external.is_none() && provider.settings.model=="easypro" && crate::routes::writing::local_available(){
+            crate::routes::writing::local_batch(&system,&input,provider.settings.output_tokens.try_into()?).await?
+        }else{
+            provider.complete(&format!("{job_id}:locale:{attempt}:{start}:{end}"),&system,&input).await?
+        };
+        let normalized=text.trim().trim_start_matches("```json").trim_end_matches("```").trim();
+        let translated:Vec<String>=serde_json::from_str(normalized)?;
+        ensure!(translated.len()==batch.len() && batch.iter().zip(&translated).all(|(from,to)| faithful(from,to,&job.lang)),"Invalid translation batch");
+        sqlx::query("INSERT INTO locale_memory(source_lang,lang,digest,translated)
+            SELECT $1,$2,sha256(convert_to(part,'UTF8')),val FROM unnest($3::text[],$4::text[]) AS b(part,val)
+            WHERE EXISTS(SELECT FROM translated_locale_inputs WHERE on_docs=$5 AND path=$6 AND md5(content::text)=$7)
+            ON CONFLICT DO NOTHING").bind(&namespace).bind(&job.lang).bind(batch).bind(&translated)
+            .bind(job.host).bind(&job.path).bind(&job.revision).execute(&state.db).await?;
+        memory.extend(batch.iter().map(|s|s.to_string()).zip(translated));
+        start=end;
     }
+    let translations:Vec<_>=items.iter().map(|s|memory.get(s.trim()).map_or("",String::as_str)).collect();
 
     let translations: Vec<String> = ranges.into_iter().map(|range| {
         let mut result = String::new();
@@ -168,10 +227,13 @@ pub async fn translate(state: &AppState, job_id: Uuid, payload: &Value) -> anyho
          WHERE on_docs=$1 AND path=$2 AND md5(content::text)=$4
          ON CONFLICT(on_docs,path,lang) DO UPDATE SET revision=EXCLUDED.revision,title=EXCLUDED.title,
                 summary=EXCLUDED.summary,body_html=EXCLUDED.body_html,fields=EXCLUDED.fields,updated_at=now()",
-    ).bind(job.host).bind(&job.path).bind(job.lang).bind(job.revision)
+    ).bind(job.host).bind(&job.path).bind(&job.lang).bind(&job.revision)
         .bind(translations[0].trim()).bind(translations[1].trim()).bind(body).bind(Value::Object(fields)).execute(&state.db).await?;
     if updated.rows_affected() != 0 {
         state.cache.bump_locale();
+        let page=job.path.split('#').next().unwrap_or_default();
+        let _=READY.send((job.host,page.to_owned(),job.lang));
+        super::indexnow::wake();
         if !job.host && (job.path.starts_with("/catalog/") || job.path.starts_with("/#menu/")) {
             state.presentation.layout.invalidate();
         }
@@ -180,7 +242,7 @@ pub async fn translate(state: &AppState, job_id: Uuid, payload: &Value) -> anyho
 }
 
 // Keep each field's index stable, including empty summaries. Never cut a URL or word.
-fn segment_text<'a>(mut text: &'a str, limit: usize, output: &mut Vec<&'a str>) {
+pub(super) fn segment_text<'a>(mut text: &'a str, limit: usize, output: &mut Vec<&'a str>) {
     while text.len() > limit {
         let head = &text[..text.floor_char_boundary(limit)];
         let Some((pos, space)) = head.char_indices().rev().find(|(_, c)| c.is_whitespace())
@@ -296,7 +358,7 @@ mod tests {
 }
 
 /// Keep commercial figures and visible URLs intact, allowing locale-specific grouping.
-fn faithful(source:&str,target:&str,lang:&str)->bool{
+pub(super) fn faithful(source:&str,target:&str,lang:&str)->bool{
     fn figures(text: &str, grouping: Option<char>) -> std::collections::BTreeSet<String> {
         static FIGURES: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"[0-9]+(?:[ ,\x{00a0}\x{202f}][0-9]{3})*(?:[.,][0-9]+)*")
@@ -345,4 +407,37 @@ fn translation_keeps_figures_and_links(){
     assert!(!faithful("PHP 8.3","PHP 8.4"));
     assert!(!faithful("Цена","Price https://example.com"));
     assert!(!faithful("Наличие"," "));
+}
+
+#[derive(Deserialize)]
+pub struct Watch {path:String,lang:String}
+
+pub async fn watch<const DOCS:bool>(
+    axum::extract::Query(Watch{path,lang}):axum::extract::Query<Watch>
+)->Result<axum::response::Response,crate::error::AppError>{
+    use axum::response::{Sse,IntoResponse,sse::{Event,KeepAlive}};
+    static LIMIT:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(512);
+    if !crate::i18n::is_supported(&lang)||path.len()>240||!path.starts_with('/')
+        ||path.contains(['#','?','%','\\'])||path.contains("..")
+        ||(!DOCS&&!["/forum/","/blog/","/exchange/tasks/","/news/","/module/","/catalog/"].iter().any(|prefix|path.starts_with(prefix))){
+        return Err(crate::error::AppError::NotFound)
+    }
+    let Ok(permit)=LIMIT.try_acquire() else{return Ok(axum::http::StatusCode::NO_CONTENT.into_response())};
+    let mut rx=READY.subscribe();
+    let key=(DOCS,path,lang);
+    READERS.insert(key.clone(),()).await;
+    let stream=futures_util::stream::once(async move {
+        let _slot=permit;
+        let ready=tokio::time::timeout(Duration::from_secs(150),async {
+            while let Ok(changed)=rx.recv().await {
+                if changed==key{return true}
+            }
+            false
+        }).await.unwrap_or(false);
+        Ok::<_,std::convert::Infallible>(Event::default().data(if ready{"ready"}else{"idle"}))
+    });
+    let mut response=Sse::new(stream).keep_alive(KeepAlive::default()).into_response();
+    response.headers_mut().insert("x-accel-buffering",axum::http::HeaderValue::from_static("no"));
+    response.headers_mut().insert("cache-control",axum::http::HeaderValue::from_static("private, no-store, no-transform"));
+    Ok(response)
 }

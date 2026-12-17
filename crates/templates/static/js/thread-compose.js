@@ -299,6 +299,11 @@
       try { frame = JSON.parse(event.data); } catch { return; }
       if (!frame || typeof frame.type !== 'string') return;
 
+      if (frame.type === 'translated' && frame.message) {
+        const node = document.getElementById('msg-' + frame.message.id)?.querySelector('[data-message-body]');
+        if (node) node.replaceChildren(...buildMessageItem(frame.message).querySelector('[data-message-body]').childNodes);
+        return;
+      }
       if (frame.type === 'message' && frame.message) {
         appendMessages([frame.message]);
         if (!frame.message.own && !document.hidden) {

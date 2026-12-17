@@ -815,7 +815,7 @@ pub async fn module_detail(
         }
     };
     let (reviews_rows, mut downloads, checkout_available, relations, can_review, compatibility_filters, related_posts, related_topics) = tokio::try_join!(
-        super::reviews::load_module_reviews_cached(&state, id),
+        super::reviews::load_module_reviews_cached(&state, id,&lang),
         super::downloads::available(&state, id, module.is_free, buyer),
         checkout,
         async {
