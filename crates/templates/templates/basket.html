@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}{{ "Корзина"|tr }} · Мир OpenCart{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-5xl" data-cart-page>
+  <a class="admin-link inline-flex min-h-11 items-center" href="{{ ""|locale_prefix }}/catalog">← {{ "Каталог"|tr }}</a>
+  <h1 class="my-5 text-3xl font-extrabold tracking-tight md:text-4xl">{{ "Корзина"|tr }} <span class="text-(--muted)">{{ items.len() }}</span></h1>
+  {% if items.is_empty() %}
+  <section class="surface grid justify-items-center gap-5 py-14 text-center">
+    <span class="text-5xl" aria-hidden="true">{{ ""|planet|safe }}</span>
+    <h2 class="text-xl font-bold">{{ "Корзина пуста"|tr }}</h2>
+    <a class="primary-button" href="{{ ""|locale_prefix }}/catalog">{{ "Каталог"|tr }} →</a>
+  </section>
+  {% else %}
+  <div class="grid items-start gap-6 lg:grid-cols-[1fr_21rem]">
+    <section class="min-w-0 overflow-hidden rounded-2xl border border-(--border) bg-white">
+      {% for item in items %}
+      <article class="flex items-center gap-3 border-b border-(--border) p-4 last:border-0 sm:gap-5 sm:p-6" data-cart-row="{{ item.slug }}">
+        <span aria-hidden="true" class="hidden size-12 shrink-0 place-items-center rounded-xl bg-blue-50 text-lg font-bold text-blue-700 sm:grid">{{ loop.index }}</span>
+        <div class="min-w-0 flex-1">
+          <a class="font-bold wrap-anywhere hover:text-blue-700" href="{{ ""|locale_prefix }}/module/{{ item.slug }}">{{ item.title }}</a>
+          <div class="mt-1 text-sm text-(--muted)">{{ "Лицензии"|tr }} · 1</div>
+        </div>
+        <span class="font-bold whitespace-nowrap tabular-nums">{{ item.price }}</span>
+        <button type="button" class="size-11 shrink-0 cursor-pointer rounded-xl text-xl text-(--muted) hover:bg-red-50 hover:text-red-700" data-remove="{{ item.slug }}" aria-label="{{ "Удалить"|tr }} · {{ item.title }}">×</button>
+      </article>
+      {% endfor %}
+    </section>
+    <aside class="surface space-y-5 lg:sticky lg:top-24">
+      <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="text-lg font-bold">{{ "Итого"|tr }}</h2><strong class="text-2xl tabular-nums">{{ total }}</strong></div>
+      <p class="text-sm leading-6 text-(--muted)">{{ "На каждый модуль оформляется отдельный заказ. Цена за одну лицензию."|tr }}</p>
+      {% if let Some(first) = items.first() %}<a class="primary-button w-full" href="{{ ""|locale_prefix }}/checkout/{{ first.slug }}">{{ "К оформлению"|tr }} →</a>{% endif %}
+    </aside>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -914,6 +914,7 @@ pub struct AdminBlogTemplate {
 #[derive(Template)]
 #[template(path = "checkout.html")]
 pub struct CheckoutTemplate {
+    pub basket: Option<Basket>,
     pub single_card:bool,
     pub card: bool,
     pub company_card: bool,
@@ -1815,3 +1816,8 @@ pub struct NewsRun {
 pub struct NewsroomTemplate {
  pub lang:String,pub revision:i64,pub c:NewsConfig,pub password:bool,pub key:bool,pub rows:Vec<NewsRun>,
 }
+
+pub struct BasketItem { pub slug:String, pub title:String, pub price:Kopecks }
+#[derive(Template)]
+#[template(path="basket.html")]
+pub struct Basket { pub lang:String, pub items:Vec<BasketItem>, pub total:Kopecks }

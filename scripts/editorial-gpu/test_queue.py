@@ -87,3 +87,16 @@ class QueueTest(unittest.TestCase):
             ids = list(workers.map(lambda _: self.request(),range(20)))
         self.assertEqual(len(set(ids)),1)
         self.assertEqual(len(q.claim(self.root,"unique")),1)
+
+    def test_edit_isolated_from_generation_and_other_owners(self):
+        image = b"private input"
+        job = q.command(self.root, "submit", self.owner, self.key, "A green mug", image)
+        self.assertEqual(q.claim(self.root,"ordinary"), [])
+        with self.assertRaises(ValueError):
+            q.command(self.root,"submit", self.owner, self.key, "A green mug", b"changed")
+        with self.assertRaises(ValueError):
+            self.request("status", owner=self.other, key=job)
+        self.assertEqual(q.claim_edit(self.root,"edit"), (job,"A green mug",image))
+        self.assertIsNone(q.claim_edit(self.root,"double"))
+        q.finish(self.root,"edit",[job],self.root,False)
+        self.assertEqual(self.request("status",key=job),"failed")

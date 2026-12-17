@@ -73,11 +73,11 @@ const LEGAL: &[&str] = &[
 ];
 const AUTH: &[&str] = &[
     "/auth/login", "/auth/register", "/auth/forgot", "/auth/email",
-    "/auth/email-login", "/auth/social-email", "/auth/email-confirm", "/account",
+    "/auth/email-login", "/auth/social-email", "/auth/email-confirm", "/account", "/cart",
 ];
 
 pub fn is_private_noindex_route(route: &str) -> bool {
-    route == "/checkout" || route.starts_with("/checkout/")
+    route == "/cart" || route == "/checkout" || route.starts_with("/checkout/")
         || route == "/messages" || route.starts_with("/messages/")
         || route == "/account" || route.starts_with("/account/")
         || route == "/seller" || route.starts_with("/seller/")

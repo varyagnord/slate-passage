@@ -1,0 +1,94 @@
+{
+  "device": "RTX 3090",
+  "size": [
+    1280,
+    720
+  ],
+  "torch": "2.11.0+cu128",
+  "seeds": [
+    416,
+    417,
+    418
+  ],
+  "z": {
+    "sdpa": {
+      "seconds": [
+        8.187,
+        7.989,
+        8.007
+      ],
+      "peak_allocated_mib": 14141,
+      "ssim_vs_sdpa_avif_yuv444p": null
+    },
+    "efficient_math": {
+      "seconds": [
+        8.485,
+        8.499,
+        8.519
+      ],
+      "peak_allocated_mib": 14141,
+      "ssim_vs_sdpa_avif_yuv444p": [
+        0.985008,
+        0.986418,
+        0.986387
+      ]
+    },
+    "compile_repeated_blocks": {
+      "seconds": [
+        24.892,
+        6.698,
+        6.778
+      ],
+      "peak_allocated_mib": 14139,
+      "ssim_vs_sdpa_avif_yuv444p": [
+        0.983095,
+        0.975992,
+        0.989069
+      ]
+    }
+  },
+  "edit": {
+    "light4": {
+      "inputs": [
+        1,
+        4,
+        8,
+        13,
+        14,
+        16
+      ],
+      "load_s": 297.145,
+      "render_s": [
+        10.745,
+        10.678,
+        10.726,
+        10.769,
+        10.813,
+        10.857
+      ],
+      "through_avif_s": 365.13,
+      "warm_qwen_s": 39.96
+    },
+    "light8": {
+      "inputs": [
+        1,
+        4,
+        8,
+        13,
+        14,
+        16
+      ],
+      "load_s": 281.219,
+      "render_s": [
+        21.111,
+        21.168,
+        21.284,
+        21.403,
+        21.443,
+        21.595
+      ],
+      "through_avif_s": 412.264,
+      "warm_qwen_s": 158.38
+    }
+  }
+}

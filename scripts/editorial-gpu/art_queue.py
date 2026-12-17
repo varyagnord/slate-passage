@@ -26,6 +26,7 @@ def queue(home):
             digest TEXT NOT NULL, prompt TEXT, state TEXT NOT NULL, batch TEXT,
             created INTEGER NOT NULL, updated INTEGER NOT NULL, result BLOB,
             UNIQUE(owner,idem))""")
+        db.execute("CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, source BLOB NOT NULL)")
         db.execute("BEGIN IMMEDIATE")
         now = int(time.time())
         db.execute("DELETE FROM jobs WHERE updated<? AND state IN ('expired','cancelled','failed')", (now-86400,))
@@ -33,12 +34,13 @@ def queue(home):
                     WHERE (state='ready' AND updated<?) OR
                           (state IN ('queued','running') AND updated<?)""", (now, now-3600, now-1200))
         yield db
+        db.execute("DELETE FROM inputs WHERE id NOT IN (SELECT id FROM jobs WHERE state IN ('queued','running'))")
         db.commit()
     finally:
         db.close()
 
 
-def command(home, action, owner, key, prompt=None):
+def command(home, action, owner, key, prompt=None, source=None):
     """Owner is derived by the authenticated gateway, never by its customer."""
     if not re.fullmatch("[0-9a-f]{64}", owner) or not re.fullmatch("[0-9a-f]{32}", key):
         raise ValueError("Invalid scope or key")
@@ -47,7 +49,9 @@ def command(home, action, owner, key, prompt=None):
         if action == "submit":
             if not isinstance(prompt, str) or not 8 <= len(prompt.strip()) <= len(prompt) <= 900:
                 raise ValueError("Invalid scene")
-            digest = hashlib.sha256(prompt.encode()).hexdigest()
+            if source is not None and not 0 < len(source) <= 2097152:
+                raise ValueError("Invalid source")
+            digest = hashlib.sha256(prompt.encode() + (b"\0" + source if source else b"")).hexdigest()
             row = db.execute("SELECT id,digest FROM jobs WHERE owner=? AND idem=?", (owner,key)).fetchone()
             if row:
                 if row["digest"] != digest:
@@ -59,6 +63,8 @@ def command(home, action, owner, key, prompt=None):
             job = uuid.uuid4().hex
             db.execute("INSERT INTO jobs VALUES (?,?,?,?,?,'queued',NULL,?,?,NULL)",
                        (job,owner,key,digest,prompt,now,now))
+            if source:
+                db.execute("INSERT INTO inputs VALUES(?,?)",(job,source))
             return job
         if action == "cancel":
             db.execute("""UPDATE jobs SET state='cancelled', prompt=NULL, updated=?
@@ -76,12 +82,25 @@ def claim(home, batch):
         return []
     with queue(home) as db:
         # Keep six places for editorial. Round-robin within each bounded batch.
-        rows = db.execute("""SELECT id,prompt FROM jobs WHERE state='queued'
+        rows = db.execute("""SELECT id,prompt FROM jobs WHERE state='queued' AND id NOT IN (SELECT id FROM inputs)
             ORDER BY row_number() OVER (PARTITION BY owner ORDER BY created,rowid),created,rowid
             LIMIT 6""").fetchall()
         db.executemany("UPDATE jobs SET state='running', batch=?, updated=? WHERE id=?",
                        [(batch,int(time.time()),r["id"]) for r in rows])
         return [(r["id"],r["prompt"]) for r in rows]
+
+
+def claim_edit(home, batch):
+    if not (home / "jobs/images.sqlite").exists():
+        return None
+    with queue(home) as db:
+        row=db.execute("""SELECT j.id,j.prompt,i.source FROM jobs j JOIN inputs i ON i.id=j.id
+                  WHERE j.state='queued' ORDER BY j.created,j.rowid LIMIT 1""").fetchone()
+        if not row:
+            return None
+        db.execute("UPDATE jobs SET state='running',batch=?,updated=? WHERE id=?",
+                   (batch,int(time.time()),row["id"]))
+        return tuple(row)
 
 
 def finish(home, batch, ids, run, ready):

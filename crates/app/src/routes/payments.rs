@@ -71,7 +71,7 @@ pub async fn checkout(
 ) -> Result<Response, AppError> {
     let module = match get_module(&state.db, &slug).await {
         Ok(module) => module,
-        Err(AppError::NotFound) => return super::cloud_checkout::checkout(state,lang,slug,headers).await,
+        Err(AppError::NotFound) => return super::cloud_checkout::checkout(state,lang,slug,headers,None).await,
         Err(err) => return Err(err),
     };
     let (demo_enabled, discounts) = tokio::try_join!(
@@ -92,6 +92,7 @@ pub async fn checkout(
     let request_id = Uuid::new_v4();
 
     Ok(visitor::no_store(HtmlTemplate(CheckoutTemplate {
+        basket: None,
         single_card:false,
         lang,
         slug,

@@ -3,6 +3,7 @@
 import gc
 import hashlib
 import json
+import re
 import os
 import subprocess
 import sys
@@ -145,7 +146,24 @@ if __name__ == "__main__":
     from PIL import Image, ImageStat
 
     suite = sys.argv[1:2] in (["suite8"], ["suite16"], ["text8"])
-    if suite:
+    api = bool(re.fullmatch("[0-9a-f]{32}",sys.argv[1]))
+    lightning = sys.argv[1] in ("light4", "light8")
+    steps = int(sys.argv[1][-1]) if lightning else 40
+    passes = 1 if lightning else 2
+    if lightning:
+        task = sys.argv[1]
+        adapter = root / f"models/lightning/Qwen-Image-Edit-2511-Lightning-{steps}steps-V1.0-bf16.safetensors"
+        if adapter.stat().st_size != 849608296:
+            raise ValueError("Missing adapter")
+        indices = [1,4,8,13,14,16]
+        sources = [root / f"experiments/cases/{i:02}.avif" for i in indices]
+        inputs = [(src, read_prompt(src)) for src in sources]
+        out,_,_,path = validate(root,["edit8",*sys.argv[2:]],sources[0],task)
+    elif api:
+        task=sys.argv[1]
+        out,src,prompt,path=validate(root,["edit8",*sys.argv[2:]],root/"jobs"/(task+".avif"),task)
+        inputs=[(src,prompt)]
+    elif suite:
         task = sys.argv[1]
         inputs = suite_inputs(root, text_only=task == "text8")
         out, _, _, path = validate(
@@ -171,16 +189,22 @@ if __name__ == "__main__":
     if sys.argv[-1] == "--check":
         sys.exit(0)
     out.mkdir(mode=0o700)
-    int8 = sys.argv[1] in ("edit8", "suite8", "text8")
+    int8 = api or lightning or sys.argv[1] in ("edit8", "suite8", "text8")
     start = time.monotonic()
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from model_cache import stop_reason, swapout
 
     # Overlap the first encoder read with importing the CUDA runtime. Limit the
     # working set to one shard and keep all reads inside our service cgroup.
     def preheat():
+        before = swapout()
         first = next(iter(sorted((path / "text_encoder").glob("*.safetensors"))))
         with first.open("rb") as f, ThreadPoolExecutor(max_workers=3) as pool:
             size = min(first.stat().st_size, 4096 << 20)
             for offset in range(0, size, 96 << 20):
+                if stop_reason(False, before):
+                    return
                 group = [
                     pool.submit(touch, f.fileno(), i, min(size - i, 8 << 20))
                     for i in range(offset, min(offset + (96 << 20), size), 8 << 20)
@@ -227,6 +251,7 @@ if __name__ == "__main__":
     )
 
     def warm_qwen():
+        before = swapout()
         # Keep read-ahead bounded; never write into or change the shared Qwen model.
         modelroot = Path("/opt/models/qwen4-atx-4.6")
         files = [
@@ -245,7 +270,7 @@ if __name__ == "__main__":
                         .split("MemAvailable:")[1]
                         .split()[0]
                     )
-                    if mem < 5 * 1024 * 1024:
+                    if mem < 5 * 1024 * 1024 or stop_reason(False, before):
                         print("prefetch paused", size, flush=True)
                         return
                     tasks = [
@@ -327,7 +352,7 @@ if __name__ == "__main__":
             self.n = 0
 
         def forward(self, x):
-            val = self.values[self.n // 2]
+            val = self.values[self.n // passes]
             self.n += 1
             return val
 
@@ -357,7 +382,7 @@ if __name__ == "__main__":
             )
         mu = calculate_shift(1280 * 720 // 256, 256, 8192, 0.5, 0.9)
         scheduler.set_timesteps(
-            sigmas=np.linspace(1.0, 1 / 40, 40), device=device, mu=mu
+            sigmas=np.linspace(1.0, 1 / steps, steps), device=device, mu=mu
         )
         pairs = (
             torch.stack([scheduler.timesteps, scheduler.timesteps * 0], dim=1).to(dtype)
@@ -376,6 +401,8 @@ if __name__ == "__main__":
         # Pack each block into one pinned region. Individual pin_memory()
         # allocations round 18/72 MiB matrices up to 32/128 MiB on this runtime.
         pools = {}
+        from safetensors.torch import load_file
+        adapters = load_file(adapter) if lightning else {}
         todo = set(net.state_dict())
         count = 0
         for i, shard in enumerate(sorted(folder.glob("*.safetensors"))):
@@ -397,6 +424,12 @@ if __name__ == "__main__":
                     advance(offset)
                     if tensor.shape != getattr(layer, field).shape:
                         raise ValueError(name)
+                    if field == "weight" and parent + ".alpha" in adapters:
+                        down = adapters.pop(parent + ".lora_down.weight").to(device,dtype)
+                        up = adapters.pop(parent + ".lora_up.weight").to(device,dtype)
+                        scale = adapters.pop(parent + ".alpha").item()/down.shape[0]
+                        tensor = torch.addmm(tensor.to(device,dtype), up, down, alpha=scale)
+                        del up,down
                     block = parent.split(".")
                     stage = (
                         not int8
@@ -443,7 +476,7 @@ if __name__ == "__main__":
             evict([shard])
             torch.cuda.empty_cache()
             mark("shard_" + str(i))
-        if todo or count != 840:
+        if adapters or todo or count != 840:
             raise ValueError((len(todo), count))
         if not int8:
             if len(pools) != 19 or any(t.numel() for t in pools.values()):
@@ -493,7 +526,7 @@ if __name__ == "__main__":
                     CONDITION_IMAGE_SIZE, img.width / img.height
                 )
                 cond = [pipe.image_processor.resize(img, h, w)]
-                for prefix, instruction in [("", prompt), ("negative_", " ")]:
+                for prefix, instruction in [("", prompt), ("negative_", " ")][:passes]:
                     v, mask = pipe.encode_prompt(
                         prompt=instruction, image=cond, device=device
                     )
@@ -532,11 +565,11 @@ if __name__ == "__main__":
                 raise RuntimeError("Schedule changed")
             if i == 0 or (i + 1) % 5 == 0:
                 mark(prefix + "step_" + str(i + 1))
-            if i == 19 and idx == len(cases) - 1 and not (suite and int8):
+            if i == steps//2-1 and idx == len(cases) - 1 and not (suite and int8):
                 tasks.append(warming.submit(warm_qwen))
-            if i == 39:
+            if i == steps-1:
                 if not all(
-                    m.n == 80
+                    m.n == steps*passes
                     for m in pipe.transformer.modules()
                     if isinstance(m, ByStep)
                 ):
@@ -552,7 +585,7 @@ if __name__ == "__main__":
 
         latents = []
         for idx, ((img, _), args) in enumerate(zip(cases, conditions, strict=True)):
-            prefix = f"case_{offset + idx + 1:02}_" if suite else ""
+            prefix = f"case_{offset + idx + 1:02}_" if suite or lightning else ""
             torch.cuda.reset_peak_memory_stats()
             mark(prefix + "start")
             latent = pipe(
@@ -561,10 +594,10 @@ if __name__ == "__main__":
                 **args,
                 width=1280,
                 height=720,
-                true_cfg_scale=4.0,
-                num_inference_steps=40,
+                true_cfg_scale=1.0 if lightning else 4.0,
+                num_inference_steps=steps,
                 generator=torch.Generator(device=device).manual_seed(
-                    416 + offset + idx
+                    415 + indices[idx] if lightning else 416 + offset + idx
                 ),
                 callback_on_step_end=step,
             ).images
@@ -594,18 +627,25 @@ if __name__ == "__main__":
             if image.size != (1280, 720) or max(ImageStat.Stat(image).stddev) < 4:
                 raise RuntimeError("Invalid result")
             image.save(
-                out / (f"{offset + i + 1:02}.avif" if suite else "edited.avif"),
+                out / (f"{indices[i]:02}.avif" if lightning else f"{offset + i + 1:02}.avif" if suite else ("cover-0.avif" if api else "edited.avif")),
                 quality=86,
             )
             if suite:
                 (out / f"latent-{i}.safetensors").unlink()
         mark("finished")
+        # A validated API result does not depend on the language model prefetch.
+        # The global GPU lock still excludes other jobs until restore succeeds.
+        if api:
+            marker = out / ".complete.tmp"
+            marker.write_text(path.name)
+            marker.replace(out / ".complete")
         for task in tasks:
             try:
                 task.result()
             except OSError:
                 print("Qwen prefetch unavailable", flush=True)
         warming.shutdown()
-        (out / ".complete").write_text(digest if suite else path.name)
+        if not api:
+            (out / ".complete").write_text(digest if suite else path.name)
 
     main()

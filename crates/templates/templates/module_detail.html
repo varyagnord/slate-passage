@@ -54,7 +54,12 @@
       {% endif %}
 
       {% if checkout_available %}
+      {% if !is_demo %}
+      <a class="primary-button w-full" data-cart-add="{{ slug }}" data-cart="{{ ""|locale_prefix }}/cart" data-buy="{{ ""|locale_prefix }}/checkout/{{ slug }}" data-add="{{ "В корзину"|tr }}" data-open="{{ "Открыть корзину"|tr }} →" aria-live="polite" href="{{ ""|locale_prefix }}/checkout/{{ slug }}" rel="nofollow">{{ "Купить сразу"|tr }}</a>
+      <a hidden data-cart-now class="admin-link flex min-h-11 items-center justify-center text-sm" href="{{ ""|locale_prefix }}/checkout/{{ slug }}" rel="nofollow">{{ "Купить сразу"|tr }}</a>
+      {% else %}
       <a href="/checkout/{{ slug }}" rel="nofollow" hx-preload="mousedown" class="primary-button w-full">{{ "Купить лицензию"|tr }}</a>
+      {% endif %}
       {% if is_demo %}<p class="text-xs text-(--muted)">{{ "Тестовый заказ без списания денег."|tr }}</p>{% endif %}
       {% else if !is_free && downloads.is_empty() %}
       <p class="text-sm text-(--muted)">{{ "Оформление заказа сейчас недоступно."|tr }}</p>

@@ -84,6 +84,7 @@
   <script src="{{ "/static/js/htmx.min.js"|asset }}" defer fetchpriority="low"></script>
   <script src="{{ "/static/js/hx-preload.min.js"|asset }}" defer fetchpriority="low"></script>
   <script src="{{ "/static/js/live-hub.js"|asset }}" defer fetchpriority="low"></script>
+  <script defer src="{{ "/static/js/basket.js"|asset }}"></script>
   {% block head_scripts %}{% endblock %}
   <script src="{{ "/static/js/navigation.js"|asset }}" defer fetchpriority="low" data-search-src="{{ "/static/js/module-search.js"|asset }}"{% if !page.vitals_group().is_empty() %} data-vitals-page="{{ page.vitals_group() }}" data-vitals-src="{{ "/static/js/web-vitals.js"|asset }}" data-analytics-src="{{ "/static/js/promotion-analytics.js"|asset }}"{% endif %}></script>
 </head>
@@ -94,7 +95,7 @@
       <a href="{{ marketplace }}{{ ""|locale_prefix }}/" data-site-home class="mr-auto inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md text-lg font-extrabold tracking-tight whitespace-nowrap text-(--ink) focus-visible:outline-2 focus-visible:outline-(--accent) md:mr-0 lg:text-xl">
         {% let mark = ""|brand_mark %}
         <span aria-hidden="true" class="brand-mark{% if mark.1 %} brand-tint{% endif %}">{% if mark.0.is_empty() %}{{ ""|planet|safe }}{% else %}<img src="{{ mark.0 }}" width="38" height="38" alt="">{% endif %}</span>
-        <span class="brand-wordmark" lang="ru">Мир OpenCart</span>
+        <span class="brand-wordmark max-sm:sr-only" lang="ru">Мир OpenCart</span>
       </a>
       {{ module_search(marketplace, "header-module-search", true) }}
       <details data-site-menu class="shrink-0 md:ms-auto lg:hidden">
@@ -105,6 +106,10 @@
         </div>
       </details>
       <div class="flex shrink-0 items-center lg:ms-auto">
+        <a href="{{ marketplace }}{{ header_locale_prefix }}/cart" aria-label="{{ "Корзина"|tr }}" class="relative inline-grid size-11 shrink-0 place-items-center rounded-xl hover:bg-blue-50 hover:text-blue-700">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h3l3 13h11l3-9H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></svg>
+          <span hidden data-cart-count class="absolute end-0 top-0 rounded-full bg-blue-700 px-1.5 text-xs font-bold text-white"></span>
+        </a>
         {% block account %}
         {% if page.on_docs %}
         <a href="{{ marketplace }}{{ header_locale_prefix }}/account" class="primary-button min-h-11 whitespace-nowrap">{{ "Аккаунт"|tr }}</a>

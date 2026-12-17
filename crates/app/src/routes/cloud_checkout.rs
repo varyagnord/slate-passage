@@ -306,6 +306,7 @@ pub async fn checkout(
     lang: String,
     slug: String,
     headers: HeaderMap,
+    basket: Option<miropencart_templates::Basket>,
 ) -> Result<Response, AppError> {
     let Some(buyer) = customer::current(&state, &headers).await? else {
         return Ok(visitor::no_store(Redirect::to(&format!("/auth/login?next=/checkout/{slug}"))));
@@ -347,6 +348,12 @@ pub async fn checkout(
         "SELECT min_qty,discount_percent FROM module_volume_discounts WHERE module_id=$1 ORDER BY min_qty"
     ).bind(product.id).fetch_all(&state.db).await?;
     Ok(visitor::no_store(HtmlTemplate(CheckoutTemplate {
+        basket: if smoke { None } else if basket.is_some() {
+            basket
+        } else {
+            let b=super::basket::load(&state,&headers,lang.clone()).await?;
+            b.items.iter().any(|i|i.slug==slug).then_some(b)
+        },
         lang,
         slug,
         title: product.title.clone(),

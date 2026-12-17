@@ -59,10 +59,14 @@ def tick():
                     if e.code not in (404,409):
                         raise
         (home/'jobs'/(key+'.json')).unlink(missing_ok=True)
+        if info.get('edit'):
+            for ext in ('.avif','.txt'):
+                (home/'jobs'/(key+ext)).unlink(missing_ok=True)
+            (run/'stats.json').unlink(missing_ok=True)
         pending.unlink()
         # The server now owns the private preview. Remove only our known output files.
         if run.is_dir() and not run.is_symlink():
-            for i in range(len(info["tickets"])):
+            for i in range(len(local)+len(info["tickets"])):
                 for name in (f"cover-{i}.avif",f"timing-{i}.json"):
                     (run/name).unlink(missing_ok=True)
             (run/"load.json").unlink(missing_ok=True)
@@ -80,6 +84,20 @@ def tick():
     if (home/"models/z"/revision/".ready").read_text().strip()!=revision:
         raise RuntimeError("Z-Image not verified")
     key=uuid.uuid4().hex
+    # Do not lease a market batch while a long edit is executing.
+    turn = home/'jobs'/'after-edit'
+    if turn.exists():
+        turn.unlink()
+    else:
+        editing=art_queue.claim_edit(home,key)
+        if editing:
+            job,prompt,source=editing
+            (home/'jobs'/(key+'.avif')).write_bytes(source)
+            (home/'jobs'/(key+'.txt')).write_text(prompt)
+            turn.touch()
+            store(pending,dict(start=time.time(),key=key,tickets=[],local=[job],edit=True))
+            print(key)
+            return
     try:
         rows=post('claim')
     except OSError:

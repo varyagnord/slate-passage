@@ -1,0 +1,23 @@
+[Unit]
+Description=Private EasyTokens image worker
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=varyagnord
+ExecStart=/home/varyagnord/miro-art/venv/bin/python -IB /usr/local/lib/image_bridge.py
+Restart=on-failure
+RestartSec=10
+MemoryMax=768M
+MemorySwapMax=0
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/varyagnord/miro-art/jobs
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=10.88.0.1/32 10.88.0.2/32 10.88.0.4/32
+[Install]
+WantedBy=multi-user.target

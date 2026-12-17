@@ -94,3 +94,16 @@ class SwapTests(unittest.TestCase):
         with patch.object(cache, "available",return_value=32000),patch.object(
             cache, "psi",return_value=0),patch.object(cache, "swapout",return_value=101):
             self.assertEqual(cache.stop_reason(False,100),"pressure")
+
+class SwapGuardTests(unittest.TestCase):
+    def test_new_swap_writes_stop_both_prefetch_modes(self):
+        with (
+            patch.object(cache, "available", return_value=24000),
+            patch.object(cache, "psi", return_value=0),
+            patch.object(cache, "swapout", return_value=101),
+            patch.object(cache, "WINDOW", Path("/nonexistent/miro-test")),
+            patch.object(cache, "ROOT", Path("/nonexistent/miro-test")),
+        ):
+            for background in (True, False):
+                self.assertEqual(cache.stop_reason(background,100), "pressure")
+                self.assertIsNone(cache.stop_reason(background,101))
