@@ -171,6 +171,7 @@
         showToast(frame.title || 'Новое событие', frame.kind || 'info', frame.href || '');
       } else if (frame.type === 'inbox_bump') {
         handleInboxBump(frame);
+        document.dispatchEvent(new Event('miro:inbox'));
       }
     };
     sock.onclose = () => {

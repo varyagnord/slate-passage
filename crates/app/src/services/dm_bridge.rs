@@ -322,7 +322,10 @@ pub async fn dispatch_dm_counterparty_notifications(
          FROM conversations c
          JOIN modules m ON m.id = c.module_id
          LEFT JOIN users u ON u.id = $2
-         WHERE c.id = $1",
+         WHERE c.id = $1 AND NOT EXISTS (
+           SELECT 1 FROM dm_mutes d WHERE d.conversation_id=c.id
+             AND d.user_id=CASE WHEN c.buyer_id=$2 THEN c.seller_id ELSE c.buyer_id END
+         )",
     )
     .bind(conversation_id)
     .bind(sender_id)
@@ -1063,6 +1066,10 @@ pub async fn notify_dm_realtime(
                 unread: true,
             },
         );
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT 1 FROM dm_mutes WHERE conversation_id=$1 AND user_id=$2)")
+            .bind(conversation_id).bind(recipient_id).fetch_one(&state.db).await.unwrap_or(true){
+            continue;
+        }
         state.chat_hub.publish_user_live(
             recipient_id,
             UserLiveEvent::ToastNotice {

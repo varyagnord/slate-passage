@@ -40,3 +40,7 @@ for(const pkg of [...packages].sort()){
   notices.push(info.name+' '+info.version+' ('+info.license+')\n'+readFileSync(pkg+'/'+name,'utf8'));
 }
 writeFileSync(dir+'writing-licenses.txt',notices.join('\n\n'));
+const cardSource=readFileSync('scripts/module-cards.mjs','utf8')+readFileSync('crates/templates/static/js/thread-compose.js','utf8');
+const cardLabels=JSON.parse(readFileSync('scripts/writing-labels.json'));
+for(const locale of Object.values(cardLabels))for(const key of Object.keys(locale))if(!cardSource.includes(key))delete locale[key];
+await build({entryPoints:['scripts/module-cards.mjs'],bundle:true,minify:true,charset:'utf8',target:'es2022',define:{__CARD_LABELS__:JSON.stringify(cardLabels)},outfile:dir+'module-cards.min.js'});

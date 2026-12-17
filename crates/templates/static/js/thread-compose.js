@@ -607,3 +607,162 @@
 
   connect();
 })();
+
+document.addEventListener('DOMContentLoaded',()=>{
+ const shell=document.querySelector('[data-dm]');
+ if(!shell||!window.miroCards)return;
+ const {tr,el,load,cover,cost}=window.miroCards;
+ const $=s=>shell.querySelector(s), form=$('form[data-thread-compose]'),head=$('.dm-head'),person=$('.dm-person strong');
+ const list=$('.dm-list'),tools=$('.dm-tools'),role=shell.dataset.dm,product=shell.dataset.product;
+ const active=()=>$('#thread-messages')?.dataset.threadId;
+ const search=(key)=>{
+   const i=el('input');i.type='search';i.placeholder=tr(key);i.setAttribute('aria-label',i.placeholder);return i
+ };
+ function button(text,label,run){
+   const b=el('button','',text);b.type='button';b.title=tr(label);b.setAttribute('aria-label',b.title);b.onclick=run;return b
+ }
+ function avatar(n,name,photo){
+   n.textContent=(name.trim()[0]||'?').toUpperCase();
+   if(photo){const img=el('img');img.src='/photos/'+encodeURIComponent(photo)+'?w=64';img.alt='';img.loading='lazy';img.onerror=()=>img.remove();n.append(img)}
+ }
+ const back=$('.dm-back');
+ back.onclick=()=>back.setAttribute('aria-expanded',String(shell.classList.toggle('dm-open')));
+ const q=search('Поиск диалогов'),tabs=el('div','dm-tabs'),unread=button('●','Непрочитанные',()=>{only=!only;render()});
+ let rows=[],filter='',only=false;
+ const top=el('div','dm-top');top.append(q,unread);
+ tools.append(top,tabs);
+ function render(){
+   const term=q.value.trim().toLocaleLowerCase();
+   list.replaceChildren();tabs.replaceChildren();
+   unread.setAttribute('aria-pressed',String(only));
+   for(const [key,name] of [['','Все'],['seller','Продавцы'],['buyer','Покупатели'],['support','Техподдержка']]){
+     if(key&&role==='staff')continue;
+     const b=button(tr(name),name,()=>{filter=key;render();[...tabs.children].find(i=>i.textContent===b.textContent)?.focus()});
+     b.setAttribute('aria-pressed',String(key===filter));tabs.append(b)
+   }
+   for(const row of rows){
+     if(only&&!row.unread||filter&&!(filter==='support'?row.support:row.role===filter)||![row.name,row.title,row.excerpt].join(' ').toLocaleLowerCase().includes(term))continue;
+     const link=el('a'),copy=el('span'),icon=el('span','dm-avatar'),meta=el('span','dm-time',row.time);
+     link.href=({seller:'/messages/module/'+row.module,buyer:'/seller/messages/'+row.id,staff:'/admin/messages/'+row.id})[row.role];
+     if(row.id===active()||!active()&&row.module===product)link.setAttribute('aria-current','page');
+     avatar(icon,row.name,row.photo);
+     const name=el('strong','',row.name);
+     if(row.verified){const check=el('b','mc-check',' ✓');check.title=tr('Проверенный продавец');name.append(check)}
+     copy.append(name,el('small','',row.title),el('small','',row.excerpt.replace(/\[▣\]\([^)]+\)/g,'▣ '+tr('Модуль'))));
+     if(row.unread)meta.append(el('b','',row.unread));
+     link.append(icon,copy,meta);list.append(link)
+   }
+   if(!list.children.length)list.append(el('small','dm-empty',tr('Ничего не найдено')))
+ }
+ q.oninput=render;
+ const mute=button('','Отключить уведомления о диалоге',async()=>{
+   if(!active()||mute.disabled)return;
+   mute.disabled=true;
+   const muted=mute.getAttribute('aria-pressed')!=='true';
+   try{
+     const res=await fetch('/api/v1/messages/'+active()+'/mute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({muted,seller:role==='seller'})});
+     if(!res.ok)throw Error();
+     renderMute(muted)
+   }catch{$('#thread-feedback').textContent=tr('Не удалось сохранить настройку')}
+   finally{mute.disabled=false}
+ });
+ mute.hidden=true;mute.className='dm-mute';head.append(mute);
+ function renderMute(muted){
+   mute.hidden=false;mute.title=tr(muted?'Включить уведомления о диалоге':'Отключить уведомления о диалоге');
+   mute.setAttribute('aria-label',mute.title);mute.setAttribute('aria-pressed',String(muted));
+   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path');
+   svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('width',19);p.setAttribute('stroke','currentColor');p.setAttribute('fill','none');p.setAttribute('stroke-width',1.7);
+   p.setAttribute('d','M6 9a6 6 0 0 1 12 0c0 5 2 6 2 8H4c0-2 2-3 2-8M10 20q2 3 4 0'+(muted?'M2 2L22 22':''));
+   svg.append(p);mute.replaceChildren(svg)
+ }
+ let seq=0;
+ async function refresh(){
+   const ticket=++seq;
+   try{
+     const res=await fetch('/api/v1/messages/panel?'+new URLSearchParams({staff:role==='staff',seller:role==='seller'}),{cache:'no-store'});
+     if(!res.ok)return;
+     const data=await res.json();if(ticket!==seq)return;
+     rows=data;
+     const current=rows.find(r=>r.id===active());
+     if(current&&role!=='staff')renderMute(current.muted);
+     if(current)avatar($('.dm-head .dm-avatar'),person.textContent,current.photo);
+     else rows.unshift({id:'',role:'seller',name:person.textContent,title:$('#messages').dataset.moduleTitle,module:product,time:'',excerpt:''});
+     tools.hidden=rows.length<2;
+     render()
+   }catch{/* The current conversation stays usable offline. */}
+ }
+ for(const icon of shell.querySelectorAll('.dm-avatar'))avatar(icon,person.textContent);
+ refresh();
+ load(product,r=>{
+   const banner=$('.dm-product');
+   banner.prepend(cover(r));banner.append(cost(r));
+   if(role!=='seller'&&r.authorSlug){
+     const a=el('a','',tr('Профиль автора')+' ↗');a.href='/authors/'+encodeURIComponent(r.authorSlug);$('.dm-sub').append(' · ',a)
+   }
+   if(role==='buyer'&&r.minutes)$('.dm-sub').append(' · '+tr('Обычно отвечает за')+' '+r.minutes+' '+tr('мин'));
+ });
+ const find=search('Поиск в переписке');find.hidden=true;
+ const toggle=button('','Поиск в переписке',()=>{find.hidden=!find.hidden;find.value='';find.oninput();if(!find.hidden)find.focus()});
+ toggle.className='dm-find';head.append(toggle);head.after(find);
+ find.oninput=()=>{for(const li of shell.querySelectorAll('.thread-msg'))li.hidden=!li.textContent.toLowerCase().includes(find.value.toLowerCase().trim())};
+ find.onkeydown=e=>{if(e.key==='Escape'){toggle.click();toggle.focus()}};
+ let pending;
+ document.addEventListener('miro:inbox',()=>{clearTimeout(pending);pending=setTimeout(refresh,400)});
+ function decorate(){
+   const stream=$('#thread-messages');if(!stream)return;
+   for(const li of stream.querySelectorAll('.thread-msg:not([data-ready])')){
+     li.dataset.ready='1';
+     if(!li.classList.contains('ml-auto')){const a=el('span','dm-avatar');avatar(a,li.dataset.messageAuthor||'?');li.prepend(a)}
+     const time=li.querySelector(':scope > div:first-of-type > div:last-child > span');
+     const match=time?.textContent.match(/^(\d+\.\d+(?:\.\d+)?)\D+(\d+:\d+)/);
+     if(match){
+       time.title=time.textContent;time.textContent=match[2];li.dataset.day=match[1];
+       if(li.previousElementSibling?.dataset.day!==match[1])li.before(el('li','dm-day',match[1]))
+     }
+   }
+   if(find.value)find.oninput()
+ }
+ decorate();const scroll=()=>{const s=$('#thread-messages');if(s)s.scrollTop=s.scrollHeight};scroll();
+ let pinned=true;
+ shell.addEventListener('scroll',e=>{const s=e.target;if(s.id==='thread-messages')pinned=s.scrollHeight-s.clientHeight-s.scrollTop<65},true);
+ const follow=new ResizeObserver(()=>{if(pinned&&!find.value)scroll()});
+ follow.observe($('[data-thread-list]'));
+ new MutationObserver(changes=>{
+   if(!changes.some(c=>[...c.addedNodes].some(n=>n.matches?.('#thread-messages,.thread-msg,[data-thread-list]'))))return;
+   decorate();follow.disconnect();follow.observe($('[data-thread-list]'));if(pinned)scroll();clearTimeout(pending);pending=setTimeout(refresh,400)
+ }).observe($('#messages'),{childList:true,subtree:true});
+ const send=$('.dm-send'),file=el('input'),payload=el('input'),hint=el('small'),remove=button('×','Удалить вложение',reset);
+ file.type='file';file.accept='image/png,image/jpeg,image/webp,.log,.txt';file.hidden=true;
+ payload.type='hidden';payload.name='attachment';remove.hidden=true;
+ const clip=button('','Прикрепить скриншот или лог',()=>file.click());clip.className='dm-clip';
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path');
+ svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('width','21');p.setAttribute('d','M19 11 10 20a5 5 0 0 1-7-7L14 2a4 4 0 0 1 6 6L9 19a2 2 0 0 1-3-3L16 6');p.setAttribute('stroke','currentColor');p.setAttribute('stroke-width','1.6');p.setAttribute('fill','none');svg.append(p);clip.append(svg);
+ const policy=tr('Скройте пароли и личные данные. PNG, JPEG, WebP до 1 МБ или TXT, LOG до 128 КБ.');
+ clip.title+=' · '+policy;
+ send.prepend(file,payload,clip,hint,remove,el('kbd','','Ctrl + Enter'));
+ let reader;
+ function reset(){$('#message-body').required=true;reader?.abort();file.value='';payload.value='';hint.textContent='';remove.hidden=true}
+ function attach(f){
+   if(!f)return;
+   reset();remove.hidden=false;
+   const log=/\.(log|txt)$/i.test(f.name);
+   if(!f.size||f.size>(log?131072:1048576)||!log&&!['image/png','image/webp','image/jpeg'].includes(f.type)){
+     hint.textContent=tr('Неподходящий файл')+' · '+policy;return
+   }
+   reader=new FileReader();reader.onload=()=>{$('#message-body').required=false;payload.value=(log?'log':'image')+','+reader.result.split(',')[1];hint.textContent=f.name+' · '+policy};
+   reader.onerror=()=>hint.textContent=tr('Неподходящий файл');reader.readAsDataURL(f)
+ }
+ file.onchange=()=>attach(file.files[0]);
+ form.addEventListener('reset',reset);
+ form.addEventListener('submit',e=>{if(!remove.hidden&&!payload.value){e.preventDefault();e.stopImmediatePropagation()}},true);
+ for(const type of ['paste','drop','dragover'])form.addEventListener(type,e=>{
+   const dt=e.clipboardData||e.dataTransfer;
+   if(!dt?.types.includes('Files'))return;
+   e.preventDefault();e.stopPropagation();if(type!=='dragover')attach(dt.files[0])
+ },true);
+ form.addEventListener('keydown',e=>{
+   if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.repeat&&!e.isComposing&&e.target.closest('.mw-doc,#message-body')){
+     e.preventDefault();e.stopPropagation();if(!form.querySelector('[type=submit]').disabled)form.requestSubmit()
+   }
+ },true)
+});

@@ -1,3 +1,4 @@
+mod module_cards;
 pub(crate) mod sales;
 pub(crate) mod fiscal_review;
 pub(crate) mod mspos;
@@ -341,6 +342,8 @@ pub fn main_router(state: AppState) -> Router {
         .route("/robots.txt", get(|axum::extract::State(state)| async { crate::i18n::robots(state, false) }))
         .route("/speculation-rules.json", get(crate::delivery::speculation_rules))
         .route("/api/v1/writing/compose", post(writing::compose).layer(DefaultBodyLimit::max(20_000)))
+        .route("/api/v1/catalog/cards", get(module_cards::cards))
+        .route("/module-ref/{id}", get(module_cards::follow))
         .route("/api/v1/catalog/suggestions", get(search::suggest))
         .route("/api/v1/search/suggestions", get(search::suggest_all))
         .route("/api/v1/seller/modules/{id}", get(seller_api::get).patch(seller_api::patch)
@@ -417,6 +420,9 @@ pub fn main_router(state: AppState) -> Router {
             "/messages/module/{module_id}",
             get(messages::open_module_dm).post(messages::send_module_dm),
         )
+        .route("/api/v1/messages/{id}/mute",post(messages::mute).layer(DefaultBodyLimit::max(256)))
+        .route("/messages/file/{id}",get(messages::file))
+        .route("/api/v1/messages/panel",get(messages::panel))
         .route("/messages/ws/{thread}", get(messages::ws_thread))
         .route(
             "/api/v1/exchange/ai-brief",

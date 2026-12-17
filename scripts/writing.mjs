@@ -1,4 +1,4 @@
-import {composeTools} from './compose-tools.mjs';
+import {composeTools,moduleRef,magicPaste} from './compose-tools.mjs';
 import {picker,shortcuts} from './symbols.mjs';
 import {Editor} from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -289,7 +289,7 @@ export function mount(field,key,url){
     return box.innerHTML;
   }
   const editor=new Editor({
-    element:area,injectCSS:false,extensions:[
+    element:area,injectCSS:false,extensions:[moduleRef,
       StarterKit.configure({link:false,codeBlock:false,underline:false,heading:compact?false:{levels:[2,3]},horizontalRule:compact?false:{}}),
       titledLink.configure({openOnClick:false,autolink:false,linkOnPaste:false,isAllowedUri:validLink}),
       CodeBlock.configure({lowlight}),Markdown.configure({markedOptions:{gfm:true,breaks:true}}),
@@ -301,6 +301,7 @@ export function mount(field,key,url){
       handlePaste(view,e){
         if(files(e))return true;
         const href=e.clipboardData?.getData('text/plain').trim();
+        if(view.state.selection.empty&&href&&magicPaste(editor,href))return true;
         if(!view.state.selection.empty && validLink(href))return editor.commands.setLink({href});
         return false;
       },

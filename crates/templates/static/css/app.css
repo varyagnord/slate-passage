@@ -1,5 +1,6 @@
 @import "tailwindcss" source(none);
 @import "./fonts.css";
+@import "./communications.css";
 @source "../../templates";
 @source inline("h-40 object-contain min-w-0 [overflow-wrap:anywhere] px-3 py-3 text-blue-700 rounded-lg");
 

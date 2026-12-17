@@ -5,7 +5,7 @@ const fixture=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="
 <form data-thread-compose><div data-seller-toolbar></div><textarea name="body" data-editor-kind="compact"></textarea></form>
 <form><textarea id="product-html" data-editor-kind="html"></textarea></form>
 <form><textarea data-forum-textarea data-editor-kind="markdown"></textarea></form>
-<script src="/writing-loader.js" data-symbols="/symbols-en.min.js" data-writing-package="/writing.min.js" data-writing-style="/writing.css"></script>`;
+<script src="/module-cards.min.js"></script><script src="/writing-loader.js" data-symbols="/symbols-en.min.js" data-writing-package="/writing.min.js" data-writing-style="/writing.css"></script>`;
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME});
  try{
@@ -17,13 +17,13 @@ const fixture=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="
     const url=new URL(r.request().url());
     if(url.origin!=='http://localhost:9000')return r.abort();
     if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:fixture});
-    if(['/writing.min.js','/writing-loader.js','/writing.css'].includes(url.pathname))
+    if(['/module-cards.min.js','/writing.min.js','/writing-loader.js','/writing.css'].includes(url.pathname))
       return r.fulfill({path:'crates/templates/static/'+(url.pathname.endsWith('.css')?'css':'js')+url.pathname});
     if(url.pathname==='/api/v1/writing/compose'){
       sent.push(r.request().postDataJSON());
       return r.fulfill({contentType:'application/x-ndjson',body:'{"delta":"Help "}\n{"delta":"<img src=x>"}\n{"done":true}\n'})
     }
-    if(url.pathname==='/api/v1/catalog/suggestions')return r.fulfill({json:[{slug:'../x',title:'bad'},{slug:'test',title:'Test module'}]});
+    if(url.pathname==='/api/v1/catalog/cards')return r.fulfill({json:[{slug:'../x',title:'bad'},{id:'00000000-1111-2222-3333-444444444444',slug:'test',title:'Test module',price:49000}]});
     return r.abort()
   });
   await page.goto('http://localhost:9000/');
@@ -50,9 +50,49 @@ const fixture=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="
   assert.equal(await doc(2).locator('img').count(),0);
   await doc(3).click();await page.keyboard.insertText('Link');
   await tool(3,'module');await page.locator('dialog[open] input').fill('test');
-  await page.locator('dialog[open] .mw-options button').click();
+  await page.locator('dialog[open] [data-format=link]').click();
   assert.equal(await doc(3).locator('a').getAttribute('href'),'http://localhost:9000/en/module/test');
+  for(const key of ['Escape','close','outside']){
+    await tool(3,'module');await page.locator('dialog[open] input').fill('abc');
+    if(key==='close')await page.locator('dialog[open] header button').click();
+    else if(key==='outside')await page.mouse.click(1,1);
+    else await page.keyboard.press(key);
+    await page.waitForFunction(()=>document.activeElement?.classList.contains('mw-doc'));
+    await page.keyboard.type('ok');
+    assert.match(await doc(3).innerText(),/ok/);
+  }
+  await page.keyboard.type(' /mod');await page.locator('dialog[open] [data-format=card]').waitFor();
+  await page.keyboard.press('Enter');await doc(3).locator('.mc-link').waitFor();
+  const raw=()=>page.locator('[data-forum-textarea]').inputValue();
+  assert.match(await raw(),/module-ref.*#card/);assert.doesNotMatch(await raw(),/49000|\/mod /);
+  await box(3).locator('.mw-source').evaluate(b=>b.click());
+  await box(3).locator('.mw-source').evaluate(b=>b.click());
+  await doc(3).locator('.mc-link').waitFor();
+  await doc(3).locator('.mc-controls button').first().click();assert.match(await raw(),/#chip/);
+  await doc(3).locator('.mc-edit').hover();
+  await doc(3).locator('.mc-controls button').last().click();assert.doesNotMatch(await raw(),/module-ref/);
+  await doc(1).click();await page.keyboard.press('End');
+  await doc(1).evaluate(d=>{const data=new DataTransfer();data.setData('text/plain',location.origin+'/module/test');d.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))});
+  await doc(1).locator('.mc-link').waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),360);
+  await doc(0).click();await page.keyboard.press('End');
+  await page.keyboard.type(' #te');
+  await page.locator('dialog[open] [data-format=card]').waitFor();
+  assert.equal(await page.locator('dialog[open] input').inputValue(),'te');
+  await page.keyboard.press('ArrowDown');await page.keyboard.press('Shift+Enter');
+  await doc(0).locator('.mc-chip .mc-link').waitFor();
+  await page.evaluate(()=>{
+    const holder=document.createElement('section');holder.id='examples';
+    for(let i=0;i<3;i++){
+      const a=document.createElement('a');a.textContent='▣';a.href='/module-ref/00000000-1111-2222-3333-444444444444#card';
+      const p=document.createElement('p');p.append(a);holder.append(p)
+    }
+    document.body.append(holder)
+  });
+  await page.waitForFunction(()=>document.querySelectorAll('#examples .mc-group:first-child .mc-link').length===3);
+  assert.equal(await page.locator('#examples .mc-group').count(),1);
+  await page.evaluate(()=>document.querySelector('#examples').remove());
+  console.log('PASS #, Shift-Enter and adjacent cards');
   assert.deepEqual(errors,[]);
   console.log('PASS templates, localized reaction strip, AI isolation, preview, text-only output and safe module links');
  }finally{await browser.close()}

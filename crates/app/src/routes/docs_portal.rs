@@ -23,6 +23,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/promotion/config", get(super::promotion::config))
         .route("/api/v1/promotion/choice", post(super::promotion::choice).layer(axum::extract::DefaultBodyLimit::max(2048)))
         .route("/api/v1/promotion/attribution", post(super::promotion::capture).layer(axum::extract::DefaultBodyLimit::max(2048)))
+        .route("/api/v1/catalog/cards", get(super::module_cards::cards))
+        .route("/module-ref/{id}", get(super::module_cards::follow))
         .route("/api/v1/catalog/suggestions", get(super::search::suggest))
         .route("/api/v1/search/suggestions", get(super::search::suggest_all))
         .route("/", get(docs_index))

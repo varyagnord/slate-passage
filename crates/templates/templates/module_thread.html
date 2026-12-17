@@ -3,24 +3,19 @@
 {% block head_scripts %}<script src="{{ "/static/js/thread-compose.js"|asset }}" defer></script>{% endblock %}
 {% block content %}
 {% if assistant %}<script defer src="{{ "/static/js/writing-editor.js"|asset }}"></script>{% endif %}
-<div class="mx-auto max-w-3xl">
-  <div class="mb-4 flex flex-wrap gap-x-4 gap-y-2 text-sm font-medium text-blue-700">
-    {% if staff %}<a href="/admin/messages" hx-preload="mousedown" class="hover:underline">{{ "← К сообщениям"|tr }}</a>{% endif %}
-    {% if seller_view %}<a href="/seller/messages" hx-preload="mousedown" class="hover:underline">{{ "← Диалоги покупателей"|tr }}</a>{% endif %}
-    <a href="{{ ""|locale_prefix }}/module/{{ module_slug }}" hx-preload="mousedown" class="hover:underline">{{ "Карточка модуля"|tr }}</a>
-    <a href="{{ docs_url }}" target="_blank" rel="noopener noreferrer" class="hover:underline">{{ "Документация модуля"|tr }}</a>
-  </div>
-  <h1 class="text-3xl font-bold tracking-tight text-slate-900">{% if staff || seller_view %}{{ "Диалог по товару"|tr }}{% else %}{{ "Написать продавцу"|tr }}{% endif %}</h1>
-  <p class="mt-2 text-lg font-semibold">{{ title }} <span class="text-sm font-normal text-slate-500">v{{ module_version }}</span></p>
-  <p class="mt-1 text-sm text-slate-600">
-    {% if seller_view %}{{ "Покупатель"|tr }}{% else %}{{ "Продавец"|tr }}{% endif %} · {{ seller }}
-    {% if seller_view %}
-      · {% if buyer_purchased %}<strong class="font-semibold text-emerald-700">{{ "Лицензия оплачена"|tr }}</strong>{% else %}<span class="text-slate-700">{{ "Предпродажный вопрос"|tr }}</span>{% endif %}
-    {% endif %}
-  </p>
-
+<div class="dm-shell" data-dm="{% if staff %}staff{% else if seller_view %}seller{% else %}buyer{% endif %}" data-product="{{ module_id }}">
+  <aside class="dm-sidebar" id="dm-sidebar">
+    <div class="dm-caption">
+      <h1>{{ "Сообщения"|tr }}</h1>
+      {% if staff %}<a href="/admin/messages">{{ "← К сообщениям"|tr }}</a>{% else if seller_view %}<a href="/seller/messages">{{ "← Диалоги покупателей"|tr }}</a>{% endif %}
+    </div>
+    <div class="dm-tools" hidden></div>
+    <nav class="dm-list" aria-label="{{ "Сообщения"|tr }}">
+      <a href="{{ form_action }}" aria-current="page"><span class="dm-avatar"></span><span><strong>{{ seller }}</strong><small>{{ title }}</small></span></a>
+    </nav>
+  </aside>
   <section id="messages"
-           class="surface mt-5 space-y-4"
+           class="dm-main"
            data-typing-label="{{ "печатает…"|tr }}"
            data-quote-label="{{ "Цитировать"|tr }}"
            data-module-title="{{ title }}"
@@ -28,12 +23,23 @@
            data-module-builds="{{ module_builds }}"
            data-module-php="{{ module_php }}"
            data-module-docs-url="{{ docs_url }}">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex flex-wrap items-center gap-2">
-        <h2 class="text-lg font-bold">{{ "Переписка"|tr }}</h2>
-        <span id="thread-presence" class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800" hidden></span>
+    <div class="dm-head">
+      <button type="button" class="dm-back" aria-label="{{ "Сообщения"|tr }}" aria-controls="dm-sidebar" aria-expanded="false">☰</button>
+      <span class="dm-avatar"></span>
+      <div class="dm-person">
+        <strong>{{ seller }}</strong>
+        <span id="thread-presence" hidden></span>
+        <div class="dm-sub">
+        {% if seller_view %}{% if buyer_purchased %}{{ "Лицензия оплачена"|tr }}{% else %}{{ "Предпродажный вопрос"|tr }}{% endif %}
+        {% else %}{{ "Продавец"|tr }}{% endif %}
+        </div>
       </div>
-      <p class="text-xs text-slate-500">{{ "Выделите фрагмент текста в сообщении или нажмите «Цитировать» для точного ответа."|tr }}</p>
+    </div>
+    <div class="dm-product">
+      <div><a href="{{ ""|locale_prefix }}/module/{{ module_slug }}"><strong>{{ title }}</strong> <small>v{{ module_version }}</small></a>
+        <span><a href="{{ ""|locale_prefix }}/module/{{ module_slug }}">{{ "Карточка модуля"|tr }}</a>
+        <a href="{{ docs_url }}" target="_blank" rel="noopener noreferrer">{{ "Документация модуля"|tr }}</a></span>
+      </div>
     </div>
 
     {% block thread_messages %}
@@ -168,15 +174,15 @@
       </div>
       {% endif %}
 
-      <label for="message-body" class="block text-sm font-medium">{{ "Сообщение"|tr }}</label>
+      <label for="message-body" class="sr-only">{{ "Сообщение"|tr }}</label>
       <textarea id="message-body" name="body" data-editor-kind="compact" data-writing-input spellcheck="true" maxlength="2000" rows="5" required class="field-input"></textarea>
       {% if assistant %}
       <p class="text-sm text-(--muted)">{{ "По вашему запросу помощник обработает черновик и сообщения из этого диалога за последние 30 дней."|tr }} <a class="underline" href="{{ ""|locale_prefix }}/legal/privacy">{{ "Как обрабатываются данные"|tr }}</a></p>
       {% include "writing_tools.html" %}
       {% endif %}
-      <div class="flex flex-wrap items-center gap-3">
+      <div class="dm-send">
         <button type="submit" class="primary-button">{{ "Отправить"|tr }}</button>
-        {% if !staff && !seller_view && !assistant %}<p class="text-xs text-slate-600">{{ "Переписка доступна в этом браузере."|tr }}</p>{% endif %}
+
       </div>
     </form>
 

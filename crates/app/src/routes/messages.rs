@@ -278,6 +278,8 @@ pub async fn open_module_dm(
 
 #[derive(Deserialize)]
 pub struct DmForm {
+    #[serde(default)]
+    attachment:String,
     body: String,
     #[serde(default)]
     reply_to_message_id: Option<String>,
@@ -290,10 +292,9 @@ pub async fn send_module_dm(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Path(module_id): Path<Uuid>,
     headers: HeaderMap,
-    Form(form): Form<DmForm>,
+    Form(mut form): Form<DmForm>,
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
-    let body = validated_body(&form.body)?;
     let (module, session) =
         tokio::try_join!(contact(&state, module_id), customer::current(&state, &headers))?;
     let guest = if session.is_none() {
@@ -306,6 +307,8 @@ pub async fn send_module_dm(
         .map(|user| user.id)
         .or_else(|| guest.as_ref().map(|visitor| visitor.id))
         .ok_or(AppError::Unauthorized)?;
+    let attachment=form.prepare(&state).await?;
+    let body = validated_body(&form.body)?;
     let mut tx = state.db.begin().await?;
     let thread: Uuid = sqlx::query_scalar(
         "INSERT INTO conversations (module_id, buyer_id, seller_id)
@@ -337,6 +340,7 @@ pub async fn send_module_dm(
         quoted_excerpt.as_deref(),
     )
     .await?;
+    if let Some(file)=attachment{ file.save(&mut tx,msg_id,author).await?; }
     tx.commit().await?;
     state
         .chat_hub
@@ -567,10 +571,11 @@ pub async fn seller_reply(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Path(thread): Path<Uuid>,
     headers: HeaderMap,
-    Form(form): Form<DmForm>,
+    Form(mut form): Form<DmForm>,
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
     let seller = media::seller_id(&state, &headers).await?;
+    let attachment=form.prepare(&state).await?;
     let body = validated_body(&form.body)?;
     let mut tx = state.db.begin().await?;
     let updated =
@@ -600,6 +605,7 @@ pub async fn seller_reply(
         quoted_excerpt.as_deref(),
     )
     .await?;
+    if let Some(file)=attachment{ file.save(&mut tx,msg_id,seller).await?; }
     tx.commit().await?;
     state
         .chat_hub
@@ -740,8 +746,9 @@ pub async fn reply(
     Extension(admin): Extension<AdminSession>,
     Path(thread): Path<Uuid>,
     headers: HeaderMap,
-    Form(form): Form<DmForm>,
+    Form(mut form): Form<DmForm>,
 ) -> Result<Response, AppError> {
+    let attachment=form.prepare(&state).await?;
     let body = validated_body(&form.body)?;
     let mut tx = state.db.begin().await?;
     let updated = sqlx::query("UPDATE conversations SET updated_at=now() WHERE id=$1")
@@ -769,6 +776,7 @@ pub async fn reply(
         quoted_excerpt.as_deref(),
     )
     .await?;
+    if let Some(file)=attachment{ file.save(&mut tx,msg_id,admin.user_id).await?; }
     tx.commit().await?;
     state
         .chat_hub
@@ -906,7 +914,7 @@ async fn serve_thread_ws(
     after: Option<Uuid>,
     _permit: OwnedSemaphorePermit,
 ) {
-    let mut sub = state.chat_hub.subscribe_thread(thread);
+    let mut sub = state.chat_hub.subscribe_thread(thread,viewer_id);
     if crate::i18n::is_supported(&lang) {
         let _=sqlx::query("INSERT INTO conversation_locale(thread_id,user_id,lang)
             SELECT id,$2,$3 FROM conversations WHERE id=$1 AND $2 IN (buyer_id,seller_id)
@@ -1576,4 +1584,190 @@ async fn serve_live_ws(
         }
     }
     let _ = socket.send(WsMessage::Close(None)).await;
+}
+
+struct Attachment {
+    id: Uuid,
+    image: bool,
+    bytes: Vec<u8>,
+}
+impl Attachment {
+    async fn save(
+        self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        message: Uuid,
+        sender: Uuid,
+    ) -> Result<(), AppError> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 147))")
+            .bind(sender.to_string())
+            .execute(&mut **tx)
+            .await?;
+        let recent:i64=sqlx::query_scalar("SELECT count(*) FROM dm_files WHERE sender_id=$1 AND created_at>now()-interval '1 hour'")
+            .bind(sender).fetch_one(&mut **tx).await?;
+        if recent >= 30 {
+            return Err(AppError::BadRequest(
+                "До 30 вложений в час. Повторите отправку позже.".into(),
+            ));
+        }
+        sqlx::query("INSERT INTO dm_files(id,message_id,is_image,payload,sender_id) VALUES ($1,$2,$3,$4,$5)")
+            .bind(self.id).bind(message).bind(self.image).bind(self.bytes).bind(sender).execute(&mut **tx).await?;
+        Ok(())
+    }
+}
+impl DmForm {
+    async fn prepare(&mut self, state: &AppState) -> Result<Option<Attachment>, AppError> {
+        if self.attachment.is_empty() {
+            return Ok(None);
+        }
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let invalid = || AppError::BadRequest("Проверьте размер и формат вложения".into());
+        let (kind, data) = self.attachment.split_once(',').ok_or_else(invalid)?;
+        let mut bytes = STANDARD.decode(data).map_err(|_| invalid())?;
+        if bytes.is_empty() || bytes.len() > 1048576 {
+            return Err(invalid());
+        }
+        let image = match kind {
+            "image" => {
+                bytes = crate::services::media::private_screenshot(bytes)
+                    .await
+                    .map_err(|_| invalid())?;
+                true
+            }
+            "log"
+                if bytes.len() <= 131072
+                    && !bytes.contains(&0)
+                    && std::str::from_utf8(&bytes).is_ok() =>
+            {
+                false
+            }
+            _ => return Err(invalid()),
+        };
+        if bytes.len() > 1048576 {
+            return Err(invalid());
+        }
+        let id = Uuid::new_v4();
+        let label = if image { "Screenshot.avif" } else { "Log.txt" };
+        self.body.push_str(&format!(
+            "\n\n[📎 {label}]({}messages/file/{id})",
+            state.config.primary_origin
+        ));
+        Ok(Some(Attachment { id, image, bytes }))
+    }
+}
+
+pub async fn file(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let thread:Uuid=sqlx::query_scalar("SELECT m.conversation_id FROM dm_files f JOIN direct_messages m ON m.id=f.message_id WHERE f.id=$1").bind(id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
+    resolve_thread_viewer(&state, thread, &headers).await?;
+    let (image, data): (bool, Vec<u8>) =
+        sqlx::query_as("SELECT is_image,payload FROM dm_files WHERE id=$1")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+    Ok(visitor::no_store((
+        [
+            (
+                "content-type",
+                if image {
+                    "image/avif"
+                } else {
+                    "text/plain; charset=utf-8"
+                },
+            ),
+            (
+                "content-disposition",
+                if image {
+                    "inline; filename=screen.avif"
+                } else {
+                    "attachment; filename=log.txt"
+                },
+            ),
+            ("cross-origin-resource-policy", "same-origin"),
+            ("x-content-type-options", "nosniff"),
+        ],
+        data,
+    )))
+}
+
+pub async fn panel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Panel>,
+) -> Result<Response, AppError> {
+    let admin = admin_session(&state, &headers).await?;
+    let id = if query.staff {
+        admin.as_ref().ok_or(AppError::Forbidden)?.user_id
+    } else if query.seller {
+        media::seller_id(&state, &headers).await?
+    } else if let Some(user) = customer::current(&state, &headers).await? {
+        user.id
+    } else if let Some(id) = visitor::current(&state, &headers).await? {
+        id
+    } else {
+        return Ok(visitor::no_store(Json(Vec::<serde_json::Value>::new())));
+    };
+    let staff = query.staff;
+    let rows:Vec<serde_json::Value>=sqlx::query_scalar(
+      "WITH recent AS (
+         SELECT c.* FROM conversations c WHERE $2 OR c.buyer_id=$1 OR
+            (c.seller_id=$1 AND EXISTS(SELECT 1 FROM users WHERE id=$1 AND is_seller AND seller_status='approved' AND NOT is_anonymized))
+         ORDER BY c.updated_at DESC,c.id DESC LIMIT 100
+       )
+       SELECT jsonb_build_object('id',c.id,'module',m.id,'name',u.display_name,'photo',u.photo_id,
+        'role',CASE WHEN $2 THEN 'staff' WHEN c.buyer_id=$1 THEN 'seller' ELSE 'buyer' END,
+        'support',EXISTS(SELECT 1 FROM dm_support_messages z WHERE z.conversation_id=c.id),
+        'muted',EXISTS(SELECT 1 FROM dm_mutes WHERE conversation_id=c.id AND user_id=$1),
+        'verified',u.seller_status='approved','title',m.title,'excerpt',left(latest.body,120),
+        'time',to_char(c.updated_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),
+        'unread',(SELECT count(*) FROM direct_messages d WHERE d.conversation_id=c.id AND d.sender_id<>$1 AND
+        CASE WHEN $2 THEN r.message_id IS NULL OR d.id>r.message_id ELSE NOT d.is_read END))
+       FROM recent c JOIN modules m ON m.id=c.module_id
+       JOIN users u ON u.id=CASE WHEN $2 OR c.seller_id=$1 THEN c.buyer_id ELSE c.seller_id END
+       JOIN LATERAL(SELECT body,sender_id FROM direct_messages WHERE conversation_id=c.id ORDER BY created_at DESC,id DESC LIMIT 1) latest ON true
+       LEFT JOIN staff_conversation_reads r ON $2 AND r.conversation_id=c.id AND r.staff_id=$1
+       ORDER BY c.updated_at DESC,c.id DESC")
+       .bind(id).bind(staff).fetch_all(&state.db).await?;
+    Ok(visitor::no_store(Json(rows)))
+}
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Panel {
+    seller: bool,
+    staff: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Mute {
+    muted: bool,
+    seller: bool,
+}
+pub async fn mute(
+    State(state): State<AppState>,
+    Path(thread): Path<Uuid>,
+    headers: HeaderMap,
+    Json(q): Json<Mute>,
+) -> Result<StatusCode, AppError> {
+    require_same_origin(&state, &headers)?;
+    let user = if q.seller {
+        media::seller_id(&state, &headers).await?
+    } else if let Some(user) = customer::current(&state, &headers).await? {
+        user.id
+    } else {
+        visitor::current(&state, &headers)
+            .await?
+            .ok_or(AppError::Unauthorized)?
+    };
+    if q.muted {
+        sqlx::query("INSERT INTO dm_mutes SELECT id,$2 FROM conversations WHERE id=$1 AND $2 IN (buyer_id,seller_id) ON CONFLICT DO NOTHING").bind(thread).bind(user).execute(&state.db).await?;
+    } else {
+        sqlx::query("DELETE FROM dm_mutes WHERE conversation_id=$1 AND user_id=$2")
+            .bind(thread)
+            .bind(user)
+            .execute(&state.db)
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

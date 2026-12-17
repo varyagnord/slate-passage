@@ -1,0 +1,50 @@
+// Disposable basket-postgres.py fixture only. Never send these probes to a live shop.
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+(async()=>{
+ const [site,cookies,id]=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+ assert.match(site,/^http:\/\/localhost:\d+$/);
+ const browser=await chromium.launch({executablePath:process.env.CHROME});
+ try{
+  const c=await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'});
+  await c.addCookies(Object.entries(cookies).map(([name,value])=>({name,value,url:site})));
+  const page=await c.newPage(),errors=[];
+  page.setDefaultTimeout(7500);
+  page.on('pageerror',err=>errors.push(err.message));
+  await page.route('**/*',r=>r.request().url().startsWith(site+'/')?r.continue():r.abort());
+  const endpoint=site+'/messages/module/'+id;
+  await page.goto(endpoint);
+  const doc=page.locator('.mw-doc').first(),open=()=>page.locator('[data-tool=module]').first().click();
+  await doc.click();await page.keyboard.type('Test');await open();
+  await page.locator('dialog[open] input').fill('IndexNow');
+  await page.locator('dialog[open] header button').click();
+  await page.keyboard.type('ing');
+  assert.equal(await doc.innerText(),'Testing');
+  await open();await page.locator('dialog[open] .mc-row button').first().click();
+  assert.match(await page.locator('#message-body').inputValue(),/module-ref.*#card/);
+  await page.locator('.dm-send input[type=file]').setInputFiles({name:'fixture.log',mimeType:'text/plain',buffer:Buffer.from('fixture log')});
+  await page.waitForFunction(()=>document.querySelector('[name=attachment]').value);
+  const response=page.waitForResponse(r=>r.request().method()==='POST'&&r.url()===endpoint);
+  await doc.press('Control+Enter');assert((await response).ok());
+  const file=await page.locator('[data-message-body] a[href*="/messages/file/"]').last().getAttribute('href');
+  assert.equal(new URL(file).origin,site);
+  const ok=await c.request.get(file),guest=await browser.newContext();
+  assert.equal(await ok.text(),'fixture log');assert.match(ok.headers()['cache-control'],/no-store/);
+  assert(!(await guest.request.get(file)).ok());
+  await page.locator('[data-message-body] .mc-link').last().waitFor();
+  await page.locator('.dm-mute').click();
+  await page.waitForFunction(()=>document.querySelector('.dm-mute')?.getAttribute('aria-pressed')==='true');
+  const tid=await page.locator('#thread-messages').getAttribute('data-thread-id');
+  assert((await (await c.request.get(site+'/api/v1/messages/panel')).json()).find(r=>r.id===tid).muted);
+  const invalid=await c.request.post(endpoint,{headers:{origin:site},form:{body:'x',attachment:'image,'+Buffer.from('<svg></svg>').toString('base64')}});
+  assert.equal(invalid.status(),400);
+  const img=await c.request.post(endpoint,{headers:{origin:site},form:{body:'',attachment:'image,'+(await page.screenshot()).toString('base64')}});
+  assert(img.ok());
+  const href=(await img.text()).match(/href="([^"]+\/messages\/file\/[^"]+)"/g).pop().split('"')[1];
+  assert.equal(new URL(href).origin,site);
+  assert.equal((await c.request.get(href)).headers()['content-type'],'image/avif');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  assert.deepEqual(errors,[]);
+  console.log('PASS DM mobile focus, Ctrl+Enter, embeds, mute, isolated log, AVIF and invalid file');
+ }finally{await browser.close()}
+})().catch(err=>{console.error(err);process.exit(1)});

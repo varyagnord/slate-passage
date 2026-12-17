@@ -30,14 +30,23 @@ export function composeTools({editor,field,wrap,foot,signal,node,button,insert,m
  }
  strip.append(actions);
  const panel=node('dialog','mw-tools'), head=node('header'), title=node('strong'), body=node('div','mw-tools-body');
- const close=button('×',tr('Закрыть'),()=>panel.close());head.append(title,close);panel.append(head,body);wrap.append(panel);
+ const close=button('×',tr('Закрыть'),()=>{panel.close();restore()});head.append(title,close);panel.append(head,body);document.body.append(panel);
  let job;
  const stop=()=>job?.abort();
  signal.addEventListener('abort',()=>{stop();panel.remove()},{once:true});
- panel.addEventListener('close',()=>{stop();body.replaceChildren();if(!signal.aborted)editor.commands.focus()});
- panel.addEventListener('click',e=>{if(e.target===panel)panel.close()});
+ function restore(){
+   if(panel.open||signal.aborted||editor.isDestroyed||!editor.view.dom.isConnected)return;
+   editor.view.focus()
+ }
+ panel.addEventListener('close',()=>{
+   if(panel.open)return;
+   stop();body.replaceChildren();restore()
+ });
+ panel.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();panel.querySelector('input')?.select()}});
+ panel.addEventListener('click',e=>{if(e.target===panel){panel.close();restore()}});
  const action=(key,fn)=>button(tr(key),tr(key),fn);
- function show(kind,label){
+ function show(kind,label,trigger){
+   panel.classList.toggle('mc-picker',kind==='module');
    stop();hide();job=new AbortController();
    title.textContent=tr(label);panel.setAttribute('aria-label',title.textContent);body.replaceChildren();
    const controller=job, initial=editor.state.doc, {from,to,empty}=editor.state.selection;
@@ -48,42 +57,72 @@ export function composeTools({editor,field,wrap,foot,signal,node,button,insert,m
    }
    panel.showModal();
    if(kind==='module'){
-     const input=node('input'), list=node('div','mw-options');
+     const input=node('input'), list=node('div','mc-results'),filters=node('div','mc-filters'), tip=node('footer'),count=node('small');
+     title.replaceChildren(icon(tools[0][2]),node('span','',tr('Вставить модуль')),note);
      input.type='search';input.maxLength=80;input.placeholder=tr('Введите название модуля');input.setAttribute('aria-label',input.placeholder);
-     body.append(input,note,list);input.focus();
-     let timer,query;
+     tip.append(node('span','','✦  '+tr('Вставьте ссылку на модуль через Ctrl+V, чтобы создать карточку.')),count);
+     const search=node('div','mc-query'),catalog=node('a','',tr('Открыть в каталоге')+' ↗');
+     catalog.target='_blank';catalog.rel='noopener noreferrer';
+     search.append(input,node('kbd','','Ctrl + K'),catalog);body.append(search,filters,list,tip);input.value=trigger?.q||'';input.focus();
+     let timer,query,rows=[],visible=[],category='',active=0;
+     function pick(r,format){
+       if(!r)return;
+       const start=trigger?.from??from;
+       const prefix=start>1&&/\S$/.test(initial.textBetween(start-1,start,' '))?[{type:'text',text:' '}]:[];
+       apply(()=>editor.chain().insertContentAt({from:start,to},[...prefix,content(r,format),{type:'text',text:' '}]).unsetLink().run())
+     }
+     function highlight(i,scroll){
+       if(!visible.length)return;
+       active=(i+visible.length)%visible.length;
+       for(const [index,row] of [...list.children].entries())row.classList.toggle('is-current',active===index);
+       if(scroll)list.children[active]?.scrollIntoView({block:'nearest'});
+       input.setAttribute('aria-activedescendant',list.children[active].id)
+     }
+     function render(){
+       filters.replaceChildren();list.replaceChildren();input.removeAttribute('aria-activedescendant');
+       const groups=new Set(rows.map(r=>r.category).filter(Boolean));
+       if(groups.size>1)for(const key of ['',...groups]){
+         const b=button(key?key+' ('+rows.filter(r=>r.category===key).length+')':tr('Все результаты'),key||tr('Все результаты'),()=>{category=key;render();input.focus()});
+         b.setAttribute('aria-pressed',String(category===key));filters.append(b)
+       }
+       visible=rows.filter(r=>!category||r.category===category);
+       count.textContent=tr('Показано')+' '+visible.length+' / '+rows.length;
+       note.textContent=rows.length?tr('Найдено')+' '+rows.length:tr('Ничего не найдено');
+       for(const [i,r] of visible.entries()){
+         const row=node('article','mc-row'),side=node('div','mc-side'),actions=node('div','mc-choice');
+         row.id='mc-'+r.id;row.onpointerenter=()=>highlight(i,false);row.onfocusin=()=>highlight(i,false);
+         row.onclick=e=>{if(!e.target.closest('button'))pick(r,'card')};
+         for(const [mode,key] of [['card','Вставить карточкой'],['chip','Вставить в строку'],['link','Вставить ссылкой']]){
+           const b=button(mode==='link'?'↗':tr(key),tr(key)+' · '+r.title,()=>pick(r,mode));
+           b.dataset.format=mode;actions.append(b)
+         }
+         side.append(cards.cost(r),actions);row.append(cards.cover(r),cards.details(r),side);list.append(row)
+       }
+       list.scrollTop=0;highlight(0,false)
+     }
      controller.signal.addEventListener('abort',()=>{clearTimeout(timer);query?.abort()});
      input.oninput=()=>{
-       clearTimeout(timer);query?.abort();list.replaceChildren();note.textContent='';
-       const q=input.value.trim();if(q.length<2)return;
+       clearTimeout(timer);query?.abort();rows=[];category='';render();count.textContent='';
+       const q=input.value.trim();
+       catalog.href=cards.home+(lang==='ru'?'':'/'+lang)+'/catalog?'+new URLSearchParams({q});
+       if(q.length===1){note.textContent=tr('Введите название модуля');return}
        note.textContent=tr('Поиск…');
        timer=setTimeout(async()=>{
          const request=query=new AbortController();
          try{
-           const res=await fetch('/api/v1/catalog/suggestions?'+new URLSearchParams({q}),{signal:request.signal,credentials:'omit',headers:{'Accept-Language':lang}});
-           if(!res.ok)throw Error();
-           const rows=await res.json();if(request.signal.aborted)return;
-           for(const r of rows){
-             if(!/^[a-z0-9_-]+$/i.test(r.slug)||!r.title)continue;
-             const path=(lang==='ru'?'':'/'+lang)+'/module/'+r.slug;
-             const href=new URL(path,location.origin).href;
-             const prefix=from>1&&/\S$/.test(initial.textBetween(from-1,from,' '))?[{type:'text',text:' '}]:[];
-             const choice=button(r.title,tr('Вставить ссылку на модуль')+' · '+r.title,()=>apply(()=>
-               editor.chain().insertContentAt({from,to},[...prefix,{type:'text',text:r.title,marks:[{type:'link',attrs:{href}}]},{type:'text',text:' '}]).unsetLink().run()));
-             choice.append(node('small','',path));list.append(choice)
-           }
-           note.textContent=list.childElementCount?'':tr('Ничего не найдено')
+           const slug=cards.slug(q);
+           const data=await cards.fetchRows(slug?{slug}:{q},request.signal);
+           if(!request.signal.aborted){rows=data;render()}
          }catch{if(!request.signal.aborted)note.textContent=tr('Не удалось загрузить результаты')}
-       },220)
+       },q?140:0)
      };
      input.onkeydown=e=>{
-       if(e.key==='ArrowDown'||e.key==='Enter'&&!e.isComposing){e.preventDefault();list.firstChild?.focus()}
+       if(e.key==='Escape'&&!e.isComposing){e.preventDefault();panel.close();restore();return}
+       if(e.isComposing)return;
+       if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();highlight(active+(e.key==='ArrowDown'?1:-1),true)}
+       if(e.key==='Enter'){e.preventDefault();pick(visible[active],e.shiftKey?'chip':e.altKey?'link':'card')}
      };
-     list.onkeydown=e=>{
-       if(e.key==='ArrowDown'||e.key==='ArrowUp'){
-         e.preventDefault();(e.key==='ArrowDown'?e.target.nextSibling:e.target.previousSibling||input)?.focus()
-       }
-     };
+     input.oninput()
    }else if(kind==='templates'){
      const list=node('div','mw-options');
      for(const [name,text] of [['Уточнить версию','Пришлите, пожалуйста, версии OpenCart и PHP, а также версию модуля.'],['Запросить детали','Подскажите, после какого действия возникла ошибка? Если приложите скриншот, скройте пароли и личные данные.'],['Проверить исправление','Проверьте, пожалуйста, работу модуля после обновления и сообщите, всё ли работает как ожидалось.']]){
@@ -146,6 +185,17 @@ export function composeTools({editor,field,wrap,foot,signal,node,button,insert,m
      if(!useNotes)options.firstChild.focus()
    }
  }
+ let dismissed='';
+ editor.on('update',()=>{
+   if(!editor.isFocused||panel.open||editor.isActive('codeBlock')||editor.isActive('code'))return;
+   const {$from,empty,from}=editor.state.selection;
+   const match=empty&&$from.parent.textBetween(0,$from.parentOffset,' ',' ').match(/(?:^|\s)(\/mod|#([\p{L}\d_-]{2,40}))$/iu);
+   if(!match){dismissed='';return}
+   if(dismissed===match[1])return;
+   dismissed=match[1];
+   const doc=editor.state.doc;
+   queueMicrotask(()=>{if(!editor.isDestroyed&&editor.state.doc===doc&&editor.isFocused)show('module','Вставить модуль',{from:from-match[1].length,q:match[2]||''})})
+ });
  for(const [kind,label,path] of tools){
    if(kind==='templates'&&!(forum||review&&field.name==='reply'||thread&&form.querySelector('[data-seller-toolbar]')&&!form.querySelector('[data-quick-templates]')))continue;
    if(kind==='ai'&&(notesOnly&&!form.querySelector('[data-seller-toolbar]')||review&&field.name!=='reply'))continue;
@@ -153,4 +203,58 @@ export function composeTools({editor,field,wrap,foot,signal,node,button,insert,m
    const b=button('',tr(label),open);b.dataset.tool=kind;b.append(icon(path),node('span','',tr(label)));b.setAttribute('aria-haspopup','dialog');actions.append(b);
    menuItems.push([tr(label),tr(label),open])
  }
+}
+
+import {Node as TiptapNode} from '@tiptap/core';
+const cards=window.miroCards;
+const refUrl=a=>cards.home+'/module-ref/'+a.id+'#'+a.format;
+function content(r,format){
+ return format==='link'?{type:'text',text:r.title,marks:[{type:'link',attrs:{href:cards.path(r)}}]}:{type:'moduleRef',attrs:{id:r.id,format}}
+}
+export const moduleRef=TiptapNode.create({
+ name:'moduleRef',inline:true,group:'inline',atom:true,selectable:true,priority:1010,
+ addAttributes:()=>({id:{default:null},format:{default:'card'}}),
+ parseHTML:()=>[{tag:'a[href*="/module-ref/"]',priority:1000,getAttrs:a=>cards?.marker(a.href)||false}],
+ renderHTML:({node})=>['a',{href:refUrl(node.attrs)},'▣'],
+ renderMarkdown:n=>'[▣]('+refUrl(n.attrs)+')',
+ markdownTokenizer:{name:'moduleRef',level:'inline',start:s=>s.indexOf('[▣]('),tokenize(s){
+   const match=s.match(/^\[▣\]\((https?:\/\/[^\s)]+)\)/);
+   const attrs=match&&cards?.marker(match[1]);
+   if(attrs)return {type:'moduleRef',raw:match[0],attrs}
+ }},
+ parseMarkdown:(token,helpers)=>helpers.createNode('moduleRef',token.attrs),
+ addNodeView(){return ({node,editor,getPos})=>{
+   const dom=cards.el('span','mc-edit mc-'+node.attrs.format,'▣ '+tr('Модуль'));
+   dom.contentEditable='false';
+   cards.load(node.attrs.id,r=>{
+     if(!dom.isConnected)return;
+     const controls=cards.el('span','mc-controls');
+     for(const [format,label] of [['card','Вставить карточкой'],['chip','Вставить в строку'],['link','Оставить ссылкой']]){
+       if(format===node.attrs.format)continue;
+       const b=cards.el('button','',tr(label));b.type='button';
+       b.onclick=()=>{
+         const from=getPos();
+         if(from!=null)editor.chain().focus().insertContentAt({from,to:from+1},content(r,format)).run()
+       };
+       controls.append(b)
+     }
+     dom.replaceChildren(cards.display(r,node.attrs.format,true),controls)
+   });
+   return {dom,stopEvent:e=>!!e.target.closest('button'),ignoreMutation:()=>true}
+ }}
+});
+export function magicPaste(editor,href){
+ const slug=cards?.slug(href);
+ if(!slug||editor.isActive('codeBlock')||editor.isActive('code'))return false;
+ const from=editor.state.selection.from;
+ const text={type:'text',text:href,marks:[{type:'link',attrs:{href}}]};
+ if(!editor.chain().insertContent([text,{type:'text',text:' '}]).unsetLink().run())return false;
+ const to=from+href.length;
+ cards.fetchRows({slug}).then(([r])=>{
+   if(!r||editor.isDestroyed||r.slug!==slug)return;
+   const doc=editor.state.doc;
+   if(doc.content.size>=to&&doc.textBetween(from,to)===href&&doc.nodeAt(from)?.marks.some(m=>m.attrs.href===href))
+     editor.commands.insertContentAt({from,to},content(r,'card'),{updateSelection:false})
+ }).catch(()=>{});
+ return true
 }

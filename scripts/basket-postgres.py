@@ -79,6 +79,10 @@ def run():
             print(sql(f"select role_code from users where id='{user}'; update users set email_verified_at=now() where id='{user}';insert into customer_sessions values(decode('{digest}','hex'),'{user}',now()+interval '10 minutes',now()+interval '30 days')"))
             owner=requests.Session()
             owner.cookies.set('miropencart-customer',base64.urlsafe_b64encode(raw).decode().rstrip('='))
+            if os.environ.get("MIRO_MESSAGES_TEST") == "1":
+                module = sql("update modules set is_demo=false,status='published',checkout_ready=true where slug='indexnow'; select id from modules where slug='indexnow'").splitlines()[-1]
+                subprocess.run(["node", "scripts/messages-test.cjs"], input=json.dumps([site, owner.cookies.get_dict(), module]), text=True, check=True)
+                return
             if os.environ.get("MIRO_LOCALE_TEST") == "1":
                 import locale_fixture
                 proc.terminate()

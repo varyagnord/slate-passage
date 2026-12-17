@@ -1150,3 +1150,45 @@ pub async fn check_art(bytes: &[u8]) -> anyhow::Result<()> {
     ensure!((info.width,info.height)==(1280,720) && info.delays.len()==1,"Expected a single 1280x720 frame");
     decode(&path,0,&work.0.join("frame.png")).await
 }
+
+// Private attachments must never enter the public media store.
+pub async fn private_screenshot(input: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+    static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _slot = LIMIT.try_acquire()?;
+    let dir = Workspace::new()?;
+    let src = dir.0.join("screen.png");
+    let target = dir.0.join("screen.avif");
+    let path = src.clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        use image::{ImageFormat, ImageReader};
+        let format = image::guess_format(&input)?;
+        ensure!(
+            matches!(
+                format,
+                ImageFormat::Png | ImageFormat::WebP | ImageFormat::Jpeg
+            ),
+            "invalid type"
+        );
+        let mut reader = ImageReader::with_format(std::io::Cursor::new(&input), format);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(4096);
+        limits.max_alloc = Some(64 << 20);
+        reader.limits(limits.clone());
+        let (w, h) = reader.into_dimensions()?;
+        ensure!(u64::from(w) * u64::from(h) <= 8400000, "invalid size");
+        let mut reader = ImageReader::with_format(std::io::Cursor::new(input), format);
+        reader.limits(limits.clone());
+        reader.decode()?.to_rgba8().save(path)?;
+        Ok(())
+    })
+    .await??;
+    let mut cmd = program("avifenc");
+    cmd.args([
+        "--jobs", "1", "--speed", "8", "--qcolor", "78", "--yuv", "444",
+    ])
+    .arg(src)
+    .arg(&target);
+    process(cmd).await?;
+    Ok(fs::read(target).await?)
+}

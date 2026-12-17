@@ -240,6 +240,7 @@ pub struct ChatHub {
     video_admin: broadcast::Sender<VideoGatewayEvent>,
     editorial_admin: broadcast::Sender<EditorialEvent>,
     threads: RoomMap<ThreadEvent>,
+    participants: RwLock<HashMap<Uuid, HashMap<Uuid, usize>>>,
     user_live: RoomMap<UserLiveEvent>,
     exchange_tasks: RoomMap<ExchangeTaskEvent>,
     exchange_deals: RoomMap<ExchangeDealEvent>,
@@ -264,6 +265,7 @@ impl ChatHub {
             video_admin,
             editorial_admin,
             threads: RwLock::new(HashMap::new()),
+            participants: RwLock::default(),
             user_live: RwLock::new(HashMap::new()),
             exchange_tasks: RwLock::new(HashMap::new()),
             exchange_deals: RwLock::new(HashMap::new()),
@@ -371,9 +373,11 @@ impl ChatHub {
 
     // ---- Direct Message Threads (/messages/ws/{thread}) ----
 
-    pub fn subscribe_thread(self: &Arc<Self>, thread_id: Uuid) -> ThreadSubscription {
+    pub fn subscribe_thread(self: &Arc<Self>, thread_id: Uuid, user: Uuid) -> ThreadSubscription {
+        *self.participants.write().unwrap_or_else(|e|e.into_inner()).entry(thread_id).or_default().entry(user).or_default()+=1;
         let rx = Self::subscribe_map(&self.threads, thread_id);
         ThreadSubscription {
+            user,
             hub: Arc::clone(self),
             thread_id,
             rx: Some(rx),
@@ -397,23 +401,33 @@ impl ChatHub {
     }
 
     pub fn publish_thread_presence(&self, thread_id: Uuid) {
-        let viewers = Self::receiver_count_map(&self.threads, thread_id);
+        let viewers = self.thread_viewers(thread_id);
         if viewers > 0 {
             Self::publish_map(&self.threads, thread_id, ThreadEvent::Presence { viewers });
         }
     }
 
     pub fn thread_viewers(&self, thread_id: Uuid) -> usize {
-        Self::receiver_count_map(&self.threads, thread_id)
+        self.participants.read().unwrap_or_else(|e|e.into_inner()).get(&thread_id).map_or(0,HashMap::len)
     }
 
     pub fn active_threads(&self) -> usize {
         Self::len_map(&self.threads)
     }
 
-    fn cleanup_thread(&self, thread_id: Uuid) {
+    fn cleanup_thread(&self, thread_id: Uuid, user:Uuid) {
+        {
+            let mut rooms=self.participants.write().unwrap_or_else(|e|e.into_inner());
+            if let Some(room)=rooms.get_mut(&thread_id){
+                if let Some(n)=room.get_mut(&user){
+                    *n-=1;
+                    if *n==0{room.remove(&user);}
+                }
+                if room.is_empty(){rooms.remove(&thread_id);}
+            }
+        }
         if let Some(tx) = Self::cleanup_map(&self.threads, thread_id) {
-            let viewers = tx.receiver_count();
+            let viewers = self.thread_viewers(thread_id);
             if viewers > 0 {
                 let _ = tx.send(ThreadEvent::Presence { viewers });
             }
@@ -605,6 +619,7 @@ impl ChatHub {
 }
 
 pub struct ThreadSubscription {
+    user:Uuid,
     hub: Arc<ChatHub>,
     thread_id: Uuid,
     rx: Option<broadcast::Receiver<ThreadEvent>>,
@@ -624,7 +639,7 @@ impl Drop for ThreadSubscription {
         // Drop the receiver before checking receiver_count() so the room entry is
         // deterministically pruned when the last participant disconnects.
         self.rx.take();
-        self.hub.cleanup_thread(self.thread_id);
+        self.hub.cleanup_thread(self.thread_id,self.user);
     }
 }
 
@@ -682,8 +697,10 @@ mod tests {
         let sender = Uuid::now_v7();
         let msg_id = Uuid::now_v7();
 
-        let mut sub1 = hub.subscribe_thread(thread);
-        let mut sub2 = hub.subscribe_thread(thread);
+        let mut sub1 = hub.subscribe_thread(thread,sender);
+        let same=hub.subscribe_thread(thread,sender);
+        assert_eq!(hub.thread_viewers(thread),1);
+        let mut sub2 = hub.subscribe_thread(thread,Uuid::now_v7());
         assert_eq!(hub.active_threads(), 1);
         assert_eq!(hub.thread_viewers(thread), 2);
 
@@ -712,6 +729,7 @@ mod tests {
             }
         );
 
+        drop(same);
         drop(sub1);
         assert_eq!(hub.active_threads(), 1);
         assert_eq!(hub.thread_viewers(thread), 1);
