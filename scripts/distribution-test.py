@@ -762,6 +762,18 @@ try:
         public_checkout_checks()
         sys.exit(0)
     sql("UPDATE author_notify_channels SET bot_username='fixture_bot',token_cipher=decode('aa','hex'),verified_at=now() WHERE provider='max'")
+    shot="/admin/settings/screenshots"
+    params="quality=72&speed=7&max_side=1600"
+    assert b'inputmode="numeric" name="max_side" min="640" max="3072" required value="1920"' in request(endpoint="/admin/settings")
+    assert b" 303 " in request(params,auth=False,endpoint=shot).splitlines()[0]
+    assert b" 403 " in request(params,"https://example.invalid",endpoint=shot).splitlines()[0]
+    assert b" 303 " in request(params,endpoint=shot).splitlines()[0]
+    for bad in ["quality=29&speed=7&max_side=1600","quality=72&speed=11&max_side=1600","quality=72&speed=7&max_side=3073"]:
+        assert b" 400 " in request(bad,endpoint=shot).splitlines()[0]
+    config=request(endpoint="/admin/settings").split(b'id="screenshots"',1)[1]
+    for field,value in [(b"max_side",b"1600"),(b"quality",b"72"),(b"speed",b"7")]:
+        assert b'value="'+value+b'"' in config.split(b'name="'+field+b'"',1)[1].split(b'>',1)[0]
+    print('PASS AVIF settings, auth, origin, persistence and bounds')
     admin_page=request(endpoint="/admin/notifications")
     personal=request(endpoint="/seller/notifications")
     assert b'staff-content' in admin_page and b'name="bot_username"' not in admin_page,admin_page[:100]

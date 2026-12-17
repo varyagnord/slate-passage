@@ -15,6 +15,8 @@ use crate::{
 pub struct DashboardQuery {
     #[serde(default)]
     pub saved: bool,
+    #[serde(default)]
+    pub screenshot_saved: bool,
 }
 
 pub async fn dashboard(
@@ -115,7 +117,12 @@ pub async fn settings(
         "SELECT coalesce(value->>'seller_registration_mode', 'manual_approval')
          FROM site_settings WHERE key = 'marketplace'",
     ).fetch_one(&state.db).await?;
-    Ok(HtmlTemplate(miropencart_templates::AdminGeneralSettings { seller_mode, saved: query.saved }))
+    Ok(HtmlTemplate(miropencart_templates::AdminGeneralSettings {
+        seller_mode,
+        saved: query.saved,
+        screenshot_saved: query.screenshot_saved,
+        screenshot: screenshot_settings(&state).await?,
+    }))
 }
 
 pub(super) async fn search_settings(state: &AppState, saved: bool) -> Result<miropencart_templates::AdminSearchSettings,AppError> {
@@ -278,4 +285,36 @@ async fn load_consents(state: &AppState) -> sqlx::Result<Vec<(String, String, St
     )
     .fetch_all(&state.db)
     .await
+}
+
+use miropencart_templates::ScreenshotSettings;
+
+pub(super) async fn screenshot_settings(state: &AppState) -> Result<ScreenshotSettings, AppError> {
+    let value = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT value FROM site_settings WHERE key = 'dm_screenshot_avif'",
+    )
+    .fetch_optional(&state.db)
+    .await?;
+    Ok(value
+        .and_then(|v| serde_json::from_value::<ScreenshotSettings>(v).ok())
+        .filter(ScreenshotSettings::valid)
+        .unwrap_or_default())
+}
+
+pub async fn save_screenshot_settings(
+    State(state): State<AppState>,
+    Extension(_actor): Extension<super::auth::AdminSession>,
+    Form(settings): Form<ScreenshotSettings>,
+) -> Result<Redirect, AppError> {
+    if !settings.valid() {
+        return Err(AppError::BadRequest("Проверьте качество, скорость и размер скриншота".into()));
+    }
+    sqlx::query(
+        "INSERT INTO site_settings (key, value) VALUES ('dm_screenshot_avif', $1)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+    )
+    .bind(sqlx::types::Json(settings))
+    .execute(&state.db)
+    .await?;
+    Ok(Redirect::to("/admin/settings?screenshot_saved=true#screenshots"))
 }

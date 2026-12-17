@@ -711,6 +711,8 @@ pub struct AdminTemplate {
 #[derive(Template)]
 #[template(path = "admin_general_settings.html")]
 pub struct AdminGeneralSettings {
+    pub screenshot: ScreenshotSettings,
+    pub screenshot_saved: bool,
     pub seller_mode: String,
     pub saved: bool,
 }
@@ -807,6 +809,7 @@ pub struct SellerReplyTemplateView {
 #[derive(Template)]
 #[template(path = "module_thread.html")]
 pub struct ModuleThreadTemplate {
+    pub screenshot: ScreenshotSettings,
     pub lang: String,
     pub thread_id: Option<String>,
     pub module_id: String,
@@ -1899,4 +1902,25 @@ pub struct CartModule {
     pub domains: bool,
     pub test: bool,
     pub later: bool,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ScreenshotSettings {
+    pub quality: u8,
+    pub speed: u8,
+    pub max_side: u16,
+}
+
+impl Default for ScreenshotSettings {
+    fn default() -> Self {
+        Self { quality: 60, speed: 5, max_side: 1920 }
+    }
+}
+
+impl ScreenshotSettings {
+    pub fn valid(&self) -> bool {
+        (30..=100).contains(&self.quality)
+            && (4..=10).contains(&self.speed)
+            && (640..=3072).contains(&self.max_side)
+    }
 }

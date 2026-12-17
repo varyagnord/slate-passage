@@ -45,6 +45,10 @@ const assert=require('node:assert/strict');
   assert.equal((await c.request.get(href)).headers()['content-type'],'image/avif');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
   await doc.click();
+  const shot=page.locator('[data-thread-compose]');
+  assert.equal(await shot.getAttribute('data-avif-quality'),'60');
+  assert.equal(await shot.getAttribute('data-avif-speed'),'5');
+  assert.equal(await shot.getAttribute('data-avif-side'),'1920');
   await doc.evaluate((d,b)=>{
     const dt=new DataTransfer();
     dt.items.add(new File([Uint8Array.from(atob(b),c=>c.charCodeAt(0))],'shot.png',{type:'image/png'}));
@@ -55,6 +59,9 @@ const assert=require('node:assert/strict');
   await page.locator('[data-undo]').click();
   await page.locator('.image-edit-dialog .primary-button').click();
   await page.locator('.mw-screen img').waitFor({timeout:20000});
+  assert.deepEqual(await page.locator('.mw-screen img').evaluate(async img=>{
+    await img.decode();return [img.naturalWidth,img.naturalHeight];
+  }),[390,844]);
   const data=Buffer.from((await page.locator('[name=attachment]').inputValue()).split(',')[1],'base64');
   assert.equal(data.subarray(4,12).toString(),'ftypavif');
   const posted=page.waitForResponse(r=>r.request().method()==='POST'&&r.url()===endpoint);
@@ -65,6 +72,23 @@ const assert=require('node:assert/strict');
   const url=await picture.evaluate(el=>el.src);
   assert((await (await c.request.get(url)).body()).equals(data));
   assert(!(await guest.request.get(url)).ok());
+  // A portrait screenshot follows the configured long edge, preserving its aspect ratio.
+  assert.deepEqual(await shot.evaluate(async form=>{
+    const canvas=new OffscreenCanvas(1200,2400);
+    canvas.getContext('2d').fillRect(0,0,1200,2400);
+    const worker=new Worker(form.dataset.avifWorker,{type:'module'});
+    try {
+      const file=await canvas.convertToBlob();
+      const blob=await new Promise((resolve,reject)=>{
+        worker.onmessage=e=>resolve(e.data);
+        worker.onerror=reject;
+        worker.postMessage({file,wasmUrl:form.dataset.avifWasm,privateShot:true,
+          maxSide:640,speed:9,quality:70});
+      });
+      const image=await createImageBitmap(blob);
+      return [image.width,image.height];
+    } finally {worker.terminate()}
+  }),[320,640]);
   assert.deepEqual(errors,[]);
   console.log('PASS DM mobile focus, Ctrl+Enter, embeds, mute, isolated log, AVIF and invalid file');
  }finally{await browser.close()}

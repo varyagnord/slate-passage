@@ -255,6 +255,7 @@ pub async fn open_module_dm(
         module.slug
     );
     Ok(visitor::no_store(HtmlTemplate(ModuleThreadTemplate {
+        screenshot: super::admin::screenshot_settings(&state).await?,
         lang,
         thread_id,
         module_id: module_id.to_string(),
@@ -547,6 +548,7 @@ pub async fn seller_thread(
     )?;
 
     Ok(visitor::no_store(HtmlTemplate(ModuleThreadTemplate {
+        screenshot: super::admin::screenshot_settings(&state).await?,
         lang,
         thread_id: Some(thread.to_string()),
         module_id: meta.module_id.to_string(),
@@ -721,6 +723,7 @@ pub async fn admin_thread(
         module_slug
     );
     Ok(HtmlTemplate(ModuleThreadTemplate {
+        screenshot: super::admin::screenshot_settings(&state).await?,
         lang,
         thread_id: Some(thread.to_string()),
         module_id: module_id.to_string(),

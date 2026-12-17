@@ -14,5 +14,24 @@
     <p id="seller-mode-note" role="status">{% if saved %}Режим сохранён.{% endif %}</p>
   </div>
 </form>
+<form id="screenshots" action="/admin/settings/screenshots" method="post" class="surface staff-settings-row mt-6">
+  <div>
+    <h2 class="text-lg font-bold">Скриншоты в переписке</h2>
+    <p class="mt-1 text-sm text-(--muted)">Браузер сжимает изображение в AVIF до отправки. Пропорции сохраняются, небольшие снимки не увеличиваются.</p>
+    <p class="mt-3 text-sm text-(--muted)">Для сильного сжатия рекомендуем качество 60, скорость 5 и длинную сторону 1920 пикселей. Лимит готового файла — 1 МиБ.</p>
+  </div>
+  <div class="grid gap-3">
+    <label for="shot-side">Длинная сторона, пикселей</label>
+    <input id="shot-side" class="field-input" type="number" inputmode="numeric" name="max_side" min="640" max="3072" required value="{{ screenshot.max_side }}" aria-describedby="shot-size-help">
+    <p id="shot-size-help" class="text-sm text-(--muted)">От 640 до 3072. Дополнительно действует предел 6 Мп.</p>
+    <div class="grid grid-cols-2 gap-3">
+      <label>Качество <input class="field-input mt-2" type="number" inputmode="numeric" name="quality" min="30" max="100" required value="{{ screenshot.quality }}" aria-describedby="shot-encode-help"></label>
+      <label>Скорость <input class="field-input mt-2" type="number" inputmode="numeric" name="speed" min="4" max="10" required value="{{ screenshot.speed }}" aria-describedby="shot-encode-help"></label>
+    </div>
+    <p id="shot-encode-help" class="text-sm text-(--muted)">Качество от 30 до 100. Чем выше, тем чётче текст и больше файл. Скорость от 4 до 10. Меньшее значение даёт кодировщику больше времени на сжатие.</p>
+    <button class="primary-button justify-self-start">Сохранить настройки</button>
+    {% if screenshot_saved %}<p role="status">Сохранено. Новые параметры применятся при открытии переписки.</p>{% endif %}
+  </div>
+</form>
 <a id="search-settings" class="admin-link mt-4" href="/admin/promotion/search">Настройки поиска и Алисы</a>
 {% endblock %}

@@ -98,6 +98,9 @@
           hx-status:5xx="target:#thread-feedback swap:innerHTML"
           hx-disable="find button"
           data-thread-compose
+          data-avif-quality="{{ screenshot.quality }}"
+          data-avif-speed="{{ screenshot.speed }}"
+          data-avif-side="{{ screenshot.max_side }}"
           data-editor-module="{{ "/static/image-editor/media-editor.js"|asset }}"
           data-avif-worker="{{ "/static/image-editor/media-avif.js"|asset }}"
           data-avif-wasm="{{ "/static/image-editor/avif_enc.wasm"|asset }}"

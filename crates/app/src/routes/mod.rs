@@ -95,6 +95,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/health/cache/purge", post(crate::monitor::admin::purge_cache))
         .route("/admin", get(admin::dashboard))
         .route("/admin/settings", get(admin::settings))
+        .route("/admin/settings/screenshots", post(admin::save_screenshot_settings).layer(DefaultBodyLimit::max(1024)))
         .route("/admin/promotion", get(promotion::index))
         .route("/admin/promotion/{tab}", get(promotion::tab))
         .route("/admin/promotion/connect/{provider}", post(promotion::connect).layer(DefaultBodyLimit::max(4096)))

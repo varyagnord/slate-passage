@@ -782,7 +782,8 @@ document.addEventListener('DOMContentLoaded',()=>{
      const done=value=>{clearTimeout(timer);current.terminate();if(value?.type==='image/avif'&&value.size&&value.size<=1048576)resolve(value);else reject(Error())};
      const timer=setTimeout(()=>done(),45000);
      worker.onmessage=e=>done(e.data);worker.onerror=()=>done();
-     worker.postMessage({file:image,wasmUrl:form.dataset.avifWasm,privateShot:true})
+     worker.postMessage({file:image,wasmUrl:form.dataset.avifWasm,privateShot:true,
+       quality:Number(form.dataset.avifQuality),speed:Number(form.dataset.avifSpeed),maxSide:Number(form.dataset.avifSide)})
    })
  }
  async function attach(f){
