@@ -7,6 +7,9 @@ import time
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 from urllib.error import HTTPError
 import uuid
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import art_queue
 
 home=Path.home()/'miro-art'
 pending=home/'jobs'/'pending.json'
@@ -37,12 +40,19 @@ def tick():
         info=json.loads(pending.read_bytes())
         key=uuid.UUID(info['key']).hex
         run=home/'results'/key
-        if time.time()-info['start']<1140:
+        local = info.get('local', [])
+        active = time.time()-info['start']<1140
+        if not active and Path('/run/miro-art-window').exists():
+            return
+        if not active:
+            art_queue.finish(home,key,local,run,False)
+        if active:
             if not (run/'.complete').is_file():
                 if not run.exists() and not Path('/run/miro-art-window').exists():
                     print(key)
                 return
-            for i,(job,lease) in enumerate(info['tickets']):
+            art_queue.finish(home,key,local,run,True)
+            for i,(job,lease) in enumerate(info['tickets'],start=len(local)):
                 try:
                     post('result/'+str(uuid.UUID(job)),(run/f'cover-{i}.avif').read_bytes(),lease)
                 except HTTPError as e:
@@ -69,12 +79,24 @@ def tick():
     revision=next(p["revision"] for p in plans if p["profile"]=="z")
     if (home/"models/z"/revision/".ready").read_text().strip()!=revision:
         raise RuntimeError("Z-Image not verified")
-    rows=post('claim')
-    if not rows:
-        return
     key=uuid.uuid4().hex
-    store(home/'jobs'/(key+'.json'),dict(profile=profile,briefs=[r[2] for r in rows]))
-    store(pending,dict(start=time.time(),key=key,tickets=[r[:2] for r in rows]))
+    try:
+        rows=post('claim')
+    except OSError:
+        if not (home/'jobs/images.sqlite').exists():
+            raise
+        print("Editorial claim unavailable",file=sys.stderr)
+        rows=[]
+    if not isinstance(rows,list) or len(rows)>6:
+        raise ValueError("Invalid editorial batch")
+    local=art_queue.claim(home,key)
+    if not (rows or local):
+        return
+    request=dict(profile=profile,briefs=[r[1] for r in local]+[r[2] for r in rows])
+    if local:
+        request['plain']=len(local)
+    store(home/'jobs'/(key+'.json'),request)
+    store(pending,dict(start=time.time(),key=key,tickets=[r[:2] for r in rows],local=[r[0] for r in local]))
     print(key)
 
 if __name__=='__main__':

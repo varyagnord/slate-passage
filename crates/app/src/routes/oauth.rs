@@ -471,7 +471,9 @@ pub async fn start(
     }
     let staff=if matches!(form.purpose,Intent::AdminLink) {
         let session=super::auth::admin_session(&state,&headers).await?.ok_or(AppError::Unauthorized)?;
-        if !session.fresh {return Err(confirm_first());}
+        if !session.fresh || !can_change_identity(&state.db, session.digest.as_slice()).await? {
+            return Err(confirm_first());
+        }
         Some(session)
     } else {None};
     let (purpose, user) = match form.purpose {
@@ -1183,14 +1185,30 @@ pub(super) async fn staff_providers(state:&AppState,id:Option<Uuid>) -> Result<V
     }
     Ok(result)
 }
+// A social login alone must never authorize adding another sign-in method.
+async fn can_change_identity(
+    db: impl sqlx::Executor<'_, Database = Postgres>,
+    digest: &[u8],
+) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS (
+        SELECT 1 FROM admin_live_sessions live
+        JOIN admin_sessions s USING(token_hash)
+        WHERE live.token_hash=$1 AND live.confirmed AND
+          (live.key_fresh OR (live.admin_password_only AND s.password_at > now()-interval '10 minutes'))
+    )").bind(digest).fetch_one(db).await?)
+}
+
 fn confirm_first()->AppError {
-    AppError::Classified(axum::http::StatusCode::PRECONDITION_REQUIRED,"Подтвердите вход в разделе «Безопасность».","admin_step_up")
+    AppError::Classified(axum::http::StatusCode::PRECONDITION_REQUIRED,"Для изменения способов входа войдите заново с паролем или ключом доступа.","admin_step_up")
 }
 async fn staff_callback(s:&AppState,h:&HeaderMap,p:Provider,c:&Config,flow:Flow,profile:Profile)->Result<Response,AppError>{
     let mut tx=s.db.begin().await?;
     if !current_provider(&mut tx,p,&flow.client_id,c.revision,false).await? {return Err(AppError::Forbidden);}
     let clear=Kind::OAuth.clear(s);
     if flow.purpose=="admin_link" {
+        if !can_change_identity(&mut *tx, flow.admin_session_hash.as_deref().ok_or_else(confirm_first)?).await? {
+            return Err(confirm_first());
+        }
         let token=issue_token()?;
         sqlx::query("DELETE FROM staff_link_confirmations WHERE expires_at<=now()").execute(&mut *tx).await?;
         let rows=sqlx::query("INSERT INTO staff_link_confirmations SELECT $1,token_hash,$2,$3,$4,now()+interval '5 minutes'
@@ -1210,17 +1228,22 @@ async fn staff_callback(s:&AppState,h:&HeaderMap,p:Provider,c:&Config,flow:Flow,
             heading:"Войдите с паролем".into(),message:"Этот способ входа можно подключить в разделе «Безопасность» вашего административного кабинета.".into(),
             token:String::new(),destination:"/admin/login".into()}),clear);
     };
-    let (cookies,destination)=if only {
+    let (cookies,passkey)=if only {
         let token=super::auth::new_admin_session(&mut tx,id,super::auth::Factor::Social).await?;
         tx.commit().await?;
-        (super::auth::logged_in(s,token)?,"/admin")
+        (super::auth::logged_in(s,token)?,false)
     } else {
         tx.commit().await?;
-        (super::auth::start_pending(s,h,id,epoch,"login").await?,"/admin/passkey")
+        (super::auth::start_pending(s,h,id,epoch,"login").await?,true)
     };
     // Finish navigation on the site's own origin to preserve SameSite=Strict admin cookies.
-    let mut response=session::with_cookie(HtmlTemplate(miropencart_templates::StaffOAuthResult{lang:"ru".into(),heading:"Вход подтверждён".into(),
-        message:String::new(),token:String::new(),destination:destination.into()}),clear)?;
+    let mut response = session::with_cookie(
+        HtmlTemplate(miropencart_templates::StaffOAuthResume { passkey }), clear,
+    )?;
+    response.headers_mut().insert(
+        axum::http::header::REFERRER_POLICY,
+        axum::http::HeaderValue::from_static("no-referrer"),
+    );
     for v in cookies.headers().get_all(axum::http::header::SET_COOKIE) {response.headers_mut().append(axum::http::header::SET_COOKIE,v.clone());}
     Ok(response)
 }
@@ -1228,6 +1251,7 @@ async fn staff_callback(s:&AppState,h:&HeaderMap,p:Provider,c:&Config,flow:Flow,
 pub struct StaffConfirm { token:String }
 pub async fn confirm_staff_link(State(s):State<AppState>,Extension(actor):Extension<super::auth::AdminSession>,Form(f):Form<StaffConfirm>)->Result<Redirect,AppError>{
     let mut tx=s.db.begin().await?;
+    if !can_change_identity(&mut *tx, actor.digest.as_slice()).await? { return Err(confirm_first()); }
     let entry:Option<(String,String,String)>=sqlx::query_as("DELETE FROM staff_link_confirmations t USING admin_live_sessions s,customer_oauth_config c
         WHERE t.token_hash=$1 AND t.session_hash=$2 AND s.token_hash=t.session_hash AND s.user_id=$3 AND s.confirmed AND t.expires_at>now() AND c.provider=t.provider AND c.client_id=t.client_id AND c.enabled RETURNING t.provider,t.client_id,t.subject")
         .bind(token_hash(&f.token).ok_or(AppError::Forbidden)?.as_slice()).bind(actor.digest.as_slice()).bind(actor.user_id).fetch_optional(&mut *tx).await?;
@@ -1242,6 +1266,7 @@ pub async fn confirm_staff_link(State(s):State<AppState>,Extension(actor):Extens
 pub async fn unlink_staff(State(s):State<AppState>,Extension(a):Extension<super::auth::AdminSession>,Path(name):Path<String>)->Result<Redirect,AppError>{
     let p=Provider::parse(&name)?;
     let mut tx=s.db.begin().await?;
+    if !can_change_identity(&mut *tx, a.digest.as_slice()).await? { return Err(confirm_first()); }
     let rows=sqlx::query("DELETE FROM staff_identities i USING admin_live_sessions s WHERE s.token_hash=$1 AND s.confirmed AND i.user_id=s.user_id AND i.provider=$2")
         .bind(a.digest.as_slice()).bind(p.code()).execute(&mut *tx).await?;
     if rows.rows_affected()!=1 {return Err(confirm_first());}

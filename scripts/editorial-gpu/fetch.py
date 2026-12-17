@@ -60,6 +60,30 @@ def receive(url, out, size, expected):
         delay=min(delay*2,300)
 
 
+def ensure_snapshot(folder, plan):
+    packed = folder / 'transformer'
+    if plan['profile'] == 'z':
+        from model_cache import layout
+        packed = layout(folder)
+    compact = packed != folder/'transformer'
+    if compact:
+        manifest = json.loads((BASE/'z-bf16.lock.json').read_bytes())['files']
+        if not all(valid(packed/k,*item) for k,item in manifest.items()):
+            raise RuntimeError("Invalid BF16 cache digest")
+    retained = []
+    for name,size,expected in plan['files']:
+        if Path(name).is_absolute() or '..' in Path(name).parts:
+            raise ValueError(name)
+        if compact and name.startswith('transformer/'):
+            continue
+        url=f"https://huggingface.co/{plan['model']}/resolve/{plan['revision']}/{name}"
+        receive(url,folder/name,size,expected)
+        retained.append((name,size,expected))
+    runtime.verify_snapshot(folder, dict(plan,files=retained))
+    if compact:
+        runtime.verify_snapshot(packed, {'files': [(k,*item) for k,item in manifest.items()]})
+
+
 def main():
     ROOT.mkdir(exist_ok=True)
     with (ROOT/'.lock').open('w') as lock:
@@ -68,19 +92,7 @@ def main():
             folder=ROOT/plan['profile']/plan['revision']
             ready=folder/'.ready'
             ready.unlink(missing_ok=True)
-            for name,size,expected in plan['files']:
-                if Path(name).is_absolute() or '..' in Path(name).parts:
-                    raise ValueError(name)
-                url=f"https://huggingface.co/{plan['model']}/resolve/{plan['revision']}/{name}"
-                receive(url,folder/name,size,expected)
-            runtime.verify_snapshot(folder, plan)
-            if plan['profile'] == 'z':
-                from model_cache import layout
-                packed = layout(folder)
-                if packed != folder/'transformer':
-                    expected_files=json.loads((BASE/'z-bf16.lock.json').read_bytes())['files']
-                    if not all(valid(packed/k,*item) for k,item in expected_files.items()):
-                        raise RuntimeError("Invalid BF16 cache digest")
+            ensure_snapshot(folder, plan)
             ready.write_text(plan['revision'])
             if plan['profile'] == 'z':
                 try:

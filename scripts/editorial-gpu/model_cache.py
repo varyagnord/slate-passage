@@ -32,12 +32,12 @@ def layout(root):
     if json.loads(lock.read_bytes()) != metadata:
         raise ValueError("Untrusted cache manifest")
     files = metadata["files"]
-    expected = {
-        f.name
-        for f in (root / "transformer").iterdir()
-        if f.name.endswith((".safetensors", ".json"))
-    }
-    if metadata["revision"] != rev or len(expected) != 5 or set(files) != expected:
+    # The upstream FP32 shards can be retired after verification. The
+    # revision-pinned local manifest remains the source of truth.
+    expected = set(files)
+    actual = {f.name for f in cache.iterdir() if f.name != ".ready"}
+    if (metadata["revision"] != rev or len(expected) != 5 or actual != expected
+        or any(Path(name).name != name for name in expected)):
         raise ValueError("Unexpected BF16 snapshot")
     for name in expected:
         p = cache / name
@@ -108,7 +108,7 @@ def stop_reason(background, before):
         return "generation"
     if available() < (8192 if background else 4096):
         return "memory"
-    if psi("memory") > (1 if background else 5) or swapout() - before > 2048:
+    if psi("memory") > (0.5 if background else 5) or swapout() > before:
         return "pressure"
     if background and psi("io") > 55:
         return "disk"
@@ -138,7 +138,7 @@ def prime(files, limit_mib, speed, *, background=False, stop=None):
                             reason = "traffic"
                             return
                         next_probe = time.monotonic() + 3
-                    if pos % (64 * MIB) == 0:
+                    if pos % (16 * MIB) == 0:
                         issue = stop_reason(background, before)
                         if issue:
                             reason = issue
@@ -235,7 +235,7 @@ def background(limit):
     print("Z resident MiB", hot, flush=True)
     if hot >= min(limit * 9 // 10, 16000):
         return
-    if available() < 24576 or psi("memory") > 0.5:
+    if available() < 26624 or psi("memory") > 0.5:
         limit = 8192
         if hot >= 7168:
             return

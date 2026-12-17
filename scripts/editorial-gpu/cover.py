@@ -21,6 +21,7 @@ def job(home, name):
         return (
             str(time.time_ns()),
             "z",
+            0,
             [
                 "Miniature cobalt shopping cart carrying an emerald globe, 3D product photography"
             ],
@@ -32,23 +33,28 @@ def job(home, name):
         raise ValueError("Invalid job file")
     items = json.loads(path.read_bytes())
     profile = "z"
+    plain = 0
     if isinstance(items, dict):
+        plain = items.pop("plain", 0)
+        if type(plain) is not int or not 0 <= plain <= 6:
+            raise ValueError("Invalid batch partition")
         if set(items) != {"profile", "briefs"} or items["profile"] != "z":
             raise ValueError("Invalid profile")
         profile, items = items["profile"], items["briefs"]
     if (
         not isinstance(items, list)
+        or plain > len(items)
         or not 1 <= len(items) <= 12
         or not all(isinstance(q, str) and 8 <= len(q.strip()) <= 900 for q in items)
         or (home / "results" / name).exists()
         or (home / "results" / name).is_symlink()
     ):
         raise ValueError("Expected new batch of 1–12 briefs")
-    return name, profile, items
+    return name, profile, plain, items
 
 
 def batch(home, name):
-    key, _, items = job(home, name)
+    key, _, _, items = job(home, name)
     return key, items
 
 
@@ -78,7 +84,7 @@ def publish(run, count, revision):
 
 def main():
     home = Path.home() / "miro-art"
-    name, profile, briefs = job(home, sys.argv[1])
+    name, profile, plain, briefs = job(home, sys.argv[1])
     run = home / "results" / name
     start = time.monotonic()
     plan = next(
@@ -158,12 +164,12 @@ def main():
     with torch.inference_mode():
         encoded = [
             pipe.encode_prompt(
-                styled(q),
+                q if idx < plain else styled(q),
                 device=torch.device("cuda"),
                 do_classifier_free_guidance=False,
                 max_sequence_length=256,
             )[0]
-            for q in briefs
+            for idx, q in enumerate(briefs)
         ]
     mark("encode_batch")
     pipe.text_encoder = None

@@ -51,9 +51,9 @@ class CoverTests(unittest.TestCase):
             briefs = ["a small shop"]*6
             for profile in ["z"]:
                 path.write_text(json.dumps(dict(profile=profile,briefs=briefs)))
-                self.assertEqual(job(home,key),(key,profile,briefs))
+                self.assertEqual(job(home,key),(key,profile,0,briefs))
             path.write_text(json.dumps(dict(profile="z",briefs=briefs*2)))
-            self.assertEqual(len(job(home,key)[2]),12)
+            self.assertEqual(len(job(home,key)[3]),12)
             for invalid in [dict(profile="../z",briefs=briefs),dict(profile="edit",briefs=briefs),
                             dict(profile="z",briefs=briefs,steps=500),dict(profile="flux",briefs=briefs)]:
                 path.write_text(json.dumps(invalid))

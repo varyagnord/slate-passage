@@ -88,3 +88,9 @@ class CacheTests(unittest.TestCase):
                 cache.release([p, cache.GGUF])
                 advise.assert_called_once()
                 self.assertEqual(advise.call_args.args[3], cache.os.POSIX_FADV_DONTNEED)
+
+class SwapTests(unittest.TestCase):
+    def test_first_swapped_page_stops_reading(self):
+        with patch.object(cache, "available",return_value=32000),patch.object(
+            cache, "psi",return_value=0),patch.object(cache, "swapout",return_value=101):
+            self.assertEqual(cache.stop_reason(False,100),"pressure")

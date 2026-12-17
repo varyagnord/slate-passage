@@ -109,10 +109,24 @@ def run():
                 prompt = flow(owner,provider,"admin_link")
                 token = re.search(r'name="token" value="([^"]+)"', prompt.text)[1]
                 assert post(owner,"/admin/security/social/confirm",token=token).status_code == 303
-                assert "Вход подтверждён" in flow(fresh,provider,"admin_login").text
+                resume = flow(fresh,provider,"admin_login")
+                assert 'http-equiv="refresh" content="0;url=/admin"' in resume.text
+                assert 'no-store' in resume.headers["Cache-Control"]
+                assert "Продолжить" not in resume.text
                 for route in ("/admin", "/seller/modules"):
                     assert fresh.get(site+route,allow_redirects=False).status_code == 200
-                assert post(fresh,"/auth/"+provider,purpose="admin_link").status_code >= 400
+                assert post(fresh,"/auth/"+provider,purpose="admin_link").status_code == 428
+                assert post(fresh,"/admin/security/social/"+provider+"/unlink").status_code == 428
+                def policy(value):
+                    subprocess.run(["docker","exec",db,"psql","-U","postgres","-v","ON_ERROR_STOP=1","-c",
+                                    f"UPDATE users SET admin_password_only={value} WHERE username='alfa_it'"],
+                                   check=True,stdout=subprocess.DEVNULL)
+                policy("false")
+                gated = requests.Session()
+                step = flow(gated,provider,"admin_login")
+                assert 'http-equiv="refresh" content="0;url=/admin/passkey"' in step.text
+                assert gated.get(site+"/admin",allow_redirects=False).status_code == 303
+                policy("true")
                 assert post(owner,"/admin/security/social/"+provider+"/unlink").status_code == 303
                 assert fresh.get(site+"/admin",allow_redirects=False).status_code == 303
                 print("PASS", provider, "explicit link, returning admin + author, step-up, unlink", flush=True)

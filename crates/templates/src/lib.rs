@@ -1706,6 +1706,10 @@ pub struct AdminAccessResult{pub lang:String,pub title:String,pub note:String,pu
 pub struct AdminAccessAccept{pub lang:String}
 
 #[derive(Template)]
+#[template(path = "staff_oauth_resume.html")]
+pub struct StaffOAuthResume { pub passkey: bool }
+
+#[derive(Template)]
 #[template(path="staff_oauth_result.html")]
 pub struct StaffOAuthResult {pub lang:String,pub heading:String,pub message:String,pub token:String,pub destination:String}
 
