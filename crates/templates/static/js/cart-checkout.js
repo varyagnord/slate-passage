@@ -55,6 +55,10 @@
       lines.push({slug:row.dataset.product,price:Number(row.dataset.price),later,main:value('[data-main]'),test:value('[data-test]')});
     }
     form.elements.licenses.value = JSON.stringify(lines);
+    try {
+      sessionStorage.setItem('checkoutCart:'+form.elements.request.value,
+        JSON.stringify({time:Date.now(),slugs:[...new Set(lines.map(l=>l.slug))]}));
+    } catch {}
     pay.disabled=true;
   };
   window.addEventListener('pageshow',refresh);

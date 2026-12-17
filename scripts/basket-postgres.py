@@ -86,12 +86,16 @@ def run():
             print('PASS signed cart')
             env.update(MSPOS_ONLY_TERMINAL="local_stub",MSPOS_ACCEPTANCE="ofd_verified_no_provider_receipts",MSPOS_MAIL="site",MSPOS_DEVICE_SECRET=secrets.token_hex(32),MOCK_CUSTOMER=owner.cookies.get("miropencart-customer"))
             Path(env["RELEASE_DIR"]).mkdir(exist_ok=True,parents=True)
-            data=b"fixture"
+            import io, re, zipfile
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr("upload/readme.txt", "fixture")
+            data = buffer.getvalue()
             Path(env["RELEASE_DIR"],"fixture.zip").write_bytes(data)
             sql(f"""
             UPDATE modules SET title=slug,protection_type='none',activation_sku=null,domain_policy='required_at_checkout',checkout_ready=true,seller_id='019af100-0000-7000-8000-000000000001',current_version='1.0.0' WHERE slug IN ('strizh','indexnow');
             INSERT INTO module_releases(module_id,version,storage_key,file_size_bytes,sha256_hex,release_status,security_scan_status)
-            SELECT id,current_version,'fixture.zip',7,'{hashlib.sha256(data).hexdigest()}','approved','clean' FROM modules WHERE slug IN ('strizh','indexnow');
+            SELECT id,current_version,'fixture.zip',{len(data)},'{hashlib.sha256(data).hexdigest()}','approved','clean' FROM modules WHERE slug IN ('strizh','indexnow');
             UPDATE card_sales SET scope='public',own=true;
             UPDATE mspos_control SET mode='mspos',catalog=true,terminal='local_stub',alive_until=now()+interval '1 hour';
             WITH o AS (INSERT INTO orders(buyer_id,provider,total_kopecks,status) VALUES('{user}','cloudpayments',1000,'refunded') RETURNING id),
@@ -101,6 +105,19 @@ def run():
             """)
             print(sql("select slug,status,download_source,checkout_ready,release_status,security_scan_status from modules m join module_releases r on r.module_id=m.id where m.slug in ('strizh','indexnow')"))
             subprocess.run(['cargo','test','--locked','-p','miropencart-app','routes::basket::one_','--','--ignored','--nocapture'],env={**{k:os.environ[k] for k in ("HOME","RUSTUP_HOME","CARGO_HOME") if k in os.environ},**env},check=True)
+            order = sql("SELECT order_id FROM cloudpayments_refunds WHERE transaction_id='77331199092'")
+            assert order
+            page = owner.get(site + "/account/orders/" + order, timeout=5, allow_redirects=False)
+            assert page.status_code == 200, page.status_code
+            links = re.findall(r'href="(/module/(?:strizh|indexnow)/download/[0-9a-f-]+)"', page.text)
+            assert len(set(links)) == 2, links
+            for link in set(links):
+                assert requests.get(site + link, timeout=5, allow_redirects=False).status_code == 404
+                download = owner.get(site + link, timeout=5, allow_redirects=False)
+                assert download.status_code == 200, download.status_code
+                with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+                    assert archive.read("upload/readme.txt") == b"fixture"
+            print("PASS both paid downloads after partial refund, anonymous requests rejected")
         finally:
             if proc:
                 proc.terminate()

@@ -50,6 +50,10 @@
 <noscript>Включите JavaScript для настройки лицензий.</noscript>
 <button class="primary-button min-h-12 w-full" disabled data-pay>К оплате</button>
 <p class="text-sm text-(--muted)">Продолжая, вы принимаете <a class="admin-link" href="{{ ""|locale_prefix }}/legal/offer" target="_blank" rel="noopener">публичную оферту</a>. После оплаты лицензии появятся в кабинете.</p>
+<details class="text-sm"><summary class="cursor-pointer font-semibold">Промокод или счёт для компании</summary>
+<p class="my-2 text-(--muted)">Выберите модуль для отдельного оформления.</p>
+{% for line in lines %}<a class="admin-link block py-2" href="{{ ""|locale_prefix }}/checkout/{{ line.product.slug }}">{{ line.product.title }}</a>{% endfor %}
+</details>
 </aside>
 </form>
 </div>

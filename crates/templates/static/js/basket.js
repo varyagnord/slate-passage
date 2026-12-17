@@ -52,6 +52,16 @@
     const card = document.getElementById('order-card');
     if (!card) return;
     try {
+      const key = 'checkoutCart:'+card.dataset.id;
+      const cart = JSON.parse(sessionStorage.getItem(key));
+      if (cart && card.dataset.orderState === 'paid') {
+        sessionStorage.removeItem(key);
+        if (Date.now()-cart.time < 3600000 && Array.isArray(cart.slugs)) {
+          save(read().filter(s => !cart.slugs.includes(s)));
+          draw();
+        }
+        sessionStorage.removeItem('checkoutItem');
+      }
       const current = JSON.parse(sessionStorage.getItem('checkoutItem'));
       if (current && current.slug === card.dataset.basketProduct &&
           Date.now()-current.time < 3600000 && (!current.id || current.id === card.dataset.id)) {

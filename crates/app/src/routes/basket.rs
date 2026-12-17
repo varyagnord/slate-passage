@@ -447,6 +447,13 @@ async fn one_refunded_license_mixed_sellers() -> anyhow::Result<()> {
         balances,
         vec![(0, "matched".into()), (8750, "matched".into())]
     );
+    let reports: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT gross_refund,fee_after_refund FROM payout_reportable_sales WHERE order_id=$1 ORDER BY gross_refund",
+    )
+    .bind(order)
+    .fetch_all(&mut *tx)
+    .await?;
+    assert_eq!(reports, vec![(0, 1250), (10000, 0)]);
     tx.rollback().await?;
     Ok(())
 }

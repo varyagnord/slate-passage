@@ -2309,7 +2309,8 @@ pub(super) async fn cart_modules(state:&AppState,items:Vec<miropencart_templates
         let test=p.supports_test_domains() && p.activation_sku.as_ref().is_none_or(|sku|
             state.config.activation_issuers.get(sku).is_some_and(|i|i.test_domains));
         miropencart_templates::CartModule{product,domains:p.requires_domains(),test,later:p.allow_deferred_domains,
-            cover:p.cover_url.filter(|path|path.starts_with("/media/images/")).unwrap_or_default()}
+            cover:p.cover_url.filter(|path| (path.starts_with("/media/images/") || path.starts_with("/static/products/"))
+                && !path.contains("..") && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))).unwrap_or_default()}
     }).collect())
 }
 
@@ -2321,6 +2322,16 @@ pub(super) async fn exercise_basket_payment(state:&AppState,id:Uuid)->anyhow::Re
     for event in ["check","check","pay","pay"]{
         assert_eq!(handle_webhook(state,&mut tx,event,&n,CallbackTerminal::Current).await?,0,"{event}");
     }
+    tx.commit().await?;
+    let products: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT module_id FROM order_items WHERE order_id=$1"
+    ).bind(id).fetch_all(&state.db).await?;
+    assert_eq!(products.len(), 2);
+    for &product in &products {
+        assert!(!super::downloads::available(state,product,false,Some(buyer)).await?.is_empty());
+        assert!(super::downloads::available(state,product,false,Some(Uuid::now_v7())).await?.is_empty());
+    }
+    let mut tx=state.db.begin().await?;
     let item:Uuid=sqlx::query_scalar("SELECT id FROM order_items WHERE order_id=$1 AND bound_domains=ARRAY['two.ru']").bind(id).fetch_one(&mut *tx).await?;
     n.operation_type=Some("Refund".into());
     n.payment_transaction_id=Some(n.transaction_id.clone());
@@ -2335,6 +2346,11 @@ pub(super) async fn exercise_basket_payment(state:&AppState,id:Uuid)->anyhow::Re
     let jobs:Vec<(String,i64,i32)>=sqlx::query_as("SELECT kind,amount,jsonb_array_length(body->'Items') FROM mspos_jobs WHERE order_id=$1 ORDER BY kind").bind(id).fetch_all(&mut *tx).await?;
     assert_eq!(jobs,vec![("Income".into(),300000,3),("IncomeReturn".into(),100000,1)]);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM order_items WHERE order_id=$1 AND refunded_by IS NULL").bind(id).fetch_one(&mut *tx).await?,2);
-    tx.rollback().await?;
+    tx.commit().await?;
+    for product in products {
+        let entitled = super::downloads::entitled(state,product,Some(buyer)).await?;
+        assert!(entitled.is_some() && entitled != Some(item));
+        assert!(!super::downloads::available(state,product,false,Some(buyer)).await?.is_empty());
+    }
     Ok(())
 }
