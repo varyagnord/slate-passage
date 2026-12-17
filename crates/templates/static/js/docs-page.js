@@ -37,13 +37,23 @@ if (guide) {
     try { document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView(); } catch {}
   }
 
+  const grammar=document.querySelector('[data-doc-grammar]')?.dataset.docGrammar;
+  let bundle;
   function addCopyButtons(root) {
+    if(!root)return;
+    const blocks=root.querySelectorAll('pre > code[class*="language-"]:not([data-highlighted])');
+    if(grammar && blocks.length){
+      bundle ??= import(grammar);
+      bundle.then(({highlight})=>blocks.forEach(el=>{
+        if(el.isConnected && !el.dataset.highlighted)highlight(el)
+      })).catch(()=>{bundle=undefined});
+    }
     if (!navigator.clipboard?.writeText) return;
     for (const code of root.querySelectorAll('pre:not([data-copy-ready]) > code')) {
       code.parentElement.dataset.copyReady = '';
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = 'admin-link text-xs';
+      button.className = 'mw-copy-code';
       button.textContent = 'Копировать код';
       button.addEventListener('click', async () => {
         try {
@@ -53,7 +63,7 @@ if (guide) {
           button.textContent = 'Не удалось скопировать';
         }
       });
-      code.parentElement.before(button);
+      code.parentElement.append(button);
     }
   }
   addCopyButtons(guide.querySelector('[data-doc-content]'));

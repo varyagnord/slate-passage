@@ -43,8 +43,8 @@
 
   function clampExcerpt(text, maxChars = 240) {
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
-    if (clean.length <= maxChars) return clean;
-    return `${clean.slice(0, maxChars - 1)}…`;
+    const chars=Array.from(clean);
+    return chars.length<=maxChars?clean:chars.slice(0,maxChars-1).join('')+'…';
   }
 
   function resolvePlaceholders(raw) {
@@ -70,6 +70,9 @@
     if (quoteBarAuthor) quoteBarAuthor.textContent = author || 'Сообщение';
     if (quoteBarExcerpt) quoteBarExcerpt.textContent = cleanExcerpt;
     quoteBar.hidden = false;
+    quoteBar.scrollIntoView({block:'nearest'});
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+      quoteBar.animate([{opacity:.25,transform:'translateY(-5px)'},{opacity:1,transform:'none'}],{duration:210});
     if(textarea?.miro) textarea.miro.focus(); else textarea?.focus();
   }
 
@@ -102,6 +105,7 @@
 
   function insertIntoTextarea(text, replaceAll = false) {
     if (!textarea || !text) return;
+    if (!replaceAll && textarea.miro?.insertText(text)) return;
     if (replaceAll || !textarea.value.trim()) {
       textarea.value = text.slice(0, textarea.maxLength || 2000);
     } else {
@@ -336,6 +340,48 @@
     };
   }
 
+  // Preserve the selected range on touch and keyboard activation.
+  const cite=document.createElement('button');
+  cite.type='button';cite.className='thread-selection-action';cite.hidden=true;
+  cite.textContent='❝  '+quoteLabel;
+  document.body.append(cite);
+  let picked,timer;
+  const dismiss=()=>{clearTimeout(timer);cite.hidden=true;picked=null};
+  document.addEventListener('selectionchange',()=>{
+    if(document.activeElement===cite)return;
+    dismiss();
+    timer=setTimeout(()=>{
+      const selection=getSelection();
+      if(!selection?.rangeCount||selection.isCollapsed)return;
+      const range=selection.getRangeAt(0);
+      const start=range.startContainer;
+      const body=(start.nodeType===1?start:start.parentElement)?.closest('[data-message-body]');
+      const item=body?.closest('[data-message-id]');
+      if(!item||!section.contains(item)||!body.contains(range.endContainer))return;
+      const text=getSelectedTextInside(body);
+      if(!text)return;
+      picked={item,text};
+      const rect=range.getBoundingClientRect();
+      cite.hidden=false;
+      cite.style.left=Math.max(8,Math.min(innerWidth-cite.offsetWidth-8,rect.left))+'px';
+      cite.style.top=(rect.top>60?rect.top-cite.offsetHeight-7:rect.bottom+7)+'px';
+    },165);
+  });
+  cite.onmousedown=e=>e.preventDefault();
+  cite.onclick=()=>{
+    if(picked?.item.isConnected){
+      const {item,text}=picked;
+      setAttachedQuote(item.dataset.messageId,item.dataset.messageAuthor,text);
+    }
+    dismiss()
+  };
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape')dismiss();
+    if(e.altKey&&e.key==='F10'&&!cite.hidden){e.preventDefault();cite.focus()}
+  });
+  window.addEventListener('scroll',dismiss,true);
+  window.addEventListener('resize',dismiss);
+
   // Delegated handlers for quoting & jumping to quoted messages
   section?.addEventListener('click', (event) => {
     const quoteBtn = event.target.closest?.('[data-quote-btn]');
@@ -345,7 +391,7 @@
       const msgId = li.dataset.messageId || '';
       const author = li.dataset.messageAuthor || '';
       const bodyEl = li.querySelector('[data-message-body]');
-      const selected = bodyEl ? getSelectedTextInside(bodyEl) : '';
+      const selected = picked?.item===li?picked.text:bodyEl ? getSelectedTextInside(bodyEl) : '';
       const excerpt = selected || bodyEl?.textContent || '';
       setAttachedQuote(msgId, author, excerpt);
       return;

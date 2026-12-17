@@ -1621,13 +1621,16 @@ pub async fn reply(
         if let Some(raw_id) = form.reply_to_post_id.as_deref().filter(|s|!s.is_empty()) {
             let parent_id=Uuid::parse_str(raw_id).map_err(|_|AppError::BadRequest("Некорректная ссылка на ответ.".into()))?;
             let parent_row: Option<(String, String)> = sqlx::query_as(
-                "SELECT p.body_html, u.display_name
+                "SELECT coalesce(l.body_html,p.body_html), u.display_name
                  FROM forum_posts p
                  JOIN users u ON u.id = p.author_id
+                 LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path=$3 AND l.lang=$4
                  WHERE p.id = $1 AND p.topic_id = $2 AND NOT p.hidden",
             )
             .bind(parent_id)
             .bind(topic_id)
+            .bind(format!("/forum/{category}/{slug}#post-{parent_id}"))
+            .bind(&lang)
             .fetch_optional(&mut *tx)
             .await?;
             if let Some((phtml, pauthor)) = parent_row {
@@ -1638,8 +1641,9 @@ pub async fn reply(
             }
         } else if let Some(q)=form.quoted_excerpt.as_deref().filter(|v|!v.trim().is_empty()) {
             let (source,name):(String,String)=sqlx::query_as(
-              "SELECT t.body_html,u.display_name FROM forum_topics t JOIN users u ON u.id=t.author_id WHERE t.id=$1 AND NOT t.hidden")
-              .bind(topic_id).fetch_one(&mut *tx).await?;
+              "SELECT coalesce(l.body_html,t.body_html),u.display_name FROM forum_topics t JOIN users u ON u.id=t.author_id
+               LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path=$2 AND l.lang=$3 WHERE t.id=$1 AND NOT t.hidden")
+              .bind(topic_id).bind(format!("/forum/{category}/{slug}")).bind(&lang).fetch_one(&mut *tx).await?;
             (None,Some(checked_excerpt(&source,Some(q))?),name)
         } else {
             (None, None, String::new())

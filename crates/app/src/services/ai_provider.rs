@@ -653,18 +653,32 @@ impl Provider {
         key: &str,
         system: &str,
         input: &str,
-        mut emit: F,
+        emit: F,
     ) -> anyhow::Result<String>
     where
         F: FnMut(String) -> R,
         R: std::future::Future<Output = anyhow::Result<()>>,
     {
-        let mut response = self.client.post(format!("{}/chat/completions",self.origin))
+        Self::read_stream(self.stream_request(key,system,input),emit).await
+    }
+
+    pub(crate) fn writing_stream(&self,system:&str,input:&str)->Option<reqwest::RequestBuilder>{
+        // Never silently switch to a different editorial provider.
+        (self.external.is_none() && self.settings.writing).then(||
+            self.stream_request(&format!("compose:{}",uuid::Uuid::now_v7()),system,input))
+    }
+
+    fn stream_request(&self,key:&str,system:&str,input:&str)->reqwest::RequestBuilder {
+        self.client.post(format!("{}/chat/completions",self.origin))
             .bearer_auth(&self.key).header("Idempotency-Key",key)
             .json(&json!({"model":self.settings.model,"max_tokens":self.settings.output_tokens.min(1300),
                 "temperature":0.1,"stream":true,
                 "messages":[{"role":"system","content":system},{"role":"user","content":input}]}))
-            .send().await?.error_for_status()?;
+    }
+
+    pub(crate) async fn read_stream<F,R>(request:reqwest::RequestBuilder,mut emit:F)->anyhow::Result<String>
+    where F: FnMut(String)->R, R: std::future::Future<Output=anyhow::Result<()>> {
+        let mut response=request.send().await?.error_for_status()?;
         let mut pending = Vec::new();
         let mut limit = 0;
         let mut answer = String::new();

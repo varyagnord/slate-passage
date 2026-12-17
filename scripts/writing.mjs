@@ -1,3 +1,4 @@
+import {composeTools} from './compose-tools.mjs';
 import {picker,shortcuts} from './symbols.mjs';
 import {Editor} from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -371,6 +372,7 @@ export function mount(field,key,url){
     if(source && unsupported(current,html()))notice.textContent='Открыт исходный текст для сохранения разметки.';
     refresh();
   }
+  composeTools({editor,field,wrap,foot,signal,node,button,insert:symbol,menuItems,hide});
   field.dataset.enhanced='';
   show(source);
   if(active && !source)editor.commands.focus();
@@ -378,6 +380,7 @@ export function mount(field,key,url){
     focus(){if(source)field.focus();else editor.commands.focus()},
     atEnd(){return !source && editor.isFocused && editor.state.selection.empty &&
       editor.state.selection.to===editor.state.doc.content.size-1},
+    insertText(text){return !source && symbol(text)},
     insertImage,
     video(url){
       if(source||!validLink(url))return false;

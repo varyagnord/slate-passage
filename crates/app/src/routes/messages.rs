@@ -1274,15 +1274,31 @@ async fn resolve_verified_quote(
         return Ok((None, None));
     };
 
-    let candidate = excerpt_raw
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(parent_body.as_str());
-    let clean = sanitize_quote_excerpt(candidate, 320);
-    if clean.is_empty() {
-        return Ok((Some(parent_id), None));
+    let rendered = miropencart_templates::communication::render(&parent_body);
+    let doc = dom_query::Document::from(rendered.as_str());
+    let visible = doc.select("body").text();
+    let clean = verified_excerpt(&visible, excerpt_raw);
+    Ok((Some(parent_id), (!clean.is_empty()).then_some(clean)))
+}
+
+// The browser may quote a selection but cannot attribute arbitrary text to a peer.
+fn verified_excerpt(visible: &str, requested: Option<&str>) -> String {
+    let source = sanitize_quote_excerpt(visible, usize::MAX);
+    if let Some(text) = requested {
+        let clean = sanitize_quote_excerpt(text, 320);
+        let fragment = clean.strip_suffix('…').unwrap_or(&clean);
+        if !fragment.is_empty() && source.contains(fragment) {
+            return clean;
+        }
     }
-    Ok((Some(parent_id), Some(clean)))
+    sanitize_quote_excerpt(&source, 320)
+}
+
+#[test]
+fn quote_matches_displayed_message() {
+    assert_eq!(verified_excerpt("Два   слова", Some("слова")), "слова");
+    assert_eq!(verified_excerpt("Два слова", Some("не писал")), "Два слова");
+    assert_eq!(verified_excerpt("Два слова", Some("Два…")), "Два…");
 }
 
 fn sanitize_quote_excerpt(raw: &str, max_chars: usize) -> String {

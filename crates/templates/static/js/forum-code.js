@@ -54,11 +54,16 @@ function setReplyQuote(postId, author, excerpt) {
   if (quoteInput) quoteInput.value = cleanExcerpt;
   if (draftAuthor) draftAuthor.textContent = author;
   if (draftText) draftText.textContent = `«${cleanExcerpt}»`;
-  if (draftBox) draftBox.hidden = false;
+  if (draftBox) {
+    draftBox.hidden=false;
+    draftBox.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+      draftBox.animate([{opacity:.25,transform:'translateY(-5px)'},{opacity:1,transform:'none'}],{duration:230});
+  }
 
   const textarea = form.querySelector('[data-forum-textarea]');
   if (textarea) {
-    textarea.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
     if(textarea.miro) textarea.miro.focus(); else textarea.focus();
   }
 }
@@ -71,7 +76,9 @@ document.addEventListener('click', (event) => {
     const card = quoteBtn.closest('[data-post-id]');
     const sel = window.getSelection();
     const selection = card?.contains(sel?.anchorNode) && card.contains(sel.focusNode) ? sel.toString().trim() : "";
-    const bodyText = card?.querySelector('[data-post-body]')?.textContent?.trim() || '';
+    const clone = card?.querySelector('[data-post-body]')?.cloneNode(true);
+    clone?.querySelectorAll('button').forEach(b=>b.remove());
+    const bodyText=clone?.textContent?.trim()||'';
     const excerpt = selection && selection.length >= 6 ? selection : Array.from(bodyText).slice(0,220).join('');
     setReplyQuote(postId, author, excerpt);
     return;

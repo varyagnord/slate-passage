@@ -84,3 +84,46 @@
 @media(max-width:390px){.ms-tabs button,.ms-tabs select{font-size:.77rem;padding-inline:.32rem}}
 /* Keep the three currency shortcuts together on narrow screens. */
 @media(max-width:349px){.ms-body h3:first-child + .ms-grid{grid-template-columns:repeat(5,1fr)}}
+
+.mw[data-source] .mw-quick{display:none}
+.mw-quick,.mw-actions,.mw-reactions{display:flex;align-items:center;flex-wrap:wrap;gap:.15rem}
+.mw-quick{justify-content:space-between;border-top:1px solid var(--edge);padding:.32rem .55rem;gap:.35rem;background:#f8faff;border-radius:0 0 14px 14px}
+.mw-reactions button{min-height:42px;width:42px;padding:0;font:20px/1 system-ui}
+.mw-reactions span{transition:transform .19s cubic-bezier(.2,.8,.25,1.35);pointer-events:none}
+@media (hover:hover) and (prefers-reduced-motion:no-preference){
+ .mw-reactions button:hover span,.mw-reactions button:focus-visible span{transform:translateY(-4px) scale(1.24)}
+ .mw-reactions button:active span{transform:scale(.92)}
+}
+.mw-actions button{gap:.4rem;font-size:.84rem;color:var(--accent);min-height:42px;overflow-wrap:anywhere}
+.mw-actions svg{flex:none}
+.mw-tools{position:fixed;inset:0;margin:auto;padding:0;color:#142241;background:white;border:1px solid var(--edge);border-radius:18px;width:min(32rem,94vw);max-height:85dvh;box-shadow:0 20px 70px #11213d33}
+.mw-tools::backdrop{background:#10224266}
+.mw-tools header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-bottom:1px solid var(--edge)}
+.mw-tools header button{font-size:22px}
+.mw-tools-body{padding:16px;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.mw-tools :is(input,textarea){padding:12px;border:1px solid #aebdd6;border-radius:10px;font-size:16px;width:100%}
+.mw-tools small,.mw-feedback{color:#51617b;font-size:.86rem;line-height:1.55;font-weight:400}
+.mw-feedback:empty{display:none}
+.mw-options button{display:flex;flex-direction:column;align-items:start;text-align:start;padding:12px;gap:4px;width:100%;overflow-wrap:anywhere}
+.mw-ai-preview{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font-weight:400;max-height:40dvh;overflow:auto}
+.mw-tools .mw-apply{background:var(--accent);color:white;min-height:44px}
+.mw-tools .mw-apply:hover{background:#143cb5;color:white}
+.mw-tools button:disabled{opacity:.52;cursor:wait}
+.mw-quick button:focus-visible,.mw-tools :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.mw{container:editor / inline-size}
+@container editor (max-width:675px){
+ .mw-quick .mw-actions span{display:none}
+ .mw-reactions button{width:38px}
+}
+@container editor (max-width:520px){
+ .mw-quick{padding-inline:.25rem;justify-content:center;gap:0}
+ .mw-reactions{justify-content:space-evenly;width:100%;gap:0}
+ .mw-reactions button{min-width:0;width:11%;font-size:18px}
+ .mw-quick .mw-actions span{display:inline}
+ .mw-quick .mw-actions{justify-content:center}
+}
+
+@container editor (max-width:355px){
+ .mw-reactions button:nth-child(2),.mw-reactions button:nth-child(4),.mw-reactions button:nth-child(9){display:none}
+ .mw-reactions button{width:16%}
+}

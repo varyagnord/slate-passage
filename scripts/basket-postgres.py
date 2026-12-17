@@ -23,6 +23,7 @@ def run():
                     "-e", "POSTGRES_PASSWORD=fixture", "pgvector/pgvector:0.8.7-pg19-bookworm"],
                    check=True, stdout=subprocess.DEVNULL)
     proc = None
+    stream_server = None
     with tempfile.TemporaryDirectory() as temp:
         try:
 
@@ -44,16 +45,21 @@ def run():
             env.update(CLOUDPAYMENTS_MODE="test",CLOUDPAYMENTS_PUBLIC_ID="test_fixture",CLOUDPAYMENTS_API_SECRET="local_test",CLOUDPAYMENTS_TEST_BUYER="019af100-0000-7000-8000-000000000003")
             import json
             env.update(MIROPENCART_ACTIVATION_ISSUERS=json.dumps({sku:dict(endpoint="https://127.0.0.1:1/fixture",signing_key="x"*32,test_domains=True) for sku in ("strizh","indexnow","social_login","index_now")}))
-            proc = subprocess.Popen([APP], env=env, cwd=temp, stdout=subprocess.DEVNULL)
-            for _ in range(100):
-                try:
-                    if requests.get(site+"/readyz", timeout=1).ok:
-                        break
-                except requests.ConnectionError:
-                    pass
-                if proc.poll() is not None:
-                    raise RuntimeError("fixture exited")
-                time.sleep(.15)
+            def start_app():
+                nonlocal proc
+                proc = subprocess.Popen([APP], env=env, cwd=temp, stdout=subprocess.DEVNULL)
+                for _ in range(100):
+                    try:
+                        if requests.get(site+"/readyz", timeout=1).ok:
+                            return
+                    except requests.ConnectionError:
+                        pass
+                    if proc.poll() is not None:
+                        raise RuntimeError("fixture exited")
+                    time.sleep(.15)
+                raise RuntimeError("fixture readiness timeout")
+
+            start_app()
             password = secrets.token_urlsafe(24)
             subprocess.run([APP, "set-admin-password", "alfa_it"], input=password, text=True,
                            cwd=temp, env=env, check=True, stdout=subprocess.DEVNULL)
@@ -73,6 +79,15 @@ def run():
             print(sql(f"select role_code from users where id='{user}'; update users set email_verified_at=now() where id='{user}';insert into customer_sessions values(decode('{digest}','hex'),'{user}',now()+interval '10 minutes',now()+interval '30 days')"))
             owner=requests.Session()
             owner.cookies.set('miropencart-customer',base64.urlsafe_b64encode(raw).decode().rstrip('='))
+            if os.environ.get("MIRO_STREAM_TEST") == "1":
+                import compose_stream_fixture
+                sql("INSERT INTO ai_settings (settings) VALUES (jsonb_build_object('writing',true)) ON CONFLICT(singleton) DO UPDATE SET settings=excluded.settings")
+                proc.terminate()
+                proc.wait(timeout=10)
+                stream_server = compose_stream_fixture.configure(env)
+                start_app()
+                compose_stream_fixture.verify(owner, site)
+                return
             print(sql("select slug,is_free,is_demo,status,price_kopecks from modules where slug in ('strizh','indexnow');select cards from acquiring_routes where provider='cloudpayments'"))
             sql("update acquiring_routes set cards=true where provider='cloudpayments';update modules set activation_sku=slug,is_demo=false,status='published',is_free=false,price_kopecks=100000 where slug in ('indexnow','strizh')")
             owner.cookies.set('miro_cart','strizh,indexnow')
@@ -152,6 +167,9 @@ def run():
                 sql(f"UPDATE users SET is_seller=true,seller_status='approved',role_code='seller' WHERE id='{user}'; UPDATE modules SET seller_id='{user}',title='IndexNow для OpenCart',status='published' WHERE slug='indexnow'")
                 subprocess.run(['node','scripts/author-dashboard.cjs'],check=True,text=True,input=json.dumps([site,owner.cookies.get_dict()]))
         finally:
+            if stream_server:
+                stream_server.shutdown()
+                stream_server.server_close()
             if proc:
                 proc.terminate()
                 proc.wait(timeout=10)

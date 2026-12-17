@@ -1,3 +1,4 @@
+import twig from 'highlight.js/lib/languages/twig';
 import hljs from 'highlight.js/lib/core';
 import php from 'highlight.js/lib/languages/php';
 import xml from 'highlight.js/lib/languages/xml';
@@ -6,5 +7,5 @@ import json from 'highlight.js/lib/languages/json';
 import javascript from 'highlight.js/lib/languages/javascript';
 import bash from 'highlight.js/lib/languages/bash';
 import rust from 'highlight.js/lib/languages/rust';
-for (const [name,grammar] of Object.entries({php,xml,sql,json,javascript,bash,rust})) hljs.registerLanguage(name,grammar);
+for (const [name,grammar] of Object.entries({php,twig,xml,sql,json,javascript,bash,rust})) hljs.registerLanguage(name,grammar);
 export const highlight = node => hljs.highlightElement(node);

@@ -339,6 +339,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/llms.txt", get(|axum::extract::State(state), headers| crate::i18n::llms_txt(state, false, headers)))
         .route("/robots.txt", get(|axum::extract::State(state)| async { crate::i18n::robots(state, false) }))
         .route("/speculation-rules.json", get(crate::delivery::speculation_rules))
+        .route("/api/v1/writing/compose", post(writing::compose).layer(DefaultBodyLimit::max(20_000)))
         .route("/api/v1/catalog/suggestions", get(search::suggest))
         .route("/api/v1/search/suggestions", get(search::suggest_all))
         .route("/api/v1/seller/modules/{id}", get(seller_api::get).patch(seller_api::patch)

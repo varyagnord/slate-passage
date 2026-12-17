@@ -1421,3 +1421,19 @@ h1, h2, h3, h4 {
 [data-formatted] a {text-decoration:underline;color:var(--accent)}
 :is(.mw-doc,.prose,[data-formatted],[hx-ignore]) blockquote:has(>p:first-child>strong:only-child){border-inline-start:4px solid #2455df;border-radius:0 14px 14px 0;background:#f1f6ff;padding:.85rem 1rem;margin-block:1rem;color:#182641}
 :is(.mw-doc,.prose,[data-formatted],[hx-ignore]) blockquote>p:first-child>strong:only-child{color:#163d99;font-weight:700}
+.thread-selection-action{position:fixed;z-index:90;background:#172746;color:white;border-radius:12px;padding:10px 16px;min-height:44px;font-weight:600;box-shadow:0 6px 24px #17274630;cursor:pointer}
+.thread-selection-action:hover,.thread-selection-action:focus-visible{background:var(--accent)}
+:is(.docs-copy,.forum-body) pre:has(> code){
+ position:relative;background:#202735;color:#e3eaf5;padding:3.2rem 1rem 1rem;border:1px solid #394457;
+ border-radius:14px;overflow:auto;tab-size:4;line-height:1.6;font-size:.91rem;white-space:pre
+}
+:is(.docs-copy,.forum-body) pre>code{color:inherit;background:transparent;padding:0}
+:is(.docs-copy,.forum-body) pre :is(.mw-copy-code,.forum-copy-code){
+ position:absolute;top:.4rem;right:.55rem;border:1px solid #536078;color:#eef3ff;background:#303b50;
+ padding:.35rem .7rem;border-radius:8px;cursor:pointer;font:500 .8rem/1.5 system-ui;min-height:36px
+}
+:is(.docs-copy,.forum-body) pre button:hover{background:#465372}
+:is(.docs-copy,.forum-body) pre :is(.hljs-keyword,.hljs-tag,.hljs-selector-tag){color:#c5afff}
+:is(.docs-copy,.forum-body) pre :is(.hljs-string,.hljs-attr){color:#a1e7bf}
+:is(.docs-copy,.forum-body) pre :is(.hljs-comment){color:#adbad1}
+:is(.docs-copy,.forum-body) pre :is(.hljs-number,.hljs-variable,.hljs-literal){color:#ffc884}
