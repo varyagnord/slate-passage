@@ -39,15 +39,20 @@ if [[ ${1:-} == restore ]]; then
   done
   exit 1
 fi
-[[ ${1:-} =~ ^(smoke|compare|edit8|edit16|[a-f0-9]{32})$ && ! -e /run/miro-art-window ]] || exit 2
+[[ ${1:-} =~ ^(smoke|compare|edit8|edit16|editpair|[a-f0-9]{32})$ && ! -e /run/miro-art-window ]] || exit 2
 exec 8>/run/miro-art.lock
 flock -n 8 || exit 2
 [[ ! -e /run/miro-art-window ]] || exit 2
 script="$home/bin/cover.py"
 case "$1" in
-  edit8|edit16) script="$home/bin/edit_bench.py" ;;
+  edit8|edit16|editpair) script="$home/bin/edit_bench.py" ;;
 esac
-worker=(runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 "$home/venv/bin/python" -IBu "$script" "$1")
+job=$1
+if [[ $job == editpair ]]; then
+  job=suite8
+  [[ ! -e $home/results/suite16 && ! -e $home/jobs/pending.json ]] || exit 2
+fi
+worker=(runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 "$home/venv/bin/python" -IBu "$script" "$job")
 "${worker[@]}" --check
 ! nft list table ip miro_window &>/dev/null || exit 3
 ready 11650; ready 11651; idle 11641; generate 11651
@@ -70,7 +75,12 @@ idle; ready 11651
 echo "GPU1 accepted redirected request. GPU0 idle"
 systemctl stop "$service"
 ready 11650
-if [[ $1 == compare ]]; then
+if [[ $1 == editpair ]]; then
+  for profile in suite8 suite16; do
+    ready 11651
+    runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 /usr/bin/python3 -IBu /usr/local/lib/miro-warm.py "$home/venv/bin/python" -IBu "$script" "$profile"
+  done
+elif [[ $1 == compare ]]; then
   "${worker[@]}"
 else
   runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 /usr/bin/python3 -IBu /usr/local/lib/miro-warm.py "$home/venv/bin/python" -IBu "$script" "$1"

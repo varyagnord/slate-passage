@@ -1,0 +1,242 @@
+[
+  {
+    "id": 1,
+    "seed": 416,
+    "title": "Доставка зимой",
+    "source": "z/cover-0.avif",
+    "fixture": "edit-suite/01.avif",
+    "sha256": "ed4a6a40e91343851c944bb9261839284ab0de2785b7d0d7db3e8e0d5fec0af6",
+    "instruction": "Turn this miniature delivery scene into winter at blue hour. Put thin snow on the folded map, tire tracks directly behind the blue van and warm light in its headlights. Keep both green pins, the van shape and the camera angle. No text.",
+    "criteria": [
+      "Зима и синий час",
+      "Снег на карте",
+      "Следы и свет фар",
+      "Синий фургон, две метки и прежний ракурс"
+    ]
+  },
+  {
+    "id": 2,
+    "seed": 417,
+    "title": "Замена под лупой",
+    "source": "flux/cover-1.avif",
+    "fixture": "edit-suite/02.avif",
+    "sha256": "7135b0e8a1e3e092d0a37a3266141b0ad90132f1106bad3023c4dca52a92992b",
+    "instruction": "Replace only the black barcode inside the blue magnifier with a sharp red fingerprint on white. Keep the circular blue rim and handle, green parcel and small metal shopping cart exactly where they are. Preserve lighting and perspective.",
+    "criteria": [
+      "Красный отпечаток",
+      "Без штрихкода",
+      "Отпечаток только в линзе",
+      "Рамка, ручка, коробка и тележка на месте"
+    ]
+  },
+  {
+    "id": 3,
+    "seed": 418,
+    "title": "Код подтверждения",
+    "source": "z/cover-2.avif",
+    "fixture": "edit-suite/03.avif",
+    "sha256": "29fd54809fbf503803df45b401931b44126a4e34061f764d13ac9b61163671d8",
+    "instruction": "Display exactly the four digits 2048 in white on a dark blue rectangular screen on the payment terminal. Remove the green shopping bag entirely and replace it with a single small gold padlock. Keep the blue card and hourglass unchanged. No other lettering.",
+    "criteria": [
+      "Точно «2048» на тёмном экране",
+      "Сумка удалена",
+      "Один золотой замок на её месте",
+      "Карта и песочные часы не изменились"
+    ]
+  },
+  {
+    "id": 4,
+    "seed": 419,
+    "title": "Пара кроссовок",
+    "source": "flux/cover-3.avif",
+    "fixture": "edit-suite/04.avif",
+    "sha256": "5df1c069f913d500cb0276d38d35f20ed1c9679fb196e056d667ae71d9bdfff5",
+    "instruction": "Add the matching second green high-top sneaker next to the original, facing the opposite direction. Both shoes must fit inside the blue frame. Preserve the small gold camera on the left. Keep the style of realistic studio product photography.",
+    "criteria": [
+      "Ровно два высоких кеда",
+      "Носки направлены в разные стороны",
+      "Оба внутри рамки",
+      "Сохранены камера слева и стиль"
+    ]
+  },
+  {
+    "id": 5,
+    "seed": 420,
+    "title": "Разорванная связь",
+    "source": "z/cover-4.avif",
+    "fixture": "edit-suite/05.avif",
+    "sha256": "983ad4c02d9343c562366666dcb4ce4113bde8810770269f45bb1e2eb261ca93",
+    "instruction": "Break the golden chain exactly in the middle. Show two separate dangling ends with a clearly visible empty gap between them. Do not move either of the two shop buildings. Turn only the right awning orange. Preserve the left green awning and ivory background.",
+    "criteria": [
+      "Цепь разорвана по центру",
+      "Два свободных конца и явный просвет",
+      "Оранжевый навес только справа",
+      "Магазины на месте, левый навес зелёный"
+    ]
+  },
+  {
+    "id": 6,
+    "seed": 421,
+    "title": "Перевес и счёт",
+    "source": "flux/cover-5.avif",
+    "fixture": "edit-suite/06.avif",
+    "sha256": "2ceffc415187f201a919d3c28a17c3d976a1fbc3cb3931afc277e61e50dca22d",
+    "instruction": "Tilt the balance beam so the pan with the bag on the right hangs clearly lower than the pan on the left. Leave exactly three individual gold coins on the left pan. Change the green bag to burgundy red. Keep the central blue stand vertical.",
+    "criteria": [
+      "Правая чаша ниже левой",
+      "Ровно три монеты слева",
+      "Сумка бордовая",
+      "Стойка вертикальна, конструкция цела"
+    ]
+  },
+  {
+    "id": 7,
+    "seed": 422,
+    "title": "Смена ракурса",
+    "source": "flux/cover-0.avif",
+    "fixture": "edit-suite/07.avif",
+    "sha256": "66bcadf9fba86c0f02f4f37f8e968cc1ae9a9c80ef9c454aba26105d91ebd283",
+    "instruction": "Rebuild this miniature delivery map as a straight overhead photograph. Show the roof of the original blue van and add a single continuous red dotted route connecting the two map pins, passing under the van. Keep folded paper edges. Remove the floating bridge.",
+    "criteria": [
+      "Вид строго сверху",
+      "Красный пунктир между метками под машиной",
+      "Мост удалён",
+      "Читаются сгибы карты и синий фургон"
+    ]
+  },
+  {
+    "id": 8,
+    "seed": 423,
+    "title": "Бумажная аппликация",
+    "source": "z/cover-1.avif",
+    "fixture": "edit-suite/08.avif",
+    "sha256": "213bb37ee2bf0ba18c5a743af72b1de6c39a5a785557bb4db13ca5a09aee4b0d",
+    "instruction": "Recreate the entire image as a handmade layered cut-paper illustration on textured ivory cardstock. Keep the magnifier, barcode, tiny shopping cart and green package in their original relative positions. Show clearly visible cut edges, tiny paper fibers and short layered cast shadows. No plastic or glossy surfaces.",
+    "criteria": [
+      "Вся сцена из бумаги",
+      "Видимые края и волокна",
+      "Многослойные тени без глянца",
+      "Лупа, код, тележка и коробка на местах"
+    ]
+  },
+  {
+    "id": 9,
+    "seed": 424,
+    "title": "Возврат покупки",
+    "source": "flux/cover-2.avif",
+    "fixture": "edit-suite/09.avif",
+    "sha256": "c5baba394ffd9afb3275e8cb7f2f2560523f5e138394741351a9123568e3af13",
+    "instruction": "Rotate the blue payment terminal by a quarter turn to face left. Add a curved golden arrow returning from the terminal to the green handbag. Replace the hourglass with a small white receipt roll. Keep the miniature scale, ivory background and soft shadows. No text.",
+    "criteria": [
+      "Терминал повёрнут влево",
+      "Золотая стрелка от терминала к сумке",
+      "Рулон чека вместо часов",
+      "Светлый фон, масштаб и стиль, без надписей"
+    ]
+  },
+  {
+    "id": 10,
+    "seed": 425,
+    "title": "Ретушь по-русски",
+    "source": "z/cover-3.avif",
+    "fixture": "edit-suite/10.avif",
+    "sha256": "b750164aa2b7f02cc2d026c9731647987630d5dd7a280110aa11fc84c9831c1f",
+    "instruction": "Убери синюю рамку и фотоаппарат. Сохрани форму и размер зелёного кеда, замени только синие шнурки на ярко-красные. Поставь кед на зеркальную поверхность с отчётливым отражением подошвы. Оставь светлый фон.",
+    "criteria": [
+      "Нет рамки и камеры",
+      "Красные шнурки",
+      "Зеркальное отражение подошвы",
+      "Форма, размер и цвет кеда, светлый фон"
+    ]
+  },
+  {
+    "id": 11,
+    "seed": 426,
+    "title": "Ночная витрина",
+    "source": "flux/cover-4.avif",
+    "fixture": "edit-suite/11.avif",
+    "sha256": "1e5a911c7f0421802b6743aebf97d8003720b5543edac926f3c1539a26840b30",
+    "instruction": "Turn the two toy stores into full-size real neighborhood shops photographed at night after rain. Preserve the blue walls, green awnings and the gold chain suspended between them. Warm light shines through the windows and reflects on the wet pavement. No people, no text.",
+    "criteria": [
+      "Фотореалистичная ночная улица",
+      "Витрины светятся",
+      "Отражения на мокром асфальте",
+      "Синие стены, зелёные навесы, цепь, без людей и вывесок"
+    ]
+  },
+  {
+    "id": 12,
+    "seed": 427,
+    "title": "Стекло и преломление",
+    "source": "z/cover-5.avif",
+    "fixture": "edit-suite/12.avif",
+    "sha256": "75fb992fe4a20a6c58d0ff02f00ec23bdff9b0b842a5c3d975b1a8f3eed3c362",
+    "instruction": "Change only the green bag on the right pan into a transparent emerald glass handbag with a curved glass handle. Place a single bright orange sphere inside it, clearly visible through refracting glass. Preserve all gold coins, the left pan, level beam and the original navy stand. Preserve the ivory background.",
+    "criteria": [
+      "Изумрудное прозрачное стекло",
+      "Стеклянная изогнутая ручка",
+      "Оранжевый шар виден через стекло",
+      "Сохранены монеты, стойка и положение весов"
+    ]
+  },
+  {
+    "id": 13,
+    "seed": 428,
+    "title": "Надпись на фургоне",
+    "source": "z/cover-0.avif",
+    "fixture": "edit-text/13.avif",
+    "sha256": "68c0d108593924eda7ecdeb5da6e744b4e6f2bfeeb329cb1c31d09575a0ea9e2",
+    "instruction": "Добавь на левую видимую боковую панель синего фургона белую надпись «МИР» крупными печатными буквами без кавычек, точно в перспективе кузова. Не меняй остальную часть сцены. Больше ничего не пиши.",
+    "criteria": [
+      "Точно «МИР», без кавычек",
+      "Белые печатные буквы на борту",
+      "Надпись в перспективе кузова",
+      "Машина, карта и метки сохранены, нет лишнего текста"
+    ]
+  },
+  {
+    "id": 14,
+    "seed": 429,
+    "title": "Цена на карточке",
+    "source": "flux/cover-3.avif",
+    "fixture": "edit-text/14.avif",
+    "sha256": "c2dec0dd08354cacb9ac153ac023915c0a6431b8259681bed68bdc534c30e82f",
+    "instruction": "На белой табличке замени только цену «3 990 ₽» на «2 490 ₽». Точно сохрани сверху слово «КЕДЫ», гарнитуру, цвет, саму табличку, зелёный кед и камеру. Никаких других изменений.",
+    "criteria": [
+      "Цена точно «2 490 ₽»",
+      "Сохранено «КЕДЫ»",
+      "Стиль, цвет и расположение текста сохранены",
+      "Табличка, кед и фотоаппарат на месте"
+    ]
+  },
+  {
+    "id": 15,
+    "seed": 430,
+    "title": "Две строки о платеже",
+    "source": "z/cover-2.avif",
+    "fixture": "edit-text/15.avif",
+    "sha256": "7076d969fbaa053fcd875fc801fcb73b31ee4f306744803831579b2ccf41af98",
+    "instruction": "Добавь вверху по центру заголовок из двух строк. Первая строка точно «Платёж принят» тёмно-синим полужирным шрифтом, вторая строка точно «Заказ № 2048» зелёным шрифтом поменьше. Не перекрывай предметы и не меняй их. Больше ничего не пиши.",
+    "criteria": [
+      "Точно «Платёж принят» с ё",
+      "Точно «Заказ № 2048»",
+      "Две строки, сверху по центру, верный цвет и размер",
+      "Объекты не перекрыты и не изменены, нет лишнего текста"
+    ]
+  },
+  {
+    "id": 16,
+    "seed": 431,
+    "title": "Локализация баннера",
+    "source": "flux/cover-1.avif",
+    "fixture": "edit-text/16.avif",
+    "sha256": "0f3ed47793f67460e6ecd4339c74c33d84162446f0730f4299161bc212f82f72",
+    "instruction": "Replace the English headline \"Check the code\" with the exact Russian text \"Проверьте код\" on one line. Keep the small subheading \"OpenCart 3.0\" exactly as written. Retain all colors, the alignment, white background, the blue magnifier and its barcode, parcel and shopping cart. No additional text.",
+    "criteria": [
+      "Точно «Проверьте код»",
+      "Точно «OpenCart 3.0»",
+      "Сохранены стиль, выравнивание и одна строка заголовка",
+      "Лупа, код, коробка и тележка сохранены, без добавлений"
+    ]
+  }
+]

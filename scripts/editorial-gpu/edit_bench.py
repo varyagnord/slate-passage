@@ -1,8 +1,10 @@
 """Offline Qwen Edit 2511 benchmark for Red. Fixed 1280x720, 40 steps, CFG 4."""
 
 import gc
+import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -52,16 +54,7 @@ def ahead(path, start=0, stop=None):
             job.result()
 
 
-def validate(home, argv):
-    if (
-        not argv
-        or argv[0] not in ("edit8", "edit16")
-        or argv[1:] not in ([], ["--check"])
-    ):
-        raise ValueError("Expected edit8 or edit16")
-    task = argv[0]
-    out = home / "results" / task
-    src = home / "jobs" / (task + ".avif")
+def read_prompt(src):
     brief = src.with_suffix(".txt")
     for item, limit in ((src, 2097152), (brief, 4096)):
         if (
@@ -73,6 +66,66 @@ def validate(home, argv):
     prompt = brief.read_text(encoding="utf-8").strip()
     if not 8 <= len(prompt) <= 900 or not prompt.isprintable():
         raise ValueError("Expected one line")
+    return prompt
+
+
+def suite_inputs(home, *, text_only=False):
+    folder = home / ("jobs/edit-text" if text_only else "jobs/edit-suite")
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("Invalid suite")
+    rows = []
+    for i in range(13, 17) if text_only else range(1, 13):
+        src = folder / f"{i:02}.avif"
+        rows.append((src, read_prompt(src)))
+    extra = home / "jobs/edit-text"
+    if not text_only and (extra.exists() or extra.is_symlink()):
+        rows.extend(suite_inputs(home, text_only=True))
+    return rows
+
+
+def signature(revision, inputs):
+    identity = hashlib.sha256(revision.encode())
+    for src, prompt in inputs:
+        identity.update(hashlib.sha256(src.read_bytes()).digest())
+        identity.update(hashlib.sha256(prompt.encode()).digest())
+    return identity.hexdigest()
+
+
+def condition_files(home, revision, inputs, check_only):
+    first = home / "results/suite8"
+    done = (first / ".complete").read_text()
+    if done == signature(revision, inputs):
+        groups = [(first, len(inputs))]
+    elif len(inputs) == 16 and done == signature(revision, inputs[:12]):
+        # A text block was supplied after the first twelve were already running.
+        # Complete INT8 before importing torch or allocating the BF16 model.
+        second = home / "results/text8"
+        if not second.exists() and not check_only:
+            subprocess.run([sys.executable, "-IBu", __file__, "text8"], check=True)
+        if (second / ".complete").read_text() != signature(revision, inputs[12:]):
+            raise ValueError("Text inputs changed between profiles")
+        groups = [(first, 12), (second, 4)]
+    else:
+        raise ValueError("Inputs changed between profiles")
+    files = [
+        folder / f"condition-{i}.safetensors" for folder, n in groups for i in range(n)
+    ]
+    if any(f.parent.is_symlink() or f.is_symlink() or not f.is_file() for f in files):
+        raise ValueError("Missing or unsafe conditioning file")
+    return files
+
+
+def validate(home, argv, source=None, profile=None):
+    if (
+        not argv
+        or argv[0] not in ("edit8", "edit16")
+        or argv[1:] not in ([], ["--check"])
+    ):
+        raise ValueError("Expected edit8 or edit16")
+    task = argv[0]
+    out = home / "results" / (profile or task)
+    src = source or home / "jobs" / (task + ".avif")
+    prompt = read_prompt(src)
     if out.exists() or out.is_symlink():
         raise ValueError("Result directory already exists")
     plan = next(
@@ -89,17 +142,36 @@ def validate(home, argv):
 
 
 if __name__ == "__main__":
-    out, src, prompt, path = validate(root, sys.argv[1:])
     from PIL import Image, ImageStat
 
-    with Image.open(src, formats=["AVIF"]) as original:
-        if original.size != (1280, 720) or original.n_frames != 1:
-            raise ValueError("Expected a single 1280x720 AVIF")
-        img = original.convert("RGB")
+    suite = sys.argv[1:2] in (["suite8"], ["suite16"], ["text8"])
+    if suite:
+        task = sys.argv[1]
+        inputs = suite_inputs(root, text_only=task == "text8")
+        out, _, _, path = validate(
+            root,
+            ["edit16" if task == "suite16" else "edit8", *sys.argv[2:]],
+            inputs[0][0],
+            task,
+        )
+    else:
+        out, src, prompt, path = validate(root, sys.argv[1:])
+        inputs = [(src, prompt)]
+    cases = []
+    digest = signature(path.name, inputs)
+    offset = 12 if sys.argv[1] == "text8" else 0
+    for src, prompt in inputs:
+        with Image.open(src, formats=["AVIF"]) as original:
+            if original.size != (1280, 720) or original.n_frames != 1:
+                raise ValueError("Expected a single 1280x720 AVIF")
+            cases.append((original.convert("RGB"), prompt))
+    reuse = suite and task == "suite16"
+    if reuse:
+        cached = condition_files(root, path.name, inputs, sys.argv[-1] == "--check")
     if sys.argv[-1] == "--check":
         sys.exit(0)
     out.mkdir(mode=0o700)
-    int8 = sys.argv[1] == "edit8"
+    int8 = sys.argv[1] in ("edit8", "suite8", "text8")
     start = time.monotonic()
 
     # Overlap the first encoder read with importing the CUDA runtime. Limit the
@@ -117,7 +189,7 @@ if __name__ == "__main__":
                     job.result()
 
     preloader = ThreadPoolExecutor(max_workers=1)
-    first_read = preloader.submit(preheat)
+    first_read = preloader.submit(lambda: None if reuse else preheat())
     import numpy as np
     import torch
     from accelerate import init_empty_weights
@@ -393,35 +465,50 @@ if __name__ == "__main__":
         )
         pipe.set_progress_bar_config(disable=True)
         mark("pipeline")
-        args = {}
+        conditions = []
         first_read.result()
         preloader.shutdown()
-        with ExitStack() as stack:
-            for file in sorted((path / "text_encoder").glob("*.safetensors")):
-                stack.enter_context(ahead(file, stop=128 << 20))
-            pipe.text_encoder = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-                path / "text_encoder",
-                dtype=dtype,
-                device_map="cuda",
-                local_files_only=True,
-                use_safetensors=True,
-                use_kernels=False,
-            ).eval()
-        mark("encoder")
+        from safetensors.torch import load_file, save_file
+
+        if reuse:
+            conditions = [load_file(p, device="cuda:0") for p in cached]
+        else:
+            with ExitStack() as stack:
+                for file in sorted((path / "text_encoder").glob("*.safetensors")):
+                    stack.enter_context(ahead(file, stop=128 << 20))
+                pipe.text_encoder = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+                    path / "text_encoder",
+                    dtype=dtype,
+                    device_map="cuda",
+                    local_files_only=True,
+                    use_safetensors=True,
+                    use_kernels=False,
+                ).eval()
+            mark("encoder")
 
         def finish_encoder():
-            w, h = calculate_dimensions(CONDITION_IMAGE_SIZE, img.width / img.height)
-            cond = [pipe.image_processor.resize(img, h, w)]
-            for prefix, instruction in [("", prompt), ("negative_", " ")]:
-                v, mask = pipe.encode_prompt(
-                    prompt=instruction, image=cond, device=device
+            for i, (img, prompt) in enumerate(cases):
+                args = {}
+                w, h = calculate_dimensions(
+                    CONDITION_IMAGE_SIZE, img.width / img.height
                 )
-                args[prefix + "prompt_embeds"] = v.contiguous()
-                args[prefix + "prompt_embeds_mask"] = (
-                    mask
-                    if mask is not None
-                    else torch.ones(v.shape[:2], device=device, dtype=torch.bool)
-                )
+                cond = [pipe.image_processor.resize(img, h, w)]
+                for prefix, instruction in [("", prompt), ("negative_", " ")]:
+                    v, mask = pipe.encode_prompt(
+                        prompt=instruction, image=cond, device=device
+                    )
+                    args[prefix + "prompt_embeds"] = v.contiguous()
+                    args[prefix + "prompt_embeds_mask"] = (
+                        mask
+                        if mask is not None
+                        else torch.ones(v.shape[:2], device=device, dtype=torch.bool)
+                    )
+                if suite:
+                    save_file(
+                        {k: v.contiguous() for k, v in args.items()},
+                        out / f"condition-{i}.safetensors",
+                    )
+                conditions.append(args)
             mark("encoded")
             pipe.text_encoder = None
             gc.collect()
@@ -429,7 +516,9 @@ if __name__ == "__main__":
             evict((path / "text_encoder").glob("*.safetensors"))
             mark("released")
 
-        pipe.transformer = load_transformer(pipe.scheduler, finish_encoder)
+        pipe.transformer = load_transformer(
+            pipe.scheduler, None if reuse else finish_encoder
+        )
         pipe.vae.to(device)
         torch.cuda.empty_cache()
         mark("weights")
@@ -442,8 +531,8 @@ if __name__ == "__main__":
             if i == 0 and not torch.equal(expected, p.scheduler.timesteps):
                 raise RuntimeError("Schedule changed")
             if i == 0 or (i + 1) % 5 == 0:
-                mark("step_" + str(i + 1))
-            if i == 19:
+                mark(prefix + "step_" + str(i + 1))
+            if i == 19 and idx == len(cases) - 1 and not (suite and int8):
                 tasks.append(warming.submit(warm_qwen))
             if i == 39:
                 if not all(
@@ -452,25 +541,64 @@ if __name__ == "__main__":
                     if isinstance(m, ByStep)
                 ):
                     raise RuntimeError("Unexpected schedule")
-                pipe.transformer = None
-                gc.collect()
-                torch.cuda.empty_cache()
+                for m in pipe.transformer.modules():
+                    if isinstance(m, ByStep):
+                        m.n = 0
+                if idx == len(cases) - 1:
+                    pipe.transformer = None
+                    gc.collect()
+                    torch.cuda.empty_cache()
             return kw
 
-        image = pipe(
-            image=[img],
-            **args,
-            width=1280,
-            height=720,
-            true_cfg_scale=4.0,
-            num_inference_steps=40,
-            generator=torch.Generator(device=device).manual_seed(416),
-            callback_on_step_end=step,
-        ).images[0]
-        mark("render")
-        if image.size != (1280, 720) or max(ImageStat.Stat(image).stddev) < 4:
-            raise RuntimeError("Invalid result")
-        image.save(out / "edited.avif", quality=86)
+        latents = []
+        for idx, ((img, _), args) in enumerate(zip(cases, conditions, strict=True)):
+            prefix = f"case_{offset + idx + 1:02}_" if suite else ""
+            torch.cuda.reset_peak_memory_stats()
+            mark(prefix + "start")
+            latent = pipe(
+                output_type="latent",
+                image=[img],
+                **args,
+                width=1280,
+                height=720,
+                true_cfg_scale=4.0,
+                num_inference_steps=40,
+                generator=torch.Generator(device=device).manual_seed(
+                    416 + offset + idx
+                ),
+                callback_on_step_end=step,
+            ).images
+            mark(prefix + "render")
+            latents.append(latent.cpu())
+            if suite:
+                save_file(
+                    {"latent": latents[-1].contiguous()},
+                    out / f"latent-{idx}.safetensors",
+                )
+        # Decode after the final forward to avoid competing with resident BF16 weights.
+        vae = pipe.vae
+        mean = torch.tensor(
+            vae.config.latents_mean, device=device, dtype=vae.dtype
+        ).view(1, vae.config.z_dim, 1, 1, 1)
+        inv_std = 1.0 / torch.tensor(
+            vae.config.latents_std, device=device, dtype=vae.dtype
+        ).view_as(mean)
+        for i, packed in enumerate(latents):
+            expanded = pipe._unpack_latents(
+                packed.to(device), 720, 1280, pipe.vae_scale_factor
+            )
+            pixels = vae.decode(
+                expanded.to(vae.dtype) / inv_std + mean, return_dict=False
+            )[0][:, :, 0]
+            image = pipe.image_processor.postprocess(pixels, output_type="pil")[0]
+            if image.size != (1280, 720) or max(ImageStat.Stat(image).stddev) < 4:
+                raise RuntimeError("Invalid result")
+            image.save(
+                out / (f"{offset + i + 1:02}.avif" if suite else "edited.avif"),
+                quality=86,
+            )
+            if suite:
+                (out / f"latent-{i}.safetensors").unlink()
         mark("finished")
         for task in tasks:
             try:
@@ -478,6 +606,6 @@ if __name__ == "__main__":
             except OSError:
                 print("Qwen prefetch unavailable", flush=True)
         warming.shutdown()
-        (out / ".complete").write_text(path.name)
+        (out / ".complete").write_text(digest if suite else path.name)
 
     main()

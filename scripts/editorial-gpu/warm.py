@@ -38,7 +38,7 @@ def protect(max_chunks=None):
 
 if __name__=='__main__':
     # Leave room for 19 BF16 blocks staged in pinned host memory.
-    held=protect(112 if sys.argv[-1]=='edit16' else None)
+    held=protect(112 if sys.argv[-1] in ('edit16','suite16') else None)
     print('Protected MiB',sum(map(len,held))>>20,flush=True)
     with subprocess.Popen(sys.argv[1:]) as child:
         while child.poll() is None:
