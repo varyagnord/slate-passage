@@ -24,7 +24,7 @@
       total += n*price;
     });
     form.querySelector('[data-total]').textContent = money(total);
-    pay.textContent = 'К оплате · '+money(total);
+    pay.textContent = 'Оплатить '+money(total);
     pay.disabled = form.hasAttribute("data-preview") || count() < 1 || count() > 12;
   }
   for(const row of rows) {
@@ -114,6 +114,14 @@
           sessionStorage.setItem('checkoutCart:'+next.split('/').pop(),
             JSON.stringify({time:Date.now(),slugs:[...new Set(lines.map(l=>l.slug))]}));
         } catch {}
+        if (data.widget === true) {
+          pay.textContent='Открываем оплату…';
+          try {
+            await window.miroPay(next.split('/').pop(), () => form.isConnected);
+          } catch (error) {
+            if (error?.beforeStart) next+='?payment=unavailable';
+          }
+        }
         location.assign(next);
       } else {
         alert.textContent=data.error || 'Проверьте вход в кабинет и обновите корзину.';

@@ -23,7 +23,7 @@ let body, accept=false;
 const path='/account/orders/01800000-0000-7000-8000-000000000001';
 await page.route('**/cart',async r=>{
   body=JSON.parse(new URLSearchParams(r.request().postData()).get('licenses'));
-  if(accept)return r.fulfill({status:200,json:{next:path}});
+  if(accept)return r.fulfill({status:200,json:{next:path,widget:true}});
   await r.fulfill({status:400,json:{error:'Проверьте заказ'}})
 });
 await page.locator('[data-pay]').click();
@@ -33,9 +33,54 @@ assert.equal(body.length,3);assert.equal(body[0].main,'shop.ru');assert.equal(bo
 assert.equal(body[1].main,'xn--80aairftm.xn--p1ai');
 assert(!await page.locator('[data-pay]').isDisabled());
 accept=true;
-await page.route(site+path,r=>r.fulfill({status:200,body:'order'}));
+const sdk='https://widget.cloudpayments.ru/bundles/cloudpayments.js';
+let intents=0,loads=0;
+await page.route(sdk,r=>{
+  loads++;
+  return r.fulfill({contentType:'text/javascript',body:`window.cp={CloudPayments:class{
+    start(intent){
+      window.started=(window.started||0)+1;
+      window.intent=intent;
+      return new Promise((resolve,reject)=>window.closeWidget=reject);
+    }
+  }}`});
+});
+await page.route(site+path,r=>{
+  if(r.request().method()==='GET')return r.fulfill({status:200,body:'order'});
+  assert.equal(r.request().headers()['x-miro-widget'],'1');
+  intents++;
+  return r.fulfill({json:{externalId:path.split('/').pop(),amount:3000}});
+});
+assert.equal(loads,0);
 await page.locator('[data-pay]').click();
+await page.waitForFunction(()=>window.started===1);
+assert.equal(page.url(),site+'/cart');
+assert.equal(await page.evaluate(()=>window.intent.amount),3000);
+await page.evaluate(()=>document.querySelector('[data-unified]').requestSubmit());
+await page.evaluate(()=>{window.closeWidget()});
 await page.waitForURL(site+path);
+assert.equal(intents,1);
+assert.equal(loads,1);
+console.log('PASS one direct widget, duplicate submit blocked, cancellation returns to order');
+for(const widget of [false,true]){
+  const fallback=await c.newPage();
+  let attempts=0;
+  await fallback.route('**/*',r=>{
+    const url=r.request().url();
+    if(url===sdk){attempts++;return r.abort()}
+    if(!url.startsWith(site+'/'))return r.abort();
+    if(url===site+'/cart' && r.request().method()==='POST')return r.fulfill({json:{next:path,widget}});
+    if(url.startsWith(site+path))return r.fulfill({status:200,body:'order'});
+    return r.continue();
+  });
+  await fallback.goto(site+'/cart');
+  for(const field of await fallback.locator('[data-main]').all())await field.fill('shop.ru');
+  await fallback.locator('[data-pay]').click();
+  await fallback.waitForURL(site+path+(widget?'?payment=unavailable':''),{timeout:5000});
+  assert.equal(attempts,widget?1:0);
+  await fallback.close();
+}
+console.log('PASS hosted mode, SDK failure falls back without automatic payment');
 console.log('PASS domain normalization, repeated per module, inline feedback on 400, retained form');
 }finally{await browser.close()}
 })()

@@ -2,10 +2,74 @@
 {% block title %}{{ status|tr }} · {{ title }} — Мир OpenCart{% endblock %}
 {% block head_scripts %}<script defer src="{{ "/static/js/order-return.js"|asset }}"></script>{% endblock %}
 {% block content %}
-<section class="mx-auto max-w-2xl">
+<section class="mx-auto {% if can_pay %}max-w-5xl -mt-6 sm:mt-0{% else %}max-w-2xl{% endif %}">
   <a class="admin-link inline-flex min-h-11 items-center gap-2 text-sm" href="{{ ""|locale_prefix }}/account">← {{ "Мои заказы"|tr }}</a>
   {% block order_card %}
-  <div id="order-card" data-basket-product="{{ slug }}" data-order-state="{{ view }}" data-id="{{ id }}" class="surface space-y-5"{% if live_poll %} data-order-ws-id="{{ id }}" hx-get="{{ ""|locale_prefix }}/account/orders/{{ id }}{% if view=="checking" %}?payment=success{% else if view=="unavailable" %}?payment=unavailable{% endif %}" hx-trigger="every 5s [!document.hidden{% if !receipt_pending && view!="checking" %} && !window.__miroOrderWsOpen{% endif %}]" hx-swap="outerMorph transition:true" hx-status:4xx="swap:none" hx-status:5xx="swap:none"{% endif %}>
+  <div id="order-card" data-basket-product="{{ slug }}" data-order-state="{{ view }}" data-id="{{ id }}" class="{% if !can_pay %}surface mx-auto max-w-2xl space-y-5{% endif %}"{% if live_poll %} data-order-ws-id="{{ id }}" hx-get="{{ ""|locale_prefix }}/account/orders/{{ id }}{% if view=="checking" %}?payment=success{% else if view=="unavailable" %}?payment=unavailable{% endif %}" hx-trigger="every 5s [!document.hidden{% if !receipt_pending && view!="checking" %} && !window.__miroOrderWsOpen{% endif %}]" hx-swap="outerMorph transition:true" hx-status:4xx="swap:none" hx-status:5xx="swap:none"{% endif %}>
+    {% if can_pay %}
+    <header class="mt-2 mb-5 flex items-center gap-3 sm:my-6 sm:gap-5" role="status" aria-live="polite">
+      <svg class="w-16 shrink-0 sm:w-28" aria-hidden="true" viewBox="0 0 116 82" fill="none">
+        <ellipse cx="58" cy="41" rx="54" ry="17" transform="rotate(-24 58 41)" stroke="#EBA815" stroke-width="3"/>
+        <circle cx="103" cy="20" r="5" fill="#FACC15" stroke="#121212" stroke-width="2"/>
+        <circle cx="15" cy="31" r="3" fill="#2449df"/>
+        <circle cx="58" cy="41" r="34" fill="#2449df"/>
+        <path d="M58 22v20l14 8" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="min-w-0">
+        <h1 class="text-2xl font-extrabold tracking-tight sm:text-4xl">{{ status|tr }}</h1>
+        <div class="mt-2 flex flex-wrap gap-x-2 text-sm text-(--muted) sm:text-base">
+          <details class="min-w-0"><summary class="cursor-pointer list-none underline decoration-dotted underline-offset-4" title="Показать полный номер заказа">Заказ № {{ id[28..].to_uppercase() }}</summary>
+            <span class="select-all break-all font-mono text-xs">{{ id }}</span></details>
+          <span>{{ ordered }} {{ "МСК"|tr }}</span>
+        </div>
+        {% if is_test %}<strong>{{ "Тестовый заказ"|tr }}</strong>{% else if smoke %}<strong>{{ "Закрытый заказ"|tr }}</strong>{% endif %}
+      </div>
+    </header>
+    <div class="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1fr)_23rem]">
+      <section class="surface min-w-0 shadow-sm">
+        <h2 class="mb-1 text-xl font-bold sm:text-2xl">{{ "Состав заказа"|tr }}</h2>
+        {% for (name,key,domain,cost,back,cover,test) in cart_lines %}
+        <article class="border-(--border) py-4 sm:py-5{% if !loop.last || (!receipt_email.is_empty() && !is_test) %} border-b{% endif %}">
+          <div class="flex items-center gap-3 sm:gap-4">
+            <img class="size-12 shrink-0 rounded-xl object-cover sm:size-16" width="64" height="64" alt="" src="{% if cover.is_empty() %}/static/brand.svg{% else %}{{ cover }}{% endif %}">
+            <div class="min-w-0 flex-1">
+              <a class="font-bold wrap-anywhere hover:underline sm:text-lg" href="{{ ""|locale_prefix }}/module/{{ key }}">{{ name }}</a>
+              <p class="mt-1 text-sm text-(--muted)">{% if cart_lines.len()==1 && qty>1 %}{{ qty }} × {{ unit }}{% else %}{{ "1 лицензия"|tr }}{% endif %}</p>
+            </div>
+            <strong class="shrink-0 text-lg tabular-nums sm:text-xl">{{ cost }}</strong>
+          </div>
+          {% if !domain.is_empty() %}
+          <div class="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-(--border) pt-4 text-sm sm:text-base">
+            <span class="inline-flex items-center gap-2">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M3 9h18M3 15h18"/></svg>
+              {{ "Домен активации"|tr }}</span>
+            <span class="min-w-0 font-semibold wrap-anywhere">{% if cart_lines.len()==1 %}{{ domains.join(", ") }}{% else %}{{ domain }}{% endif %}</span>
+          </div>
+          {% endif %}
+          {% if !test.is_empty() %}<p class="mt-2 text-sm text-(--muted) wrap-anywhere">{{ "Тестовый домен"|tr }} · {{ test }}</p>{% endif %}
+        </article>
+        {% endfor %}
+        {% if !receipt_email.is_empty() && !is_test %}
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-4 text-sm sm:text-base">
+          <span class="inline-flex items-center gap-2"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/></svg>{{ "Электронный чек"|tr }}</span>
+          <span class="min-w-0 wrap-anywhere">{{ receipt_email }}</span>
+        </div>
+        {% endif %}
+      </section>
+      <aside class="surface min-w-0 shadow-sm{% if cart_lines.len()>1 %} lg:sticky lg:top-24 lg:self-start{% endif %}">
+        <h2 class="text-xl font-bold">{{ "К оплате"|tr }}</h2>
+        <p class="mt-2 mb-5 text-4xl font-extrabold tracking-tight tabular-nums">{{ total }}</p>
+        <form method="post" action="/account/orders/{{ id }}" data-order-pay{% if embedded && view!="unavailable" %} data-widget{% endif %}>
+          <button type="submit" class="primary-button min-h-14 w-full gap-2">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/></svg>
+            {{ "Оплатить"|tr }} {{ total }}</button>
+          <p class="mt-3 text-center text-sm text-(--muted)" role="status" data-payment-note>{% if embedded && view!="unavailable" %}{{ "Защищённая оплата через CloudPayments"|tr }}{% else %}{{ "CloudPayments откроется в этой вкладке. После оплаты вернитесь к заказу."|tr }}{% endif %}</p>
+          {% if embedded && view!="unavailable" %}<button type="submit" name="hosted" value="1" class="admin-link mt-2 min-h-11 w-full cursor-pointer text-sm">{{ "Открыть страницу CloudPayments"|tr }} ↗</button>{% endif %}
+        </form>
+      </aside>
+    </div>
+    <a class="admin-link mt-4 inline-flex min-h-11 items-center gap-2" href="{{ ""|locale_prefix }}/contact-admin"><svg width="21" height="21" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" aria-hidden="true"><path d="M10 19H6l-4 3 1-7a8 8 0 0 1 7-12h4a8 8 0 0 1 0 16Z"/></svg>{{ "Помощь с заказом"|tr }}</a>
+    {% else %}
     <header class="text-center" role="status" aria-live="polite">
       <svg class="mx-auto mb-2" aria-hidden="true" width="116" height="82" viewBox="0 0 116 82" fill="none">
         <ellipse cx="58" cy="41" rx="54" ry="17" transform="rotate(-24 58 41)" stroke="#EBA815" stroke-width="3"/>
@@ -31,7 +95,7 @@
       <div class="flex flex-wrap items-center justify-between gap-3">
         {% if !cart_lines.is_empty() %}
         <div class="w-full divide-y divide-slate-200">
-        {% for (name,key,domain,cost,back) in cart_lines %}
+        {% for (name,key,domain,cost,back,_cover,_test) in cart_lines %}
         <div class="flex flex-wrap justify-between gap-2 py-3"><div><a class="admin-link font-bold" href="{{ ""|locale_prefix }}/module/{{ key }}">{{ name }}</a>
         {% if !domain.is_empty() %}<p>{{ domain }}</p>{% endif %}{% if *back %}<p>Возвращено</p>{% endif %}</div><strong>{{ cost }}</strong></div>
         {% endfor %}</div>
@@ -52,13 +116,7 @@
     {% if !files.is_empty() %}
       <div class="grid gap-2">{% for file in files %}<a class="primary-button min-h-12" href="{{ file.href }}">{{ "Скачать"|tr }} {{ file.label }} · {{ file.version }}</a>{% endfor %}</div>
     {% endif %}
-    {% if can_pay %}
-      <form method="post" action="/account/orders/{{ id }}" data-order-pay{% if embedded %} data-widget{% endif %}>
-        <button type="submit" class="primary-button min-h-12 w-full">{{ "Перейти к оплате"|tr }} →</button>
-        <p class="mt-2 text-center text-sm text-(--muted)" role="status" data-payment-note>{% if embedded %}{{ "Введите реквизиты в защищённой форме CloudPayments."|tr }}{% else %}{{ "CloudPayments откроется в этой вкладке. После оплаты вернитесь к заказу."|tr }}{% endif %}</p>
-        {% if embedded %}<button type="submit" name="hosted" value="1" class="admin-link min-h-11 w-full">{{ "Открыть страницу CloudPayments"|tr }}</button>{% endif %}
-      </form>
-    {% else if view=="failed" %}
+    {% if view=="failed" %}
       <a class="primary-button w-full" href="{{ ""|locale_prefix }}/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }} →</a>
     {% endif %}
     {% if view=="checking" || view=="expired" || view=="unavailable" || receipt_pending %}
@@ -130,6 +188,7 @@
       <a class="admin-link" href="{{ ""|locale_prefix }}/module/{{ slug }}">{{ "К карточке модуля"|tr }}</a>
     {% endif %}
     </div>
+    {% endif %}
   </div>
   {% endblock %}
 </section>

@@ -321,7 +321,8 @@ pub async fn place(
             {
                 Some(order) => (
                     StatusCode::OK,
-                    serde_json::json!({"next":format!("/account/orders/{order}")}),
+                    serde_json::json!({"next":format!("/account/orders/{order}"),
+                        "widget":response.extensions().get::<super::cloud_checkout::FreshWidget>().is_some()}),
                 ),
                 None => (
                     StatusCode::UNAUTHORIZED,
@@ -564,7 +565,11 @@ async fn one_cart_placement() -> anyhow::Result<()> {
     h.insert("origin", "https://miropencart.ru".parse()?);
     h.append("cookie", "miro_cart=strizh,indexnow".parse()?);
     let id = uuid::Uuid::now_v7();
-    for json in [true, false] {
+    sqlx::query("INSERT INTO cp_checkout_display(revision,embedded,actor) VALUES(1,true,$1)")
+        .bind(super::admin_access::OWNER)
+        .execute(&db)
+        .await?;
+    for (attempt, json) in [true, true, false].into_iter().enumerate() {
         let licenses = serde_json::json!([
             {"slug":"strizh","main":"shop.ru","test":"","later":false,"price":100000},
             {"slug":"strizh","main":"two.ru","test":"","later":false,"price":100000},
@@ -587,10 +592,9 @@ async fn one_cart_placement() -> anyhow::Result<()> {
         if json {
             assert_eq!(reply.status(), 200);
             let body = axum::body::to_bytes(reply.into_body(), 1024).await?;
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&body)?["next"],
-                format!("/account/orders/{id}")
-            );
+            let reply = serde_json::from_slice::<serde_json::Value>(&body)?;
+            assert_eq!(reply["widget"], attempt == 0);
+            assert_eq!(reply["next"], format!("/account/orders/{id}"));
         } else {
             assert_eq!(reply.status(), 303);
             assert_eq!(reply.headers()["location"], format!("/account/orders/{id}"));

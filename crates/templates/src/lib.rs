@@ -1359,7 +1359,7 @@ pub struct DownloadView {
 #[derive(Template)]
 #[template(path = "cloud_order.html")]
 pub struct CloudOrderTemplate {
-    pub cart_lines:Vec<(String,String,String,Kopecks,bool)>,
+    pub cart_lines:Vec<(String,String,String,Kopecks,bool,String,String)>,
     pub view: &'static str,
     pub ordered: String,
     pub review_url: Option<String>,
@@ -1393,7 +1393,7 @@ pub struct CloudOrderTemplate {
 #[derive(Template)]
 #[template(path = "cloud_order.html", block = "order_card")]
 pub struct CloudOrderCardBlockTemplate {
-    pub cart_lines:Vec<(String,String,String,Kopecks,bool)>,
+    pub cart_lines:Vec<(String,String,String,Kopecks,bool,String,String)>,
     pub view: &'static str,
     pub ordered: String,
     pub review_url: Option<String>,

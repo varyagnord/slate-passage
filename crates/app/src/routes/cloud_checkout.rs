@@ -421,6 +421,7 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
     let policy=super::sales::load(&state,&mut *tx,true).await?;
     let mut seen=std::collections::HashSet::new();
     let mut bank_route=None;
+    let mut launch_widget=false;
     let mut combined=serde_json::Value::Null;
     let mut total=0_i64;
 
@@ -799,10 +800,10 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
     if pos==0 && !is_bank {
         let terminal=if npd && !shared { super::npd::acquiring(&state).ok_or_else(not_available)?.0 }
             else { state.config.cloudpayments_public_id.clone() };
-        sqlx::query("INSERT INTO cloudpayments_orders(order_id,is_test,email,promo_id,fiscal_source,terminal_public_id,smoke,embedded)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$5='mspos' AND coalesce((SELECT embedded FROM cp_checkout_display ORDER BY revision DESC LIMIT 1),false))")
+        launch_widget=sqlx::query_scalar("INSERT INTO cloudpayments_orders(order_id,is_test,email,promo_id,fiscal_source,terminal_public_id,smoke,embedded)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$5='mspos' AND coalesce((SELECT embedded FROM cp_checkout_display ORDER BY revision DESC LIMIT 1),false)) RETURNING embedded")
             .bind(form.request_id).bind(test).bind(email).bind(quote.promo)
-            .bind(&source).bind(terminal).bind(smoke).execute(&mut *tx).await?;
+            .bind(&source).bind(terminal).bind(smoke).fetch_one(&mut *tx).await?;
     }
     if let Some((details,settings,billing))=company {
         sqlx::query("INSERT INTO business_orders(order_id,organization_id,bank_id,buyer_data,billing_snapshot,is_test,promo_id)
@@ -818,7 +819,18 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
     if !tracked.is_empty() && let Ok(Some(visitor)) = super::promotion::visitor(&state,&headers).await {
         for id in tracked {let _ = crate::services::promotion::measurement::associate_order(&state,visitor,request_id,id).await;}
     }
-    Ok(visitor::no_store(Redirect::to(&order_url)))
+    let mut reply=visitor::no_store(Redirect::to(&order_url));
+    // Only the transaction that created this order may auto-open a widget.
+    if basket && launch_widget { reply.extensions_mut().insert(FreshWidget); }
+    Ok(reply)
+}
+
+#[derive(Clone)]
+pub(super) struct FreshWidget;
+
+fn cover_path(cover:Option<String>)->String {
+    cover.filter(|path| (path.starts_with("/media/images/") || path.starts_with("/static/products/"))
+        && !path.contains("..") && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))).unwrap_or_default()
 }
 
 fn invalid_domain() -> AppError {
@@ -1008,16 +1020,17 @@ pub async fn order(
          JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
          WHERE o.id=$1 AND o.buyer_id=$2 AND (p.order_id IS NOT NULL OR b.order_id IS NOT NULL) ORDER BY i.refunded_by IS NOT NULL,i.receipt_position LIMIT 1"
     ).bind(id).bind(buyer.id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
-    let mut cart_lines:Vec<(String,String,String,i64,bool)>=sqlx::query_as(
-        "SELECT m.title,m.slug,coalesce(i.bound_domains[1],''),i.line_total_kopecks,i.refunded_by IS NOT NULL FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=$1 ORDER BY i.receipt_position")
+    let mut cart_lines:Vec<(String,String,String,i64,bool,Option<String>,String)>=sqlx::query_as(
+        "SELECT m.title,m.slug,coalesce(i.bound_domains[1],''),i.line_total_kopecks,i.refunded_by IS NOT NULL,m.cover_url,coalesce(i.license_domains->0->>'test','') FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=$1 ORDER BY i.receipt_position")
         .bind(id).fetch_all(&state.db).await?;
-    if cart_lines.len()<2{cart_lines.clear()}
-    let cart_lines:Vec<_>=cart_lines.into_iter().map(|(title,slug,domain,sum,back)|(title,slug,domain,Kopecks(sum),back)).collect();
     let view=result_view(&row.status,row.expires,row.checked,hint.payment.as_deref(),row.provider=="bank_invoice");
     let can_pay = matches!(view,"ready"|"unavailable") && row.provider=="cloudpayments" && row.status=="pending" && !row.expires
         && (!row.npd_kkt || super::npd::card_ready(&state))
         && payment_credentials(&state,row.npd_kkt,row.is_test,row.terminal_public_id.as_deref()).is_some()
         && (!row.smoke || smoke_target(&state,&row.slug,&buyer));
+    if cart_lines.len()<2 && !can_pay {cart_lines.clear()}
+    let cart_lines:Vec<_>=cart_lines.into_iter().map(|(title,slug,domain,sum,back,cover,test)|
+        (title,slug,domain,Kopecks(sum),back,cover_path(cover),test)).collect();
     let paid = row.status == "paid" && !row.is_test;
     let invoice_fut = async {
         if row.provider != "bank_invoice" {
@@ -2311,8 +2324,7 @@ pub(super) async fn cart_modules(state:&AppState,items:Vec<miropencart_templates
         let test=p.supports_test_domains() && p.activation_sku.as_ref().is_none_or(|sku|
             state.config.activation_issuers.get(sku).is_some_and(|i|i.test_domains));
         miropencart_templates::CartModule{product,domains:p.requires_domains(),test,later:p.allow_deferred_domains,
-            cover:p.cover_url.filter(|path| (path.starts_with("/media/images/") || path.starts_with("/static/products/"))
-                && !path.contains("..") && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))).unwrap_or_default()}
+            cover:cover_path(p.cover_url)}
     }).collect())
 }
 
