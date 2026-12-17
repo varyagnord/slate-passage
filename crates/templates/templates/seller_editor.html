@@ -25,9 +25,6 @@
     <section hidden class="docs-copy prose border-t border-(--border) pt-3" data-doc-rendered aria-label="Предпросмотр раздела"></section>
   </form>
   <script src="{{ "/static/js/docs-editor.js"|asset }}" defer></script>
-  {% else %}
-  <div id="tiptap-editor" class="min-h-[320px] border border-slate-300 rounded-lg p-4"></div>
-  <script type="module" src="{{ "/static/js/tiptap-editor.js"|asset }}"></script>
   {% endif %}
 </div>
 {% endblock %}

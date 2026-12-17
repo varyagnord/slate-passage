@@ -1,0 +1,78 @@
+const assert = require('node:assert/strict');
+const {chromium}=require('playwright');
+const fixture = `<!doctype html><meta charset="utf-8"><form>
+<textarea id="product-html" name="description" required data-editor-kind="html"></textarea>
+<textarea name="reply" maxlength="60" data-editor-kind="compact"></textarea>
+<textarea name="article" data-editor-kind="markdown"></textarea>
+<textarea name="old" data-editor-kind="html">&lt;details&gt;Содержание&lt;/details&gt;</textarea>
+</form><script src="/writing-loader.js" data-writing-package="/writing.min.js"
+data-writing-key="${'12'.repeat(32)}" data-writing-style="/writing.css"></script>`;
+(async()=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROME});
+ try{
+  const page=await browser.newPage({viewport:{width:1250,height:1800}});
+  const failures=[];
+  page.setDefaultTimeout(5000);
+  page.on('pageerror',err=>failures.push(err.message));
+  await page.route('**/*',r=>{
+    const url=new URL(r.request().url());
+    if(url.origin==='http://localhost:9000'){
+      if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:fixture});
+      if(['/writing.min.js','/writing-loader.js','/writing.css'].includes(url.pathname))
+        return r.fulfill({path:'crates/templates/static/'+(url.pathname.endsWith('.css')?'css':'js')+url.pathname});
+    }
+    failures.push(url.origin); return r.abort();
+  });
+  await page.goto('http://localhost:9000/');
+  const box=i=>page.locator('.mw').nth(i);
+  const doc=i=>box(i).locator('.mw-doc');
+  const field=i=>page.locator('textarea').nth(i);
+  const click=(i,label)=>box(i).locator('.mw-bar [aria-label="'+label+'"]').click();
+  await doc(0).click();
+  await page.keyboard.insertText('Совместимость');
+  await click(0,'Заголовок');
+  assert.match(await field(0).inputValue(),/^<h2>Совместимость<\/h2>/);
+  await click(0,'Таблица');
+  assert.match(await field(0).inputValue(),/<table>/);
+  await doc(1).click();
+  await page.keyboard.insertText('Пример');
+  await page.keyboard.press('Control+a');
+  await click(1,'Жирный');
+  assert.equal(await field(1).inputValue(),'**Пример**');
+  async function paste(i,type,value){
+    await doc(i).evaluate((el,[type,value])=>{
+      const data=new DataTransfer();data.setData(type,value);
+      el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+    },[type,value]);
+  }
+  await page.keyboard.press('Control+a');
+  await paste(1,'text/plain','https://example.org/');
+  assert.match(await field(1).inputValue(),/Пример.*https:\/\/example.org/);
+  await page.keyboard.press('Control+a');
+  await paste(1,'text/html','<img src="https://invalid.invalid/pixel"><a href="javascript:0">Документ</a>');
+  assert.doesNotMatch(await field(1).inputValue(),/javascript:|pixel/);
+  assert.match(await field(1).inputValue(),/Документ/);
+  await page.keyboard.insertText('а'.repeat(80));
+  assert.equal(await field(1).evaluate(t=>t.validity.valid),false);
+  await doc(2).click();
+  await page.keyboard.insertText('/php');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('echo 42;');
+  assert.match(await field(2).inputValue(),/\x60{3}php\necho 42;/);
+  assert(await field(3).isVisible());
+  assert.equal(await field(3).inputValue(),'<details>Содержание</details>');
+  await page.waitForFunction(()=>Object.keys(sessionStorage).some(k=>k.startsWith('miro-edit:')));
+  assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(sessionStorage)),/Совместимость|Пример|Документ/);
+  await page.reload();
+  await page.getByText('Восстановить',{exact:true}).click();
+  assert.match(await field(0).inputValue(),/Совместимость/);
+  await page.evaluate(()=>{
+    document.querySelector('form').reset();
+    document.dispatchEvent(new CustomEvent('htmx:after:swap'));
+  });
+  await page.waitForFunction(()=>!document.querySelector('.mw-doc').textContent);
+  assert.equal(await page.locator('.mw').count(),4);
+  assert.deepEqual(failures,[]);
+  console.log('PASS HTML, table, compact, link, paste, limits, slash code, legacy, recovery, reset, HTMX');
+ }finally{await browser.close()}
+})()

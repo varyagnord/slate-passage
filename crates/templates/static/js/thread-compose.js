@@ -70,7 +70,7 @@
     if (quoteBarAuthor) quoteBarAuthor.textContent = author || 'Сообщение';
     if (quoteBarExcerpt) quoteBarExcerpt.textContent = cleanExcerpt;
     quoteBar.hidden = false;
-    textarea?.focus();
+    if(textarea?.miro) textarea.miro.focus(); else textarea?.focus();
   }
 
   function clearAttachedQuote() {
@@ -111,7 +111,7 @@
       const next = `${textarea.value.slice(0, start)}${sep}${text}${textarea.value.slice(end)}`;
       textarea.value = next.slice(0, textarea.maxLength || 2000);
     }
-    textarea.focus();
+    if(textarea.miro) textarea.miro.focus(); else textarea.focus();
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
@@ -187,10 +187,14 @@
       li.append(quoteLink);
     }
 
-    const body = document.createElement('p');
+    const body = document.createElement('div');
     body.className = 'mt-2 wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-900';
     body.dataset.messageBody = '';
-    body.textContent = msg.body || '';
+    body.dataset.formatted = '';
+    body.setAttribute('hx-ignore','');
+    // Only the server's restricted renderer supplies this field. Raw text stays text.
+    if (msg.rendered) body.innerHTML = msg.rendered;
+    else body.textContent = msg.body || '';
     li.append(body);
     return li;
   }
@@ -382,7 +386,7 @@
 
   quoteClearBtn?.addEventListener('click', () => {
     clearAttachedQuote();
-    textarea?.focus();
+    if(textarea?.miro) textarea.miro.focus(); else textarea?.focus();
   });
 
   async function runSellerCopilot(operation) {

@@ -1409,3 +1409,13 @@ h1, h2, h3, h4 {
   .author-totals div {padding:.75rem;font-size:.83rem}
   .author-tools input,.author-tools select {min-width:0;flex:1;width:0}
 }
+
+/* Shared by first render, HTMX and live messages. */
+[data-formatted] {white-space:normal;overflow-wrap:anywhere}
+[data-formatted] :is(p,pre,ol,ul,blockquote)+* {margin-top:.55em}
+[data-formatted] :is(ul,ol) {padding-inline-start:1.4em}
+[data-formatted] ul {list-style:disc}
+[data-formatted] ol {list-style:decimal}
+[data-formatted] pre {overflow:auto;white-space:pre-wrap;padding:.6rem;background:#f3f6fa;border-radius:.65rem}
+[data-formatted] blockquote {border-inline-start:3px solid #90abec;padding-inline-start:.75rem}
+[data-formatted] a {text-decoration:underline;color:var(--accent)}

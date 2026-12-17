@@ -68,7 +68,7 @@
         <summary>{{ "Редактировать (30 мин)"|tr }}</summary>
         <form method="post" action="{{ ""|locale_prefix }}{{ t.path }}/posts/{{ r.id }}/edit" class="forum-form mt-2"
               hx-post="{{ ""|locale_prefix }}{{ t.path }}/posts/{{ r.id }}/edit" hx-swap="none" hx-disable="find button">
-          <textarea name="body" rows="4" required minlength="2" maxlength="20000" class="field-input" placeholder="{{ "Введите обновлённый текст ответа в Markdown..."|tr }}"></textarea>
+          <textarea data-editor-kind="markdown" name="body" rows="4" required minlength="2" maxlength="20000" class="field-input" placeholder="{{ "Введите обновлённый текст ответа в Markdown..."|tr }}"></textarea>
           <button type="submit" class="secondary-button">{{ "Сохранить правку"|tr }}</button>
         </form>
       </details>

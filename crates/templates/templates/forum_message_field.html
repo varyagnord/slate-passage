@@ -1,20 +1,11 @@
 <div class="forum-editor-wrap" data-forum-editor>
-  <div class="forum-editor-toolbar" role="toolbar" aria-label="{{ "Форматирование текста"|tr }}">
-    <button type="button" class="forum-tool-btn" data-md-action="bold" title="{{ "Жирный текст"|tr }}"><strong>B</strong></button>
-    <button type="button" class="forum-tool-btn" data-md-action="code-php" title="{{ "Блок PHP-кода"|tr }}">PHP</button>
-    <button type="button" class="forum-tool-btn" data-md-action="code-twig" title="{{ "Блок Twig / XML / OCMOD"|tr }}">Twig / XML</button>
-    <button type="button" class="forum-tool-btn" data-md-action="code-sql" title="{{ "SQL-запрос"|tr }}">SQL</button>
-    <button type="button" class="forum-tool-btn" data-md-action="spoiler" title="{{ "Спойлер для длинного error.log"|tr }}">{{ "Спойлер лога"|tr }}</button>
-    <button type="button" class="forum-tool-btn" data-md-action="quote" title="{{ "Цитата"|tr }}">{{ "Цитата"|tr }}</button>
-    <button type="button" class="forum-tool-btn" data-md-action="link" title="{{ "Ссылка"|tr }}">{{ "Ссылка"|tr }}</button>
-  </div>
   <label>{{ "Сообщение"|tr }}
-    <textarea name="body" rows="7" required minlength="2" maxlength="20000" class="field-input" data-forum-textarea
+    <textarea name="body" rows="7" required minlength="2" maxlength="20000" class="field-input" data-forum-textarea data-editor-kind="markdown"
               placeholder="{{ "Опишите шаги воспроизведения, ожидаемый результат и приложите фрагмент error.log под спойлером (без паролей и ключей)..."|tr }}"></textarea>
   </label>
   <div class="forum-editor-foot">
     <button type="button" class="secondary-button" hx-post="/forum/preview" hx-include="closest form" hx-target="next .forum-preview" hx-swap="innerHTML">{{ "Предпросмотр"|tr }}</button>
-    <span class="forum-meta">{{ "Markdown: код в ```php ... ```, длинные логи в «Спойлер лога»."|tr }}</span>
+    <span class="forum-meta">{{ "Для кода введите /код. Удалите пароли и ключи из логов."|tr }}</span>
   </div>
   <div class="prose forum-preview"></div>
 </div>

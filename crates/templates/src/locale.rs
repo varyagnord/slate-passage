@@ -15,6 +15,7 @@ pub struct LanguageLink {
 
 #[derive(Clone, Debug)]
 pub struct Page {
+    pub writing_key: String,
     pub locale: String,
     pub on_docs: bool,
     pub route: String,
@@ -42,6 +43,7 @@ pub struct Page {
 impl Default for Page {
     fn default() -> Self {
         Self {
+            writing_key: String::new(),
             locale: "ru".into(),
             on_docs: false,
             route: String::new(),

@@ -2400,7 +2400,9 @@ dependencies = [
 name = "miropencart-templates"
 version = "1.0.0"
 dependencies = [
+ "ammonia",
  "askama",
+ "pulldown-cmark",
  "serde",
  "serde_json",
 ]

@@ -105,17 +105,6 @@
     if (el.name || el.matches('[data-faq-question],[data-faq-answer],[data-extra-sections] input')) mark(form);
     refresh();
   });
-  for (const button of root.querySelectorAll('[data-tag]')) button.addEventListener('click', () => {
-    const el = fields.content, tag = button.dataset.tag;
-    const start = el.selectionStart, end = el.selectionEnd;
-    const text = el.value.slice(start,end) || 'Текст';
-    const before = tag === 'ul' ? '<ul>\n<li>' : '<'+tag+'>';
-    const after = tag === 'ul' ? '</li>\n</ul>' : '</'+tag+'>';
-    el.setRangeText(before + text + after,start,end);
-    el.focus();
-    el.setSelectionRange(start+before.length,start+before.length+text.length);
-    el.dispatchEvent(new Event('input',{bubbles:true}));
-  });
   let first = false;
   form.addEventListener('invalid', e => {
     if (first) return;
@@ -210,7 +199,7 @@
   const wide = matchMedia('(min-width:851px)');
   preview.open = wide.matches;
   wide.addEventListener('change', e => { preview.open = e.matches; });
-  for (const el of root.querySelectorAll('.pe-aside,.pe-format,.pe-snippet')) el.hidden = false;
+  for (const el of root.querySelectorAll('.pe-aside,.pe-snippet')) el.hidden = false;
   root.dataset.ready = 'true';
   fromHash();
   refresh();

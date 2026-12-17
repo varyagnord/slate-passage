@@ -21,3 +21,6 @@ crates/templates/static/.asset-manifest*
 /crates/templates/static/js/forum-highlight.min.js
 
 /crates/templates/static/js/web-vitals.js
+
+/crates/templates/static/js/writing.min.js
+/crates/templates/static/js/writing-licenses.txt

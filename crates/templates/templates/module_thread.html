@@ -74,7 +74,7 @@
             <span class="thread-quote-text">{{ excerpt }}</span>
           </a>
           {% endif %}
-          <p class="mt-2 wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-slate-900" data-message-body>{{ m.body }}</p>
+          <div class="mt-2 wrap-anywhere text-sm leading-relaxed text-slate-900" data-message-body data-formatted hx-ignore>{{ m.body|message_html|safe }}</div>
         </li>
       {% endfor %}
       </ol>
@@ -169,7 +169,7 @@
       {% endif %}
 
       <label for="message-body" class="block text-sm font-medium">{{ "Сообщение"|tr }}</label>
-      <textarea id="message-body" name="body" data-writing-input spellcheck="true" maxlength="2000" rows="5" required class="field-input"></textarea>
+      <textarea id="message-body" name="body" data-editor-kind="compact" data-writing-input spellcheck="true" maxlength="2000" rows="5" required class="field-input"></textarea>
       {% if assistant %}
       <p class="text-sm text-(--muted)">{{ "По вашему запросу помощник обработает черновик и сообщения из этого диалога за последние 30 дней."|tr }} <a class="underline" href="{{ ""|locale_prefix }}/legal/privacy">{{ "Как обрабатываются данные"|tr }}</a></p>
       {% include "writing_tools.html" %}

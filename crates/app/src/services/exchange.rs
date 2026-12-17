@@ -1287,6 +1287,7 @@ pub async fn create_deal_message(
     state.chat_hub.publish_exchange_deal(
         deal_id,
         ExchangeDealEvent::MessageAdded {
+            rendered: miropencart_templates::communication::render(body),
             id: msg_id.to_string(),
             sender_id: sender_id.to_string(),
             sender_name: sender_name.clone(),

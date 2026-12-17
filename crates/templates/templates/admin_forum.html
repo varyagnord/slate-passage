@@ -115,7 +115,7 @@
         </div>
         <form method="post" action="/admin/forum/ai/drafts/{{ d.id }}/decide"
               hx-post="/admin/forum/ai/drafts/{{ d.id }}/decide" hx-target="this" hx-swap="outerHTML" hx-disable="find button" class="mt-3 space-y-3">
-          <textarea name="body_markdown" rows="4" class="field-input bg-white font-mono text-xs">{{ d.body_markdown }}</textarea>
+          <textarea data-editor-kind="markdown" name="body_markdown" rows="4" class="field-input bg-white font-mono text-xs">{{ d.body_markdown }}</textarea>
           <div class="flex flex-wrap items-center gap-2">
             <input type="text" name="note" placeholder="Заметка модератора (необязательно)" class="field-input max-w-xs bg-white text-sm">
             <button type="submit" name="decision" value="approve" class="primary-button whitespace-nowrap shrink-0">Опубликовать</button>

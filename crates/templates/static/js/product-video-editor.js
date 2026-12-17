@@ -38,7 +38,7 @@ insert.querySelector('[data-insert-at-cursor]').onclick=async () => {
     a.href=data.url;
     a.title='module-video';
     a.textContent=data.url;
-    textarea.setRangeText('\n<p>'+a.outerHTML+'</p>\n',textarea.selectionStart,textarea.selectionEnd,'end');
+    if(!textarea.miro?.video(data.url)) textarea.setRangeText('\n<p>'+a.outerHTML+'</p>\n',textarea.selectionStart,textarea.selectionEnd,'end');
     textarea.dispatchEvent(new Event('input',{bubbles:true}));
     input.value='';status.replaceChildren();insert.open=false;textarea.focus();
   } catch(e) {status.textContent=e.message;}

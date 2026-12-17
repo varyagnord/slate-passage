@@ -264,5 +264,6 @@
   </aside>
   {% endif %}
   <div id="live-toast-stack" class="live-toast-stack" aria-live="polite" aria-atomic="true"></div>
+<script defer src="{{ "/static/js/writing-loader.js"|asset }}" data-writing-package="{{ "/static/js/writing.min.js"|asset }}" data-writing-style="{{ "/static/css/writing.css"|asset }}"{% if !page.writing_key.is_empty() %} data-writing-key="{{ page.writing_key }}"{% endif %}></script>
 </body>
 </html>

@@ -68,7 +68,7 @@
       if(!res.ok || !/^\/media\/images\/[0-9a-f-]{36}\.avif$/.test(media.url))throw Error();
       const markup='\n\n!['+label.replace(/([\\\[\]])/g,'\\$1')+']('+media.url+')\n\n';
       if(text.value!==original){note.textContent='Текст изменился. Вставьте вручную '+markup;return;}
-      text.setRangeText(markup,at,at,'end');
+      if(!text.miro?.insertImage(media.url,label)) text.setRangeText(markup,at,at,'end');
       text.dispatchEvent(new Event('input',{bubbles:true}));
       note.textContent='Схема вставлена в статью. Проверьте предпросмотр.';
     }catch{note.textContent='Не удалось сохранить схему. Проверьте сеанс и соединение.';}
@@ -99,18 +99,6 @@
     cover.dispatchEvent(new Event('input',{bubbles:true}));
     showCover();
   };
-  $('md-tools').hidden=false;
-  $('md-tools').addEventListener('click',event=>{
-    const mark=event.target.dataset.wrap;
-    if (!mark) return;
-    const a=text.selectionStart,b=text.selectionEnd;
-    const picked=text.value.slice(a,b);
-    const suffix=mark.endsWith(' ')?'':mark;
-    text.setRangeText(mark+picked+suffix,a,b,'end');
-    text.focus();
-    text.setSelectionRange(a+mark.length,b+mark.length);
-    text.dispatchEvent(new Event('input',{bubbles:true}));
-  });
   function metrics(){
     const n=Array.from(text.value.trim()).length;
     $('article-metrics').textContent=n+' знаков · '+Math.ceil(n/1200)+' мин чтения · заголовков '+(text.value.match(/^#{2,4}\s/gm)||[]).length+(text.value.includes('Требует проверки')?' · Остались пометки ИИ':'');

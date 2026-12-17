@@ -202,6 +202,21 @@ async fn render_dynamic(
         admin_viewer.as_ref().map(|a|a.3.clone()).unwrap_or_default()
     } else { customer.as_ref().map(|u|u.photo.clone()).unwrap_or_default() };
     page.viewer_name = viewer_name;
+    // Private authoring routes only. Never expose a cookie or its authentication digest.
+    if reading && (path.starts_with("/seller/modules/") || path.starts_with("/admin/modules/")
+        || matches!(path.as_str(), "/admin/blog" | "/admin/news") || path.starts_with("/admin/blog/")) {
+        use routes::session::Kind;
+        use sha2::{Digest, Sha256};
+        let admin = Kind::Admin.digest(&st, req.headers());
+        let buyer = Kind::Customer.digest(&st, req.headers());
+        if admin.is_some() || buyer.is_some() {
+            page.writing_key = Sha256::new()
+                .chain_update(b"miro:writing:session:v1")
+                .chain_update(admin.unwrap_or_default())
+                .chain_update(buyer.unwrap_or_default())
+                .chain_update(path.as_bytes()).finalize().iter().map(|b| format!("{b:02x}")).collect();
+        }
+    }
     let secure = if on_docs {
         st.config.docs_origin.scheme() == "https"
     } else {

@@ -801,6 +801,7 @@ pub struct ThreadWsQuery {
 
 #[derive(Serialize)]
 struct WsThreadMessage {
+    rendered: String,
     id: String,
     author: String,
     body: String,
@@ -1091,6 +1092,7 @@ async fn thread_message_by_id(
             origin_channel,
         )| {
             WsThreadMessage {
+                rendered: miropencart_templates::communication::render(&body),
                 id: id.to_string(),
                 author,
                 body,
@@ -1162,6 +1164,7 @@ async fn thread_messages_after(
                 origin_channel,
             )| {
                 WsThreadMessage {
+                    rendered: miropencart_templates::communication::render(&body),
                     id: id.to_string(),
                     author,
                     body,

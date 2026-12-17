@@ -122,15 +122,8 @@
 
   </div>
   <div>
-    <label for="post-text" class="mb-1 block text-sm font-medium">Текст статьи (Markdown)</label>
-    <div id="md-tools" class="flex flex-wrap gap-2 my-2" hidden>
-      <button type="button" class="btn" data-wrap="## ">Заголовок</button>
-      <button type="button" class="btn" data-wrap="**">Жирный</button>
-      <button type="button" class="btn" data-wrap="- ">Список</button>
-      <button type="button" class="btn" data-wrap="> ">Цитата</button>
-      <button type="button" class="btn" data-wrap="`">Код</button>
-    </div>
-    <textarea id="post-text" name="content" data-writing-input spellcheck="true" maxlength="20000" rows="12" required class="field-input">{{ draft_content }}</textarea>
+    <label for="post-text" class="mb-1 block text-sm font-medium">Текст статьи</label>
+    <textarea id="post-text" data-editor-kind="markdown" name="content" data-writing-input spellcheck="true" maxlength="20000" rows="12" required class="field-input">{{ draft_content }}</textarea>
   </div>
   <details class="space-y-3 rounded-xl border p-4" id="art-panel" hidden>
     <summary class="cursor-pointer font-semibold">Иллюстрации и схема процесса</summary>

@@ -85,7 +85,7 @@
   document.addEventListener('keydown', (event) => {
     if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
     const ta = event.target;
-    if (!ta || ta.tagName !== 'TEXTAREA') return;
+    if (!ta || !ta.matches('textarea,.mw-doc')) return;
     const form = ta.closest?.('#bid-submit-form, [data-deal-chat-form]');
     if (!form) return;
     event.preventDefault();
@@ -297,9 +297,13 @@
         when.className = 'font-mono text-[11px] tabular-nums';
         when.textContent = frame.written_at || '';
         top.append(left, when);
-        const p = document.createElement('p');
+        const p = document.createElement('div');
         p.className = 'mt-1.5 whitespace-pre-wrap break-words text-sm text-(--ink)';
-        p.textContent = frame.body || '';
+            p.dataset.formatted = '';
+        p.setAttribute('hx-ignore','');
+        // Only the server's restricted renderer supplies this field. Raw text stays text.
+        if (frame.rendered) p.innerHTML = frame.rendered;
+    else p.textContent = frame.body || '';
         li.append(top, p);
         list.append(li);
         li.scrollIntoView({ behavior: 'smooth', block: 'nearest' });

@@ -18,13 +18,7 @@
       <label class="block">Заголовок<input name="title" value="{{ selected.title }}" maxlength="160" class="field-input mt-1" required></label>
       <label class="block">Адрес<input name="slug" value="{{ selected.slug }}" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="96" class="field-input mt-1" required></label>
       <label class="block">Короткий анонс<textarea name="excerpt" class="field-input mt-1" maxlength="350" rows="2" required>{{ selected.excerpt }}</textarea></label>
-      <div class="flex flex-wrap gap-2" role="group" aria-label="Форматирование новости" data-news-toolbar hidden>
-        <button type="button" class="admin-link" data-mark="bold">Жирный</button>
-        <button type="button" class="admin-link" data-mark="heading">Подзаголовок</button>
-        <button type="button" class="admin-link" data-mark="list">Список</button>
-        <button type="button" class="admin-link" data-mark="link">Ссылка</button>
-      </div>
-      <label class="block">Текст в Markdown<textarea name="content" id="news-markdown" class="field-input mt-1" data-editor-kind="markdown" rows="14" maxlength="60000" required>{{ selected.content_md }}</textarea></label>
+      <label class="block">Текст новости<textarea name="content" id="news-markdown" class="field-input mt-1" data-editor-kind="markdown" rows="14" maxlength="60000" required>{{ selected.content_md }}</textarea></label>
       {% let media_action = "/admin/media/upload" %}
       {% let media_insert = "news-markdown" %}
       {% include "media_uploader.html" %}
@@ -80,5 +74,5 @@
     {% endif %}
   </div>
 </div>
-<script src="{{ "/static/js/news-editor.js"|asset }}" defer></script>
+
 {% endblock %}

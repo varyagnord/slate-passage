@@ -64,7 +64,13 @@ impl fmt::Display for Kopecks {
 }
 
 /// Современные кастомные фильтры Askama 0.15/0.16+ с #[askama::filter_fn] и &dyn Values
+pub mod communication;
 pub mod filters {
+    #[askama::filter_fn]
+    pub fn message_html(value: &str, _: &dyn Values) -> askama::Result<String> {
+        Ok(super::communication::render(value))
+    }
+
     #[askama::filter_fn]
     pub fn admin_owner(_: &str, values: &dyn Values) -> askama::Result<bool> {
         Ok(askama::get_value::<bool>(values,"admin_owner").is_ok_and(|owner| *owner))

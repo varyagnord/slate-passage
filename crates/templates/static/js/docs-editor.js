@@ -3,7 +3,7 @@ for (const form of document.querySelectorAll('[data-doc-editor]')) {
   const source = form.elements.content_html;
   const button = form.querySelector('[data-doc-preview]');
   const preview = form.querySelector('[data-doc-rendered]');
-  format.addEventListener('change', () => { source.dataset.editorKind = format.value; });
+  format.addEventListener('change', () => { if(source.miro) source.miro.format(format.value); else source.dataset.editorKind = format.value; });
   button.addEventListener('click', async () => {
     button.disabled = true;
     try {

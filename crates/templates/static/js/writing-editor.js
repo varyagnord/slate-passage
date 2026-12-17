@@ -67,7 +67,7 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
       const text = entry.querySelector('[data-proof-passage]').textContent;
       const start = field.value.indexOf(text);
       if (start < 0) return;
-      field.focus();
+      if(field.miro) field.miro.focus(); else field.focus();
       field.setSelectionRange(start, start + text.length);
       field.scrollIntoView({block: 'center'});
     });
@@ -139,7 +139,7 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
       return;
     }
     field.setRangeText(result.text, result.start, result.end, 'end');
-    field.focus();
+    if(field.miro) field.miro.focus(); else field.focus();
     field.dispatchEvent(new Event('input', {bubbles: true}));
     clearSuggestion();
     if (notes && result.proofs?.length) {
@@ -157,7 +157,7 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
   async function complete() {
     const value = field.value;
     const start = completionOffset();
-    if (field !== document.activeElement || field.selectionEnd !== start || start !== value.length ||
+    if ((field !== document.activeElement && !field.miro?.atEnd()) || field.selectionEnd !== start || start !== value.length ||
         start < 12 || !toggle.checked) return;
     const request = new AbortController();
     pending = request;
@@ -165,7 +165,7 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
       const {text} = await writingRequest(form.dataset.assistant,
         {operation: 'complete', text: value.slice(-1200), before: value.slice(-3500, -1200)}, request.signal);
       if (request.signal.aborted || pending !== request || field.value !== value ||
-          completionOffset() !== start || document.activeElement !== field) return;
+          completionOffset() !== start || (document.activeElement !== field && !field.miro?.atEnd())) return;
       suggestion = {value, start, end: start, text};
       hint.querySelector('[data-suggestion-text]').textContent = text;
       hint.hidden = false;
@@ -202,14 +202,14 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
   form.addEventListener('submit', clearSuggestion);
   toggle.addEventListener('change', () => {
     if (!toggle.checked) return clearSuggestion();
-    field.focus();
+    if(field.miro) field.miro.focus(); else field.focus();
     schedule();
   });
   controls.querySelector('[data-accept-suggestion]').addEventListener('click', () => replace(suggestion));
   controls.querySelector('[data-dismiss-suggestion]').addEventListener('click', () => {
     clearSuggestion();
     status.textContent = '';
-    field.focus();
+    if(field.miro) field.miro.focus(); else field.focus();
   });
   controls.querySelector('[data-apply-edit]').addEventListener('click', () => {
     dialog.close();

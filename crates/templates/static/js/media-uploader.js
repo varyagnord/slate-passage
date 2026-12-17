@@ -74,6 +74,7 @@
         status.textContent = image.width + '×' + image.height + ' · ' + (image.frames > 1 ? 'кадров ' + image.frames : 'изображение готово');
         if (target) {
           const alt = edited.alt.replace(/\s+/g, ' ');
+          if (target.miro?.insertImage(image.url,alt)) return;
           const markdown = alt.replace(/([\\\[\]])/g, '\\$1');
           const markup = target.dataset.editorKind === 'html'
             ? '<img src="' + htmlEscape(image.url) + '" alt="' + htmlEscape(alt) + '">'
@@ -93,6 +94,7 @@
     }
 
     button.addEventListener('click', () => input.click());
+    panel.addEventListener("miro-image",event=>add(event.detail));
     input.addEventListener('change', () => {
       const file = input.files[0];
       input.value = '';

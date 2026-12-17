@@ -23,7 +23,7 @@
         </div>
         <span class="font-mono text-[11px] tabular-nums">{{ msg.created_at }}</span>
       </div>
-      <p class="mt-1.5 whitespace-pre-wrap break-words text-sm text-(--ink)">{{ msg.body }}</p>
+      <div class="mt-1.5 break-words text-sm text-(--ink)" data-formatted hx-ignore>{{ msg.body|message_html|safe }}</div>
     </li>
     {% endfor %}
   </ol>

@@ -101,6 +101,7 @@ pub enum ExchangeTaskEvent {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExchangeDealEvent {
     MessageAdded {
+        rendered: String,
         id: String,
         sender_id: String,
         sender_name: String,
