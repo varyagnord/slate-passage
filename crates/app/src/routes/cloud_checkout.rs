@@ -425,7 +425,7 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
     let mut total=0_i64;
 
     let mut tracked=Vec::new();
-    let multiple=lines.len()>1;
+
     lines.sort_by(|x,y|x.0.cmp(&y.0));
     let fingerprint=if basket {
         use sha2::Digest;
@@ -491,7 +491,7 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
     if !is_bank && !test && !policy.permits(smoke,product.direct_seller,npd && !shared){return Err(not_available())}
     let buyer_kind = if company.is_some() { "b2b_entity" } else { "b2c_individual" };
     if basket && (buyer.id==product.seller_id || npd && !shared){return Err(not_available())}
-    if multiple && npd {return Err(AppError::BadRequest("Для корректного учёта НПД оформите эту лицензию отдельно.".into()))}
+
     let pilot = if npd && !shared {
         let p=super::npd::pilot(&mut *tx,product.id).await?.ok_or_else(not_available)?;
         let permitted = if is_bank {
@@ -511,7 +511,7 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
     }
     let settlement=if !product.direct_seller && !test {
         let route=crate::services::payouts::route(&mut *tx,product.seller_id,true).await?;
-        if npd && (route.mode!="operating" || !matches!(route.bank.as_str(),"tochka"|"tbank")) { return Err(not_available()); }
+        if npd && (route.mode!="operating" || !(matches!(route.bank.as_str(),"tochka"|"tbank") || shared && route.bank=="sber")) { return Err(not_available()); }
         if route.mode=="nominal" {
             let Some((_,settings,billing))=company.as_mut() else {return Err(not_available())};
             if !is_bank || !route.invoice(settings,billing) {return Err(not_available())}
@@ -538,7 +538,9 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
         if deferred_requested && form.domains.trim().is_empty() {
             ("deferred", 0, form.quantity)
         } else {
-            let main = ordered_domains(&form.domains, form.quantity)?;
+            let main = ordered_domains(&form.domains, form.quantity).map_err(|e| if basket {
+                AppError::BadRequest(format!("{} · проверьте основной домен. Пример — shop.ru", product.title))
+            } else { e })?;
             if !form.test_domains.trim().is_empty() && product.activation_sku.as_ref().is_some_and(|sku|!state.config.activation_issuers.get(sku).is_some_and(|issuer|issuer.test_domains)){
                 return Err(AppError::BadRequest("Для этой лицензии доступен только основной домен.".into()));
             }
@@ -547,7 +549,7 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
                     return Err(AppError::BadRequest("Укажите по одному тестовому домену на строку".into()));
                 }
                 form.test_domains.lines().map(|line| {
-                    if line.trim().is_empty() { Ok(None) } else { parse_domain(line.trim()).map(Some) }
+                    if line.trim().is_empty() { Ok(None) } else { parse_domain(line.trim()).map(Some).map_err(|e| if basket {AppError::BadRequest(format!("{} · проверьте тестовый домен.",product.title))}else{e}) }
                 }).collect::<Result<Vec<_>, _>>()?
             } else {
                 Vec::new()
@@ -756,18 +758,18 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
             .bind(request_id).bind(total).bind(&combined).execute(&mut *tx).await?;
     }
     sqlx::query(
-        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots,builtin_license,license_subdomains,receipt_position)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)"
+        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots,builtin_license,license_subdomains,receipt_position,npd_inn)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,CASE WHEN $24 THEN (SELECT inn FROM seller_agreements WHERE id=$17) END)"
     ).bind(form.request_id).bind(product.id).bind(product.seller_id).bind(form.quantity).bind(quote.unit)
         .bind(quote.percent).bind(quote.total).bind(split.platform_fee_total_kopecks).bind(split.seller_net_kopecks)
         .bind(fee_bps).bind(schedule_id).bind(applied_vat_code).bind(requires_agent_vat_journal)
         .bind(&sale_legal_model).bind(bound).bind(serde_json::Value::Array(pairs)).bind(seller_agreement_id)
-        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).bind(product.builtin_license).bind(product.allow_subdomains).bind(pos as i32).execute(&mut *tx).await?;
+        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).bind(product.builtin_license).bind(product.allow_subdomains).bind(pos as i32).bind(npd).execute(&mut *tx).await?;
     if let Some(route)=settlement {
         let first=bank_route.is_none();
         if first {route.freeze(&mut tx,form.request_id).await?;bank_route=Some((route.bank.clone(),route.mode.clone()));}
         else if bank_route.as_ref()!=Some(&(route.bank.clone(),route.mode.clone())) || route.mode!="operating"{return Err(not_available())}
-        if first && local_kkt && sale_legal_model=="agent" {
+        if local_kkt && sale_legal_model=="agent" && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM cp_order_sources WHERE sale=$1)").bind(request_id).fetch_one(&mut *tx).await? {
             let (_,destination)=super::finance::selected(&mut tx).await?;
             if let Some((bank,digest))=destination {
                 let rows=sqlx::query("INSERT INTO cp_order_sources(sale,bank,digest)
@@ -777,14 +779,14 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
                   .bind(form.request_id).bind(bank).bind(digest).bind(&route.bank).execute(&mut *tx).await?;
                 if rows.rows_affected()!=1 {return Err(not_available())}
             } else if shared || std::env::var("MSPOS_SHARED_AGENCY").as_deref()==Ok("1"){return Err(not_available())}
-            if shared && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM npd_orders WHERE order_id=$1)").bind(request_id).fetch_one(&mut *tx).await? {
+        }
+        if shared && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM npd_orders WHERE order_id=$1)").bind(request_id).fetch_one(&mut *tx).await? {
                 let rows=sqlx::query("INSERT INTO npd_orders(order_id,kind,seller_inn,seller_agreement,account_digest,bank,source_bik,source_account)
                   SELECT $1,'b2c_individual',a.inn,a.id,encode(sha256(convert_to('bank-account-v1/'||(f.accounts->($2::text)->>'bik')||'/'||(f.accounts->($2::text)->>'account'),'UTF8')),'hex'),$2,f.accounts->($2::text)->>'bik',f.accounts->($2::text)->>'account'
                   FROM settlement_bindings b JOIN settlement_profiles f USING(revision) JOIN seller_agreements a ON a.id=$3
                   WHERE b.scope='market' AND b.entity=$1 AND a.user_id=$4")
                   .bind(form.request_id).bind(&route.bank).bind(seller_agreement_id.ok_or_else(not_available)?).bind(product.seller_id).execute(&mut *tx).await?;
                 if rows.rows_affected()!=1{return Err(not_available())}
-            }
         }
         if let Some(pilot)=pilot {
             let bank=if let Some((_,_,billing))=&company { billing.bank.clone() } else {

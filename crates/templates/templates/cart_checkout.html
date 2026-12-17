@@ -33,9 +33,9 @@
 <strong class="text-sm" data-label></strong>
 {% if line.domains %}
 {% if line.later %}<label class="inline-flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" data-later> Указать после покупки</label>{% endif %}
-<label class="min-w-0 grow"><span class="sr-only">Домен магазина</span><input data-main required class="field-input w-full bg-white" maxlength="253" placeholder="Домен магазина, например shop.ru" inputmode="url" autocomplete="off" spellcheck="false"></label>
+<label class="min-w-0 grow"><span class="sr-only">Домен магазина</span><input data-main required autocapitalize="none" class="field-input w-full bg-white" maxlength="253" placeholder="Домен магазина, например shop.ru" inputmode="url" autocomplete="off" spellcheck="false"></label>
 {% endif %}</div>
-{% if line.domains && line.test %}<details class="mt-1 text-sm"><summary class="cursor-pointer py-2 text-blue-700">Добавить тестовый домен</summary><input class="field-input w-full bg-white" maxlength="253" placeholder="test.shop.ru" aria-label="Тестовый домен" data-test autocomplete="off"></details>{% endif %}
+{% if line.domains && line.test %}<details class="mt-1 text-sm"><summary class="cursor-pointer py-2 text-blue-700">Тестовый домен · необязательно</summary><input class="field-input w-full bg-white" maxlength="253" placeholder="test.shop.ru" aria-label="Тестовый домен" data-test autocomplete="off"></details>{% endif %}
 </fieldset></template>
 {% if line.domains %}<p class="mt-2 text-sm text-(--muted)">Одна лицензия на один магазин{% if line.test %} и один тестовый домен{% endif %}.</p>{% endif %}
 </article>{% endfor %}
@@ -48,6 +48,7 @@
 {% for line in lines %}<div class="flex items-center justify-between gap-3"><div class="min-w-0"><strong class="wrap-anywhere">{{ line.product.title }}</strong><p class="text-sm text-(--muted)" data-math></p></div><strong data-sum class="shrink-0">{{ line.product.price }}</strong></div>{% endfor %}
 <div class="flex justify-between border-t border-(--border) pt-4 text-2xl font-bold" aria-live="polite">Итого <output data-total>{{ total }}</output></div>
 <noscript>Включите JavaScript для настройки лицензий.</noscript>
+<div hidden role="alert" data-cart-error tabindex="-1" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-950"></div>
 <button class="primary-button min-h-12 w-full" disabled data-pay>К оплате</button>
 <p class="text-sm text-(--muted)">Продолжая, вы принимаете <a class="admin-link" href="{{ ""|locale_prefix }}/legal/offer" target="_blank" rel="noopener">публичную оферту</a>. После оплаты лицензии появятся в кабинете.</p>
 <details class="text-sm"><summary class="cursor-pointer font-semibold">Промокод или счёт для компании</summary>

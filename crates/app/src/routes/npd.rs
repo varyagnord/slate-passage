@@ -814,7 +814,7 @@ async fn summaries(s: &AppState, seller: Option<Uuid>) -> Result<Vec<Summary>, A
     Ok(sqlx::query_as("SELECT period::text,rate,coalesce(buyer_inn,''),sum(line_total_kopecks)::bigint,sum(refunded)::bigint,
         sum(line_total_kopecks-refunded)::bigint,sum(fee_after_refund)::bigint,sum(remaining)::bigint,
         count(*) FILTER(WHERE needs_attention) FROM (
-        SELECT p.*,v.fee_after_refund,v.remaining,EXISTS(SELECT FROM npd_tax_events e WHERE e.order_id=p.order_id
+        SELECT p.*,v.fee_after_refund,v.remaining,EXISTS(SELECT FROM npd_tax_events e WHERE e.item_id=p.item_id
               AND e.status<>'confirmed') AS needs_attention FROM npd_tax_positions p JOIN payout_reportable_sales v ON v.item_id=p.item_id
         WHERE p.period IS NOT NULL AND ($1::uuid IS NULL OR p.seller_id=$1)) lines
         GROUP BY period,rate,buyer_inn ORDER BY period DESC,rate,buyer_inn LIMIT 100")
@@ -831,9 +831,9 @@ async fn events(
         e.operation,coalesce(to_char(e.movement_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD HH24:MI:SS'),''),
         e.amount,e.status,coalesce((SELECT i.instruction_id::text FROM payout_allocations i
                   JOIN payout_instruction_status a ON a.id=i.instruction_id AND a.state='executed'
-                  JOIN npd_tax_positions p ON p.item_id=i.item_id WHERE p.order_id=e.order_id ORDER BY i.instruction_id DESC LIMIT 1),'')
+                  JOIN npd_tax_positions p ON p.item_id=i.item_id WHERE p.item_id=e.item_id ORDER BY i.instruction_id DESC LIMIT 1),'')
         FROM npd_tax_events e WHERE ($1::uuid IS NULL OR e.seller_id=$1) AND ($2::text IS NULL OR e.period=$2::text::date)
-        ORDER BY e.period DESC NULLS FIRST,e.order_id,e.operation<>'sale',e.movement_at NULLS LAST,e.operation LIMIT $3")
+        ORDER BY e.period DESC NULLS FIRST,e.order_id,e.operation NOT LIKE 'sale%',e.movement_at NULLS LAST,e.operation LIMIT $3")
         .bind(seller).bind(period).bind(limit).fetch_all(&s.db).await?)
 }
 
@@ -894,7 +894,7 @@ pub async fn author(
         WHERE d.seller_id=$1 GROUP BY d.period ORDER BY d.period DESC LIMIT 36")
         .bind(seller).fetch_all(&s.db).await?;
     let legacy: i64=sqlx::query_scalar("SELECT count(*) FROM payout_sale_balances v JOIN seller_profiles sp ON sp.user_id=v.seller_id
-        WHERE v.seller_id=$1 AND sp.tax_regime='npd' AND NOT EXISTS(SELECT FROM npd_orders n WHERE n.order_id=v.order_id)")
+        WHERE v.seller_id=$1 AND sp.tax_regime='npd' AND NOT EXISTS(SELECT FROM npd_lines n WHERE n.item_id=v.item_id)")
         .bind(seller).fetch_one(&s.db).await?;
     Ok(super::visitor::no_store(HtmlTemplate(AuthorNpdRegister {
         lang,
@@ -939,12 +939,12 @@ pub async fn export(
         coalesce(e.buyer_inn,'') AS inn,e.operation,
         coalesce(to_char(e.movement_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD HH24:MI:SS'),'') AS stamp,
         e.amount,e.status,p.line_total_kopecks-p.refunded AS basis,v.fee_after_refund AS fee,
-        coalesce(x.acquiring_fee,(SELECT l.acquiring FROM cp_lines l WHERE l.sale=e.order_id AND l.gross>0)) AS acquiring_fee,v.remaining AS author_net,coalesce(t.sent,0) AS sent
-        FROM npd_tax_events e JOIN npd_tax_positions p ON p.order_id=e.order_id
+        coalesce(x.acquiring_fee,(SELECT l.acquiring FROM cp_lines l WHERE l.sale=e.order_id AND l.gross=p.line_total_kopecks)) AS acquiring_fee,v.remaining AS author_net,coalesce(t.sent,0) AS sent
+        FROM npd_tax_events e JOIN npd_tax_positions p ON p.item_id=e.item_id
         LEFT JOIN payout_reportable_sales v ON v.item_id=p.item_id LEFT JOIN npd_settlement_items x ON x.order_id=e.order_id
         LEFT JOIN payout_item_totals t ON t.item_id=p.item_id
         WHERE e.seller_id=$1 AND e.period=$2::text::date
-        ORDER BY e.order_id,e.operation<>'sale',e.movement_at NULLS LAST,e.operation")
+        ORDER BY e.order_id,e.operation NOT LIKE 'sale%',e.movement_at NULLS LAST,e.operation")
         .bind(seller).bind(&date).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     let mut csv = String::from(
@@ -965,7 +965,7 @@ pub async fn export(
             money(r.amount),
             r.status
         );
-        if r.operation == "sale" {
+        if r.operation == "sale" || r.operation.starts_with("sale:") {
             let optional = |v: Option<i64>| v.map(|n| money(n).to_string()).unwrap_or_default();
             let _ = write!(
                 csv,

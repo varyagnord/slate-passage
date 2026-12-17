@@ -5,7 +5,7 @@
   <tbody>
   {% for (order, period, rate, inn, operation, stamp, amount, status, payout) in events %}
   <tr>
-    <td>{% if operation == "sale" %}Продажа{% else %}Возврат · <code>{{ operation }}</code>{% endif %}<br><code>{{ order }}</code></td>
+    <td>{% if operation == "sale" %}Продажа{% else if operation.starts_with("sale:") %}Продажа · <code>{{ operation }}</code>{% else %}Возврат · <code>{{ operation }}</code>{% endif %}<br><code>{{ order }}</code></td>
     <td>{% if period.is_empty() %}На сверке{% else %}{{ period }}{% endif %}</td>
     <td>{% if stamp.is_empty() %}На сверке{% else %}{{ stamp }}{% endif %}</td>
     <td>{{ rate }}%{% if !inn.is_empty() %}<br>{{ inn }}{% endif %}</td>

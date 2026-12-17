@@ -84,6 +84,10 @@ def run():
                 assert resp.status_code==200
                 if '?' not in path:assert 'data-basket-submit' in resp.text,resp.text[0:100]
             print('PASS signed cart')
+            if os.environ.get("MIRO_BROWSER_TEST") == "1":
+                import json
+                subprocess.run(["node", "scripts/basket-browser.cjs"], check=True, text=True,
+                               input=json.dumps([site, owner.cookies.get_dict()]))
             env.update(MSPOS_ONLY_TERMINAL="local_stub",MSPOS_ACCEPTANCE="ofd_verified_no_provider_receipts",MSPOS_MAIL="site",MSPOS_DEVICE_SECRET=secrets.token_hex(32),MOCK_CUSTOMER=owner.cookies.get("miropencart-customer"))
             Path(env["RELEASE_DIR"]).mkdir(exist_ok=True,parents=True)
             import io, re, zipfile

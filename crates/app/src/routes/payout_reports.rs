@@ -35,8 +35,8 @@ pub async fn publish(
             .ok_or_else(|| bad("Профиль автора не найден."))?;
     let unsettled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM payout_sale_balances v JOIN payout_policy p ON p.singleton WHERE v.seller_id=$1
         AND v.paid_at>=p.starts_at AND v.sale_legal_model='agent'
-        AND ((EXISTS(SELECT FROM npd_orders n WHERE n.order_id=v.order_id) AND NOT EXISTS(
-              SELECT FROM npd_tax_positions t WHERE t.order_id=v.order_id AND t.period IS NOT NULL))
+        AND ((EXISTS(SELECT FROM npd_lines n WHERE n.item_id=v.item_id) AND NOT EXISTS(
+              SELECT FROM npd_tax_positions t WHERE t.item_id=v.item_id AND t.period IS NOT NULL))
            OR (coalesce((SELECT period FROM npd_tax_positions t WHERE t.item_id=v.item_id),
                   date_trunc('month',v.paid_at AT TIME ZONE 'Europe/Moscow')::date)=$2::text::date
               AND NOT EXISTS(SELECT FROM payout_report_rows x WHERE x.item_id=v.item_id))))")

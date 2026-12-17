@@ -81,6 +81,21 @@ final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
             check(java.util.Collections.frequency(mixed.calls,"CloseRec")==1);
             check(mixed.tick(0,cart,false)==REVIEW);
         }
+        ReceiptEngine.Supplier author=new ReceiptEngine.Supplier("Автор Тест","500100732259","+79990000002");
+        ReceiptEngine.Line license=new ReceiptEngine.Line(250,title,author);
+        for(boolean refund:new boolean[]{false,true}){
+            EngineTests mixed=new EngineTests();
+            mixed.opened=true;
+            mixed.expected=refund?"2.50":"10.00";
+            ReceiptEngine.Line[] selected=refund?new ReceiptEngine.Line[]{license}:
+                new ReceiptEngine.Line[]{new ReceiptEngine.Line(500,label,null),license,new ReceiptEngine.Line(250,title,agent)};
+            ReceiptEngine.Job cart=new ReceiptEngine.Job("mspos","mixedNpd",refund,refund?250:1000,email,selected);
+            check(mixed.tick(0,cart,false)==ACCEPT);
+            check(Collections.frequency(mixed.calls,"PrintRecItem")==selected.length);
+            check(Collections.frequency(mixed.calls,"SetSTLVTagAttribute")== (refund?1:2));
+            check(Collections.frequency(mixed.calls,"CloseRec")==1);
+            check(mixed.tick(0,cart,false)==REVIEW);
+        }
         for(String bad:new String[]{"",label+" x","Право использования модуля « »",label.replace("Банк","\n")}){
             try{new ReceiptEngine.Job("mspos","bad",false,90000,bad,email);throw new AssertionError();}
             catch(IllegalArgumentException expected){}

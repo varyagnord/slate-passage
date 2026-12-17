@@ -303,7 +303,39 @@ pub async fn place(
             },
         ));
     }
-    super::cloud_checkout::place(s, h, forms, true).await
+    let json = h.get("x-cart-response").is_some_and(|v| v == "json");
+    let result = super::cloud_checkout::place(s, h, forms, true).await;
+    if !json {
+        return result;
+    }
+    use axum::{Json, http::StatusCode};
+    let (status, data) = match result {
+        Ok(response) => {
+            let path = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok());
+            match path
+                .and_then(|s| s.strip_prefix("/account/orders/"))
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            {
+                Some(order) => (
+                    StatusCode::OK,
+                    serde_json::json!({"next":format!("/account/orders/{order}")}),
+                ),
+                None => (
+                    StatusCode::UNAUTHORIZED,
+                    serde_json::json!({"error":"Войдите в кабинет и повторите оформление."}),
+                ),
+            }
+        }
+        Err(AppError::BadRequest(message)) => (
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"error":message}),
+        ),
+        Err(error) => return Err(error),
+    };
+    Ok(visitor::no_store((status, Json(data))))
 }
 
 #[test]
@@ -383,8 +415,8 @@ async fn one_refunded_license_mixed_sellers() -> anyhow::Result<()> {
     let state = AppState::new(pool.clone(), crate::config::AppConfig::from_env()?)?;
     let payload = serde_json::json!({"cloudpayments":{"customerReceipt":{"Items":[
         {"price":100,"amount":100,"quantity":1,"label":"direct"},
-        {"price":100,"amount":100,"quantity":1,"label":"first","AgentSign":64,"PurveyorData":{"Inn":"7707083893"}},
-        {"price":100,"amount":100,"quantity":1,"label":"second","AgentSign":64,"PurveyorData":{"Inn":"7702070139"}}
+        {"price":100,"amount":100,"quantity":1,"label":"first","AgentSign":64,"PurveyorData":{"Inn":"500100732259"}},
+        {"price":100,"amount":100,"quantity":1,"label":"second","AgentSign":64,"PurveyorData":{"Inn":"500100732260"}}
     ],"amounts":{"electronic":300}}}});
     let order:Uuid=sqlx::query_scalar("INSERT INTO orders(buyer_id,provider,total_kopecks,status,fiscal_receipt_payload) VALUES($1,'cloudpayments',30000,'pending',$2) RETURNING id").bind(people[3]).bind(payload).fetch_one(&mut *tx).await?;
     sqlx::query("INSERT INTO legal_documents(doc_type,version,title,body_md,body_sha256) VALUES('seller_agency_offer','basket-test','test','test',repeat('0',64))").execute(&mut *tx).await?;
@@ -397,11 +429,21 @@ async fn one_refunded_license_mixed_sellers() -> anyhow::Result<()> {
         SELECT $1,$2,'joining_statement',id,'1',repeat('0',64),'ip','{}','passkey' FROM legal_documents LIMIT 1 RETURNING id")
         .bind(Uuid::now_v7().to_string()).bind(people[pos]).fetch_one(&mut *tx).await?)
         };
-        let item:Uuid=sqlx::query_scalar("INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,sale_legal_model,receipt_position,seller_agreement_id,applied_fee_bps) VALUES($1,$2,$3,1,10000,10000,$4,$5,$6,$7,$8,$9) RETURNING id")
-        .bind(order).bind(modules[pos]).bind(people[pos]).bind(fee).bind(10000-fee).bind(if pos==0{"direct_platform"}else{"agent"}).bind(pos as i32).bind(agreement).bind(fee as i16).fetch_one(&mut *tx).await?;
+        let item:Uuid=sqlx::query_scalar("INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,sale_legal_model,receipt_position,seller_agreement_id,applied_fee_bps,npd_inn) VALUES($1,$2,$3,1,10000,10000,$4,$5,$6,$7,$8,$9,$10) RETURNING id")
+        .bind(order).bind(modules[pos]).bind(people[pos]).bind(fee).bind(10000-fee).bind(if pos==0{"direct_platform"}else{"agent"}).bind(pos as i32).bind(agreement).bind(fee as i16).bind([None,Some("500100732259"),Some("500100732260")][pos]).fetch_one(&mut *tx).await?;
         items.push(item);
     }
     sqlx::query("INSERT INTO cloudpayments_orders(order_id,email,is_test,expires_at,fiscal_source) VALUES($1,'test@example.invalid',false,now()+interval '1 hour','mspos')").bind(order).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO npd_orders(order_id,kind,seller_inn,seller_agreement,account_digest,bank,source_bik,source_account)
+      SELECT order_id,'b2c_individual',npd_inn,seller_agreement_id,repeat('0',64),'sber','000000000',repeat('0',20)
+      FROM order_items WHERE id=$1").bind(items[1]).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO npd_collections(order_id,received_at,source,reference) VALUES($1,'2026-12-17T09:00:00Z','cloud_webhook','fixture')").bind(order).execute(&mut *tx).await?;
+    let reserved: Vec<i64> =
+        sqlx::query_scalar("SELECT line_total_kopecks FROM npd_lines WHERE order_id=$1")
+            .bind(order)
+            .fetch_all(&mut *tx)
+            .await?;
+    assert_eq!(reserved, vec![10000, 10000]);
     for _ in 0..2 {
         super::cloud_checkout::complete_payment(
             &state,
@@ -454,6 +496,33 @@ async fn one_refunded_license_mixed_sellers() -> anyhow::Result<()> {
     .fetch_all(&mut *tx)
     .await?;
     assert_eq!(reports, vec![(0, 1250), (10000, 0)]);
+    let events: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT item_id,amount FROM npd_tax_events WHERE order_id=$1 ORDER BY amount",
+    )
+    .bind(order)
+    .fetch_all(&mut *tx)
+    .await?;
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0], (items[1], -10000));
+    for (pos, net) in [(1, 0), (2, 10000)] {
+        let income: i64 = sqlx::query_scalar(
+            "SELECT (line_total_kopecks-refunded)::bigint FROM npd_tax_positions WHERE item_id=$1",
+        )
+        .bind(items[pos])
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(net, income);
+    }
+    sqlx::query("INSERT INTO npd_fns_evidence(order_id,operation,method,evidence,actor)
+      SELECT order_id,operation,'kkt','fixture',$2 FROM npd_tax_events WHERE item_id=$1 AND operation LIKE 'sale:%'")
+        .bind(items[2]).bind(people[0]).execute(&mut *tx).await?;
+    let confirmed: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT item_id FROM npd_tax_events WHERE order_id=$1 AND status='confirmed'",
+    )
+    .bind(order)
+    .fetch_all(&mut *tx)
+    .await?;
+    assert_eq!(confirmed, vec![items[2]]);
     tx.rollback().await?;
     Ok(())
 }
@@ -474,6 +543,14 @@ async fn one_cart_placement() -> anyhow::Result<()> {
     cfg.cloudpayments_public_id = "local_stub".into();
     cfg.cloudpayments_api_secret = "local_fixture".into();
     let db = sqlx::PgPool::connect(&cfg.database_url).await?;
+    for slug in ["strizh", "indexnow"] {
+        cfg.activation_issuers.insert(slug.to_owned(),serde_json::from_value(serde_json::json!({
+            "endpoint":"https://issuer.invalid/activate","signing_key":"x".repeat(32),"test_domains":true
+        }))?);
+    }
+    sqlx::query("UPDATE modules SET activation_sku=slug WHERE slug IN ('strizh','indexnow')")
+        .execute(&db)
+        .await?;
     let state = AppState::new(db.clone(), cfg)?;
     let mut h = HeaderMap::new();
     h.insert(
@@ -484,40 +561,56 @@ async fn one_cart_placement() -> anyhow::Result<()> {
         )
         .parse()?,
     );
+    h.insert("origin", "https://miropencart.ru".parse()?);
+    h.append("cookie", "miro_cart=strizh,indexnow".parse()?);
     let id = uuid::Uuid::now_v7();
-    for _ in 0..2 {
-        let lines = [
-            ("strizh", "one.ru"),
-            ("strizh", "two.ru"),
-            ("indexnow", "one.ru"),
-        ]
-        .into_iter()
-        .map(|(slug, dom)| {
-            (
-                slug.to_string(),
-                super::payments::CheckoutForm {
-                    request_id: id,
-                    quantity: 1,
-                    domains: dom.into(),
-                    test_domains: String::new(),
-                    deferred_activation: None,
-                    displayed_kopecks: Some(100000),
-                    payment_method: "card".into(),
-                    promo: String::new(),
-                    company_address: String::new(),
-                    company_name: String::new(),
-                    company_inn: String::new(),
-                    company_kpp: String::new(),
-                },
-            )
-        })
-        .collect();
-        let reply = super::cloud_checkout::place(state.clone(), h.clone(), lines, true).await?;
-        assert_eq!(reply.status(), 303);
-        assert_eq!(reply.headers()["location"], format!("/account/orders/{id}"));
+    for json in [true, false] {
+        let licenses = serde_json::json!([
+            {"slug":"strizh","main":"shop.ru","test":"","later":false,"price":100000},
+            {"slug":"strizh","main":"two.ru","test":"","later":false,"price":100000},
+            {"slug":"indexnow","main":"shop.ru","test":"","later":false,"price":100000}
+        ])
+        .to_string();
+        let mut headers = h.clone();
+        if json {
+            headers.insert("x-cart-response", "json".parse()?);
+        }
+        let reply = place(
+            State(state.clone()),
+            headers,
+            axum::Form(CartForm {
+                request: id,
+                licenses,
+            }),
+        )
+        .await?;
+        if json {
+            assert_eq!(reply.status(), 200);
+            let body = axum::body::to_bytes(reply.into_body(), 1024).await?;
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body)?["next"],
+                format!("/account/orders/{id}")
+            );
+        } else {
+            assert_eq!(reply.status(), 303);
+            assert_eq!(reply.headers()["location"], format!("/account/orders/{id}"));
+        }
     }
     let row:(i64,i32,i64,i64)=sqlx::query_as("SELECT total_kopecks,jsonb_array_length(fiscal_receipt_payload->'cloudpayments'->'customerReceipt'->'Items'),(SELECT count(*) FROM order_items WHERE order_id=$1),(SELECT count(*) FROM cloudpayments_orders WHERE order_id=$1) FROM orders WHERE id=$1").bind(id).fetch_one(&db).await?;
     assert_eq!(row, (300000, 3, 3, 1));
-    super::cloud_checkout::exercise_basket_payment(&state,id).await?;
+    super::cloud_checkout::exercise_basket_payment(&state, id).await?;
+    let hooks:Vec<(String,String,String)>=sqlx::query_as(
+        "SELECT m.slug,a.domain,a.kind FROM marketplace_activation_events a JOIN order_items i ON i.id=a.item_id
+         JOIN modules m ON m.id=i.module_id WHERE i.order_id=$1 ORDER BY m.slug,a.domain,a.kind"
+    ).bind(id).fetch_all(&db).await?;
+    assert_eq!(
+        hooks,
+        vec![
+            ("indexnow".into(), "shop.ru".into(), "grant".into()),
+            ("strizh".into(), "shop.ru".into(), "grant".into()),
+            ("strizh".into(), "two.ru".into(), "grant".into()),
+            ("strizh".into(), "two.ru".into(), "revoke".into()),
+        ]
+    );
     Ok(())
 }

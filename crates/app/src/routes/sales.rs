@@ -76,24 +76,19 @@ pub(super) async fn permits_order(
  FROM cloudpayments_orders p JOIN order_items i ON i.order_id=p.order_id WHERE p.order_id=$1 GROUP BY p.smoke,p.fiscal_source")
  .bind(id).fetch_one(&mut **tx).await?;
     if !own && !npd {
-        let shared_seller:Option<uuid::Uuid>=sqlx::query_scalar("SELECT sp.user_id FROM npd_orders n
-            JOIN seller_agreements a ON a.id=n.seller_agreement JOIN seller_profiles sp ON sp.user_id=a.user_id
-            WHERE n.order_id=$1 AND n.pilot_id IS NULL FOR UPDATE OF sp").bind(id).fetch_optional(&mut **tx).await?;
-        if let Some(seller) = shared_seller {
-            if !local
-                || !p.shared_npd
-                || !sqlx::query_scalar::<_, bool>("SELECT commerce_allowed($1,0)")
-                    .bind(seller)
-                    .fetch_one(&mut **tx)
-                    .await?
-            {
+        let shared_sellers:Vec<uuid::Uuid>=sqlx::query_scalar("SELECT sp.user_id FROM seller_profiles sp
+            WHERE EXISTS(SELECT FROM npd_lines n WHERE n.order_id=$1 AND n.pilot_id IS NULL AND n.seller_id=sp.user_id)
+            ORDER BY sp.user_id FOR UPDATE").bind(id).fetch_all(&mut **tx).await?;
+        for seller in &shared_sellers {
+            if !local || !p.shared_npd || !sqlx::query_scalar::<_, bool>("SELECT commerce_allowed($1,0)")
+                .bind(seller).fetch_one(&mut **tx).await? {
                 return Ok(false);
             }
         }
         let authorized:bool = sqlx::query_scalar("SELECT coalesce(bool_and(coalesce(
           (((a.legal_type='ip' AND $2 OR a.legal_type='ooo' AND $3) AND sp.tax_regime NOT IN ('npd','none') AND n.order_id IS NULL)
           OR ($4 AND a.legal_type IN ('ip','self_employed_npd') AND sp.tax_regime='npd'
-              AND n.pilot_id IS NULL AND n.seller_inn=sp.inn AND n.seller_agreement=a.id AND sp.user_id=$5))
+              AND n.pilot_id IS NULL AND n.seller_inn=sp.inn AND sp.npd_own_work_confirmed_at IS NOT NULL AND sp.user_id=ANY($5)))
           AND a.legal_type=sp.legal_type AND sp.inn=a.inn AND sp.verified_at IS NOT NULL
           AND EXISTS(SELECT FROM users u WHERE u.id=i.seller_id AND u.is_seller AND u.seller_status='approved' AND NOT u.is_anonymized)
           AND EXISTS(SELECT FROM legal_documents l WHERE l.id=a.legal_doc_id AND l.doc_type='seller_agency_offer' AND l.is_active AND l.effective_from<=now())
@@ -103,8 +98,8 @@ pub(super) async fn permits_order(
              AND NOT EXISTS(SELECT FROM seller_tax_schedules t WHERE t.seller_id=i.seller_id AND t.valid_during @> now() AND t.vat_code IS NOT NULL)))
           AND sp.selling_state IN ('active','grace_period') AND sp.payout_state='ready',false)),false)
           FROM order_items i LEFT JOIN seller_agreements a ON a.id=i.seller_agreement_id AND a.user_id=i.seller_id
-          LEFT JOIN seller_profiles sp ON sp.user_id=i.seller_id LEFT JOIN npd_orders n ON n.order_id=i.order_id WHERE i.order_id=$1 AND i.sale_legal_model<>'direct_platform'")
-          .bind(id).bind(p.ip).bind(p.ooo).bind(p.shared_npd).bind(shared_seller).bind(local).fetch_one(&mut **tx).await?;
+          LEFT JOIN seller_profiles sp ON sp.user_id=i.seller_id LEFT JOIN npd_lines n ON n.item_id=i.id WHERE i.order_id=$1 AND i.sale_legal_model<>'direct_platform'")
+          .bind(id).bind(p.ip).bind(p.ooo).bind(p.shared_npd).bind(shared_sellers).bind(local).fetch_one(&mut **tx).await?;
         if !authorized
             || !reconciliation(&mut **tx).await?
             || local && !agent_device(&mut **tx).await?
