@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { createReadStream, createWriteStream, readFileSync, watch } from 'node:fs';
 import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -97,6 +98,7 @@ async function compressFile(path, original, codec) {
 async function precompress(root, seen) {
   let written = 0;
   const present = new Set();
+  const jobs = [];
   async function walk(directory) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (entry.name.startsWith('.')) continue;
@@ -108,10 +110,7 @@ async function precompress(root, seen) {
           present.add(path);
           const original = await metadata(path);
           if (!original || sameFile(original, seen.get(path))) continue;
-          for (const codec of Object.values(codecs)) {
-            if (await compressFile(path, original, codec)) written += 1;
-          }
-          if (sameFile(original, await metadata(path))) seen.set(path, original);
+          jobs.push({path,original});
         } else if (entry.isFile() && isSidecar(path)) {
           const source = path.slice(0, -extname(path).length);
           if (!await metadata(source)) await rm(path, { force: true });
@@ -123,6 +122,23 @@ async function precompress(root, seen) {
   }
 
   await walk(root);
+  // Start the large assets first. Bound concurrent Brotli/Zstd work by both
+  // CPU affinity and memory available inside the build container.
+  const limit=Math.max(1,Math.min(availableParallelism(), Number(process.env.UV_THREADPOOL_SIZE)||4,
+    Math.floor(process.availableMemory()/(256*1024*1024))));
+  jobs.sort((a,b)=>Number(a.original.size-b.original.size));
+  async function run(){
+    while(jobs.length){
+      const {path,original}=jobs.pop();
+      try{
+        for(const codec of Object.values(codecs)){
+          if(await compressFile(path,original,codec))written++;
+        }
+        if(sameFile(original,await metadata(path)))seen.set(path,original);
+      }catch(error){if(error.code!=='ENOENT')throw error}
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(limit,jobs.length)},run));
   for (const path of seen.keys()) if (!present.has(path)) seen.delete(path);
   return written;
 }

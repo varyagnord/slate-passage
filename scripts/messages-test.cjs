@@ -49,16 +49,45 @@ const assert=require('node:assert/strict');
   assert.equal(await shot.getAttribute('data-avif-quality'),'60');
   assert.equal(await shot.getAttribute('data-avif-speed'),'5');
   assert.equal(await shot.getAttribute('data-avif-side'),'1920');
-  await doc.evaluate((d,b)=>{
+  const isolated=await page.evaluate(()=>crossOriginIsolated);
+  assert(isolated);
+  const threads=await page.evaluate(()=>navigator.hardwareConcurrency);
+  const assets=[];
+  page.on('request',req=>assets.push(new URL(req.url()).pathname.split('/').pop()));
+  const paste=()=>doc.evaluate((d,b)=>{
     const dt=new DataTransfer();
     dt.items.add(new File([Uint8Array.from(atob(b),c=>c.charCodeAt(0))],'shot.png',{type:'image/png'}));
     d.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));
-  },(await page.screenshot()).toString('base64'));
+  },png);
+  const png=(await page.screenshot()).toString('base64');
+  await paste();
+  await page.locator(".image-edit-stage canvas").waitFor();
+  await page.locator(".image-edit-dialog .primary-button").click();
+  await page.locator('.mw-screen progress').waitFor();
+  await page.locator('.mw-shot-remove').click();
+  assert.equal(await page.locator('[name=attachment]').inputValue(),'');
+  assert(await page.locator('.dm-send button[type=submit]').isEnabled());
+  assets.length=0;
+  await paste();
   await page.locator('.image-edit-stage canvas').waitFor();
   await page.locator('[data-rotate="1"]').click();
   await page.locator('[data-undo]').click();
   await page.locator('.image-edit-dialog .primary-button').click();
-  await page.locator('.mw-screen img').waitFor({timeout:20000});
+  await page.locator('.mw-screen progress').waitFor();
+  assert(await page.locator('.dm-send button[type=submit]').isDisabled());
+  await page.keyboard.type('during');
+  await page.locator('.mw-screen[data-state=ready] img').waitFor({timeout:45000});
+  assert.match(await page.locator('#message-body').inputValue(),/during/);
+  if(threads>1){
+    assert(assets.includes('avif-mt.wasm'));
+    assert(assets.includes('avif-thread.js'));
+    assert(!assets.includes('avif_enc.wasm'));
+  }
+  await page.locator('.mw-shot-preview').click();
+  await page.locator('.mw-shot-viewer[open] img').click();
+  await page.locator('.mw-shot-full').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.mw-shot-viewer').waitFor({state:'detached'});
   assert.deepEqual(await page.locator('.mw-screen img').evaluate(async img=>{
     await img.decode();return [img.naturalWidth,img.naturalHeight];
   }),[390,844]);

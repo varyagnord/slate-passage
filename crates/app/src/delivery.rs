@@ -35,6 +35,9 @@ pub async fn static_cache(uri: OriginalUri, request: Request, next: Next) -> Res
     }
     let mut response = next.run(request).await;
     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+        if path.ends_with("/image-editor/media-avif.js") || path.ends_with("/image-editor/avif-thread.js") {
+            response.headers_mut().insert("cross-origin-embedder-policy", HeaderValue::from_static("require-corp"));
+        }
         let versioned = path.strip_prefix("/static/v/").and_then(|path| path.split_once('/'))
             .is_some_and(|(digest, _)| digest.len() == 24 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(if versioned {

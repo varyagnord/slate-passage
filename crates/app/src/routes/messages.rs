@@ -254,7 +254,7 @@ pub async fn open_module_dm(
         state.config.docs_origin.as_str().trim_end_matches('/'),
         module.slug
     );
-    Ok(visitor::no_store(HtmlTemplate(ModuleThreadTemplate {
+    Ok(thread_response(HtmlTemplate(ModuleThreadTemplate {
         screenshot: super::admin::screenshot_settings(&state).await?,
         lang,
         thread_id,
@@ -547,7 +547,7 @@ pub async fn seller_thread(
         async { thread_messages(&state, thread, seller, &lang).await.map_err(AppError::from) },
     )?;
 
-    Ok(visitor::no_store(HtmlTemplate(ModuleThreadTemplate {
+    Ok(thread_response(HtmlTemplate(ModuleThreadTemplate {
         screenshot: super::admin::screenshot_settings(&state).await?,
         lang,
         thread_id: Some(thread.to_string()),
@@ -722,7 +722,7 @@ pub async fn admin_thread(
         state.config.docs_origin.as_str().trim_end_matches('/'),
         module_slug
     );
-    Ok(HtmlTemplate(ModuleThreadTemplate {
+    Ok(thread_response(HtmlTemplate(ModuleThreadTemplate {
         screenshot: super::admin::screenshot_settings(&state).await?,
         lang,
         thread_id: Some(thread.to_string()),
@@ -742,7 +742,7 @@ pub async fn admin_thread(
         quick_templates: Vec::new(),
         messages,
         form_action: format!("/admin/messages/{thread}"),
-    }))
+    })))
 }
 
 pub async fn reply(
@@ -1781,4 +1781,14 @@ pub async fn mute(
             .await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+// Shared WebAssembly memory is scoped to the three conversation documents.
+// Leave login, payment windows and unrelated pages in their original browsing groups.
+fn thread_response(page: impl IntoResponse) -> Response {
+    let mut response = visitor::no_store(page);
+    let headers = response.headers_mut();
+    headers.insert("cross-origin-opener-policy", axum::http::HeaderValue::from_static("same-origin"));
+    headers.insert("cross-origin-embedder-policy", axum::http::HeaderValue::from_static("require-corp"));
+    response
 }

@@ -495,15 +495,70 @@ function screenNode(field){
   addNodeView(){return ({node:n,editor,getPos})=>{
     const draft=field.screenDraft,dom=node('span','mw-screen');
     dom.contentEditable='false';
+    let dispose;
     if(draft?.id===n.attrs.id){
-     const img=node('img');img.src=draft.url;img.alt=tr('Скриншот');
-     dom.append(img,node('small','','AVIF · '+Math.ceil(draft.size/1024)+' KB'))
+     const preview=button('',tr('Увеличить изображение'),()=>openShot(preview,img));
+     preview.className='mw-shot-preview';
+     const img=node('img'),label=node('small'),overlay=node('span','mw-shot-status');
+     img.alt=tr('Скриншот');
+     overlay.setAttribute('role','status');
+     preview.append(img);
+     dom.append(preview,label,overlay);
+     const render=()=>{
+       if(img.src!==draft.url)img.src=draft.url;
+       dom.dataset.state=draft.state;
+       const ready=draft.state==='ready';
+       label.hidden=!ready;overlay.hidden=ready;
+       preview.disabled=!ready;
+       overlay.replaceChildren();
+       if(ready)label.textContent='AVIF · '+Math.ceil(draft.size/1024)+' KB';
+       else if(draft.state==='pending'){
+         const message=tr('Готовим изображение…');
+         const progress=node('progress');
+         progress.setAttribute('aria-label',message);
+         overlay.append(node('span','',message),progress)
+       }else{
+         const retry=button(tr('Повторить попытку'),tr('Повторить попытку'),draft.retry);
+         retry.className='mw-shot-retry';
+         overlay.append(retry)
+       }
+     };
+     render();
+     draft.events.addEventListener('change',render);
+     dispose=()=>draft.events.removeEventListener('change',render)
     }else dom.append(tr('Неподходящий файл'));
     const remove=button('×',tr('Удалить изображение'),()=>{
      const from=getPos();if(from!=null)editor.chain().focus().deleteRange({from,to:from+1}).run()
     });
-    dom.append(remove);
-    return {dom,stopEvent:e=>!!e.target.closest('button'),ignoreMutation:()=>true}
+    remove.className='mw-shot-remove';dom.append(remove);
+    return {dom,destroy:()=>dispose?.(),stopEvent:e=>!!e.target.closest('button'),ignoreMutation:()=>true}
   }}
  })
+}
+
+function openShot(trigger,thumbnail){
+ const dialog=node('dialog','mw-shot-viewer'),frame=node('div','mw-shot-frame'),img=node('img');
+ dialog.setAttribute('aria-label',tr('Предпросмотр изображения'));
+ const close=button('×',tr('Закрыть'),()=>dialog.close());
+ const fits=thumbnail.naturalWidth<=innerWidth*.95&&thumbnail.naturalHeight<=innerHeight-96;
+ const scale=fits?'200%':'100%';
+ const zoom=button(scale,tr('Увеличить изображение'),toggle);
+ if(fits)img.width=2*thumbnail.naturalWidth;
+ function toggle(){
+   const enlarged=frame.classList.toggle('mw-shot-full');
+   zoom.textContent=enlarged?'−':scale;
+   zoom.setAttribute('aria-pressed',String(enlarged));
+   frame.scrollTo(0,0)
+ }
+ img.alt=thumbnail.alt;img.src=thumbnail.src;img.decoding='sync';
+ img.addEventListener('click',toggle);
+ frame.append(img);
+ dialog.append(frame,zoom,close);
+ dialog.addEventListener('click',e=>{if(e.target===dialog||e.target===frame)dialog.close()});
+ dialog.addEventListener('close',()=>{
+   dialog.remove();
+   if(trigger.isConnected)trigger.focus({preventScroll:true})
+ },{once:true});
+ document.body.append(dialog);
+ dialog.showModal();close.focus({preventScroll:true})
 }

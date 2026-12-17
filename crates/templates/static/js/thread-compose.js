@@ -759,9 +759,14 @@ document.addEventListener('DOMContentLoaded',()=>{
  const move=()=>{const dest=form.querySelector('.mw-bar .mw-actions');if(dest&&!dest.contains(clip))dest.prepend(clip)};
  move();form.addEventListener('miro:ready',move);
  const token=id=>'[[screen-'+id+']]';
- let reader,busy=false,worker,version=0;
+ const submit=send.querySelector('button[type=submit]');
+ let reader,busy=false,worker,version=0,cancel;
+ function stop(){
+   version++;cancel?.();reader?.abort();busy=false;
+   clip.disabled=false;submit.disabled=false;file.value=''
+ }
  function reset(){
-   version++;reader?.abort();worker?.terminate();busy=false;
+   stop();
    file.value='';payload.value='';screenId.value='';hint.textContent='';remove.hidden=true;clip.disabled=false;body.required=true;
    if(body.screenDraft)URL.revokeObjectURL(body.screenDraft.url);
    delete body.screenDraft
@@ -770,25 +775,73 @@ document.addEventListener('DOMContentLoaded',()=>{
    const draft=body.screenDraft;
    if(!draft)return;
    const present=body.value.includes(token(draft.id));
+   if(!present&&draft.state==='pending'){
+     stop();draft.state='failed';draft.events.dispatchEvent(new Event('change'))
+   }
    payload.value=present?draft.payload:'';
+   submit.disabled=present&&draft.state!=='ready';
    screenId.value=present?draft.id:'';
    if(!present)hint.textContent=''
  }
  body.addEventListener('input',sync);
- function encode(image){
+ async function encode(image){
+   const f=form.dataset, ticket=version;
+   if(self.crossOriginIsolated && typeof SharedArrayBuffer==='function' && navigator.hardwareConcurrency>1 && f.avifMt){
+     try{return await attempt(image,{module:f.avifMt,wasm:f.avifMtWasm,worker:f.avifThread})}
+     catch(error){if(ticket!==version)throw error}
+   }
+   return attempt(image)
+ }
+ function attempt(image,parallel){
    return new Promise((resolve,reject)=>{
      worker=new Worker(form.dataset.avifWorker,{type:'module'});
      const current=worker;
-     const done=value=>{clearTimeout(timer);current.terminate();if(value?.type==='image/avif'&&value.size&&value.size<=1048576)resolve(value);else reject(Error())};
-     const timer=setTimeout(()=>done(),45000);
-     worker.onmessage=e=>done(e.data);worker.onerror=()=>done();
-     worker.postMessage({file:image,wasmUrl:form.dataset.avifWasm,privateShot:true,
+     let ended=false;
+     const done=value=>{if(ended)return;ended=true;cancel=null;clearTimeout(timer);current.terminate();if(value?.type==='image/avif'&&value.size&&value.size<=1048576)resolve(value);else reject(Error())};
+     let timer=setTimeout(()=>done(),parallel?14000:90000);
+     cancel=()=>done();
+     worker.onmessage=e=>{
+       if(ended)return;
+       if(parallel&&e.data?.initialized){clearTimeout(timer);timer=setTimeout(()=>done(),45000);return}
+       done(e.data)
+     };
+     worker.onerror=worker.onmessageerror=()=>done();
+     worker.postMessage({file:image,parallel,wasmUrl:form.dataset.avifWasm,privateShot:true,
        quality:Number(form.dataset.avifQuality),speed:Number(form.dataset.avifSpeed),maxSide:Number(form.dataset.avifSide)})
    })
  }
+ function read(file){
+   return new Promise((resolve,reject)=>{
+     reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reader.onabort=reject;reader.readAsDataURL(file)
+   })
+ }
+ async function prepare(draft){
+   if(body.screenDraft!==draft||!body.value.includes(token(draft.id)))return;
+   const ticket=++version;
+   busy=true;clip.disabled=true;submit.disabled=true;
+   draft.state='pending';hint.textContent='';
+   draft.events.dispatchEvent(new Event('change'));
+   try{
+     const avif=await encode(draft.original);
+     if(ticket!==version)return;
+     const data=await read(avif);
+     if(ticket!==version)return;
+     const old=draft.url;
+     Object.assign(draft,{url:URL.createObjectURL(avif),original:null,size:avif.size,payload:'image,'+data,state:'ready'});
+     URL.revokeObjectURL(old)
+   }catch{
+     if(ticket!==version)return;
+     draft.state='failed';hint.textContent=tr('Не удалось подготовить AVIF. Попробуйте уменьшить изображение.')
+   }finally{
+     if(ticket===version){
+       busy=false;clip.disabled=false;file.value='';
+       draft.events.dispatchEvent(new Event('change'));sync()
+     }
+   }
+ }
  async function attach(f){
    if(!f||busy)return;
-   if(payload.value){hint.textContent=tr('Один скриншот или лог на сообщение');return}
+   if(payload.value||screenId.value){hint.textContent=tr('Один скриншот или лог на сообщение');return}
    reset();
    const log=/\.(log|txt)$/i.test(f.name);
    if(!f.size||f.size>(log?131072:12*1024*1024)||!log&&!['image/png','image/webp','image/jpeg','image/avif'].includes(f.type)){
@@ -802,21 +855,15 @@ document.addEventListener('DOMContentLoaded',()=>{
        if(ticket!==version)return;
        const result=await editImage(f,false,true);
        if(!result||ticket!==version)return;
-       hint.textContent=tr('Подготовка AVIF…');
-       f=await encode(result.file)
-     }
-     if(ticket!==version)return;
-     const data=await new Promise((resolve,reject)=>{
-       reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reader.onabort=reject;reader.readAsDataURL(f)
-     });
-     if(ticket!==version)return;
-     if(log){
-       body.required=false;payload.value='log,'+data;hint.textContent='📎 '+f.name+' · '+Math.ceil(f.size/1024)+' KB';remove.hidden=false
-     }else{
-       const draft={id:crypto.randomUUID(),url:URL.createObjectURL(f),size:f.size,payload:'image,'+data};
+       const draft={id:crypto.randomUUID(),url:URL.createObjectURL(result.file),original:result.file,
+         state:'pending',events:new EventTarget(),payload:'',retry:()=>prepare(draft)};
        if(!body.miro?.insertScreen(draft)){URL.revokeObjectURL(draft.url);delete body.screenDraft;throw Error()}
-       hint.textContent='';sync()
+       body.miro.focus();
+       return prepare(draft)
      }
+     const data=await read(f);
+     if(ticket!==version)return;
+     body.required=false;payload.value='log,'+data;hint.textContent='📎 '+f.name+' · '+Math.ceil(f.size/1024)+' KB';remove.hidden=false
    }catch{
      if(ticket===version){hint.textContent=tr('Не удалось подготовить AVIF. Попробуйте уменьшить изображение.');remove.hidden=false}
    }finally{
@@ -828,7 +875,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  form.addEventListener('submit',e=>{
    sync();
    const markers=body.value.match(/\[\[screen-[a-f0-9-]{36}\]\]/g)||[];
-   if(busy||markers.length&&(!screenId.value||markers.length!==1||markers[0]!==token(screenId.value))){
+   if(busy||markers.length&&(!payload.value||!screenId.value||markers.length!==1||markers[0]!==token(screenId.value))){
       e.preventDefault();e.stopImmediatePropagation();
       if(!busy)hint.textContent=tr('Один скриншот или лог на сообщение')
    }

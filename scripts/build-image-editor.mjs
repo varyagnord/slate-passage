@@ -15,3 +15,11 @@ await copyFile(
 for (const name of ['pdf', 'pdf.worker']) {
   await copyFile(`node_modules/pdfjs-dist/build/${name}.min.mjs`, join(outdir, name+'.js'));
 }
+
+// Keep pthread assets same-origin and separately fingerprinted. Emscripten receives
+// the exact module URL via mainScriptUrlOrBlob, including inside nested workers.
+for (const [source, name] of [
+  ['avif_enc_mt.js','avif-mt.js'],
+  ['avif_enc_mt.wasm','avif-mt.wasm'],
+  ['avif_enc_mt.worker.mjs','avif-thread.js'],
+]) await copyFile('node_modules/@jsquash/avif/codec/enc/'+source,join(outdir,name));
