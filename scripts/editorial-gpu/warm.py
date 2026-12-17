@@ -10,7 +10,7 @@ import time
 def available():
     return int(Path('/proc/meminfo').read_text().split('MemAvailable:')[1].split()[0])*1024
 
-def protect():
+def protect(max_chunks=None):
     libc=ctypes.CDLL(None,use_errno=True)
     root=Path('/opt/models/qwen4-atx-4.6')
     held=[]
@@ -20,7 +20,7 @@ def protect():
         with (root/name).open('rb') as f:
             length=os.fstat(f.fileno()).st_size
             for offset in range(0,length,chunk):
-                if available()<8<<30:
+                if available()<8<<30 or (max_chunks is not None and len(held)>=max_chunks):
                     return held
                 n=min(chunk,length-offset)
                 region=mmap.mmap(f.fileno(),n,access=mmap.ACCESS_READ,offset=offset)
@@ -37,7 +37,8 @@ def protect():
     return held
 
 if __name__=='__main__':
-    held=protect()
+    # Leave room for 19 BF16 blocks staged in pinned host memory.
+    held=protect(112 if sys.argv[-1]=='edit16' else None)
     print('Protected MiB',sum(map(len,held))>>20,flush=True)
     with subprocess.Popen(sys.argv[1:]) as child:
         while child.poll() is None:

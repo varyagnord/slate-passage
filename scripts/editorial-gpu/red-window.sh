@@ -39,11 +39,15 @@ if [[ ${1:-} == restore ]]; then
   done
   exit 1
 fi
-[[ ${1:-} =~ ^(smoke|compare|[a-f0-9]{32})$ && ! -e /run/miro-art-window ]] || exit 2
+[[ ${1:-} =~ ^(smoke|compare|edit8|edit16|[a-f0-9]{32})$ && ! -e /run/miro-art-window ]] || exit 2
 exec 8>/run/miro-art.lock
 flock -n 8 || exit 2
 [[ ! -e /run/miro-art-window ]] || exit 2
-worker=(runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 "$home/venv/bin/python" -IBu "$home/bin/cover.py" "$1")
+script="$home/bin/cover.py"
+case "$1" in
+  edit8|edit16) script="$home/bin/edit_bench.py" ;;
+esac
+worker=(runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 "$home/venv/bin/python" -IBu "$script" "$1")
 "${worker[@]}" --check
 ! nft list table ip miro_window &>/dev/null || exit 3
 ready 11650; ready 11651; idle 11641; generate 11651
@@ -69,5 +73,5 @@ ready 11650
 if [[ $1 == compare ]]; then
   "${worker[@]}"
 else
-  runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 /usr/bin/python3 -IBu /usr/local/lib/miro-warm.py "$home/venv/bin/python" -IBu "$home/bin/cover.py" "$1"
+  runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 /usr/bin/python3 -IBu /usr/local/lib/miro-warm.py "$home/venv/bin/python" -IBu "$script" "$1"
 fi
