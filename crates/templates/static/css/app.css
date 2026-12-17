@@ -1419,3 +1419,5 @@ h1, h2, h3, h4 {
 [data-formatted] pre {overflow:auto;white-space:pre-wrap;padding:.6rem;background:#f3f6fa;border-radius:.65rem}
 [data-formatted] blockquote {border-inline-start:3px solid #90abec;padding-inline-start:.75rem}
 [data-formatted] a {text-decoration:underline;color:var(--accent)}
+:is(.mw-doc,.prose,[data-formatted],[hx-ignore]) blockquote:has(>p:first-child>strong:only-child){border-inline-start:4px solid #2455df;border-radius:0 14px 14px 0;background:#f1f6ff;padding:.85rem 1rem;margin-block:1rem;color:#182641}
+:is(.mw-doc,.prose,[data-formatted],[hx-ignore]) blockquote>p:first-child>strong:only-child{color:#163d99;font-weight:700}

@@ -5,20 +5,21 @@ const fixture = `<!doctype html><meta charset="utf-8"><form>
 <textarea name="reply" maxlength="60" data-editor-kind="compact"></textarea>
 <textarea name="article" data-editor-kind="markdown"></textarea>
 <textarea name="old" data-editor-kind="html">&lt;details&gt;Содержание&lt;/details&gt;</textarea>
-</form><script src="/writing-loader.js" data-writing-package="/writing.min.js"
+</form><script src="/writing-loader.js" data-symbols="/symbols.min.js" data-writing-package="/writing.min.js"
 data-writing-key="${'12'.repeat(32)}" data-writing-style="/writing.css"></script>`;
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME});
  try{
   const page=await browser.newPage({viewport:{width:1250,height:1800}});
-  const failures=[];
+  const failures=[];let dictionaries=0;
   page.setDefaultTimeout(5000);
   page.on('pageerror',err=>failures.push(err.message));
   await page.route('**/*',r=>{
     const url=new URL(r.request().url());
+    if(url.pathname==='/symbols.min.js')dictionaries++;
     if(url.origin==='http://localhost:9000'){
       if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:fixture});
-      if(['/writing.min.js','/writing-loader.js','/writing.css'].includes(url.pathname))
+      if(['/symbols.min.js','/writing.min.js','/writing-loader.js','/writing.css'].includes(url.pathname))
         return r.fulfill({path:'crates/templates/static/'+(url.pathname.endsWith('.css')?'css':'js')+url.pathname});
     }
     failures.push(url.origin); return r.abort();
@@ -28,6 +29,58 @@ data-writing-key="${'12'.repeat(32)}" data-writing-style="/writing.css"></script
   const doc=i=>box(i).locator('.mw-doc');
   const field=i=>page.locator('textarea').nth(i);
   const click=(i,label)=>box(i).locator('.mw-bar [aria-label="'+label+'"]').click();
+  const picker=page.locator('.ms-picker');
+  const face=i=>click(i,'Эмодзи и символы');
+  const search=picker.locator('input');
+  await doc(1).click();
+  assert.equal(dictionaries,0);
+  await page.keyboard.insertText('Установили');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('Проверили');
+  await page.keyboard.press('Control+a');
+  for(let i=0;i<2;i++){
+    await face(1);
+    await picker.getByText('✅ Отметить строки').click();
+    assert.equal(await field(1).inputValue(),'✅ Установили\n\n✅ Проверили');
+  }
+  await doc(1).click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText(':огонь');
+  await page.keyboard.press('Enter');
+  assert.equal(await field(1).inputValue(),'🔥');
+  await face(1);
+  await search.fill('жираф');
+  await picker.getByText('🦒',{exact:true}).first().waitFor();
+  assert.equal(dictionaries,1);
+  await search.fill('rocket');
+  await picker.getByText('🚀',{exact:true}).first().click();
+  assert.equal(await field(1).inputValue(),'🔥🚀');
+  await face(1);
+  await search.fill('галочка');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  assert.equal(await field(1).inputValue(),'🔥🚀✅');
+  await page.setViewportSize({width:320,height:680});
+  await face(1);
+  await picker.getByText('Символы',{exact:true}).click();
+  await picker.getByText('₽',{exact:true}).click();
+  assert.equal(await field(1).inputValue(),'🔥🚀✅₽');
+  await page.setViewportSize({width:1250,height:1800});
+  await doc(1).click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText('Первый');
+  await click(1,'Список');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('Второй');
+  await page.keyboard.press('Control+a');
+  await face(1);
+  await picker.getByText('✅ Отметить строки').click();
+  assert.deepEqual(await doc(1).locator('li').allTextContents(),['✅ Первый','✅ Второй']);
+  await face(0);
+  await picker.getByText('💡 Совет').click();
+  await page.keyboard.insertText('Пример');
+  assert.match(await field(0).inputValue(),/<blockquote>.*Совет.*Пример.*<\/blockquote>/);
+  await page.reload();
   await doc(0).click();
   await page.keyboard.insertText('Совместимость');
   await click(0,'Заголовок');
@@ -73,6 +126,6 @@ data-writing-key="${'12'.repeat(32)}" data-writing-style="/writing.css"></script
   await page.waitForFunction(()=>!document.querySelector('.mw-doc').textContent);
   assert.equal(await page.locator('.mw').count(),4);
   assert.deepEqual(failures,[]);
-  console.log('PASS HTML, table, compact, link, paste, limits, slash code, legacy, recovery, reset, HTMX');
+  console.log('PASS emoji, selected checklist, symbols, callouts, HTML, table, compact, link, paste, limits, slash code, legacy, recovery, reset, HTMX');
  }finally{await browser.close()}
 })()

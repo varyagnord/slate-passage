@@ -52,6 +52,33 @@
 .mw-empty[data-placeholder]::before{content:attr(data-placeholder);float:left;height:0;color:#627187;pointer-events:none}
 @media(max-width:620px){
  .mw:not([data-source]) .mw-more{display:inline-flex}
- .mw:not([data-source]) .mw-bar:not(.mw-open)>button:nth-child(n+4):not(.mw-more){display:none}
+ .mw:not([data-source]) .mw-bar:not(.mw-open)>button:nth-child(n+4):not(.mw-more):not(.mw-face){display:none}
  .mw-pop{max-height:42vh;overflow:auto}
 }
+.mw .mw-face{font:1.45rem/1 system-ui;padding:.2rem}
+.ms-picker{position:fixed;inset:auto;margin:0;padding:0;border:1px solid #d5dfed;background:white;color:#162037;border-radius:20px;box-shadow:0 12px 50px #12265030;width:min(410px,calc(100vw - 16px));max-width:100%;max-height:92dvh;font:400 .93rem/1.4 Onest,system-ui,sans-serif}
+.ms-picker::backdrop{background:#12265012}
+.ms-layout{padding:.8rem;display:flex;flex-direction:column;gap:.55rem;height:min(470px,85dvh)}
+.ms-header,.ms-tools,.ms-tabs{display:flex;gap:.25rem;flex:none}
+.ms-header input{flex:1;min-width:0;background:#f5f7fb;border:1px solid #d5dfed;border-radius:12px;padding:.6rem .8rem;font-size:1rem}
+.ms-picker button{border:0;background:transparent;display:inline-flex;justify-content:center;align-items:center;min-height:40px;padding:.35rem .65rem;border-radius:10px;font-size:.86rem;font-weight:550;white-space:nowrap;cursor:pointer}
+.ms-picker :focus-visible{outline:2px solid #2551de;outline-offset:-2px}
+.ms-header button{font-size:1.4rem;width:42px}
+.ms-tabs{overflow-x:auto;scrollbar-width:thin;padding-bottom:.25rem}
+.ms-body{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;flex:1}
+.ms-body h3,.ms-body p{font-size:.84rem;font-weight:550;margin:.45rem;color:#54647a}
+.ms-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(43px,1fr))}
+.ms-grid button{font:1.45rem/1.1 system-ui;padding:0;min-height:44px}
+.ms-tools{flex-wrap:wrap;border-block:1px solid #e4e9f1;padding:.4rem 0;margin:.35rem 0}
+.ms-tools button{background:#f5f7fb}
+.ms-picker button:hover,.ms-picker button[aria-pressed=true]{color:#2047c7;background:#e8efff}
+@media(max-width:620px){
+ .ms-picker{inset:auto 0 0;width:100%;border-radius:20px 20px 0 0}
+ .ms-picker::backdrop{background:#12265055}
+ .ms-layout{padding-bottom:max(.8rem,env(safe-area-inset-bottom))}
+ .mw .mw-face{min-width:36px}
+ .mw:not([data-source]) .mw-bar:not(.mw-open) button{padding-inline:.25rem}
+}
+.ms-tabs select{min-width:0;flex:1;background:#f5f7fb;color:#2047c7;font-weight:550;font-size:.86rem;border:0;border-radius:10px;padding:.25rem}
+.ms-tabs select:focus-visible{outline:2px solid #2551de}
+@media(max-width:390px){.ms-tabs button,.ms-tabs select{font-size:.77rem;padding-inline:.32rem}}

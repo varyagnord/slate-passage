@@ -24,3 +24,4 @@ crates/templates/static/.asset-manifest*
 
 /crates/templates/static/js/writing.min.js
 /crates/templates/static/js/writing-licenses.txt
+/crates/templates/static/js/symbols.min.js

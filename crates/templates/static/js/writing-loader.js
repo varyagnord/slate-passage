@@ -16,7 +16,7 @@
     mounted.set(field,null);
     bundle.then(({mount})=>{
       if (!field.isConnected || !mounted.has(field)) return;
-      mounted.set(field,mount(field,writingKey));
+      mounted.set(field,mount(field,writingKey,script.dataset.symbols));
     }).catch(()=>{field.hidden=false;field.removeAttribute('data-enhanced');});
   }
   const observer=new IntersectionObserver(entries=>{

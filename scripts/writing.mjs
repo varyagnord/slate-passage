@@ -1,3 +1,4 @@
+import {picker,shortcuts} from './symbols.mjs';
 import {Editor} from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import {Markdown} from '@tiptap/markdown';
@@ -92,7 +93,7 @@ async function recovery(field,hex,notice,signal) {
   },{signal});
   signal.addEventListener('abort',()=>clearTimeout(timer));
 }
-export function mount(field,key){
+export function mount(field,key,url){
   const compact=field.dataset.editorKind==='compact';
   const form=field.form;
   if (!form) return;
@@ -159,7 +160,30 @@ export function mount(field,key){
     ['↶','Отменить',()=>chain().undo().run()],['↷','Повторить',()=>chain().redo().run()]
   );
   if(upload) commands.push(['Фото','Изображение',()=>upload.querySelector('[data-media-start]').click()]);
-  const menuItems=[...commands,...['php','twig','xml','sql','javascript'].map(lang=>[lang,'Код '+lang,()=>code(lang)])];
+  const symbol=text=>chain().command(({tr})=>{tr.insertText(text);return true}).run();
+  function checks(){
+    const {doc,selection,tr}=editor.state;
+    const points=[];
+    doc.nodesBetween(selection.from,selection.to,(n,pos)=>{
+      if(!n.isTextblock || n.type.spec.code)return;
+      const mark=at=>{
+        if(at<=selection.to && !doc.textBetween(at,Math.min(doc.content.size,at+1)).startsWith('✅'))points.push(at);
+      };
+      mark(pos+1);
+      n.forEach((child,off)=>{if(child.type.name==='hardBreak' && pos+2+off>=selection.from)mark(pos+2+off)});
+      return false;
+    });
+    for(const pos of points.reverse())tr.insertText('✅ ',pos,pos);
+    if(tr.docChanged)editor.view.dispatch(tr);
+    editor.commands.focus();
+  }
+  const blocks=compact?[]:[['⚠️','Важно'],['💡','Совет'],['✅','Совместимость'],['🚀','Что нового']].map(([icon,title])=>[
+    icon+' '+title,title,()=>chain().insertContent({type:'blockquote',content:[
+      {type:'paragraph',content:[{type:'text',marks:[{type:'bold'}],text:icon+' '+title}]},
+      {type:'paragraph'}
+    ]}).run()
+  ]);
+  const menuItems=[...commands,...blocks,['✅','Галочки',checks],...['php','twig','xml','sql','javascript'].map(lang=>[lang,'Код '+lang,()=>code(lang)])];
   function add(container,item){
     const [text,title,run,type,attrs]=item;
     const b=button(text,title,run);
@@ -167,6 +191,8 @@ export function mount(field,key){
     container.append(b);
   }
   for(const item of commands)add(bar,item);
+  const face=picker({field,url,insert:symbol,checks,blocks,signal,node,button,focus:()=>editor.commands.focus()});
+  bar.children[2].after(face);
   const more=button('Ещё','Другие команды',()=>{
     more.setAttribute('aria-expanded',String(bar.classList.toggle('mw-open')));
   });
@@ -220,11 +246,12 @@ export function mount(field,key){
       }
     } else if(!editor.isActive('codeBlock')){
       const text=$from.parent.textBetween(0,$from.parentOffset);
+      const emoji=!editor.isActive('code') && text.match(/(?:^|\s):([а-яёa-z0-9_-]{2,24})$/i);
       const match=text.match(/^\/([а-яёa-z0-9-]{0,20})$/i);
-      if(!match)return;
-      const choices=menuItems.filter(x=>x[1].toLowerCase().includes(match[1].toLowerCase()));
+      if(!match && !emoji)return;
+      const choices=emoji?shortcuts(emoji[1],symbol):menuItems.filter(x=>x[1].toLowerCase().includes(match[1].toLowerCase()));
       if(!choices.length)return;
-      slash={from:from-match[0].length,to,choices};selected=0;
+      slash={from:from-(emoji?emoji[1].length+1:match[0].length),to,choices};selected=0;
       menus.replaceChildren(...choices.map((item,i)=>button(item[1],item[1],()=>choose(i))));
       menus.children[0].className='mw-current';
       const box=editor.view.coordsAtPos(from);
@@ -321,7 +348,7 @@ export function mount(field,key){
     if(source)field.focus();else editor.commands.focus();
   });
   toggle.className='mw-source';bar.append(toggle);
-  if(!compact)foot.textContent='Введите / для выбора команды · Ctrl + K для ссылки';
+  if(!compact)foot.textContent='/ команды · :огонь эмодзи · Ctrl + K ссылка';
   function show(raw){
     if(field.maxLength>0 && field.value.length<=field.maxLength)field.setCustomValidity('');
     source=raw;
