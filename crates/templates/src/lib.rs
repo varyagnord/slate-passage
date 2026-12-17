@@ -1208,6 +1208,8 @@ pub struct AiSettingsView {
     pub drafts: bool,
     pub writing: bool,
     pub translation: bool,
+    pub forum_translation: bool,
+    pub exchange_translation: bool,
     pub vector: bool,
     pub model: String,
     pub embedding_model: String,

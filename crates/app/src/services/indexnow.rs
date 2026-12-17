@@ -47,10 +47,20 @@ async fn reconcile(state: &AppState) -> Result<(), AppError> {
         .execute(&mut *tx)
         .await?;
     let rows = sqlx::query_as::<_, PageRevision>(
-        "SELECT on_docs,CASE WHEN lang='ru' THEN path ELSE '/'||lang||path END AS path, revision
-         FROM public_search_pages WHERE on_docs OR path ~ '^/(module|catalog|integrations|blog|news|authors)/'
+        "WITH pages AS MATERIALIZED (
+         SELECT on_docs,path,lang,revision FROM public_search_pages
+         WHERE on_docs OR path ~ '^/(module|catalog|integrations|blog|news|authors|forum|exchange)/'
+         )
+         SELECT on_docs,CASE WHEN lang='ru' THEN path ELSE '/'||lang||path END AS path, revision
+         FROM pages
+         UNION ALL SELECT false,CASE WHEN lang='ru' THEN '' ELSE '/'||lang END||root,
+            md5(coalesce(string_agg(revision,',' ORDER BY path) FILTER (WHERE NOT on_docs AND path LIKE root||'/%'),''))
+         FROM unnest($1::text[]) AS locales(lang) CROSS JOIN (VALUES ('/forum'),('/exchange')) AS hubs(root)
+         LEFT JOIN pages USING(lang)
+         WHERE (root='/forum' OR EXISTS(SELECT FROM exchange_settings WHERE id=1 AND enabled))
+         GROUP BY lang,root
          UNION ALL SELECT false,'/module/'||slug||'/reviews/'||anchor,md5(row(v.*)::text) FROM public_video_reviews v",
-    ).fetch_all(&mut *tx).await?;
+    ).bind(crate::i18n::SUPPORTED_LANGS.iter().map(|(code,_)| *code).collect::<Vec<_>>()).fetch_all(&mut *tx).await?;
     let rows: Vec<_> = rows
         .into_iter()
         .filter(|row| {
@@ -108,12 +118,12 @@ async fn deliver(state: &AppState, on_docs: bool, key: &str) -> anyhow::Result<(
     let groups: Option<serde_json::Value> = sqlx::query_scalar("SELECT value FROM site_settings WHERE key='promotion_indexnow_groups'")
         .fetch_optional(&state.db).await?;
     let groups: Vec<String> = groups.and_then(|data|serde_json::from_value(data).ok())
-        .unwrap_or_else(|| ["docs","module","catalog","blog","news","authors"].map(str::to_owned).into());
+        .unwrap_or_else(|| ["docs","module","catalog","blog","news","authors","integrations","forum","exchange"].map(str::to_owned).into());
     let jobs = sqlx::query_as::<_, Job>(
         "WITH ready AS (
             SELECT on_docs,path FROM public_indexnow_jobs WHERE on_docs=$1 AND due_at<=now()
             AND (CASE WHEN on_docs THEN 'docs'
-                 WHEN split_part(path,'/',2) IN ('module','catalog','blog','news','authors') THEN split_part(path,'/',2)
+                 WHEN split_part(path,'/',2) IN ('module','catalog','blog','news','authors','integrations','forum','exchange') THEN split_part(path,'/',2)
                  ELSE split_part(path,'/',3) END)=ANY($2)
             ORDER BY due_at,path LIMIT 100 FOR UPDATE SKIP LOCKED
          ) UPDATE public_indexnow_jobs j SET due_at=now()+interval '2 minutes'

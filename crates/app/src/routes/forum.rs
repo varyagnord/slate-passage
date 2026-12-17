@@ -20,7 +20,7 @@ pub(super) fn return_path(v: &str) -> Option<String> {
 fn locale_prefix(lang:&str)->String { miropencart_templates::locale::path(lang,"") }
 fn tr(text:&str,lang:&str)->String {miropencart_templates::locale::translate(lang,text).to_owned()}
 async fn localized(state:&AppState,on_docs:bool,lang:&str,paths:&[String])->Result<std::collections::HashMap<String,std::collections::HashMap<String,String>>,AppError>{
-    if lang=="ru" || paths.is_empty() {return Ok(Default::default())}
+    if paths.is_empty() {return Ok(Default::default())}
     let rows: Vec<(String,String,String,String)>=sqlx::query_as("SELECT path,coalesce(title,''),coalesce(summary,''),coalesce(body_html,'') FROM public_locale_ready WHERE on_docs=$1 AND lang=$2 AND path=ANY($3)")
         .bind(on_docs).bind(lang).bind(paths).fetch_all(&state.db).await?;
     Ok(rows.into_iter().map(|(key,title,summary,body)|(key,[("title".to_owned(),title),("summary".to_owned(),summary),("html".to_owned(),ammonia::clean(&body))].into_iter().filter(|(_,v)|!v.is_empty()).collect())).collect())
@@ -41,7 +41,7 @@ use crate::{
     },
     state::AppState,
 };
-use askama::Template;
+use crate::error::HtmlTemplate;
 use axum::{
     Extension, Form,
     extract::{
@@ -215,7 +215,7 @@ fn extract_mentions(text: &str) -> Vec<String> {
 
 /// Кэшируемый список категорий с количеством тем (Moka L1, ключ по `forum_epoch`).
 async fn categories_cached(state: &AppState, lang: &str) -> Result<Vec<view::Category>, AppError> {
-    let key = format!("forum:cats:{}:{}", state.cache.forum_epoch(), lang);
+    let key = format!("forum:cats:{}:{}:{}", state.cache.forum_epoch(), state.cache.locale_epoch(), lang);
     let state_clone = state.clone();
     let lang_owned = lang.to_owned();
     let cached = state
@@ -513,11 +513,24 @@ async fn list(
     let more = rows.len() as i64 > PER_PAGE;
     let rows: Vec<_> = rows.into_iter().take(PER_PAGE as usize).collect();
 
+    let panel = crate::delivery::hx_target_is(headers,"section","forum-panel");
+    let (leaderboard, mut unanswered_sidebar) = if panel || crate::delivery::hx_target_is(headers,"div","forum-feed") {
+        (Vec::new(),Vec::new())
+    } else {
+        tokio::try_join!(leaderboard_cached(state),unanswered_sidebar_cached(state))?
+    };
     let paths: Vec<_> = rows
         .iter()
         .map(|r| format!("/forum/{}/{}", r.category_slug, r.slug))
+        .chain(unanswered_sidebar.iter().map(|topic| topic.path.clone()))
         .collect();
     let trs = localized(state, false, lang, &paths).await?;
+
+    for item in &mut unanswered_sidebar {
+        if let Some(title) = trs.get(&item.path).and_then(|row| row.get("title")) {
+            item.title.clone_from(title);
+        }
+    }
 
     let topics: Vec<view::Summary> = rows
         .into_iter()
@@ -603,15 +616,9 @@ async fn list(
             previous,
             next,
         };
-        return Ok(super::session::no_store(Html(fragment.render()?)));
+        return Ok(super::session::no_store(HtmlTemplate(fragment).render_with_values(askama::NO_VALUES)?));
     }
 
-    let panel = crate::delivery::hx_target_is(headers,"section","forum-panel");
-    let (leaderboard, unanswered_sidebar) = if panel {
-        (Vec::new(),Vec::new())
-    } else {
-        tokio::try_join!(leaderboard_cached(state),unanswered_sidebar_cached(state))?
-    };
     let totals = cats.iter().fold((0,0,0), |(n,s,u),c| (n+c.count,s+c.solved,u+c.unanswered));
     let (total_topics,solved_topics,unanswered_topics) = active.map(|c| (c.count,c.solved,c.unanswered)).unwrap_or(totals);
 
@@ -645,7 +652,7 @@ async fn list(
         noindex,
     };
     if panel {
-        return Ok(super::session::no_store(Html(template.as_panel().render()?)));
+        return Ok(super::session::no_store(HtmlTemplate(template.as_panel()).render_with_values(askama::NO_VALUES)?));
     }
     let mut response = crate::error::HtmlTemplate(template).into_response();
     if noindex {
@@ -659,6 +666,7 @@ async fn list(
 
 /// HTMX 4 живой подсказчик похожих решённых тем и глав документации при создании темы.
 pub async fn suggest(
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
     State(state): State<AppState>,
     Query(query): Query<SuggestQuery>,
 ) -> Result<Html<String>, AppError> {
@@ -669,7 +677,8 @@ pub async fn suggest(
     }
     let module_slug = query.module.unwrap_or_default().trim().to_owned();
     let cache_key = format!(
-        "forum:suggest:{}:{}:{}",
+        "forum:suggest:{lang}:{}:{}:{}:{}",
+        state.cache.locale_epoch(),
         state.cache.forum_epoch(),
         q.to_ascii_lowercase(),
         module_slug
@@ -681,31 +690,35 @@ pub async fn suggest(
         .cache
         .get_or_load_search(cache_key, move || async move {
             let topic_rows: Vec<(String, String, String, bool, i32)> = sqlx::query_as(
-                "SELECT c.slug, t.slug, t.title, t.has_solution, t.replies_count
+                "SELECT c.slug, t.slug, coalesce(l.title,t.title), t.has_solution, t.replies_count
                  FROM forum_topics t
                  JOIN forum_categories c ON c.id = t.category_id
+                 LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.lang=$2
+                   AND l.path='/forum/'||c.slug||'/'||t.slug
                  WHERE NOT t.hidden
-                   AND (t.search_doc @@ plainto_tsquery('simple', $1) OR t.title ILIKE '%' || $1 || '%')
+                   AND (l.title ILIKE '%' || $1 || '%' OR t.search_doc @@ plainto_tsquery('simple', $1) OR t.title ILIKE '%' || $1 || '%')
                  ORDER BY t.has_solution DESC, t.votes_count DESC, t.last_post_at DESC
                  LIMIT 3",
             )
-            .bind(&q)
+            .bind(&q).bind(&lang)
             .fetch_all(&db)
             .await
             .unwrap_or_default();
 
             let doc_rows: Vec<(String, String, String, String)> = sqlx::query_as(
-                "SELECT m.slug, d.slug, d.title, m.title
+                "SELECT m.slug, d.slug, coalesce(l.title,d.title), m.title
                  FROM module_docs_pages d
                  JOIN modules m ON m.id = d.module_id
+                 LEFT JOIN public_locale_ready l ON l.on_docs AND l.lang=$3
+                    AND l.path='/'||m.slug||'/'||d.slug
                  WHERE d.is_published AND m.status = 'published'
                    AND ($2 = '' OR m.slug = $2)
-                   AND (d.title ILIKE '%' || $1 || '%' OR d.content_html ILIKE '%' || $1 || '%')
+                   AND (l.title ILIKE '%' || $1 || '%' OR d.title ILIKE '%' || $1 || '%' OR d.content_html ILIKE '%' || $1 || '%')
                  ORDER BY d.updated_at DESC
                  LIMIT 2",
             )
             .bind(&q)
-            .bind(&module_slug)
+            .bind(&module_slug).bind(&lang)
             .fetch_all(&db)
             .await
             .unwrap_or_default();
@@ -715,8 +728,8 @@ pub async fn suggest(
                 items.push(view::SuggestItem {
                     kind: "topic".to_owned(),
                     title,
-                    url: format!("/forum/{cat}/{slug}"),
-                    meta: format!("Форум · ответов: {replies}"),
+                    url: format!("{}/forum/{cat}/{slug}", locale_prefix(&lang)),
+                    meta: format!("{} · {replies}",tr("Форум · ответов",&lang)),
                     solved,
                 });
             }
@@ -724,12 +737,12 @@ pub async fn suggest(
                 items.push(view::SuggestItem {
                     kind: "docs".to_owned(),
                     title: dtitle,
-                    url: format!("{docs_origin}/{mslug}/{dslug}"),
-                    meta: format!("Документация · {mtitle}"),
+                    url: format!("{docs_origin}{}/{mslug}/{dslug}",locale_prefix(&lang)),
+                    meta: format!("{} · {mtitle}",tr("Документация",&lang)),
                     solved: true,
                 });
             }
-            let html = view::SuggestResults { items, query: q }.render()?;
+            let html = HtmlTemplate(view::SuggestResults { items, query: q }).render_with_values(askama::NO_VALUES)?.0;
             Ok(bytes::Bytes::from(html))
         })
         .await?;
@@ -1853,7 +1866,7 @@ pub async fn reply(
     if is_htmx(&headers) {
         let (t, _) = read_thread(&state, &lang, &headers, &category, &slug, i64::MAX, false).await?;
         return Ok(hx_toast_response(
-            Html(view::TopicPartials { lang, t }.render()?).into_response(),
+            HtmlTemplate(view::TopicPartials { lang, t }).render_with_values(askama::NO_VALUES)?.into_response(),
             "Ответ опубликован",
             "success",
         ));
@@ -1982,7 +1995,7 @@ pub async fn vote(
             label: if voted { "Полезно ✓".into() } else { "Полезно".into() },
         };
         return Ok(hx_toast_response(
-            Html(frag.render()?).into_response(),
+            HtmlTemplate(frag).render_with_values(askama::NO_VALUES)?.into_response(),
             if voted { "Голос учтён" } else { "Голос снят" },
             "info",
         ));
@@ -2045,7 +2058,7 @@ pub async fn subscribe(
             signed_in: true,
         };
         return Ok(hx_toast_response(
-            Html(frag.render()?).into_response(),
+            HtmlTemplate(frag).render_with_values(askama::NO_VALUES)?.into_response(),
             if subscribed {
                 "Вы подписаны на обновления темы"
             } else {
@@ -2123,7 +2136,7 @@ pub async fn edit_post(
     if is_htmx(&headers) {
         let (t, _) = read_thread(&state, &lang, &headers, &category, &slug, 1, false).await?;
         return Ok(hx_toast_response(
-            Html(view::TopicPartials { lang, t }.render()?).into_response(),
+            HtmlTemplate(view::TopicPartials { lang, t }).render_with_values(askama::NO_VALUES)?.into_response(),
             "Ответ обновлён",
             "success",
         ));
@@ -2250,7 +2263,7 @@ pub async fn solution(
     if is_htmx(&headers) {
         let (t, _) = read_thread(&state, &lang, &headers, &category, &slug, 1, false).await?;
         return Ok(hx_toast_response(
-            Html(view::TopicPartials { lang, t }.render()?).into_response(),
+            HtmlTemplate(view::TopicPartials { lang, t }).render_with_values(askama::NO_VALUES)?.into_response(),
             "Лучшее решение отмечено",
             "success",
         ));

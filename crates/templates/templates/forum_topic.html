@@ -4,7 +4,11 @@
 {% block title %}{{ t.title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, t.title, "Форум"|tr, "/forum", t.category_name, "/forum/{}"|format(t.category)) }}{% endblock %}
 {% block content %}
-<div class="forum-wrap forum-thread" data-forum-topic-id="{{ t.id }}">
+<div class="forum-wrap forum-thread" data-forum-topic-id="{{ t.id }}"
+     data-typing="{{ "печатает ответ…"|tr }}" data-member="{{ "Участник"|tr }}"
+     data-reply="{{ "В ответ"|tr }}" data-reply-to="{{ "В ответ на"|tr }}"
+     data-solved="{{ "Решение подтверждено автором темы"|tr }}" data-author="{{ "Автор ответа"|tr }}">
+  <div hidden data-forum-roles><span data-role="{{ "Команда" }}">{{ "Команда"|tr }}</span><span data-role="{{ "Автор модуля" }}">{{ "Автор модуля"|tr }}</span><span data-role="{{ "Покупатель лицензии" }}">{{ "Покупатель лицензии"|tr }}</span><span data-role="{{ "Разработчик" }}">{{ "Разработчик"|tr }}</span><span data-role="{{ "Участник" }}">{{ "Участник"|tr }}</span><span data-role="{{ "ИИ-дежурный" }}">{{ "ИИ-дежурный"|tr }}</span></div>
   <article class="forum-question-card">
     <header class="forum-question-head">
       <div class="forum-question-top">
@@ -12,7 +16,7 @@
         <div class="min-w-0 flex-1">
           <h1>{{ t.title }}</h1>
           <p class="forum-meta">
-            <strong>{{ t.author }}</strong> · {{ t.author_role }} · {{ t.date }}
+            <strong>{{ t.author }}</strong> · {{ t.author_role|tr }} · {{ t.date }}
             · <span class="tabular-nums">{{ t.views }}</span> {{ "просм."|tr }}
             · <span id="forum-replies-count" class="tabular-nums">{{ t.count }}</span> {{ "отв."|tr }}
             {% if t.locked %} · <strong class="text-slate-700">{{ "Обсуждение закрыто"|tr }}</strong>{% endif %}

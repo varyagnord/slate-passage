@@ -18,7 +18,7 @@
         <div>
           <p class="forum-author-name">
             <strong>{{ r.author }}</strong>
-            <span class="forum-meta">· {{ r.author_role }}</span>
+            <span class="forum-meta">· {{ r.author_role|tr }}</span>
             {% if r.solution %}<span class="forum-state-solved">· {{ "Решение"|tr }}</span>{% endif %}
           </p>
           <p class="forum-meta">

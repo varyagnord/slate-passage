@@ -54,7 +54,7 @@ pub async fn detect_language_middleware(
     next.run(req).await
 }
 
-const MARKET_INDEX: &[&str] = &["/", "/catalog", "/blog", "/news", "/authors", "/authors/apply", "/forum"];
+const MARKET_INDEX: &[&str] = &["/", "/catalog", "/blog", "/news", "/authors", "/authors/apply", "/forum", "/exchange"];
 const VIRTUAL_CATALOG_HUBS: &[&str] = &[
     "/catalog/opencart-4",
     "/catalog/ocstore-3",
@@ -77,7 +77,8 @@ const AUTH: &[&str] = &[
 ];
 
 pub fn is_private_noindex_route(route: &str) -> bool {
-    route == "/cart" || route == "/checkout" || route.starts_with("/checkout/")
+    route.starts_with("/exchange/deals/") || route.starts_with("/exchange/messages/")
+        || route == "/cart" || route == "/checkout" || route.starts_with("/checkout/")
         || route == "/messages" || route.starts_with("/messages/")
         || route == "/account" || route.starts_with("/account/")
         || route == "/seller" || route.starts_with("/seller/")
@@ -104,6 +105,8 @@ fn localized_route(on_docs: bool, path: &str) -> bool {
     }
     MARKET_INDEX.contains(&path) || LEGAL.contains(&path) || AUTH.contains(&path)
         || matches!(path, "/forum" | "/docs-portal" | "/seller/agreements" | "/seller/payouts" | "/seller/payouts/npd" | "/seller/finance")
+        || path.strip_prefix("/exchange/deals/").is_some_and(|id| id.parse::<uuid::Uuid>().is_ok())
+        || path.strip_prefix("/exchange/tasks/").is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
         || path.strip_prefix("/forum/").is_some_and(|tail| tail.split('/').all(|part| !part.is_empty() && part.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'-')) )
         || path == "/seller/modules" || path == "/seller/messages" || path == "/seller/modules/new"
         || path.strip_prefix("/seller/modules/").is_some_and(|tail| tail.trim_end_matches("/statistics").parse::<uuid::Uuid>().is_ok())
@@ -121,8 +124,12 @@ pub fn dissect(on_docs: bool, req: &mut Request) -> Option<String> {
     }
     let suffix = &request_path[1 + segment.len()..];
     let route = if suffix.is_empty() { "/" } else { suffix };
-    if !matches!(*req.method(), Method::GET | Method::HEAD) && !(req.method()==Method::POST && !on_docs && route.starts_with("/forum/")) { return None; }
-    if !localized_route(on_docs, route) && !(!on_docs && route == "/news/rss.xml") {
+    let exchange_post=req.method()==Method::POST && !on_docs && (route=="/exchange/tasks"
+        || route.starts_with("/exchange/deals/")
+        || ["/bids", "/accept"].iter().any(|suffix| route.strip_suffix(suffix)
+            .is_some_and(|p|p.starts_with("/exchange/tasks/") && localized_route(false,p))));
+    if !exchange_post && !matches!(*req.method(), Method::GET | Method::HEAD) && !(req.method()==Method::POST && !on_docs && route.starts_with("/forum/")) { return None; }
+    if !exchange_post && !localized_route(on_docs, route) && !(!on_docs && route == "/news/rss.xml") {
         return None;
     }
     let lang = segment.to_string();
@@ -290,6 +297,7 @@ pub async fn page(
             || route.starts_with("/integrations/")
             || route.starts_with("/authors/")
             || route.starts_with("/forum/")
+            || route.starts_with("/exchange/tasks/")
             || route.starts_with("/blog/")
             || route.starts_with("/news/")
             || (on_docs && route[1..].contains('/')));
@@ -461,7 +469,7 @@ pub async fn sitemap(state: AppState, on_docs: bool, headers: HeaderMap) -> Resu
                     "SELECT
                         max(CASE WHEN path LIKE '/module/%' THEN to_char(lastmod AT TIME ZONE 'UTC','YYYY-MM-DD') END),
                         max(CASE WHEN path LIKE '/catalog/%' OR path LIKE '/authors/%' THEN to_char(lastmod AT TIME ZONE 'UTC','YYYY-MM-DD') END),
-                        max(CASE WHEN path LIKE '/forum/%' THEN to_char(lastmod AT TIME ZONE 'UTC','YYYY-MM-DD') END),
+                        max(CASE WHEN path LIKE '/forum/%' OR path LIKE '/exchange/tasks/%' THEN to_char(lastmod AT TIME ZONE 'UTC','YYYY-MM-DD') END),
                         max(CASE WHEN path LIKE '/blog/%' OR path LIKE '/news/%' THEN to_char(lastmod AT TIME ZONE 'UTC','YYYY-MM-DD') END)
                      FROM public_search_pages WHERE NOT on_docs",
                 )
@@ -494,7 +502,7 @@ pub async fn sitemap(state: AppState, on_docs: bool, headers: HeaderMap) -> Resu
                 if layout.page("authors") || layout.page("catalog") {
                     push_sitemap("authors-hubs.xml", hub_d.as_deref());
                 }
-                if layout.page("forum") {
+                if layout.page("forum") || layout.page("exchange") {
                     push_sitemap("forum.xml", forum_d.as_deref());
                 }
                 if layout.page("blog") || layout.page("news") {
@@ -689,7 +697,7 @@ pub async fn sitemap_section(
                 (false, "forum.xml") => {
                     let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
                         "SELECT path, lang, to_char(lastmod AT TIME ZONE 'UTC','YYYY-MM-DD')
-                         FROM public_search_pages WHERE NOT on_docs AND path LIKE '/forum/%'
+                         FROM public_search_pages WHERE NOT on_docs AND (path LIKE '/forum/%' OR path LIKE '/exchange/tasks/%')
                          ORDER BY path, lang",
                     )
                     .fetch_all(&st.db)

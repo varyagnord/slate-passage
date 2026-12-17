@@ -23,7 +23,13 @@
     <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="advisor" {% if settings.advisor %}checked{% endif %}>Помощник в каталоге</label>
     <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="drafts" {% if settings.drafts %}checked{% endif %}>Черновики статей</label>
     <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="writing" {% if settings.writing %}checked{% endif %}>Помощник редактора блога</label>
-    <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="translation" {% if settings.translation %}checked{% endif %}>Перевод каталога, документации, блога и новостей</label>
+    <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="translation" {% if settings.translation %}checked{% endif %}>Автоматический перевод публичных материалов</label>
+    <fieldset class="space-y-2 border-l-2 pl-4">
+      <legend class="text-sm font-semibold">Включать в перевод</legend>
+      <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="forum_translation" {% if settings.forum_translation %}checked{% endif %}>Темы и ответы форума</label>
+      <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="exchange_translation" {% if settings.exchange_translation %}checked{% endif %}>Открытые задания биржи</label>
+      <p class="text-sm text-(--muted)">Перевод начинается после публикации. Закрытые задания, вложения, отклики и переписка в очередь не попадают.</p>
+    </fieldset>
     <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="vector" {% if settings.vector %}checked{% endif %}>Векторный подбор</label>
     <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="docs" {% if settings.docs %}checked{% endif %}>Помощник в документации</label>
     <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="docs_voice" {% if settings.docs_voice %}checked{% endif %}>Голосовые вопросы в документации</label>

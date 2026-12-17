@@ -249,7 +249,9 @@ export function mount(field,key,url){
       const emoji=!editor.isActive('code') && text.match(/(?:^|\s):([а-яёa-z0-9_-]{2,24})$/i);
       const match=text.match(/^\/([а-яёa-z0-9-]{0,20})$/i);
       if(!match && !emoji)return;
-      const choices=emoji?shortcuts(emoji[1],symbol):menuItems.filter(x=>x[1].toLowerCase().includes(match[1].toLowerCase()));
+      const choices=emoji?shortcuts(emoji[1],symbol):menuItems.filter(x=>
+        x[1].toLowerCase().includes(match[1].toLowerCase()) ||
+        (x[3]==='codeBlock' && 'code'.startsWith(match[1].toLowerCase())));
       if(!choices.length)return;
       slash={from:from-(emoji?emoji[1].length+1:match[0].length),to,choices};selected=0;
       menus.replaceChildren(...choices.map((item,i)=>button(item[1],item[1],()=>choose(i))));

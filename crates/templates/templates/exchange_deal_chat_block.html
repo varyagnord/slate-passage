@@ -1,6 +1,6 @@
 <div id="exchange-deal-chat-block" class="space-y-3" data-deal-id="{{ deal_id }}">
   {% if messages.is_empty() %}
-  <p class="text-xs text-(--muted)" data-deal-chat-empty>Чат сделки открыт для заказчика и исполнителя. Обмен доступами и приёмка фиксируются в журнале эскроу.</p>
+  <p class="text-xs text-(--muted)" data-deal-chat-empty>{{ "Чат сделки открыт для заказчика и исполнителя. Обмен доступами и приёмка фиксируются в журнале эскроу."|tr }}</p>
   {% endif %}
   <ol class="space-y-2.5 max-h-96 overflow-y-auto pr-1" data-deal-chat-list>
     {% for msg in messages %}
@@ -18,7 +18,7 @@
           <span class="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800">Email</span>
           {% endif %}
           {% if msg.contact_leak_flagged %}
-          <span class="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">Фильтр контактов</span>
+          <span class="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">{{ "Фильтр контактов"|tr }}</span>
           {% endif %}
         </div>
         <span class="font-mono text-[11px] tabular-nums">{{ msg.created_at }}</span>

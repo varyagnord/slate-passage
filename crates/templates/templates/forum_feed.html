@@ -25,7 +25,7 @@
         {% if !topic.module_name.is_empty() %}<span aria-hidden="true">·</span><a href="{{ ""|locale_prefix }}/module/{{ topic.module_slug }}" class="forum-module-inline">{{ "Модуль:"|tr }} {{ topic.module_name }}</a>{% endif %}
       </p>
       <p class="forum-meta forum-author-line">
-        <strong>{{ topic.author }}</strong> · {{ topic.author_role }} · {{ topic.date }}{% if topic.replies > 0 %} · {{ "последний ответ:"|tr }} {{ topic.last_author }}{% endif %}
+        <strong>{{ topic.author }}</strong> · {{ topic.author_role|tr }} · {{ topic.date }}{% if topic.replies > 0 %} · {{ "последний ответ:"|tr }} {{ topic.last_author }}{% endif %}
       </p>
     </div>
 

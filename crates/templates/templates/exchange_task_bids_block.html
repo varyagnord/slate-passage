@@ -1,7 +1,7 @@
 <section id="exchange-task-bids-block" class="p-6 space-y-4">
-  <h2 class="text-base font-bold text-(--ink)">Отклики исполнителей (<span class="tabular-nums">{{ bids.len() }}</span>)</h2>
+  <h2 class="text-base font-bold text-(--ink)">{{ "Отклики исполнителей ("|tr }}<span class="tabular-nums">{{ bids.len() }}</span>)</h2>
   {% if bids.is_empty() %}
-  <p class="text-xs text-(--muted)">Пока нет откликов на задачу.</p>
+  <p class="text-xs text-(--muted)">{{ "Пока нет откликов на задачу."|tr }}</p>
   {% else %}
   <div class="divide-y divide-(--border) border-t border-(--border)">
     {% for b in bids %}
@@ -10,12 +10,12 @@
         <div class="min-w-0 flex-1 text-sm font-bold text-(--ink)">
           {% if !b.executor_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ b.executor_photo }}?w=32" srcset="/photos/{{ b.executor_photo }}?w=64 2x" width="25" height="25">{% endif %}{{ b.executor_name }}
           {% if b.executor_pro %}<span class="text-xs font-mono text-(--accent)"> · PRO</span>{% endif %}
-          {% if b.is_boosted %}<span class="text-xs font-mono text-amber-700"> · Закреплён</span>{% endif %}
-          {% if b.contact_leak_flagged %}<span class="text-xs font-mono text-amber-700"> · Обнаружены контактные данные</span>{% endif %}
+          {% if b.is_boosted %}<span class="text-xs font-mono text-amber-700"> {{ "· Закреплён"|tr }}</span>{% endif %}
+          {% if b.contact_leak_flagged %}<span class="text-xs font-mono text-amber-700"> {{ "· Обнаружены контактные данные"|tr }}</span>{% endif %}
           <div class="text-[11px] font-mono font-normal text-(--muted)">{{ b.created_at }}</div>
         </div>
         <div class="font-mono text-sm font-bold text-(--ink) tabular-nums whitespace-nowrap shrink-0 sm:text-right">
-          {{ b.price }} · {{ b.days }} дн.
+          {{ b.price }} · {{ b.days }} {{ "дн."|tr }}
         </div>
       </div>
       <p class="text-sm text-(--muted)">{{ b.pitch }}</p>
@@ -23,8 +23,8 @@
       <form method="post" action="{{ ""|locale_prefix }}/exchange/tasks/{{ slug }}/accept" class="flex flex-wrap items-center justify-end gap-2 pt-1">
         <input type="hidden" name="bid_id" value="{{ b.id }}">
         <input type="hidden" name="settlement_mode" value="{{ settlement_mode }}">
-        <p class="text-xs">Выбор исполнителя создаст сделку. Деньги не списываются и не резервируются.</p>
-        <button type="submit" class="primary-button text-xs">Выбрать исполнителя</button>
+        <p class="text-xs">{{ "Выбор исполнителя создаст сделку. Деньги не списываются и не резервируются."|tr }}</p>
+        <button type="submit" class="primary-button text-xs">{{ "Выбрать исполнителя"|tr }}</button>
       </form>
       {% endif %}
     </article>

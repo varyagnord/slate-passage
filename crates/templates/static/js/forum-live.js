@@ -2,6 +2,8 @@
   const topicWrap = document.querySelector('[data-forum-topic-id]');
   if (!topicWrap) return;
 
+  const labels = topicWrap.dataset;
+  const roles = new Map(Array.from(topicWrap.querySelectorAll('[data-forum-roles] span'), el => [el.dataset.role, el.textContent]));
   const topicId = topicWrap.dataset.forumTopicId;
   const typingEl = document.getElementById('forum-typing');
   let ws = null;
@@ -22,7 +24,7 @@
 
   function showTyping(author) {
     if (!typingEl) return;
-    typingEl.textContent = author ? `${author} печатает ответ…` : 'Участник печатает ответ…';
+    typingEl.textContent = `${author || labels.member} ${labels.typing}`;
     typingEl.hidden = false;
     if (typingHideTimer !== null) clearTimeout(typingHideTimer);
     typingHideTimer = window.setTimeout(() => {
@@ -81,7 +83,7 @@
     strong.textContent = ev.author || '';
     const roleSpan = document.createElement('span');
     roleSpan.className = 'forum-meta';
-    roleSpan.textContent = ` · ${ev.author_role || ''}`;
+    roleSpan.textContent = ` · ${roles.get(ev.author_role) || ev.author_role || ''}`;
     nameLine.append(strong, roleSpan);
     const dateLine = document.createElement('p');
     dateLine.className = 'forum-meta';
@@ -100,7 +102,7 @@
       if (ev.reply_to_post_id) a.dataset.jumpPost = ev.reply_to_post_id;
       const qMeta = document.createElement('span');
       qMeta.className = 'forum-meta';
-      qMeta.textContent = ev.quoted_author ? `В ответ на ${ev.quoted_author}: ` : 'В ответ: ';
+      qMeta.textContent = ev.quoted_author ? `${labels.replyTo} ${ev.quoted_author}: ` : `${labels.reply}: `;
       const qTxt = document.createElement('span');
       qTxt.className = 'forum-quote-text';
       qTxt.textContent = `«${ev.quoted_excerpt}»`;
@@ -139,10 +141,10 @@
       const head = document.createElement('div');
       head.className = 'forum-solution-head';
       const title = document.createElement('strong');
-      title.textContent = 'Решение подтверждено автором темы';
+      title.textContent = labels.solved;
       const meta = document.createElement('span');
       meta.className = 'forum-meta';
-      meta.textContent = `Автор ответа: ${ev.author || ''}`;
+      meta.textContent = `${labels.author}: ${ev.author || ''}`;
       head.append(title, meta);
       const ex = document.createElement('p');
       ex.className = 'forum-solution-excerpt';

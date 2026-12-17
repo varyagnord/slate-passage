@@ -34,7 +34,7 @@
       <label>{{ "Заголовок вопроса"|tr }}
         <input name="title" required minlength="5" maxlength="140" class="field-input"
                placeholder="{{ "Например: Ошибка 500 при передаче ставки НДС 5% в ocStore 3.0.3.7 на PHP 8.2"|tr }}"
-               hx-get="/forum/suggest"
+               hx-get="{{ ""|locale_prefix }}/forum/suggest"
                hx-target="#forum-suggest-box"
                hx-swap="innerMorph"
                hx-trigger="input changed delay:300ms"

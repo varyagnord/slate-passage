@@ -75,7 +75,7 @@ impl Page {
         if self.canonical.is_empty() || self.noindex {return "";}
         if self.on_docs {return "docs";}
         match self.route.trim_start_matches('/').split('/').next().unwrap_or("") {
-            "" => "home", "catalog" => "catalog", "module" => "module", "forum" => "forum",
+            "" => "home", "catalog" => "catalog", "module" => "module", "forum" => "forum", "exchange" => "exchange",
             "blog" | "news" => "article", _ => "",
         }
     }
@@ -165,7 +165,7 @@ pub fn section_for_route(on_docs: bool, route: &str) -> &'static str {
         "" => "home",
         "docs-portal" => "docs",
         "catalog" | "module" | "checkout" | "integrations" => "catalog",
-        "forum" => "forum",
+        "forum" => "forum", "exchange" => "exchange",
         "authors" => "authors",
         "blog" => "blog",
         "news" => "news",

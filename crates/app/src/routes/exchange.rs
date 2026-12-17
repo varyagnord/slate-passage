@@ -171,11 +171,25 @@ pub async fn index(
         false
     };
 
-    let (tasks, services) = if settings.enabled { tokio::try_join!(
+    let (mut tasks, services) = if settings.enabled { tokio::try_join!(
         exchange::list_public_tasks(&state, Some(&q.category), viewer_is_pro),
         exchange::list_fixed_services(&state),
     )? } else { (vec![],vec![]) };
 
+    // One batch for the feed. Keep shared cached source rows language-neutral.
+    if !tasks.is_empty() {
+        let paths: Vec<_> = tasks.iter().map(|t|format!("/exchange/tasks/{}",t.slug)).collect();
+        let rows: Vec<(String,String,String)> = sqlx::query_as(
+            "SELECT path,title,summary FROM public_locale_ready WHERE NOT on_docs AND lang=$1 AND path=ANY($2)"
+        ).bind(&lang).bind(&paths).fetch_all(&state.db).await?;
+        let mut copy: std::collections::HashMap<_,_> = rows.into_iter().map(|(p,t,s)|(p,(t,s))).collect();
+        for (task,path) in tasks.iter_mut().zip(paths) {
+            if let Some((title,summary))=copy.remove(&path) {
+                task.title=title;
+                task.summary=summary;
+            }
+        }
+    }
     let tpl = ExchangeIndexTemplate {
         lang,
         enabled: settings.enabled,
@@ -436,9 +450,9 @@ pub async fn create_task(
         "INSERT INTO exchange_tasks
             (slug, buyer_id, title, summary, spec_markdown, category, oc_version, php_version,
              theme_name, budget_min_kopecks, budget_max_kopecks, deadline_days, settlement_mode,
-             is_urgent, is_private_nda, is_friendly_repeat, boost_paid_kopecks, visible_to_all_at)
+             is_urgent, is_private_nda, is_friendly_repeat, boost_paid_kopecks, visible_to_all_at, source_lang)
          VALUES ($1, $2, $3, $4, $18, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                 now() + make_interval(mins => $17)) RETURNING id",
+                 now() + make_interval(mins => $17), $19) RETURNING id",
     )
     .bind(&slug)
     .bind(user.id)
@@ -458,6 +472,7 @@ pub async fn create_task(
     .bind(boost_paid)
     .bind(settings.pro_head_start_minutes)
     .bind(brief)
+    .bind(&lang)
     .fetch_one(&mut *tx)
     .await?;
     if !pages.is_empty() {
@@ -496,7 +511,7 @@ pub async fn task_detail(
         customer::current(&state, &headers),
         exchange::load_task_for_route(&state, &slug),
     )?;
-    let Some(task) = task_opt else {
+    let Some(mut task) = task_opt else {
         return Err(AppError::NotFound);
     };
 
@@ -560,6 +575,17 @@ pub async fn task_detail(
         sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM exchange_deals WHERE task_id=$1 AND executor_id=$2)")
             .bind(task_id).bind(user.id).fetch_one(&state.db).await?
     } else { false };
+    if !task.is_private_nda {
+        let copy: Option<(String,String,String)> = sqlx::query_as(
+            "SELECT title,summary,coalesce(fields->>'brief','') FROM public_locale_ready
+             WHERE NOT on_docs AND path=$1 AND lang=$2"
+        ).bind(format!("/exchange/tasks/{slug}")).bind(&lang).fetch_optional(&state.db).await?;
+        if let Some((title,summary,brief))=copy {
+            task.title=title;
+            task.summary=summary;
+            task.brief=brief;
+        }
+    }
     let tpl = ExchangeTaskDetailTemplate {
         lang,
         task_id: task_id.to_string(),

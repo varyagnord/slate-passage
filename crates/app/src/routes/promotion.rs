@@ -862,12 +862,16 @@ pub async fn action(
     Ok(Redirect::to(back))
 }
 
-pub const GROUPS: [(&str, &str); 5] = [
+pub const GROUPS: [(&str, &str); 9] = [
     ("module", "Карточки и видео"),
     ("catalog", "Разделы каталога"),
     ("docs", "Документация"),
     ("blog", "Блог"),
     ("news", "Новости"),
+    ("authors", "Авторы"),
+    ("integrations", "Интеграции"),
+    ("forum", "Форум и ответы"),
+    ("exchange", "Биржа и публичные задания"),
 ];
 fn service_indexnow_groups(setting: Option<&Value>) -> Vec<(String, String, bool)> {
     GROUPS
@@ -931,6 +935,10 @@ pub struct SearchOptions {
     docs: Option<String>,
     blog: Option<String>,
     news: Option<String>,
+    authors: Option<String>,
+    integrations: Option<String>,
+    forum: Option<String>,
+    exchange: Option<String>,
     retry: Option<String>,
 }
 pub async fn search_options(
@@ -951,6 +959,8 @@ pub async fn search_options(
             ("docs", form.docs),
             ("blog", form.blog),
             ("news", form.news),
+            ("authors", form.authors), ("integrations", form.integrations),
+            ("forum", form.forum), ("exchange", form.exchange),
         ]
         .into_iter()
         .filter_map(|(key, value)| value.map(|_| key))

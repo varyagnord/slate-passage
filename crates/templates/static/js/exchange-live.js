@@ -1,18 +1,20 @@
 (() => {
+  const labels=document.querySelector('[data-exchange-strings]')?.children;
+  const label=i=>labels?.[i]?.textContent||'';
   const presets = {
     vat5: {
-      title: 'Проверить ставку НДС в электронном чеке',
-      summary: 'Сверьте ставку в заказе и в чеке с настройками магазина. Покажите результат на тестовых данных для оплаты и возврата.',
+      title: label(0),
+      summary: label(1),
       min: 8500, max: 15000, days: 4,
     },
     cwv: {
-      title: 'Ускорить загрузку каталога на телефоне',
-      summary: 'При выборе фильтра товары появляются с задержкой. Найдите причину и сравните время загрузки до и после изменений на одной категории.',
+      title: label(2),
+      summary: label(3),
       min: 12000, max: 22000, days: 6,
     },
     '1c': {
-      title: 'Настроить обмен заказами и остатками с 1С',
-      summary: 'Передавайте новые заказы в 1С, а остатки по складам — в магазин. Покажите на примере, что при повторном обмене заказ не дублируется.',
+      title: label(4),
+      summary: label(5),
       min: 28000, max: 45000, days: 12,
     },
   };
@@ -31,7 +33,7 @@
       const form = document.getElementById('exchange-create-form');
       if (p && form) {
         if (['title','summary','budget_min_rub','budget_max_rub','deadline_days'].some(key => form.elements[key]?.value.trim()) &&
-            !window.confirm('Заменить описание, бюджет и срок значениями из примера?')) return;
+            !window.confirm(label(6))) return;
         setField(form, 'category', {vat5:'54fz-payments',cwv:'speed-cwv','1c':'erp-1c-sync'}[presetBtn.dataset.preset]);
         setField(form, 'title', p.title);
         setField(form, 'summary', p.summary);
@@ -51,7 +53,7 @@
         setField(form, 'budget_max_rub', applyAiBtn.dataset.max);
         setField(form, 'deadline_days', applyAiBtn.dataset.days);
         document.dispatchEvent(new CustomEvent('miro:toast', {
-          detail: { message: 'Оценка бюджета и срока перенесена в форму задачи', tone: 'success' },
+          detail: { message: label(7), tone: 'success' },
         }));
       }
       return;
@@ -194,7 +196,7 @@
           const top = document.createElement('div');
           top.className = 'flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:flex-nowrap';
           const link = document.createElement('a');
-          link.href = `/exchange/tasks/${encodeURIComponent(frame.slug)}`;
+          link.href = `${document.documentElement.lang==='ru'?'':'/'+document.documentElement.lang}/exchange/tasks/${encodeURIComponent(frame.slug)}`;
           link.className = 'min-w-0 flex-1 text-base font-bold text-(--ink) hover:text-(--accent) leading-snug';
           link.textContent = frame.title || '';
           const budget = document.createElement('span');
@@ -203,12 +205,12 @@
           top.append(link, budget);
           const meta = document.createElement('p');
           meta.className = 'text-xs text-(--muted) font-mono tabular-nums';
-          meta.textContent = `${frame.oc_version || 'OpenCart'} · только что${frame.is_urgent ? ' · Срочный' : ''}`;
+          meta.textContent = [frame.oc_version || "OpenCart",label(14),frame.is_urgent ? label(8) : ""].filter(Boolean).join(" · ");
           article.append(top, meta);
           feedEl.prepend(article);
           document.dispatchEvent(new CustomEvent('miro:toast', {
             detail: {
-              message: `Новая задача: ${frame.title}`,
+              message: `${label(15)}: ${frame.title}`,
               href: link.href,
               tone: 'info',
             },
@@ -216,7 +218,7 @@
         }
       } else if (frame.type === 'bid_count_updated' && frame.slug) {
         const badge = feedEl.querySelector(`[data-task-bids="${CSS.escape(frame.slug)}"]`);
-        if (badge) badge.textContent = `Откликов: ${frame.bids_count}`;
+        if (badge) badge.textContent = `${label(16)}: ${frame.bids_count}`;
       } else if (frame.type === 'task_closed' && frame.slug) {
         const card = feedEl.querySelector(`[data-task-slug="${CSS.escape(frame.slug)}"]`);
         if (card) card.classList.add('opacity-60');
@@ -238,13 +240,13 @@
             swap: 'outerMorph transition:true',
           });
           document.dispatchEvent(new CustomEvent('miro:toast', {
-            detail: { message: `Новый отклик от ${frame.executor_name || 'исполнителя'}`, tone: 'info' },
+            detail: { message: `${label(17)} ${frame.executor_name || label(9)}`, tone: 'info' },
           }));
         }
       } else if (frame.type === 'status_changed') {
         document.dispatchEvent(new CustomEvent('miro:toast', {
           detail: {
-            message: 'По задаче выбрали исполнителя — открыта сделка',
+            message: label(10),
             href: frame.deal_url || '',
             tone: 'success',
           },
@@ -262,7 +264,7 @@
         const badge = document.querySelector('[data-deal-presence]');
         if (badge) {
           const n = Number(frame.viewers || 1);
-          badge.textContent = n > 1 ? `Онлайн в сделке: ${n}` : 'Вы в сделке';
+          badge.textContent = n > 1 ? `${label(18)}: ${n}` : label(11);
         }
       } else if (frame.type === 'message_added' && frame.id) {
         const list = document.querySelector('[data-deal-chat-list]');
@@ -279,7 +281,7 @@
         left.className = 'flex flex-wrap items-center gap-2';
         const who = document.createElement('strong');
         who.className = 'font-semibold text-(--ink)';
-        who.textContent = frame.sender_name || 'Участник';
+        who.textContent = frame.sender_name || label(12);
         left.append(who);
         if (frame.origin_channel && frame.origin_channel !== 'web') {
           const badge = document.createElement('span');
@@ -290,7 +292,7 @@
         if (frame.contact_leak_flagged) {
           const leak = document.createElement('span');
           leak.className = 'rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800';
-          leak.textContent = 'Фильтр контактов';
+          leak.textContent = label(13);
           left.append(leak);
         }
         const when = document.createElement('span');

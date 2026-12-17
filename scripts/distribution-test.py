@@ -93,6 +93,34 @@ def order_checks():
                ('task-work','{owner}','Проверить заказы','Отправить заказ в 1С без повторов','Описание',60000,300000,'agent_transfer');
         INSERT INTO exchange_bids(task_id,executor_id,price_kopecks,days,pitch)
         SELECT id,'{owner}',120000,3,'Покажу работу фильтра на копии магазина' FROM exchange_tasks WHERE slug='task-demo';""")
+    # Only genuinely public tasks enter the translation worker and sitemap.
+    task="/exchange/tasks/task-demo"
+    sql("UPDATE exchange_tasks SET visible_to_all_at=now()+interval '1 hour' WHERE slug='task-demo'")
+    assert sql(f"SELECT count(*) FROM translated_locale_inputs WHERE path='{task}'")==b"0"
+    sql("UPDATE exchange_tasks SET visible_to_all_at=now()-interval '1 minute',is_private_nda=true WHERE slug='task-demo'")
+    assert sql(f"SELECT count(*) FROM public_search_pages WHERE path='{task}'")==b"0"
+    sql(f"""UPDATE exchange_tasks SET is_private_nda=false WHERE slug='task-demo';
+        INSERT INTO public_locale_texts(on_docs,path,lang,revision,title,summary,body_html,fields,updated_at)
+        SELECT false,path,'en',md5(content::text),'Catalog refresh','Stock filter','',
+        jsonb_build_object('brief','Update inventory'),now() FROM translated_locale_inputs WHERE path='{task}'""")
+    assert sql(f"SELECT count(*) FROM public_search_pages WHERE path='{task}' AND lang='en'")==b"1"
+    rendered=request(auth=False,endpoint="/en"+task)
+    assert b"Catalog refresh" in rendered and b"Update inventory" in rendered, rendered[:180]
+    sql("UPDATE exchange_tasks SET spec_markdown='Другой текст' WHERE slug='task-demo'")
+    assert sql(f"SELECT count(*) FROM public_locale_ready WHERE path='{task}'")==b"0"
+    sql(f"""INSERT INTO forum_topics(category_id,author_id,slug,title,body_html)
+        SELECT id,'{buyer}','locale-fixture','Тема','<p>Вопрос</p>' FROM forum_categories LIMIT 1""")
+    revision="SELECT revision FROM public_search_pages WHERE path LIKE '/forum/%/locale-fixture' AND lang='ru'"
+    before=sql(revision)
+    sql(f"""INSERT INTO forum_posts(topic_id,author_id,body_html)
+        SELECT id,'{owner}','<p>Ответ</p>' FROM forum_topics WHERE slug='locale-fixture'""")
+    assert before and sql(revision)!=before
+    assert sql("SELECT count(*) FROM translated_locale_inputs WHERE path LIKE '%/locale-fixture#post-%'")==b"1"
+    assert sql("SELECT count(*) FROM public_search_pages WHERE path LIKE '%/locale-fixture#post-%'")==b"0"
+    sql("UPDATE forum_posts SET hidden=true WHERE topic_id=(SELECT id FROM forum_topics WHERE slug='locale-fixture')")
+    assert sql(revision)==before
+    sql("DELETE FROM forum_topics WHERE slug='locale-fixture'")
+    print("PASS public translation boundaries, localized task and forum revision")
     def detail(slug):
         return docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-b","__Host-miropencart-customer="+token,
                       "http://127.0.0.1:8080/exchange/tasks/"+slug)
