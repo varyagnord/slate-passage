@@ -11,6 +11,7 @@ data-writing-key="${'12'.repeat(32)}" data-writing-style="/writing.css"></script
  const browser=await chromium.launch({executablePath:process.env.CHROME});
  try{
   const page=await browser.newPage({viewport:{width:1250,height:1800}});
+  let locale='ru';
   const failures=[];let dictionaries=0;
   page.setDefaultTimeout(5000);
   page.on('pageerror',err=>failures.push(err.message));
@@ -18,8 +19,8 @@ data-writing-key="${'12'.repeat(32)}" data-writing-style="/writing.css"></script
     const url=new URL(r.request().url());
     if(url.pathname==='/symbols.min.js')dictionaries++;
     if(url.origin==='http://localhost:9000'){
-      if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:fixture});
-      if(['/symbols.min.js','/writing.min.js','/writing-loader.js','/writing.css'].includes(url.pathname))
+      if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:fixture.replace('/symbols.min.js',locale==='ru'?'/symbols.min.js':'/symbols-'+locale+'.min.js')});
+      if(url.pathname==='/symbols-'+locale+'.min.js'||['/symbols.min.js','/writing.min.js','/writing-loader.js','/writing.css'].includes(url.pathname))
         return r.fulfill({path:'crates/templates/static/'+(url.pathname.endsWith('.css')?'css':'js')+url.pathname});
     }
     failures.push(url.origin); return r.abort();
@@ -63,6 +64,7 @@ data-writing-key="${'12'.repeat(32)}" data-writing-style="/writing.css"></script
   await page.setViewportSize({width:320,height:680});
   await face(1);
   await picker.getByText('Символы',{exact:true}).click();
+  // Typography signs remain available in addition to the shortcuts.
   await picker.getByText('₽',{exact:true}).click();
   assert.equal(await field(1).inputValue(),'🔥🚀✅₽');
   await page.setViewportSize({width:1250,height:1800});
@@ -132,6 +134,25 @@ data-writing-key="${'12'.repeat(32)}" data-writing-style="/writing.css"></script
   });
   await page.waitForFunction(()=>!document.querySelector('.mw-doc').textContent);
   assert.equal(await page.locator('.mw').count(),4);
+  for(locale of 'ru en de es fr uk kk be uz az hy ka'.split(' ')){
+    await page.reload();
+    await face(1);
+    const annotations=require('node:fs').readFileSync('node_modules/cldr-annotations-full/annotations/'+locale+'/annotations.json','utf8');
+    const labels=JSON.parse(annotations).annotations.annotations;
+    for(const glyph of ['✅','💵','₽','$']){
+      const title=glyph+' '+labels[glyph].tts[0];
+      await picker.getByTitle(title,{exact:true}).first().waitFor();
+      assert.equal(await picker.getByTitle(title,{exact:true}).first().getAttribute('aria-label'),title);
+    }
+    assert(await picker.locator('.ms-body > :last-child').evaluate(el=>el.classList.contains('ms-tools')));
+    for(const width of [320,360,1280]){
+      await page.setViewportSize({width,height:840});
+      const tops=await picker.locator('.ms-grid').first().evaluate(grid=>[...grid.children].slice(-3).map(el=>el.offsetTop));
+      assert.equal(new Set(tops).size,1);
+    }
+    await picker.getByText('💵',{exact:true}).first().click();
+    assert.equal(await field(1).inputValue(),'💵');
+  }
   assert.deepEqual(failures,[]);
   console.log('PASS emoji, selected checklist, symbols, callouts, HTML, table, compact, link, paste, limits, slash code, legacy, recovery, reset, HTMX');
  }finally{await browser.close()}

@@ -33,6 +33,7 @@ const core=`✅ галочка готово сделано выполнено ch
 📋 список задачи list
 ⏱️ время timer
 💰 деньги оплата money
+💵 пачка денег доллар банкноты banknote cash
 🎯 цель target
 ✨ новое sparkle
 📢 объявление news
@@ -129,8 +130,8 @@ export function picker({field,url,insert,checks,blocks,signal,node,button,focus}
       if(title)body.append(node('h3','',title));
       const grid=node('div','ms-grid');
       for(const g of glyphs){
-        const label=index.get(g)?.[1]||g;
-        const b=button(g,g+' '+label,()=>{close();remember(g);insert(g)});
+        const label=loaded?index.get(g)?.[1]||g:g;
+        const b=button(g,label===g?g:g+' '+label,()=>{close();remember(g);insert(g)});
         b.tabIndex=grid.children.length?-1:0;
         grid.append(b);
       }
@@ -143,14 +144,15 @@ export function picker({field,url,insert,checks,blocks,signal,node,button,focus}
       [...tabs.querySelectorAll('button')].forEach(b=>b.setAttribute('aria-pressed',String(!q&&b.textContent===mode)));
       body.replaceChildren();body.scrollTop=0;
       if(!q && mode==='Частые'){
-        const first=presets[kind].split(' ');
+        const preferred=presets[kind].split(' ');
+        const first=[...preferred.slice(0,11),'💵','₽','$'];
         group('Под рукой',first);
         const tools=node('div','ms-tools');
         tools.append(button('✅ Отметить строки','Добавить галочки в начало выбранных строк',()=>{close();checks()}));
         for(const [text,title,run] of blocks)tools.append(button(text,title,()=>{close();run()}));
-        body.append(tools);
         group('Недавние',recent());
-        group('Ещё эмоции','🔥 ⭐ ❤️ 🎉 🎆 😂 🥲 🙏 😄 😢 👏 🤝 💙 😊 👍 🙂'.split(' ').filter(g=>!first.includes(g)&&!recent().includes(g)));
+        group('Ещё эмоции',[...new Set([...preferred.slice(11),...'🔥 ⭐ ❤️ 🎉 🎆 😂 🥲 🙏 😄 😢 👏 🤝 💙 😊 👍 🙂'.split(' ')])].filter(g=>!first.includes(g)&&!recent().includes(g)));
+        body.append(tools);
         return;
       }
       const list=q?matches(q):mode==='Символы'?signs:mode==='Деловые'?core.slice(18):all.filter(x=>x[3]===names.indexOf(mode));
@@ -180,14 +182,19 @@ export function picker({field,url,insert,checks,blocks,signal,node,button,focus}
       d.style.top=Math.max(8,Math.min(innerHeight-d.offsetHeight-8,r.bottom+6))+'px';
       search.focus();
     }
-    if(!loaded && url)import(url).then(({default:data})=>{
+    if(!loaded && url)import(url).then(({default:data,signs:titles})=>{
       if(!loaded){
+        for(const sign of signs)sign[1]=titles[sign[0]];
         for(const item of data){
           const prev=index.get(item[0]);
           if(prev)item[2]+=' '+prev[1];
           index.set(item[0],item);
         }
         all=[...index.values()];loaded=true;
+      }
+      for(const b of body.querySelectorAll('.ms-grid button')){
+        const label=index.get(b.textContent)?.[1];
+        if(label){b.title=b.textContent+' '+label;b.setAttribute('aria-label',b.title)}
       }
       if(d.open && !body.contains(document.activeElement) && (mode!=='Частые'||search.value))paint();
     }).catch(()=>{error=true;if(d.open)paint()});

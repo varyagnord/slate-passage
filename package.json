@@ -23,6 +23,8 @@
     "@tiptap/markdown": "3.35.2",
     "@tiptap/pm": "3.35.2",
     "@tiptap/starter-kit": "3.35.2",
+    "cldr-annotations-derived-full": "49.0.0",
+    "cldr-annotations-full": "49.0.0",
     "emojibase-data": "18.0.0",
     "esbuild": "0.28.2",
     "fflate": "0.8.4",

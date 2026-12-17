@@ -82,3 +82,5 @@
 .ms-tabs select{min-width:0;flex:1;background:#f5f7fb;color:#2047c7;font-weight:550;font-size:.86rem;border:0;border-radius:10px;padding:.25rem}
 .ms-tabs select:focus-visible{outline:2px solid #2551de}
 @media(max-width:390px){.ms-tabs button,.ms-tabs select{font-size:.77rem;padding-inline:.32rem}}
+/* Keep the three currency shortcuts together on narrow screens. */
+@media(max-width:349px){.ms-body h3:first-child + .ms-grid{grid-template-columns:repeat(5,1fr)}}
