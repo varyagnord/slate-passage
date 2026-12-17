@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 SMOKE = """
 import torch, torchvision
-from diffusers import Flux2KleinPipeline, ZImagePipeline, QwenImageEditPlusPipeline
+from diffusers import ZImagePipeline, QwenImageEditPlusPipeline
 from PIL import features
 assert torch.version.cuda == "12.8" and "sm_86" in torch._C._cuda_getArchFlags().split()
 assert features.check("avif")

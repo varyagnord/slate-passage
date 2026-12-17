@@ -1,0 +1,10 @@
+[Unit]
+Description=Wait for Qwen to settle before warming the next generation
+
+[Timer]
+OnActiveSec=60s
+OnUnitInactiveSec=5min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

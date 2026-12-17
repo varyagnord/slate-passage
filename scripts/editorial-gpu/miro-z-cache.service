@@ -1,0 +1,24 @@
+[Unit]
+Description=Warm Z-Image on idle Red without reserving GPU memory
+After=qwen4-red@0.service qwen4-red@1.service
+ConditionPathExists=!/run/miro-art-window
+ConditionPathExists=!/home/varyagnord/miro-art/jobs/pending.json
+
+[Service]
+Type=oneshot
+User=varyagnord
+ExecStart=/usr/bin/python3 -IBu /home/varyagnord/miro-art/bin/model_cache.py 20480
+TimeoutStartSec=480
+MemoryMax=22G
+MemorySwapMax=0
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077

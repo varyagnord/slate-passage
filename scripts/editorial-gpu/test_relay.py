@@ -12,6 +12,11 @@ class RelayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             (root/'jobs').mkdir()
+            (root/'bin').mkdir()
+            (root/'bin/models.lock.json').write_text('[{"profile":"z","revision":"r1"}]')
+            ready=root/'models/z/r1/.ready'
+            ready.parent.mkdir(parents=True)
+            ready.write_text('r1')
             pending=root/'jobs/pending.json'
             keys=[str(uuid.uuid4()),str(uuid.uuid4()),'A blue shop']
             responses=[ [keys], TimeoutError(), {"ok":True}]

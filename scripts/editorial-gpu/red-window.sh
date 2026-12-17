@@ -16,6 +16,15 @@ generate() {
 idle() {
   curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:${1:-11640}/slots" |python3 -c 'import sys,json;s=json.load(sys.stdin);sys.exit(not s or any(r.get("is_processing") is not False for r in s))'
 }
+wait_idle() {
+  local port=$1
+  for i in {1..20}; do
+    if idle "$port"; then return 0; fi
+    sleep 1
+  done
+  echo "Busy slot $port, postponing GPU work" >&2
+  return 1
+}
 if [[ ${1:-} == restore ]]; then
   [[ -f /run/miro-art-window ]] || exit 0
   [[ $(cat /run/miro-art-window) == "${INVOCATION_ID:-}" ]] || exit 0
@@ -31,6 +40,7 @@ if [[ ${1:-} == restore ]]; then
         if ready 11650 && generate 11650 && ready 11651; then
           unlink /run/miro-art-window
           echo "Restored and checked both slots"
+          if systemctl is-enabled --quiet miro-z-cache.timer; then systemctl --no-block restart miro-z-cache.timer || :; fi
           exit 0
         fi
       fi
@@ -39,7 +49,7 @@ if [[ ${1:-} == restore ]]; then
   done
   exit 1
 fi
-[[ ${1:-} =~ ^(smoke|compare|edit8|edit16|editpair|[a-f0-9]{32})$ && ! -e /run/miro-art-window ]] || exit 2
+[[ ${1:-} =~ ^(smoke|edit8|edit16|editpair|[a-f0-9]{32})$ && ! -e /run/miro-art-window ]] || exit 2
 exec 8>/run/miro-art.lock
 flock -n 8 || exit 2
 [[ ! -e /run/miro-art-window ]] || exit 2
@@ -55,9 +65,9 @@ fi
 worker=(runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 "$home/venv/bin/python" -IBu "$script" "$job")
 "${worker[@]}" --check
 ! nft list table ip miro_window &>/dev/null || exit 3
-ready 11650; ready 11651; idle 11641; generate 11651
+ready 11650; ready 11651; wait_idle 11641; generate 11651
 awk '/^MemAvailable:/{exit ($2 < 20*1024*1024)}' /proc/meminfo
-idle
+wait_idle 11640
 echo "${INVOCATION_ID:?Run inside systemd}" >/run/miro-art-window
 nft -f - <<'RULES'
 add table ip miro_window
@@ -80,8 +90,6 @@ if [[ $1 == editpair ]]; then
     ready 11651
     runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 /usr/bin/python3 -IBu /usr/local/lib/miro-warm.py "$home/venv/bin/python" -IBu "$script" "$profile"
   done
-elif [[ $1 == compare ]]; then
-  "${worker[@]}"
 else
   runuser -u varyagnord -- env -i HOME=/home/varyagnord PATH=/usr/bin:/bin OMP_NUM_THREADS=2 /usr/bin/python3 -IBu /usr/local/lib/miro-warm.py "$home/venv/bin/python" -IBu "$script" "$1"
 fi

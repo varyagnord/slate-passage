@@ -74,8 +74,15 @@ def main():
                 url=f"https://huggingface.co/{plan['model']}/resolve/{plan['revision']}/{name}"
                 receive(url,folder/name,size,expected)
             runtime.verify_snapshot(folder, plan)
+            if plan['profile'] == 'z':
+                from model_cache import layout
+                packed = layout(folder)
+                if packed != folder/'transformer':
+                    expected_files=json.loads((BASE/'z-bf16.lock.json').read_bytes())['files']
+                    if not all(valid(packed/k,*item) for k,item in expected_files.items()):
+                        raise RuntimeError("Invalid BF16 cache digest")
             ready.write_text(plan['revision'])
-            if plan['profile'] == 'flux':
+            if plan['profile'] == 'z':
                 try:
                     runtime.prepare(BASE, ROOT, RESERVE, receive, digest)
                 except (OSError, RuntimeError, subprocess.CalledProcessError) as error:

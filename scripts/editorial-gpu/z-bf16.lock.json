@@ -1,0 +1,25 @@
+{
+    "files": {
+        "config.json": [
+            473,
+            "06d49d1ae533f825c4704cc616fc8bc7826e9d449dde292cc7a95163c69af24a"
+        ],
+        "diffusion_pytorch_model-00001-of-00003.safetensors": [
+            4986858288,
+            "d951913d91e986f773fdc91068c899bb05e509c35d3b966a42cc2d09615fd1ab"
+        ],
+        "diffusion_pytorch_model-00002-of-00003.safetensors": [
+            4986868776,
+            "3a729995f12c2167215e8034320e5888caad95290feb6a95245b3095f7baeae7"
+        ],
+        "diffusion_pytorch_model-00003-of-00003.safetensors": [
+            2336146728,
+            "f55225d74a9e0d8208c8a5f9c9e22e35af00caac150b67316e4205f579de15ef"
+        ],
+        "diffusion_pytorch_model.safetensors.index.json": [
+            46866,
+            "23756d5c7e24a7b3cc26ec1cc7f8162bb3fa00155bbb03139caaa46fb5e79376"
+        ]
+    },
+    "revision": "f332072aa78be7aecdf3ee76d5c247082da564a6"
+}

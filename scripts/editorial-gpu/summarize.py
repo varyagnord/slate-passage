@@ -9,8 +9,8 @@ def summarize(folder):
     if not (folder / ".complete").is_file():
         raise ValueError("Incomplete batch")
     load = json.loads((folder / "load.json").read_bytes())
-    rows = [json.loads(p.read_bytes()) for p in sorted(folder.glob("timing-*.json"))]
-    if not 1 <= len(rows) <= 6 or any(
+    rows = [json.loads(p.read_bytes()) for p in sorted(folder.glob("timing-*.json"), key=lambda p: int(p.stem.split("-")[-1]))]
+    if not 1 <= len(rows) <= 12 or any(
         (r["profile"], r["width"], r["height"]) != (load["profile"], 1280, 720)
         for r in rows
     ):

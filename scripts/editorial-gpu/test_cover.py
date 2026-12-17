@@ -4,10 +4,24 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from cover import batch
+from cover import batch, publish
 
 
 class CoverTests(unittest.TestCase):
+    def test_publish_requires_complete_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            for name in ("load.json", "cover-0.avif", "timing-0.json"):
+                with self.assertRaises(ValueError):
+                    publish(run, 1, "revision")
+                self.assertFalse((run / ".complete").exists())
+                (run / name).write_bytes(b"ok")
+            with self.assertRaises(ValueError):
+                publish(run, 2, "revision")
+            publish(run, 1, "revision")
+            self.assertEqual((run / ".complete").read_text(), "revision")
+            self.assertFalse((run / ".complete.tmp").exists())
+
     def test_batch(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -15,7 +29,7 @@ class CoverTests(unittest.TestCase):
             jobs.mkdir()
             key = "a"*32
             path = jobs / (key+".json")
-            for invalid in [[], ["x"], ["example text"]*7, [None], {}, ["a"*901]]:
+            for invalid in [[], ["x"], ["example text"]*13, [None], {}, ["a"*901]]:
                 path.write_text(json.dumps(invalid))
                 with self.assertRaises(ValueError):
                     batch(home,key)
@@ -35,11 +49,13 @@ class CoverTests(unittest.TestCase):
             key = "b"*32
             path = home/"jobs"/(key+".json")
             briefs = ["a small shop"]*6
-            for profile in ["flux", "z"]:
+            for profile in ["z"]:
                 path.write_text(json.dumps(dict(profile=profile,briefs=briefs)))
                 self.assertEqual(job(home,key),(key,profile,briefs))
+            path.write_text(json.dumps(dict(profile="z",briefs=briefs*2)))
+            self.assertEqual(len(job(home,key)[2]),12)
             for invalid in [dict(profile="../z",briefs=briefs),dict(profile="edit",briefs=briefs),
-                            dict(profile="z",briefs=briefs,steps=500),dict(profile="flux",briefs=[])]:
+                            dict(profile="z",briefs=briefs,steps=500),dict(profile="flux",briefs=briefs)]:
                 path.write_text(json.dumps(invalid))
                 with self.assertRaises(ValueError):
                     job(home,key)
