@@ -88,7 +88,7 @@
   {% block head_scripts %}{% endblock %}
   <script src="{{ "/static/js/navigation.js"|asset }}" defer fetchpriority="low" data-search-src="{{ "/static/js/module-search.js"|asset }}"{% if !page.vitals_group().is_empty() %} data-vitals-page="{{ page.vitals_group() }}" data-vitals-src="{{ "/static/js/web-vitals.js"|asset }}" data-analytics-src="{{ "/static/js/promotion-analytics.js"|asset }}"{% endif %}></script>
 </head>
-<body{% if !page.signed_in && !page.on_docs %} data-public-replay{% endif %}{% if page.signed_in && !page.on_docs %} data-user-signed-in="1"{% endif %} class="antialiased selection:bg-(--surface-subtle) selection:text-(--accent)">
+<body{% if !page.signed_in && !page.on_docs %} data-public-replay{% endif %}{% if page.signed_in && !page.on_docs %} data-user-signed-in="1"{% endif %} class="antialiased selection:bg-[#E9E7DF] selection:text-(--accent)">
   <div id="hx-top-progress" class="hx-top-progress" aria-hidden="true"></div>
   <header class="sticky top-0 z-30 border-b border-(--border) bg-white">
     <div class="mx-auto flex min-h-16 max-w-7xl items-center gap-2 px-4 sm:gap-4 sm:px-6 lg:grid lg:grid-cols-[minmax(12rem,1fr)_minmax(0,42.5rem)_minmax(12rem,1fr)] lg:gap-5">
