@@ -576,7 +576,7 @@ async fn one_cart_placement() -> anyhow::Result<()> {
     for (attempt, json) in [true, true, false, true, true].into_iter().enumerate() {
         let licenses = serde_json::json!([
             {"slug":"strizh","main":"shop.ru","test":"","later":false,"price":100000},
-            {"slug":"strizh","main":"two.ru","test":"","later":false,"price":100000},
+            {"slug":"strizh","main":"two.ru","test":"stage.two.ru","later":false,"price":100000},
             {"slug":"indexnow","main":"shop.ru","test":"","later":false,"price":100000}
         ])
         .to_string();
@@ -622,6 +622,8 @@ async fn one_cart_placement() -> anyhow::Result<()> {
         vec![
             ("indexnow".into(), "shop.ru".into(), "grant".into()),
             ("strizh".into(), "shop.ru".into(), "grant".into()),
+            ("strizh".into(), "stage.two.ru".into(), "grant".into()),
+            ("strizh".into(), "stage.two.ru".into(), "revoke".into()),
             ("strizh".into(), "two.ru".into(), "grant".into()),
             ("strizh".into(), "two.ru".into(), "revoke".into()),
         ]

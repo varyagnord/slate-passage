@@ -584,6 +584,7 @@ pub async fn account(
         [yandex, vk, sber],
         links,
         suggested,
+        domain_pairs,
         (library, library_more),
         purchases,
         outstanding,
@@ -613,6 +614,7 @@ pub async fn account(
                 Ok(None)
             }
         },
+        domain_pairs(&state,user.id,None),
         super::activity::library(&state, user.id, &lang, library_page),
         async {
             sqlx::query_as::<_, (Uuid, String, String, bool, i64, String)>(
@@ -634,7 +636,7 @@ pub async fn account(
                  FROM orders o JOIN cloudpayments_orders c ON c.order_id=o.id
                  JOIN LATERAL (SELECT string_agg(m.title,' · ' ORDER BY i.receipt_position,i.id) title,
                     (array_agg(m.cover_url ORDER BY i.receipt_position,i.id))[1] cover,
-                    coalesce(string_agg(i.bound_domains[1],', ' ORDER BY i.receipt_position,i.id),'') domains
+                    coalesce(string_agg(i.bound_domains[1] || coalesce(' · тестовый ' || (i.license_domains->0->>'test'),''),', ' ORDER BY i.receipt_position,i.id),'') domains
                     FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=o.id) l ON l.title IS NOT NULL
                  WHERE o.buyer_id=$1 AND o.status='pending' AND (c.expires_at>clock_timestamp() OR c.checked_at IS NOT NULL OR c.checked_transaction_id IS NOT NULL)
                  ORDER BY o.created_at DESC,o.id LIMIT 3")
@@ -768,7 +770,7 @@ pub async fn account(
         note,
         outstanding:outstanding.into_iter().map(|(id,title,cover,domains,total,until,checking,test)|
             miropencart_templates::AccountPayment{id:id.to_string(),title,cover:super::cloud_checkout::cover_path(cover),domains,total:Kopecks(total),until,checking,test}).collect(),
-        purchases,library,library_more,orders_more,library_page,orders_page,
+        domain_pairs, purchases,library,library_more,orders_more,library_page,orders_page,
         licenses,
         subscriptions,
         seller,
@@ -868,4 +870,94 @@ pub async fn logout(
             .await?;
     }
     session::redirect("/auth/login", Kind::Customer.clear(&state))
+}
+
+fn test_issuers(state: &AppState) -> Vec<&str> {
+    state.config.activation_issuers.iter()
+        .filter(|(_, issuer)| issuer.test_domains)
+        .map(|(sku, _)| sku.as_str()).collect()
+}
+
+pub(super) async fn domain_pairs(state: &AppState, buyer: Uuid, order: Option<Uuid>)
+    -> Result<Vec<miropencart_templates::DomainPair>, AppError>
+{
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, String, String, bool, bool, bool)>(
+        "SELECT i.id,o.id,m.title,d.main,coalesce(d.test,''),
+           coalesce(m.activation_sku=ANY($3) AND m.domain_policy IS DISTINCT FROM 'main_only'
+             AND o.status='paid' AND i.refunded_by IS NULL AND NOT c.is_test AND NOT c.smoke
+             AND NOT i.builtin_license AND d.test IS NULL AND EXISTS (SELECT FROM marketplace_activation_events a
+                 WHERE a.item_id=i.id AND a.domain=d.main AND a.kind='grant'),false),
+           i.refunded_by IS NOT NULL OR o.status='refunded',
+           EXISTS(SELECT FROM marketplace_activation_events a WHERE a.item_id=i.id
+               AND a.domain=d.test AND a.kind='grant' AND a.delivered_at IS NULL)
+         FROM orders o JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
+         LEFT JOIN cloudpayments_orders c ON c.order_id=o.id
+         CROSS JOIN LATERAL jsonb_to_recordset(i.license_domains) d(main text,test text)
+         WHERE o.buyer_id=$1 AND d.main IS NOT NULL AND
+           (o.id=$2 OR ($2 IS NULL AND o.status='paid' AND i.refunded_by IS NULL
+               AND NOT c.is_test AND NOT c.smoke AND m.activation_sku IS NOT NULL AND NOT i.builtin_license))
+         ORDER BY o.created_at DESC,i.receipt_position,i.id,d.main LIMIT 100")
+        .bind(buyer).bind(order).bind(test_issuers(state)).fetch_all(&state.db).await?;
+    Ok(rows.into_iter().map(|(id,order,title,main,test,can_add,returned,waiting)|
+        miropencart_templates::DomainPair {id:id.to_string(),order:order.to_string(),title,main,test,can_add,returned,waiting}).collect())
+}
+
+#[derive(Deserialize)]
+pub struct TestDomainForm {
+    main: String,
+    test: String,
+    confirm: String,
+}
+
+pub async fn add_test_domain(
+    State(state): State<AppState>,
+    axum::extract::Path(item): axum::extract::Path<Uuid>,
+    headers: HeaderMap,
+    Form(form): Form<TestDomainForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let buyer=current(&state,&headers).await?.ok_or(AppError::Unauthorized)?;
+    let order=attach_test(&state,buyer.id,item,form).await?;
+    if headers.contains_key("x-miro-binding") {
+        return Ok(session::no_store(axum::Json(serde_json::json!({"order":order}))));
+    }
+    Ok(session::no_store(Redirect::to(&format!("/account/orders/{order}#domains"))))
+}
+
+async fn attach_test(state:&AppState,buyer:Uuid,item:Uuid,form:TestDomainForm)->Result<Uuid,AppError>{
+    let main=super::cloud_checkout::parse_domain(&form.main)?;
+    let test=super::cloud_checkout::parse_domain(form.test.trim())?;
+    if main==test || form.confirm!="yes" {
+        return Err(AppError::BadRequest("Подтвердите отдельный адрес тестовой копии.".into()));
+    }
+    let mut tx=state.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(buyer.to_string()).execute(&mut *tx).await?;
+    // Take the order lock before its line, as in the refund path.
+    let order:Uuid=sqlx::query_scalar(
+        "SELECT o.id FROM orders o JOIN order_items i ON i.order_id=o.id
+         JOIN cloudpayments_orders c ON c.order_id=o.id JOIN modules m ON m.id=i.module_id
+         WHERE i.id=$1 AND o.buyer_id=$2 AND o.status='paid' AND NOT c.is_test AND NOT c.smoke
+           AND m.activation_sku=ANY($3) AND m.domain_policy IS DISTINCT FROM 'main_only'
+           AND i.refunded_by IS NULL AND NOT i.builtin_license
+           AND EXISTS(SELECT FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.domain=$4 AND a.kind='grant')
+         FOR UPDATE OF o")
+        .bind(item).bind(buyer).bind(test_issuers(state)).bind(&main)
+        .fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let updated=sqlx::query(
+        "UPDATE order_items i SET license_domains=jsonb_set(i.license_domains,
+           ARRAY[(d.n-1)::text,'test'],to_jsonb($3::text))
+         FROM order_items x CROSS JOIN LATERAL jsonb_array_elements(x.license_domains) WITH ORDINALITY d(pair,n)
+         WHERE i.id=$1 AND x.id=i.id AND i.refunded_by IS NULL AND d.pair->>'main'=$2
+           AND d.pair->>'test' IS NULL AND $2=ANY(i.bound_domains)
+           AND NOT EXISTS(SELECT FROM order_items j CROSS JOIN LATERAL jsonb_array_elements(j.license_domains) p
+                WHERE j.order_id=i.order_id AND j.module_id=i.module_id AND $3 IN (p->>'main',p->>'test'))")
+        .bind(item).bind(&main).bind(&test).execute(&mut *tx).await?;
+    if updated.rows_affected()!=1 {
+        return Err(AppError::BadRequest("Адрес уже занят или тестовый домен привязан. Обновите заказ.".into()));
+    }
+    sqlx::query("INSERT INTO marketplace_activation_events(item_id,domain,kind) VALUES($1,$2,'grant')")
+        .bind(item).bind(&test).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(order)
 }

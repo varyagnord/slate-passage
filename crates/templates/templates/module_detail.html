@@ -55,6 +55,7 @@
 
       {% if checkout_available %}
       {% if !is_demo %}
+      {% if includes_test %}<p class="text-sm text-(--ink-secondary)">{{ "Лицензия на один магазин и его тестовую копию. Тестовый домен можно указать при оформлении или позже в кабинете."|tr }}</p>{% endif %}
       <a class="primary-button w-full" data-cart-add="{{ slug }}" data-cart="{{ ""|locale_prefix }}/cart" data-buy="{{ ""|locale_prefix }}/checkout/{{ slug }}" data-add="{{ "В корзину"|tr }}" data-open="{{ "Открыть корзину"|tr }} →" aria-live="polite" href="{{ ""|locale_prefix }}/checkout/{{ slug }}" rel="nofollow">{{ "Купить сразу"|tr }}</a>
       <a hidden data-cart-now class="admin-link flex min-h-11 items-center justify-center text-sm" href="{{ ""|locale_prefix }}/checkout/{{ slug }}" rel="nofollow">{{ "Купить сразу"|tr }}</a>
       {% else %}

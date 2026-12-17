@@ -48,7 +48,8 @@ pub fn issuers() -> anyhow::Result<BTreeMap<String, Issuer>> {
         let issuer = Issuer {
             endpoint,
             signing_key: key,
-            test_domains: false,
+            // Strizh keys its grants by (sku, purchase, domain).
+            test_domains: std::env::var("STRIZH_MARKETPLACE_CATALOG").as_deref()==Ok("1"),
         };
         if issuer.valid() {
             let skus: &[&str] = if std::env::var("STRIZH_MARKETPLACE_CATALOG").as_deref()==Ok("1") {

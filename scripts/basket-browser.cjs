@@ -25,6 +25,12 @@ await main.nth(1).fill('www.shop.ru');
 await page.locator('[data-pay]').click();
 assert(await main.nth(1).getAttribute('aria-invalid'));
 await main.nth(1).fill('https://www.Магазин.рф/');
+const testDomain=page.locator('[data-test]').first();
+assert(await testDomain.isVisible());
+await testDomain.fill('www.shop.ru');
+await page.locator('[data-pay]').click();
+assert(await testDomain.getAttribute('aria-invalid'));
+await testDomain.fill('https://www.stage.shop.ru/');
 let body, accept=false;
 const path='/account/orders/01800000-0000-7000-8000-000000000001';
 await page.route('**/cart',async r=>{
@@ -36,7 +42,7 @@ await page.route('**/cart',async r=>{
 await page.locator('[data-pay]').click();
 await page.getByText('Проверьте заказ',{exact:true}).waitFor();
 assert.equal(await main.first().inputValue(),'shop.ru');
-assert.equal(body.length,3);assert.equal(body[0].main,'shop.ru');assert.equal(body[2].main,'shop.ru');
+assert.equal(body[0].test,'stage.shop.ru');assert.equal(body.length,3);assert.equal(body[0].main,'shop.ru');assert.equal(body[2].main,'shop.ru');
 assert.equal(body[1].main,'xn--80aairftm.xn--p1ai');
 assert(!await page.locator('[data-pay]').isDisabled());
 accept='conflict';

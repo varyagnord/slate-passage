@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% import "identity_controls.html" as identity %}
 {% block title %}{{ "Кабинет — Мир OpenCart"|tr }}{% endblock %}
-{% block head_scripts %}<script defer src="{{ "/static/js/buyer.js"|asset }}"></script>{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/test-domain.js"|asset }}"></script><script defer src="{{ "/static/js/buyer.js"|asset }}"></script>{% endblock %}
 {% block content %}
 <div class="buyer mx-auto max-w-5xl space-y-5 wrap-anywhere">
   {% include "workspace_nav.html" %}
@@ -29,7 +29,7 @@
   <nav class="buyer-tabs" aria-label="{{ "Разделы кабинета"|tr }}">
     <a href="#library">{{ "Модули"|tr }}</a>
     <a href="#orders">{{ "Заказы"|tr }}</a>
-    {% if !licenses.is_empty() %}<a href="#licenses">{{ "Лицензии"|tr }}</a>{% endif %}
+    {% if !licenses.is_empty() || !domain_pairs.is_empty() %}<a href="#licenses">{{ "Лицензии"|tr }}</a>{% endif %}
     {% if !subscriptions.is_empty() %}<a href="#subscriptions">{{ "Подписки"|tr }}</a>{% endif %}
     <a href="#settings">{{ "Настройки"|tr }}</a>
   </nav>
@@ -62,9 +62,11 @@
     </ul>
     {% if orders_page>1 %}<a class="admin-link" href="?orders_page={{ orders_page-1 }}&amp;library_page={{ library_page }}#orders" hx-get="?orders_page={{ orders_page-1 }}&amp;library_page={{ library_page }}" hx-target="#orders" hx-select="#orders" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">← {{ "Назад"|tr }}</a>{% endif %}{% if orders_more %}<a class="admin-link" href="?orders_page={{ orders_page+1 }}&amp;library_page={{ library_page }}#orders" hx-get="?orders_page={{ orders_page+1 }}&amp;library_page={{ library_page }}" hx-target="#orders" hx-select="#orders" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">{{ "Дальше"|tr }} →</a>{% endif %}
   </section>
-  {% if !licenses.is_empty() %}
+  {% if !licenses.is_empty() || !domain_pairs.is_empty() %}
   <section class="surface space-y-3" id="licenses">
     <h2 class="text-lg font-bold">{{ "Мои лицензии и домены"|tr }}</h2>
+    {% let in_account = true %}
+    {% include "domain_pairs.html" %}
     <ul class="divide-y divide-slate-200">
       {% for lic in licenses %}
       <li class="py-4 space-y-2">

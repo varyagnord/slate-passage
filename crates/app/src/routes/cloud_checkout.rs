@@ -220,7 +220,8 @@ impl Product {
     }
 
     fn supports_test_domains(&self) -> bool {
-        self.collect_test_domains
+        self.activation_sku.is_some() && self.domain_policy != "main_only"
+            || self.collect_test_domains
             || self.domain_policy == "main_and_test"
             || (self.protection_type != "none" && self.domain_policy != "main_only")
     }
@@ -535,6 +536,9 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
             .deferred_activation
             .as_deref()
             .is_some_and(|v| matches!(v, "1" | "on" | "true"));
+    if !form.test_domains.trim().is_empty() && (!needs_domain || !product.supports_test_domains() || deferred_requested && form.domains.trim().is_empty()) {
+        return Err(AppError::BadRequest("Тестовый домен можно указать только вместе с основным для поддерживаемой лицензии.".into()));
+    }
     let (activation_mode, assigned_slots, pending_slots): (&'static str, i32, i32) = if needs_domain {
         if deferred_requested && form.domains.trim().is_empty() {
             ("deferred", 0, form.quantity)
@@ -555,11 +559,13 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
             } else {
                 Vec::new()
             };
+            let mut development_names=BTreeSet::new();
             for (index, domain) in main.iter().enumerate() {
                 let development = development.get(index).and_then(Option::as_ref);
-                if development.is_some_and(|v| v == domain || main.contains(v)) {
+                if development.is_some_and(|v| v == domain || main.contains(v) || development_names.contains(v)) {
                     return Err(AppError::BadRequest("Тестовый домен должен отличаться от рабочих доменов".into()));
                 }
+                if let Some(name)=development {development_names.insert(name.clone());}
                 pairs.push(serde_json::json!({"main":domain,"test":development}));
             }
             let assigned = main.len() as i32;
@@ -586,7 +592,7 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
          LEFT JOIN cloudpayments_orders p ON p.order_id=o.id
          WHERE o.buyer_id=$1 AND i.module_id=$2 AND o.status='pending' AND i.qty=$3 AND o.id<>$12 AND ($13 OR o.cart_digest IS NULL)
            AND coalesce(p.smoke,false)=$5 AND coalesce(p.is_test,b.is_test)=$6
-           AND i.bound_domains=$4 AND i.license_domains=$7 AND o.provider=$8
+           AND i.bound_domains=$4 AND (i.license_domains=$7 OR ($13 AND cardinality(i.bound_domains)>0)) AND o.provider=$8
            AND i.activation_mode=$9 AND i.builtin_license=$10 AND i.license_subdomains=$11 AND (
              b.order_id IS NOT NULL OR p.checked_at IS NOT NULL OR p.checked_transaction_id IS NOT NULL OR p.expires_at>clock_timestamp())
          ORDER BY o.created_at,o.id LIMIT 1"
@@ -1025,9 +1031,9 @@ pub async fn order(
                 to_char(coalesce(o.paid_at,o.created_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY · HH24:MI') AS ordered,
                 m.id AS module_id,m.title,m.slug,o.status,o.provider,(coalesce(p.expires_at,b.expires_at)<=clock_timestamp()) AS expires,coalesce(p.is_test,b.is_test,true) AS is_test,
                 o.total_kopecks AS total,i.unit_price_kopecks AS unit,i.qty,i.bound_domains AS domains,
-                EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.kind='grant' AND a.delivered_at IS NULL) AS activation_pending,
-                EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.kind='grant' AND a.delivered_at IS NOT NULL) AS activation_delivered,
-                EXISTS(SELECT 1 FROM marketplace_activation_events a WHERE a.item_id=i.id AND a.delivered_at IS NULL AND a.attempts>=3) AS activation_delayed,
+                EXISTS(SELECT 1 FROM marketplace_activation_events a JOIN order_items ai ON ai.id=a.item_id WHERE ai.order_id=o.id AND ai.refunded_by IS NULL AND a.kind='grant' AND a.delivered_at IS NULL) AS activation_pending,
+                EXISTS(SELECT 1 FROM marketplace_activation_events a JOIN order_items ai ON ai.id=a.item_id WHERE ai.order_id=o.id AND ai.refunded_by IS NULL AND a.kind='grant' AND a.delivered_at IS NOT NULL) AS activation_delivered,
+                EXISTS(SELECT 1 FROM marketplace_activation_events a JOIN order_items ai ON ai.id=a.item_id WHERE ai.order_id=o.id AND ai.refunded_by IS NULL AND a.delivered_at IS NULL AND a.attempts>=3) AS activation_delayed,
                 coalesce(o.paid_at, o.created_at)>now()-interval '10 minutes' AS within_poll_window,
                 coalesce(p.refunded_kopecks,(SELECT sum(r.amount_kopecks)::bigint FROM npd_bank_refunds r WHERE r.order_id=o.id),0) AS refunded,
                 coalesce(p.email,'') AS receipt_email,coalesce(p.smoke,false) AS smoke,
@@ -1040,6 +1046,7 @@ pub async fn order(
     let mut cart_lines:Vec<(String,String,String,i64,bool,Option<String>,String)>=sqlx::query_as(
         "SELECT m.title,m.slug,coalesce(i.bound_domains[1],''),i.line_total_kopecks,i.refunded_by IS NOT NULL,m.cover_url,coalesce(i.license_domains->0->>'test','') FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=$1 ORDER BY i.receipt_position")
         .bind(id).fetch_all(&state.db).await?;
+    let domain_pairs=super::customer::domain_pairs(&state,buyer.id,Some(id)).await?;
     let view=result_view(&row.status,row.expires,row.checked,hint.payment.as_deref(),row.provider=="bank_invoice");
     let can_pay = matches!(view,"ready"|"unavailable") && row.provider=="cloudpayments" && row.status=="pending" && !row.expires
         && (!row.npd_kkt || super::npd::card_ready(&state))
@@ -1229,7 +1236,7 @@ pub async fn order(
             qty: row.qty,
             unit: Kopecks(row.unit),
             total: Kopecks(row.total),
-            domains: row.domains,
+            domain_pairs, domains: row.domains,
             activation,
             receipts,
             receipt_email: row.receipt_email,
@@ -1261,7 +1268,7 @@ pub async fn order(
         qty: row.qty,
         unit: Kopecks(row.unit),
         total: Kopecks(row.total),
-        domains: row.domains,
+        domain_pairs, domains: row.domains,
         activation,
         receipts,
         receipt_email: row.receipt_email,

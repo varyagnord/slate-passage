@@ -42,6 +42,8 @@ def run():
                     break
                 time.sleep(.15)
             env.update(CLOUDPAYMENTS_MODE="test",CLOUDPAYMENTS_PUBLIC_ID="test_fixture",CLOUDPAYMENTS_API_SECRET="local_test",CLOUDPAYMENTS_TEST_BUYER="019af100-0000-7000-8000-000000000003")
+            import json
+            env.update(MIROPENCART_ACTIVATION_ISSUERS=json.dumps({sku:dict(endpoint="https://127.0.0.1:1/fixture",signing_key="x"*32,test_domains=True) for sku in ("strizh","indexnow","social_login","index_now")}))
             proc = subprocess.Popen([APP], env=env, cwd=temp, stdout=subprocess.DEVNULL)
             for _ in range(100):
                 try:
@@ -72,7 +74,7 @@ def run():
             owner=requests.Session()
             owner.cookies.set('miropencart-customer',base64.urlsafe_b64encode(raw).decode().rstrip('='))
             print(sql("select slug,is_free,is_demo,status,price_kopecks from modules where slug in ('strizh','indexnow');select cards from acquiring_routes where provider='cloudpayments'"))
-            sql("update acquiring_routes set cards=true where provider='cloudpayments';update modules set is_demo=false,status='published',is_free=false,price_kopecks=100000 where slug in ('indexnow','strizh')")
+            sql("update acquiring_routes set cards=true where provider='cloudpayments';update modules set activation_sku=slug,is_demo=false,status='published',is_free=false,price_kopecks=100000 where slug in ('indexnow','strizh')")
             owner.cookies.set('miro_cart','strizh,indexnow')
             admin.cookies.set("miro_cart","strizh,indexnow")
             preview=admin.get(site+"/cart?preview",allow_redirects=False)
@@ -113,6 +115,25 @@ def run():
             assert order
             page = owner.get(site + "/account/orders/" + order, timeout=5, allow_redirects=False)
             assert page.status_code == 200, page.status_code
+            assert 'stage.two.ru' in page.text
+            def license_path(domain):
+                item = sql(f"SELECT i.id FROM order_items i JOIN modules m ON m.id=i.module_id WHERE m.slug='strizh' AND i.order_id='{order}' AND i.bound_domains[1]='{domain}'")
+                return '/account/licenses/'+item+'/test-domain'
+            add = license_path("shop.ru")
+            fields = dict(main="shop.ru",test="https://www.stage.shop.ru/",confirm="yes")
+            assert post(requests.Session(),add,**fields).status_code==401
+            assert owner.post(site+add,data=fields,headers={"Origin":"https://other.invalid"}).status_code==403
+            assert post(owner,license_path("two.ru"),main="two.ru",test="extra.ru",confirm="yes").status_code==404
+            assert post(owner,add,main="shop.ru",test="www.shop.ru",confirm="yes").status_code==400
+            saved=post(owner,add,**fields)
+            assert saved.status_code==303, saved.status_code
+            assert post(owner,add,**fields).status_code==400
+            assert 'stage.shop.ru' in owner.get(site+'/account').text
+            assert 'stage.shop.ru' in owner.get(site+'/account/orders/'+order).text
+            assert sql(f"SELECT count(*) FROM marketplace_activation_events a JOIN order_items i ON i.id=a.item_id WHERE i.order_id='{order}' AND domain='stage.shop.ru' AND kind='grant'")=='1'
+            if os.environ.get('MIRO_BROWSER_TEST'):
+                subprocess.run(['node','scripts/license-browser.cjs'],check=True,text=True,input=json.dumps([site,owner.cookies.get_dict(),order]))
+            print('PASS test domain activation, normalization, CSRF, ownership, replay and refund')
             links = re.findall(r'href="(/module/(?:strizh|indexnow)/download/[0-9a-f-]+)"', page.text)
             assert len(set(links)) == 2, links
             for link in set(links):

@@ -1,0 +1,33 @@
+{% for pair in domain_pairs %}
+<article class="mt-3 rounded-xl border border-(--border) p-4 wrap-anywhere">
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <strong>{{ pair.title }}</strong>
+    {% if in_account %}<a class="text-sm text-blue-700" href="{{ ""|locale_prefix }}/account/orders/{{ pair.order }}#domains">{{ "Открыть заказ"|tr }} →</a>{% endif %}
+    {% if pair.returned %}<span class="text-sm text-(--muted)">{{ "Возвращено"|tr }}</span>{% endif %}
+  </div>
+  <div class="mt-3 grid gap-3 sm:grid-cols-2">
+    <p><span class="block text-sm text-(--muted)">{{ "Домен магазина"|tr }}</span>{{ pair.main }}</p>
+    {% if !pair.test.is_empty() %}
+    <p><span class="block text-sm text-(--muted)">{{ "Тестовый домен"|tr }}</span>{{ pair.test }}
+      {% if pair.waiting && !pair.returned %}<span class="block text-sm text-(--muted)">{{ "Ожидает активации"|tr }}</span>{% endif %}
+    </p>
+    {% endif %}
+  </div>
+  {% if pair.can_add %}
+  <details class="mt-2 border-t border-(--border)">
+    <summary class="cursor-pointer pt-3 pb-1 text-sm font-medium text-blue-700">{{ "Добавить тестовый домен"|tr }}</summary>
+    <form data-test-binding method="post" action="/account/licenses/{{ pair.id }}/test-domain" class="mt-3 space-y-3 text-sm">
+      <input type="hidden" name="main" value="{{ pair.main }}">
+      <label class="block font-medium">{{ "Адрес тестовой копии"|tr }}
+        <input required name="test" maxlength="253" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="test.shop.ru" class="field-input mt-1 w-full">
+      </label>
+      <label class="flex items-start gap-2"><input class="mt-1" type="checkbox" required name="confirm" value="yes">
+        {{ "Адрес проверен. После привязки изменить его самостоятельно нельзя."|tr }}
+      </label>
+      <p role="alert" hidden class="text-red-700"></p>
+      <button class="primary-button">{{ "Привязать бесплатно"|tr }}</button>
+    </form>
+  </details>
+  {% endif %}
+</article>
+{% endfor %}

@@ -489,6 +489,7 @@ pub struct ModuleDetailTemplate {
     pub is_free: bool,
     pub is_demo: bool,
     pub checkout_available: bool,
+    pub includes_test: bool,
     pub primary_category_url: String,
     pub price: Kopecks,
     pub base_price: Option<Kopecks>,
@@ -1053,6 +1054,17 @@ pub struct AccountSubscriptionView {
     pub cancel_at_period_end: bool,
 }
 
+pub struct DomainPair {
+    pub id: String,
+    pub order: String,
+    pub title: String,
+    pub main: String,
+    pub test: String,
+    pub can_add: bool,
+    pub returned: bool,
+    pub waiting: bool,
+}
+
 pub struct AccountPayment {
     pub id: String,
     pub title: String,
@@ -1085,6 +1097,7 @@ pub struct CustomerAccountTemplate {
     pub orders_page:u32,pub library_page:u32,pub orders_more:bool,pub library_more:bool,
     pub outstanding: Vec<AccountPayment>,
     pub purchases: Vec<(String, String, &'static str, bool, Kopecks, String)>,
+    pub domain_pairs: Vec<DomainPair>,
     pub licenses: Vec<AccountLicenseView>,
     pub subscriptions: Vec<AccountSubscriptionView>,
     pub seller: bool,
@@ -1393,6 +1406,7 @@ pub struct CloudOrderTemplate {
     pub unit: Kopecks,
     pub total: Kopecks,
     pub refunded: Option<Kopecks>,
+    pub domain_pairs: Vec<DomainPair>,
     pub domains: Vec<String>,
     pub receipts: Vec<(String,String,String)>,
     pub receipt_email: String,
@@ -1426,6 +1440,7 @@ pub struct CloudOrderCardBlockTemplate {
     pub unit: Kopecks,
     pub total: Kopecks,
     pub refunded: Option<Kopecks>,
+    pub domain_pairs: Vec<DomainPair>,
     pub domains: Vec<String>,
     pub receipts: Vec<(String,String,String)>,
     pub receipt_email: String,

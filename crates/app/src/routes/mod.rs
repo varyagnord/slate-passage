@@ -498,6 +498,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/account/orders/ws/{id}", get(cloud_checkout::ws_order))
         .route("/account/orders/{id}/documents/{document}", get(elba::download))
         .route("/account/orders/{id}", get(cloud_checkout::order).post(cloud_checkout::pay_link))
+        .route("/account/licenses/{id}/test-domain", post(customer::add_test_domain).layer(DefaultBodyLimit::max(2048)))
         .route("/account/licenses/{id}/assign-domain", post(licensing_hub::buyer_assign_domain).layer(DefaultBodyLimit::max(2048)))
         .route("/account/licenses/{id}/transfer", post(licensing_hub::buyer_request_transfer).layer(DefaultBodyLimit::max(4096)))
         .route("/account/subscriptions/{id}/state", post(subscriptions::buyer_change_state).layer(DefaultBodyLimit::max(1024)))

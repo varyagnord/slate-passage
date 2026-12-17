@@ -195,7 +195,7 @@ pub async fn editor(
         template.title = order.title.clone();
         if order.local_kkt && order.fiscal["cloudpayments"]["customerReceipt"]["Items"].as_array().is_some_and(|x|x.len()>1){
             template.title="Заказ из нескольких лицензий".into();
-            let rows: Vec<(Uuid,String,i64)>=sqlx::query_as("SELECT i.id, concat(i.receipt_position+1,' · ',m.title,' ',i.bound_domains[1]),i.line_total_kopecks FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=$1 AND i.refunded_by IS NULL ORDER BY i.receipt_position").bind(order.id).fetch_all(&state.db).await?;
+            let rows: Vec<(Uuid,String,i64)>=sqlx::query_as("SELECT i.id, concat(i.receipt_position+1,' · ',m.title,' ',i.bound_domains[1],' · тестовый ' || (i.license_domains->0->>'test')),i.line_total_kopecks FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=$1 AND i.refunded_by IS NULL ORDER BY i.receipt_position").bind(order.id).fetch_all(&state.db).await?;
             template.choices=rows.into_iter().map(|(id,name,sum)|(id.to_string(),name,Kopecks(sum))).collect();
         }
         template.is_test = order.is_test;

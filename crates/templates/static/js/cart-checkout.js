@@ -42,7 +42,7 @@
       if (!e.target.matches('[data-later]')) return;
       const field = e.target.closest('fieldset');
       field.querySelectorAll('[data-main], [data-test]').forEach(x=>x.disabled=e.target.checked);
-      const details=field.querySelector('details');
+      const details=field.querySelector('[data-addresses]');
       if(details) details.hidden=e.target.checked;
     };
   }
@@ -51,7 +51,6 @@
     alert.textContent=message;
     alert.hidden=false;
     if(input){
-      input.closest('details')?.setAttribute('open','');
       input.setAttribute('aria-invalid','true');
       input.setCustomValidity(message);
       input.focus();
@@ -86,7 +85,7 @@
         const line={slug:row.dataset.product,price:Number(row.dataset.price),later,main:'',test:''};
         if(!later) for(const key of ['main','test']){
           const input=field.querySelector('[data-'+key+']');
-          if(!input || key==='test' && (!input.closest("details")?.open || !input.value.trim())) continue;
+          if(!input || key==='test' && !input.value.trim()) continue;
           const domain=normalize(input.value);
           if(!domain)return fail('Введите домен без пути и порта, например shop.ru.',input);
           if(seen.has(domain))return fail('Этот домен уже указан для данного модуля. Выберите другой домен.',input);

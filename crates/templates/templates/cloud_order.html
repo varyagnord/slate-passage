@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ status|tr }} · {{ title }} — Мир OpenCart{% endblock %}
-{% block head_scripts %}<script defer src="{{ "/static/js/order-return.js"|asset }}"></script>{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/test-domain.js"|asset }}"></script><script defer src="{{ "/static/js/order-return.js"|asset }}"></script>{% endblock %}
 {% block content %}
 <section class="mx-auto {% if can_pay %}max-w-5xl -mt-6 sm:mt-0{% else %}max-w-2xl{% endif %}">
-  <a class="admin-link inline-flex min-h-11 items-center gap-2 text-sm" href="{{ ""|locale_prefix }}/account">← {{ "Мои заказы"|tr }}</a>
+  <a class="admin-link inline-flex min-h-11 items-center gap-2 text-sm" href="{{ ""|locale_prefix }}/account#orders">← {{ "Мои заказы"|tr }}</a>
   {% block order_card %}
   <div id="order-card" data-basket-product="{{ slug }}" data-order-state="{{ view }}" data-id="{{ id }}" class="{% if !can_pay %}surface mx-auto max-w-2xl space-y-5{% endif %}"{% if live_poll %} data-order-ws-id="{{ id }}" hx-get="{{ ""|locale_prefix }}/account/orders/{{ id }}{% if view=="checking" %}?payment=success{% else if view=="unavailable" %}?payment=unavailable{% endif %}" hx-trigger="every 5s [!document.hidden{% if !receipt_pending && view!="checking" %} && !window.__miroOrderWsOpen{% endif %}]" hx-swap="outerMorph transition:true" hx-status:4xx="swap:none" hx-status:5xx="swap:none"{% endif %}>
     {% if can_pay %}
@@ -46,7 +46,9 @@
             <span class="min-w-0 font-semibold wrap-anywhere">{% if cart_lines.len()==1 %}{{ domains.join(", ") }}{% else %}{{ domain }}{% endif %}</span>
           </div>
           {% endif %}
-          {% if !test.is_empty() %}<p class="mt-2 text-sm text-(--muted) wrap-anywhere">{{ "Тестовый домен"|tr }} · {{ test }}</p>{% endif %}
+          {% if cart_lines.len()==1 && qty>1 %}
+          {% for pair in domain_pairs %}{% if !pair.test.is_empty() %}<p class="mt-2 text-sm wrap-anywhere">{{ pair.main }} · {{ "Тестовый домен"|tr }} {{ pair.test }}</p>{% endif %}{% endfor %}
+          {% else if !test.is_empty() %}<p class="mt-2 text-sm text-(--muted) wrap-anywhere">{{ "Тестовый домен"|tr }} · {{ test }}</p>{% endif %}
         </article>
         {% endfor %}
         {% if !receipt_email.is_empty() && !is_test %}
@@ -97,7 +99,7 @@
         <div class="w-full divide-y divide-slate-200">
         {% for (name,key,domain,cost,back,_cover,_test) in cart_lines %}
         <div class="flex flex-wrap justify-between gap-2 py-3"><div><a class="admin-link font-bold" href="{{ ""|locale_prefix }}/module/{{ key }}">{{ name }}</a>
-        {% if !domain.is_empty() %}<p>{{ domain }}</p>{% endif %}{% if *back %}<p>Возвращено</p>{% endif %}</div><strong>{{ cost }}</strong></div>
+        {% if domain_pairs.is_empty() && !domain.is_empty() %}<p>{{ domain }}</p>{% endif %}{% if *back %}<p>Возвращено</p>{% endif %}</div><strong>{{ cost }}</strong></div>
         {% endfor %}</div>
         {% else %}
         <div class="min-w-0 flex-1 basis-56"><h2 class="text-lg font-bold break-words">{{ title }}</h2>
@@ -125,10 +127,13 @@
         <button class="admin-link min-h-11 w-full cursor-pointer">{{ "Обновить статус"|tr }} ↻</button>
       </form>
     {% endif %}
-    {% if !domains.is_empty() %}
-    <div>
+    {% if !domain_pairs.is_empty() || !domains.is_empty() %}
+    <div id="domains">
       <h2 class="font-semibold">{{ "Домены для активации"|tr }}</h2>
-      <ul class="mt-2 text-sm">{% for domain in domains %}<li>{{ domain }}</li>{% endfor %}</ul>
+      {% if !domain_pairs.is_empty() %}
+      {% let in_account = false %}
+      {% include "domain_pairs.html" %}
+      {% else %}<ul class="mt-2 text-sm">{% for domain in domains %}<li>{{ domain }}</li>{% endfor %}</ul>{% endif %}
       {% if !activation.is_empty() %}<p class="mt-2 text-sm">{{ activation|tr }}</p>{% endif %}
     </div>
     {% endif %}

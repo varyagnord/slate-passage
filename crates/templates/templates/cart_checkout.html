@@ -33,11 +33,17 @@
 <strong class="text-sm" data-label></strong>
 {% if line.domains %}
 {% if line.later %}<label class="inline-flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" data-later> Указать после покупки</label>{% endif %}
-<label class="min-w-0 grow"><span class="sr-only">Домен магазина</span><input data-main required autocapitalize="none" class="field-input w-full bg-white" maxlength="253" placeholder="Домен магазина, например shop.ru" inputmode="url" autocomplete="off" spellcheck="false"></label>
 {% endif %}</div>
-{% if line.domains && line.test %}<details class="mt-1 text-sm"><summary class="cursor-pointer py-2 text-blue-700">Тестовый домен · необязательно</summary><input class="field-input w-full bg-white" maxlength="253" placeholder="test.shop.ru" aria-label="Тестовый домен" data-test autocomplete="off"></details>{% endif %}
+{% if line.domains %}
+<div data-addresses class="mt-2 grid gap-3{% if line.test %} sm:grid-cols-2{% endif %}">
+<label class="min-w-0 text-sm font-medium">Домен магазина
+<input data-main required autocapitalize="none" class="field-input mt-1 w-full bg-white" maxlength="253" placeholder="shop.ru" inputmode="url" autocomplete="off" spellcheck="false"></label>
+{% if line.test %}<label class="min-w-0 text-sm font-medium">Тестовый домен <span class="font-normal text-(--muted)">· необязательно</span>
+<input class="field-input mt-1 w-full bg-white" inputmode="url" autocapitalize="none" spellcheck="false" maxlength="253" placeholder="test.shop.ru" data-test autocomplete="off"></label>{% endif %}
+</div>
+{% endif %}
 </fieldset></template>
-{% if line.domains %}<p class="mt-2 text-sm text-(--muted)">Одна лицензия на один магазин{% if line.test %} и один тестовый домен{% endif %}.</p>{% endif %}
+{% if line.domains %}<p class="mt-2 text-sm text-(--muted)">{% if line.test %}В стоимость входит один магазин и его тестовая копия. Для второго магазина нужна отдельная лицензия.{% else %}Одна лицензия на один магазин.{% endif %}</p>{% endif %}
 </article>{% endfor %}
 </section>
 <section class="surface space-y-3"><h2 class="text-xl font-bold">Оплата</h2><p class="rounded-xl border border-blue-200 bg-blue-50 p-4 font-semibold">Банковская карта · CloudPayments</p>
