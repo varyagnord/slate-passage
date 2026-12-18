@@ -776,11 +776,11 @@ if __name__ == "__main__":
             pipe.scheduler, None if reuse else finish_encoder
         )
         if trial and trial[1] == "current" and trial[3].startswith("auditguard"):
-            import edit_int8
+            import edit_int8 as guard
             probes = {}
             held = []
             for block in pipe.transformer.transformer_blocks:
-                edit_int8.protect(block, Packed, probes, held)
+                guard.protect(block, Packed, probes, held)
             del probes, block
             print("G128 buffers relocated", len(held), flush=True)
             mark("guard")
@@ -809,7 +809,7 @@ if __name__ == "__main__":
                 raise RuntimeError("Schedule changed")
             if i == 0 or (i + 1) % 5 == 0:
                 mark(prefix + "step_" + str(i + 1))
-            if trial and idx == (0 if steps == 8 else len(cases) - 3) and i == 0:
+            if trial and idx == (0 if steps <= 8 else len(cases) - 3) and i == 0:
                 tasks.append(warming.submit(warm_qwen))
             if not trial and i == steps//2-1 and idx == len(cases) - 1 and not (suite and int8):
                 tasks.append(warming.submit(warm_qwen))
