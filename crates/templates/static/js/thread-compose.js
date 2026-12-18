@@ -13,8 +13,6 @@
   const quoteBarExcerpt = form?.querySelector('[data-quote-bar-excerpt]');
   const quoteClearBtn = form?.querySelector('[data-quote-clear]');
 
-  const copilotStatus = form?.querySelector('[data-copilot-status]');
-  const copilotSources = form?.querySelector('[data-copilot-sources]');
   const templatesDialog = section?.querySelector('[data-templates-dialog]');
   const templatesSaveStatus = templatesDialog?.querySelector('[data-templates-save-status]');
 
@@ -22,7 +20,6 @@
   let activeThreadId = '';
   let reconnectTimer = null;
   let typingHideTimer = null;
-  let copilotAbort = null;
   let backoffMs = 1000;
   let lastTypingEmit = 0;
   const MAX_BACKOFF_MS = 15000;
@@ -419,13 +416,6 @@
       return;
     }
 
-    const copilotBtn = event.target.closest?.('[data-copilot-draft]');
-    if (copilotBtn && form?.dataset.assistUrl) {
-      const mode = copilotBtn.dataset.copilotDraft;
-      runSellerCopilot(mode);
-      return;
-    }
-
     const docsInsertBtn = event.target.closest?.('[data-docs-search-insert]');
     if (docsInsertBtn) {
       const title = docsInsertBtn.dataset.docsSearchInsert || 'Документация';
@@ -439,83 +429,6 @@
     clearAttachedQuote();
     if(textarea?.miro) textarea.miro.focus(); else textarea?.focus();
   });
-
-  async function runSellerCopilot(operation) {
-    if (!form?.dataset.assistUrl || !textarea) return;
-    copilotAbort?.abort();
-    const controller = new AbortController();
-    copilotAbort = controller;
-
-    if (copilotStatus) {
-      copilotStatus.textContent = operation === 'draft_sales'
-        ? 'Подбираем факты модуля и готовим продающий черновик…'
-        : 'Ищем подходящие разделы документации и готовим черновик ответа…';
-      copilotStatus.hidden = false;
-    }
-    if (copilotSources) {
-      copilotSources.replaceChildren();
-      copilotSources.hidden = true;
-    }
-
-    try {
-      const response = await fetch(form.dataset.assistUrl, {
-        method: 'POST',
-        signal: controller.signal,
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          operation,
-          text: textarea.value,
-          quote: quoteExcerptInput?.value || '',
-        }),
-      });
-      if (!response.ok) throw new Error('Draft request failed');
-      const data = await response.json();
-      if (controller.signal.aborted) return;
-
-      if (typeof data.text === 'string' && data.text.trim()) {
-        insertIntoTextarea(data.text.trim(), true);
-      }
-
-      if (copilotStatus) {
-        const modeText = operation === 'draft_sales' ? 'Продающий черновик готов' : 'Черновик поддержки готов';
-        const engineText = data.engine === 'docs_template'
-          ? ' (сформирован по фактам и документации модуля)'
-          : ' (подготовлен с учётом диалога и документации)';
-        copilotStatus.textContent = `${modeText}${engineText}. Проверьте и отправьте клиенту.`;
-        copilotStatus.hidden = false;
-      }
-
-      if (copilotSources && Array.isArray(data.sources) && data.sources.length) {
-        const label = document.createElement('span');
-        label.className = 'font-medium text-slate-600';
-        label.textContent = 'Источники из docs:';
-        copilotSources.append(label);
-
-        for (const src of data.sources) {
-          if (!src || typeof src.url !== 'string' || typeof src.title !== 'string') continue;
-          let parsed;
-          try { parsed = new URL(src.url, window.location.origin); } catch { continue; }
-          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
-          const a = document.createElement('a');
-          a.href = parsed.toString();
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-          a.className = 'underline hover:text-blue-900';
-          a.textContent = src.title;
-          copilotSources.append(a);
-        }
-        copilotSources.hidden = false;
-      }
-    } catch {
-      if (!controller.signal.aborted && copilotStatus) {
-        copilotStatus.textContent = 'Не удалось подготовить черновик. Воспользуйтесь быстрым шаблоном ниже или напишите вручную.';
-        copilotStatus.hidden = false;
-      }
-    } finally {
-      if (copilotAbort === controller) copilotAbort = null;
-    }
-  }
 
   // Seller 3 quick templates dialog
   section?.querySelector('[data-edit-templates-open]')?.addEventListener('click', () => {
@@ -587,8 +500,6 @@
     if (!activeForm || !ctx?.response?.raw.ok) return;
     activeForm.reset();
     clearAttachedQuote();
-    if (copilotStatus) copilotStatus.hidden = true;
-    if (copilotSources) copilotSources.hidden = true;
     document.querySelector('#thread-feedback')?.replaceChildren();
     window.requestAnimationFrame(() => connect());
   });

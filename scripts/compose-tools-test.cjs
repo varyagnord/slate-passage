@@ -127,6 +127,48 @@ const fixture=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="
   }),false);
   assert.match(await input.inputValue(),/Changed/);
   console.log('PASS formatted DM, module position, one undo, explicit selection and stale result');
+  // Switching to an author conversation must use its private endpoint,
+  // preserve a structured draft and reject a reply after a new message.
+  await input.evaluate(f=>{
+    f.form.dataset.sellerAssist='';
+    f.form.dataset.assistant='/seller/messages/example/assist';
+    f.form.dataset.moduleTitle='IndexNow';
+    f.form.dataset.moduleDocsUrl='https://docs.example/indexnow';
+    f.form.insertAdjacentHTML('beforeend','<ul id="thread-messages"><li data-message-id="old"></li></ul>')
+  });
+  const calls=[];
+  await page.route('**/seller/messages/example/assist',r=>{
+    calls.push(r.request().postDataJSON());
+    return r.fulfill({json:{engine:'private',text:calls.length===4?'Suggestion <img src=x> Continuation':'Suggestion <img src=x>',sources:[
+      {title:'Guide',url:'https://docs.example/indexnow/config'},
+      {title:'Other',url:'https://docs.example/other/config'}
+    ]}})
+  });
+  const saved=await input.inputValue();
+  await tool(1,'ai');
+  await page.locator('.mw-reply-draft').waitFor();
+  assert.equal(calls[0].operation,'draft_support');
+  assert.doesNotMatch(calls[0].text,/module-ref/);
+  assert.equal(await page.locator('.mw-reply-links a').count(),1);
+  await page.locator('#thread-messages li').evaluate(el=>el.dataset.messageId='new');
+  await page.locator('dialog[open] .mw-apply').click();
+  assert.equal(await input.inputValue(),saved);
+  await page.keyboard.press('Escape');
+  await tool(1,'ai');
+  await page.locator('dialog[open] .mw-apply').click();
+  assert.equal(await doc(1).locator('img[src=x]').count(),0);
+  assert.match(await doc(1).innerText(),/Suggestion <img src=x>/);
+  assert.match(await input.inputValue(),/module-ref/);
+  await input.evaluate(f=>f.miro.focus());
+  await page.keyboard.press('Control+a');await page.keyboard.press('Backspace');
+  await tool(1,'ai');
+  await page.locator('dialog[open] .mw-apply').click();
+  assert.equal(await doc(1).innerText(),'Suggestion <img src=x>');
+  await tool(1,'ai');
+  await page.locator('.mw-reply-draft').waitFor();
+  assert.equal(await page.locator('.mw-reply-draft').inputValue(),'Continuation');
+  await page.keyboard.press('Escape');
+  console.log('PASS private author draft, stale conversation, scoped docs and append');
   assert.deepEqual(errors,[]);
   console.log('PASS templates, localized reaction strip, AI isolation, preview, text-only output and safe module links');
  }finally{await browser.close()}

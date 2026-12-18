@@ -1410,7 +1410,7 @@ async fn render_docs_search_cached(
                 sqlx::query_as(
                     "SELECT p.slug,
                             p.title,
-                            left(regexp_replace(coalesce(p.body_md, ''), E'[#*`>\\r\\n\\t]+', ' ', 'g'), 180)
+                            left(regexp_replace(regexp_replace(p.content_html, '<[^>]*>', ' ', 'g'), E'[#*`>\\r\\n\\t]+', ' ', 'g'), 180)
                      FROM module_docs_pages p
                      WHERE p.module_id = $1 AND p.is_published
                      ORDER BY p.sort_order ASC, p.id ASC
@@ -1424,11 +1424,11 @@ async fn render_docs_search_cached(
                 sqlx::query_as(
                     "SELECT p.slug,
                             p.title,
-                            left(regexp_replace(coalesce(p.body_md, ''), E'[#*`>\\r\\n\\t]+', ' ', 'g'), 180)
+                            left(regexp_replace(regexp_replace(p.content_html, '<[^>]*>', ' ', 'g'), E'[#*`>\\r\\n\\t]+', ' ', 'g'), 180)
                      FROM module_docs_pages p
                      WHERE p.module_id = $1
                        AND p.is_published
-                       AND (p.title ILIKE $2 OR p.body_md ILIKE $2)
+                       AND (p.title ILIKE $2 OR regexp_replace(p.content_html, '<[^>]*>', ' ', 'g') ILIKE $2)
                      ORDER BY (p.title ILIKE $2) DESC, p.sort_order ASC
                      LIMIT 6",
                 )

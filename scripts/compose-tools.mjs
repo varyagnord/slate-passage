@@ -129,6 +129,60 @@ export function composeTools({editor,field,wrap,foot,signal,node,button,insert,m
        const choice=action(name,()=>apply(()=>insert(tr(text))));choice.append(node('small','',tr(text)));list.append(choice)
      }
      body.append(note,list);list.firstChild.focus()
+   }else if(kind==='ai'&&form.hasAttribute('data-seller-assist')){
+     const section=form.closest('[data-module-title]');
+     const latest=()=>Array.from(section.querySelectorAll('#thread-messages li[data-message-id]')).at(-1)?.dataset.messageId;
+     const snapshot=latest(), retry=action('Повторить попытку',()=>show(kind,label));
+     const context=node('div','mw-reply-context');
+     context.append(node('strong','',section.dataset.moduleTitle),node('small','',tr('Помощник учитывает переписку за 30 дней')));
+     body.append(context,note);
+     note.textContent=tr('Подготовка ответа…');
+     const draft=node('textarea','mw-reply-draft');
+     draft.rows=8;draft.maxLength=2000;draft.setAttribute('aria-label',tr('Черновик ответа'));
+     const stale=()=>{
+       if(snapshot===latest()&&initial.eq(editor.state.doc))return false;
+       note.textContent=tr('Текст изменился. Запустите ещё раз.');body.append(retry);return true
+     };
+     const use=action(editor.isEmpty?'Вставить':'Добавить в конец',()=>{
+       if(stale())return;
+       const text=draft.value.trim();
+       if(!text){draft.focus();return}
+       if([...field.value.trim()+text].length+(editor.isEmpty?0:2)>2000){note.textContent=tr('Слишком длинный текст');return}
+       const blocks=text.split(/\n+/).map(line=>({type:'paragraph',content:[{type:'text',text:line}]}));
+       apply(()=>editor.chain().insertContentAt(editor.isEmpty?{from:0,to:initial.content.size}:initial.content.size,blocks).focus('end').run())
+     });
+     use.className='mw-apply';
+     async function generate(){
+       try{
+         const quote=form.querySelector('[data-quote-excerpt-input]')?.value||'';
+         const text=initial.textBetween(0,initial.content.size,'\n','').trim();
+         const response=await fetch(form.dataset.assistant,{method:'POST',signal:controller.signal,cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'draft_support',quote,text})});
+         if(!response.ok)throw Error();
+         const data=await response.json();
+         if(controller.signal.aborted||stale())return;
+         if(data.reason==='no_question'){note.textContent=tr('За 30 дней нет сообщений покупателя');return}
+         if(!data.text||data.engine!=='private')throw Error();
+         // A model can echo the author's opening even when asked to continue.
+         const continuation=text&&data.text.startsWith(text)&&/^\s/.test(data.text.slice(text.length))
+           ?data.text.slice(text.length).trimStart():data.text;
+         draft.value=continuation||data.text;
+         const sources=node('div','mw-reply-links');
+         if(data.sources.length){
+           const base=new URL(section.dataset.moduleDocsUrl,location.href);
+           sources.append(node('small','',tr('Документация для проверки')));
+           for(const source of data.sources){
+             const url=new URL(source.url);
+             if(url.origin!==base.origin||!url.pathname.startsWith(base.pathname.replace(/\/$/,'')+'/')||!/^https?:$/.test(url.protocol))continue;
+             const link=node('a','',source.title);link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';sources.append(link)
+           }
+         }else sources.append(node('small','',tr('Документация не опубликована')));
+         note.textContent='';body.append(draft,sources,use);draft.setSelectionRange(0,0);draft.scrollTop=0
+       }catch{
+         if(controller.signal.aborted)return;
+         note.textContent=tr('Не удалось получить предложение. Ваш текст сохранён.');body.append(retry)
+       }
+     }
+     generate()
    }else{
      const text=notesOnly?'':(empty?editor.getText():initial.textBetween(from,to,'\n')).trim();
      const notes=node('textarea');
@@ -198,7 +252,7 @@ export function composeTools({editor,field,wrap,foot,signal,node,button,insert,m
  });
  for(const [kind,label,path] of tools){
    if(kind==='templates'&&!(forum||review&&field.name==='reply'||thread&&form.querySelector('[data-seller-toolbar]')&&!form.querySelector('[data-quick-templates]')))continue;
-   if(kind==='ai'&&(notesOnly&&!form.querySelector('[data-seller-toolbar]')||review&&field.name!=='reply'))continue;
+   if(kind==='ai'&&(notesOnly&&(form.hasAttribute('data-seller-assist')||!form.querySelector('[data-seller-toolbar]'))||review&&field.name!=='reply'))continue;
    const open=()=>show(kind,label);
    const b=button('',tr(label),open);b.dataset.tool=kind;b.append(icon(path),node('span','',tr(label)));b.setAttribute('aria-haspopup','dialog');actions.append(b);
    menuItems.push([tr(label),tr(label),open])

@@ -274,3 +274,9 @@ dialog.mc-picker{width:min(980px,95vw);max-width:95vw;max-height:92dvh;overflow:
 
 .mw-review-anchor{display:flex;align-items:center;gap:8px;margin:12px 0;color:#51647e;font-size:.78rem}
 .mw-review-anchor::before,.mw-review-anchor::after{content:"";flex:1;height:1px;background:#dce4ee}
+.mw-reply-context{display:grid;gap:3px;overflow-wrap:anywhere}
+.mw-reply-context small,.mw-reply-links small{color:#52647e}
+.mw-reply-links{display:flex;flex-wrap:wrap;gap:5px 12px;font-size:14px;overflow-wrap:anywhere}
+.mw-reply-links small{flex-basis:100%}
+.mw-reply-links a{color:#244ccc;text-underline-offset:3px;text-decoration:underline}
+.mw-tools textarea.mw-reply-draft{width:100%;min-height:145px;max-height:42dvh;resize:vertical;font:inherit;line-height:1.55}

@@ -107,7 +107,7 @@
           data-avif-thread="{{ "/static/image-editor/avif-thread.js"|asset }}"
           data-avif-worker="{{ "/static/image-editor/media-avif.js"|asset }}"
           data-avif-wasm="{{ "/static/image-editor/avif_enc.wasm"|asset }}"
-          data-assist-url="{{ form_action }}/assist"
+          {% if copilot_enabled %}data-seller-assist{% endif %}
           class="space-y-3" {% if assistant %}data-writing-editor data-assistant="{{ form_action }}/assist"{% endif %}>
 
       <input type="hidden" name="reply_to_message_id" value="" data-quote-id-input>
@@ -128,27 +128,7 @@
 
       {% if seller_view %}
       <details class="thread-seller-toolbar space-y-2.5" data-seller-toolbar>
-        <summary>{{ "Шаблоны"|tr }} · {{ "Документация"|tr }}{% if copilot_enabled %} · {{ "Помощник ИИ"|tr }}{% endif %}</summary>
-        {% if copilot_enabled %}
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap items-center gap-2">
-            <button type="button"
-                    class="thread-copilot-btn"
-                    data-copilot-draft="draft_support">
-              {{ "ИИ-черновик · Поддержка (по docs)"|tr }}
-            </button>
-            <button type="button"
-                    class="thread-copilot-btn thread-copilot-btn--sales"
-                    data-copilot-draft="draft_sales">
-              {{ "ИИ-черновик · Продажа"|tr }}
-            </button>
-          </div>
-          <span class="text-xs text-slate-500">{{ "Подставит ответ в редактор — перед отправкой можно поправить"|tr }}</span>
-        </div>
-        <div class="text-xs text-slate-600" role="status" data-copilot-status hidden></div>
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-blue-700" data-copilot-sources hidden></div>
-        {% endif %}
-
+        <summary>{{ "Шаблоны"|tr }} · {{ "Документация"|tr }}</summary>
         {% if !quick_templates.is_empty() %}
         <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5" data-quick-templates>
           <div class="flex flex-wrap items-center gap-2" data-quick-template-buttons>
