@@ -52,7 +52,7 @@ def compare(left, right):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--steps", type=int, required=True, choices=(8, 40))
+    parser.add_argument("--steps", type=int, required=True, choices=(4, 8, 40))
     parser.add_argument("--other", type=Path)
     args = parser.parse_args()
     base = load(args.directory, args.steps)

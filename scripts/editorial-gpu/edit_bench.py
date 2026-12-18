@@ -146,7 +146,7 @@ if __name__ == "__main__":
     from PIL import Image, ImageStat
 
     trial = re.fullmatch(
-        r"trial-(current|convrot|fast)-(8|40)-([a-z0-9]{1,24})", sys.argv[1]
+        r"trial-(current|convrot|fast|export|packed)-(4|8|40)-([a-z0-9]{1,24})", sys.argv[1]
     ) if len(sys.argv) > 1 else None
     suite = sys.argv[1:2] in (["suite8"], ["suite16"], ["text8"])
     api = bool(re.fullmatch("[0-9a-f]{32}",sys.argv[1]))
@@ -156,7 +156,9 @@ if __name__ == "__main__":
         if sys.argv[2:] not in ([], ["--check"]):
             raise ValueError("Invalid trial")
         steps = int(trial[2])
-        lightning = steps == 8
+        lightning = steps != 40
+        if steps == 4 and trial[1] not in ("packed", "export"):
+            raise ValueError("Invalid trial profile")
     repeat = bool(trial and trial[3].startswith(("audit", "plain")))
     strict = repeat and trial[3].startswith("audit")
     if strict:
@@ -185,8 +187,6 @@ if __name__ == "__main__":
     if lightning:
         task = sys.argv[1]
         adapter = root / f"models/lightning/Qwen-Image-Edit-2511-Lightning-{steps}steps-V1.0-bf16.safetensors"
-        if adapter.stat().st_size != 849608296:
-            raise ValueError("Missing adapter")
     if trial:
         task = sys.argv[1]
         indices = list(range(1, 17))
@@ -243,7 +243,32 @@ if __name__ == "__main__":
     if reuse:
         cached = condition_files(root, path.name, inputs, sys.argv[-1] == "--check")
     candidate = None
-    if trial and trial[1] != "current":
+    snapshot = None
+    exporting = trial and trial[1] == "export"
+    lock_path = root / "bin" / f"edit-int8-{steps}.sha256"
+    selected = api and lock_path.is_file()
+    if exporting or selected or (trial and trial[1] == "packed"):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import edit_int8
+        destination = edit_int8.folder(root, steps)
+        metadata = edit_int8.profile(path, steps)
+        if exporting:
+            if destination.exists() or destination.with_suffix(".building").exists():
+                raise FileExistsError(destination)
+            if lightning and edit_int8.digest(adapter) != metadata["adapter"]:
+                raise ValueError("Unexpected adapter checksum")
+        else:
+            if trial:
+                lock_path = Path(__file__).parent / lock_path.name
+            try:
+                snapshot = edit_int8.select(destination, metadata, lock_path)
+            except (OSError, ValueError, KeyError, TypeError):
+                if not api:
+                    raise
+                print("INT8 snapshot unavailable, using original weights", flush=True)
+    if lightning and not snapshot and adapter.stat().st_size != 849608296:
+        raise ValueError("Missing adapter")
+    if trial and trial[1] in ("convrot", "fast"):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import convrot
         candidate = convrot.checkpoint(root)
@@ -256,6 +281,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from model_cache import stop_reason, swapout
 
+    warmed = set()
     if trial:
         import resource
         import model_cache
@@ -276,7 +302,6 @@ if __name__ == "__main__":
                           capture_output=True, timeout=4).stdout.strip() == b"inactive":
             with model_cache.GGUF.open("rb") as f:
                 os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-        warmed = set()
         if candidate and trial[3].startswith("warm"):
             # Measure preparation separately, keeping its cost in the end-to-end clock.
             files = model_cache.weights(path / "text_encoder")
@@ -294,8 +319,9 @@ if __name__ == "__main__":
                 "resident_mib": model_cache.cached_mib(files),
             }))
             print("encoder prewarm seconds", prewarm_seconds, flush=True)
-        for file in model_cache.weights(path / "text_encoder") + (
-                [candidate] if candidate else model_cache.weights(path / "transformer")):
+        model_files = [candidate] if candidate else model_cache.weights(
+            destination if snapshot else path / "transformer")
+        for file in model_cache.weights(path / "text_encoder") + model_files:
             resident_mib = model_cache.cached_mib([file])
             print(file.name, "resident MiB", resident_mib, flush=True)
             if resident_mib >= file.stat().st_size >> 20:
@@ -309,7 +335,8 @@ if __name__ == "__main__":
             # Sequential read-ahead, bounded by the encoder size. Do not block
             # model construction on a 4 GiB synchronous warmup.
             with ThreadPoolExecutor(max_workers=3) as pool:
-                for file in model_cache.weights(path / "text_encoder"):
+                from model_cache import weights
+                for file in weights(path / "text_encoder"):
                     if file in warmed:
                         continue
                     with file.open("rb") as f:
@@ -401,7 +428,7 @@ if __name__ == "__main__":
 
     def warm_qwen():
         before = swapout()
-        if trial and trial[3].startswith("auditguard"):
+        if trial and (trial[3].startswith("auditguard") or exporting or snapshot):
             model_cache.reserve_trial_cache(before)
         # Keep read-ahead bounded; never write into or change the shared Qwen model.
         modelroot = Path("/opt/models/qwen4-atx-4.6")
@@ -437,6 +464,17 @@ if __name__ == "__main__":
         print("qwen page warm seconds", round(time.monotonic() - t, 2), flush=True)
 
     class Packed(nn.Module):
+        @classmethod
+        def empty(cls, layer):
+            obj = cls.__new__(cls)
+            nn.Module.__init__(obj)
+            obj.shape = layer.weight.shape
+            groups = layer.weight.numel() // 128
+            obj.register_buffer("weight", torch.empty(groups, 128, dtype=torch.int8, device="meta"))
+            obj.register_buffer("scale", torch.empty(groups, 1, dtype=dtype, device="meta"))
+            obj.bias = layer.bias
+            return obj
+
         def __init__(self, layer):
             super().__init__()
             self.shape = layer.weight.shape
@@ -500,6 +538,15 @@ if __name__ == "__main__":
                 os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
 
     class ByStep(nn.Module):
+        @classmethod
+        def empty(cls, layer, length, channels):
+            obj = cls.__new__(cls)
+            nn.Module.__init__(obj)
+            obj.register_buffer("values", torch.empty(length, channels, layer.out_features,
+                                                      device="meta", dtype=dtype))
+            obj.n = 0
+            return obj
+
         def __init__(self, layer, temb):
             super().__init__()
             self.values = layer(temb)
@@ -521,6 +568,12 @@ if __name__ == "__main__":
             cfg.max_shift,
         ) != (256, 8192, 0.5, 0.9):
             raise RuntimeError("Unsupported schedule")
+        mu = calculate_shift(1280 * 720 // 256, 256, 8192, 0.5, 0.9)
+        scheduler.set_timesteps(
+            sigmas=np.linspace(1.0, 1 / steps, steps), device=device, mu=mu
+        )
+        if snapshot:
+            return None
         with safe_open(
             candidate or next(folder.glob("*-00001-of-*.safetensors")), framework="pt", device="cpu"
         ) as f:
@@ -534,10 +587,6 @@ if __name__ == "__main__":
                 },
                 assign=True,
             )
-        mu = calculate_shift(1280 * 720 // 256, 256, 8192, 0.5, 0.9)
-        scheduler.set_timesteps(
-            sigmas=np.linspace(1.0, 1 / steps, steps), device=device, mu=mu
-        )
         pairs = (
             torch.stack([scheduler.timesteps, scheduler.timesteps * 0], dim=1).to(dtype)
             / 1000
@@ -552,6 +601,9 @@ if __name__ == "__main__":
                 QwenImageTransformer2DModel.load_config(folder)
             )
         temb = prepare(net, scheduler, folder)
+        if snapshot:
+            return edit_int8.read(destination, snapshot, net.to(dtype=dtype), Packed,
+                                  ByStep, scheduler, finish_encoder, mark)
         # Pack each block into one pinned region. Individual pin_memory()
         # allocations round 18/72 MiB matrices up to 32/128 MiB on this runtime.
         pools = {}
@@ -720,6 +772,19 @@ if __name__ == "__main__":
         pipe.transformer = load_transformer(
             pipe.scheduler, None if reuse else finish_encoder
         )
+        if trial and trial[1] == "current" and trial[3].startswith("auditguard"):
+            import edit_int8
+            probes = {}
+            held = []
+            for block in pipe.transformer.transformer_blocks:
+                edit_int8.protect(block, Packed, probes, held)
+            del probes, block
+            print("G128 buffers relocated", len(held), flush=True)
+            mark("guard")
+        if exporting:
+            mark("export_start")
+            edit_int8.write(destination, metadata, pipe.transformer, Packed, ByStep, pipe.scheduler)
+            mark("export_done")
         if trace:
             pipe.transformer.register_forward_pre_hook(trace.inputs, with_kwargs=True)
             if trial[1] == "fast" and trial[3].startswith("auditguard"):
@@ -841,6 +906,6 @@ if __name__ == "__main__":
         if trial:
             preloader.shutdown()
             model_cache.release(model_cache.weights(path / "text_encoder"))
-            model_cache.release(model_cache.weights(path / "transformer"))
+            model_cache.release(model_cache.weights(destination if snapshot else path / "transformer"))
             if candidate:
                 model_cache.release([candidate])
