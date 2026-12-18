@@ -90,15 +90,21 @@ def transform(tensors, reference, *, decode):
             data = zlib.compress(memoryview(residual.numpy()), level=1)
             result[key] = torch.frombuffer(bytearray(data), dtype=torch.uint8)
         else:
-            if tensor.dtype != torch.uint8 or tensor.ndim != 1:
-                raise ValueError("Invalid INT8 residual")
-            inflater = zlib.decompressobj()
-            raw = inflater.decompress(memoryview(tensor.numpy()), ref.numel() + 1)
-            if not inflater.eof or inflater.unused_data or len(raw) != ref.numel():
-                raise ValueError("Invalid INT8 residual length")
-            restored = torch.frombuffer(bytearray(raw), dtype=torch.int8).view_as(ref)
+            restored = inflate(tensor, ref)
             result[key] = restored.add_(ref)
     return result
+
+
+def inflate(tensor, ref):
+    import torch
+    import zlib
+    if tensor.dtype != torch.uint8 or tensor.ndim != 1:
+        raise ValueError("Invalid INT8 residual")
+    inflater = zlib.decompressobj()
+    raw = inflater.decompress(memoryview(tensor.numpy()), ref.numel() + 1)
+    if not inflater.eof or inflater.unused_data or len(raw) != ref.numel():
+        raise ValueError("Invalid INT8 residual length")
+    return torch.frombuffer(bytearray(raw), dtype=torch.int8).view_as(ref)
 
 
 def shared_chunk(base, i):
@@ -243,7 +249,7 @@ def protect(block, packed, probes, held):
         layer.weight = replacement.view_as(layer.weight)
 
 
-def read(directory, manifest, net, packed, by_step, scheduler, finish_encoder, mark):
+def read(directory, manifest, net, packed, by_step, scheduler, finish_encoder, mark, cache=None):
     from concurrent.futures import ThreadPoolExecutor
     from safetensors.torch import load_file
     import torch
@@ -272,8 +278,12 @@ def read(directory, manifest, net, packed, by_step, scheduler, finish_encoder, m
     def prepare(i):
         p = verified_chunk(directory, manifest, i)
         tensors = load_file(p, device="cpu")
+        ref = shared_chunk(base, i) if base and i else tensors
+        if cache is not None and i:
+            cache[i] = {k:v.clone() for k,v in ref.items() if v.dtype != torch.int8}
         if base and i:
-            tensors = transform(tensors, shared_chunk(base, i), decode=True)
+            tensors = transform(tensors, ref, decode=True)
+            del ref
             retire_base(base, i)
         return p, tensors
 

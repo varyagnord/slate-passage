@@ -135,13 +135,13 @@ class DeltaTests(unittest.TestCase):
         class Packed(t.nn.Module):
             def __init__(self):
                 super().__init__()
-                self.weight = t.randint(-128, 128, (2, 128), dtype=t.int8)
-                self.scale = t.randn(2, 1, dtype=t.bfloat16)
+                self.register_buffer("weight",t.randint(-128, 128, (2, 128), dtype=t.int8))
+                self.register_buffer("scale", t.randn(2, 1, dtype=t.bfloat16))
 
         class Table(t.nn.Module):
             def __init__(self):
                 super().__init__()
-                self.values = t.zeros(8, 2, 1, dtype=t.bfloat16)
+                self.register_buffer("values", t.zeros(8, 2, 1, dtype=t.bfloat16))
 
         net = t.nn.Module()
         net.register_buffer("shared", t.ones(4, dtype=t.bfloat16))
@@ -154,16 +154,19 @@ class DeltaTests(unittest.TestCase):
         ):
             root = Path(tmp)
             (root / "models").mkdir()
+            snapshots = {}
             for steps in (8, 4, 40):
                 directory = cache.folder(root, steps)
                 profile = dict(steps=steps, adapter=cache.ADAPTER[steps])
                 for block in net.transformer_blocks:
                     block[3].weight.add_(31)
                     block[12].values = t.ones(steps, 2, 1, dtype=t.bfloat16)
+                    block[13].values = t.zeros(steps, 2, 1, dtype=t.bfloat16)
                 scheduler = SimpleNamespace(timesteps=t.arange(steps))
                 cache.write(directory, profile, net, Packed, Table, scheduler)
                 lock = cache.digest(directory / "manifest.json")
                 manifest = cache.validate(directory, profile, lock)
+                snapshots[steps] = (directory, manifest, {k:v.clone() for k,v in net.state_dict().items()})
                 if steps == 8:
                     self.assertNotIn("delta", manifest)
                     continue
@@ -176,3 +179,17 @@ class DeltaTests(unittest.TestCase):
                     self.assertEqual(restored[prefix+"12.values"].shape[0], steps)
                 with self.assertRaises(ValueError):
                     cache.base_info(directory, profile, "0"*64)
+
+            from hot_weights import update
+            folder, info, _ = snapshots[8]
+            shared = {}
+            for i in range(1,61):
+                data = load_file(cache.verified_chunk(folder,info,i))
+                shared[i] = {k:v for k,v in data.items() if v.dtype != t.int8}
+            old, prev, _ = snapshots[40]
+            for n in (4,8,40,8,4,40):
+                dest, manifest, expected = snapshots[n]
+                update(net,shared,old,prev,dest,manifest)
+                for k,v in net.state_dict().items():
+                    self.assertTrue(t.equal(v,expected[k]), k)
+                old,prev = dest,manifest

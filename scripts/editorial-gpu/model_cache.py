@@ -79,8 +79,8 @@ def swapout():
     return int(Path("/proc/vmstat").read_text().split("pswpout ")[1].split()[0])
 
 
-def idle():
-    for port in (11640, 11641):
+def idle(ports=(11640, 11641)):
+    for port in ports:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
         try:
             conn.request("GET", "/slots")

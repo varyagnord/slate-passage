@@ -142,7 +142,7 @@ def validate(home, argv, source=None, profile=None):
     return out, src, prompt, path
 
 
-if __name__ == "__main__":
+def run(hot=None):
     from PIL import Image, ImageStat
 
     trial = re.fullmatch(
@@ -249,7 +249,11 @@ if __name__ == "__main__":
     snapshot = None
     exporting = trial and trial[1] == "export"
     lock_path = root / "bin" / f"edit-int8-{steps}.sha256"
-    selected = api and lock_path.is_file()
+    if hot is not None:
+        if not api:
+            raise ValueError("Invalid resident job")
+        lock_path = Path(__file__).parent / lock_path.name
+    selected = api and (hot is not None or lock_path.is_file())
     if exporting or selected or (trial and trial[1] == "packed"):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import edit_int8
@@ -266,7 +270,7 @@ if __name__ == "__main__":
             try:
                 snapshot = edit_int8.select(destination, metadata, lock_path)
             except (OSError, ValueError, KeyError, TypeError):
-                if not api:
+                if not api or hot is not None:
                     raise
                 print("INT8 snapshot unavailable, using original weights", flush=True)
     if lightning and not snapshot and adapter.stat().st_size != 849608296:
@@ -366,8 +370,9 @@ if __name__ == "__main__":
                 for job in group:
                     job.result()
 
+    warm = hot is not None and hot.net is not None
     preloader = ThreadPoolExecutor(max_workers=1)
-    first_read = preloader.submit(lambda: None if reuse else preheat())
+    first_read = preloader.submit(lambda: None if reuse or warm else preheat())
     import numpy as np
     import torch
     if strict:
@@ -390,7 +395,7 @@ if __name__ == "__main__":
     dtype = torch.bfloat16
     if (
         "3090" not in torch.cuda.get_device_name(0)
-        or torch.cuda.mem_get_info()[0] < 21 * 2**30
+        or (not warm and torch.cuda.mem_get_info()[0] < 21 * 2**30)
     ):
         raise RuntimeError("GPU0 unavailable")
     stats = {}
@@ -541,6 +546,7 @@ if __name__ == "__main__":
                 os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
 
     class ByStep(nn.Module):
+        modulation = True
         @classmethod
         def empty(cls, layer, length, channels):
             obj = cls.__new__(cls)
@@ -548,15 +554,17 @@ if __name__ == "__main__":
             obj.register_buffer("values", torch.empty(length, channels, layer.out_features,
                                                       device="meta", dtype=dtype))
             obj.n = 0
+            obj.passes = passes
             return obj
 
         def __init__(self, layer, temb):
             super().__init__()
             self.values = layer(temb)
             self.n = 0
+            self.passes = passes
 
         def forward(self, x):
-            val = self.values[self.n // passes]
+            val = self.values[self.n // self.passes]
             self.n += 1
             return val
 
@@ -606,7 +614,7 @@ if __name__ == "__main__":
         temb = prepare(net, scheduler, folder)
         if snapshot:
             return edit_int8.read(destination, snapshot, net.to(dtype=dtype), Packed,
-                                  ByStep, scheduler, finish_encoder, mark)
+                                  ByStep, scheduler, finish_encoder, mark, hot.base if hot else None)
         # Pack each block into one pinned region. Individual pin_memory()
         # allocations round 18/72 MiB matrices up to 32/128 MiB on this runtime.
         pools = {}
@@ -720,7 +728,10 @@ if __name__ == "__main__":
             preloader.shutdown()
         from safetensors.torch import load_file, save_file
 
-        if reuse:
+        if warm:
+            pipe.text_encoder = hot.encode()
+            mark("encoder_restored")
+        elif reuse:
             conditions = [load_file(p, device="cuda:0") for p in cached]
         else:
             with ExitStack() as stack:
@@ -740,6 +751,8 @@ if __name__ == "__main__":
             if trial:
                 torch.cuda.synchronize()
                 model_cache.release(model_cache.weights(path / "text_encoder"))
+            if hot:
+                evict((path / "text_encoder").glob("*.safetensors"))
             mark("encoder")
 
         def finish_encoder():
@@ -766,15 +779,30 @@ if __name__ == "__main__":
                     )
                 conditions.append(args)
             mark("encoded")
+            if hot:
+                hot.park(pipe.text_encoder)
             pipe.text_encoder = None
             gc.collect()
             torch.cuda.empty_cache()
             evict((path / "text_encoder").glob("*.safetensors"))
             mark("released")
 
-        pipe.transformer = load_transformer(
-            pipe.scheduler, None if reuse else finish_encoder
-        )
+        if warm:
+            finish_encoder()
+            prepare(hot.net, pipe.scheduler, path / "transformer")
+            pipe.transformer = hot.switch(destination, snapshot, pipe.scheduler)
+            mark("switched")
+        else:
+            pipe.transformer = load_transformer(
+                pipe.scheduler, None if reuse else finish_encoder
+            )
+            if hot:
+                hot.remember(pipe.transformer, destination, snapshot)
+        tables = [m for m in pipe.transformer.modules() if getattr(m, "modulation", False) is True]
+        for table in tables:
+            table.passes = passes
+        if hot and len(tables) != 120:
+            raise RuntimeError("Missing G128 tables")
         if trial and trial[1] == "current" and trial[3].startswith("auditguard"):
             import edit_int8 as guard
             probes = {}
@@ -811,18 +839,16 @@ if __name__ == "__main__":
                 mark(prefix + "step_" + str(i + 1))
             if trial and idx == (0 if steps <= 8 else len(cases) - 3) and i == 0:
                 tasks.append(warming.submit(warm_qwen))
-            if not trial and i == steps//2-1 and idx == len(cases) - 1 and not (suite and int8):
+            if hot is None and not trial and i == steps//2-1 and idx == len(cases) - 1 and not (suite and int8):
                 tasks.append(warming.submit(warm_qwen))
             if i == steps-1:
                 if not all(
                     m.n == steps*passes
-                    for m in pipe.transformer.modules()
-                    if isinstance(m, ByStep)
+                    for m in tables
                 ):
                     raise RuntimeError("Unexpected schedule")
-                for m in pipe.transformer.modules():
-                    if isinstance(m, ByStep):
-                        m.n = 0
+                for m in tables:
+                    m.n = 0
                 if idx == len(cases) - 1:
                     pipe.transformer = None
                     gc.collect()
@@ -912,3 +938,7 @@ if __name__ == "__main__":
             model_cache.release(model_cache.weights(destination if snapshot else path / "transformer"))
             if candidate:
                 model_cache.release([candidate])
+
+
+if __name__ == "__main__":
+    run()

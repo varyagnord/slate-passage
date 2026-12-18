@@ -38,7 +38,7 @@ def store(path,value):
     tmp.write_text(json.dumps(value))
     tmp.replace(path)
 
-def tick():
+def tick(resident=False, preferred=None):
     if pending.exists():
         info=json.loads(pending.read_bytes())
         key=uuid.UUID(info['key']).hex
@@ -77,7 +77,7 @@ def tick():
             if not any(run.iterdir()):
                 run.rmdir()
         return
-    if Path('/run/miro-art-window').exists():
+    if not resident and Path('/run/miro-art-window').exists():
         return
     profile=os.environ.get("MIRO_ART_PROFILE","z")
     if profile != "z":
@@ -93,7 +93,7 @@ def tick():
     if turn.exists():
         turn.unlink()
     else:
-        editing=art_queue.claim_edit(home,key)
+        editing=art_queue.claim_edit(home,key,preferred)
         if editing:
             job,prompt,source=editing
             if source.startswith(b'{'):
@@ -150,4 +150,19 @@ def tick():
     print(key)
 
 if __name__=='__main__':
-    tick()
+    import fcntl
+    with (home/"jobs"/".relay.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        window = Path("/run/miro-art-window").exists()
+        if sys.argv[1:] == []:
+            if not window:
+                tick()
+        elif window and sys.argv[1:] == ["deliver"]:
+            if pending.exists():
+                tick()
+        elif window and len(sys.argv)==3 and sys.argv[1]=="next" and sys.argv[2] in ("0","4","8","40"):
+            if pending.exists():
+                raise RuntimeError("Previous lease still open")
+            tick(True,int(sys.argv[2]))
+        else:
+            raise ValueError("Invalid relay mode")

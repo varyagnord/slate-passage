@@ -2,6 +2,7 @@
 import fcntl
 import hashlib
 import json
+import os
 import runtime
 from pathlib import Path
 import shutil
@@ -70,10 +71,23 @@ def ensure_snapshot(folder, plan):
         manifest = json.loads((BASE/'z-bf16.lock.json').read_bytes())['files']
         if not all(valid(packed/k,*item) for k,item in manifest.items()):
             raise RuntimeError("Invalid BF16 cache digest")
+    g128 = plan["profile"] == "edit" and (BASE/"edit-g128-only").is_file()
+    if g128:
+        import edit_int8 as codec
+        for steps in (8, 4, 40):
+            directory = codec.folder(ROOT.parent, steps)
+            info = codec.select(directory, codec.profile(folder, steps),
+                                BASE/f"edit-int8-{steps}.sha256")
+            for i in range(61):
+                file = codec.verified_chunk(directory, info, i)
+                with file.open("rb") as stream:
+                    os.posix_fadvise(stream.fileno(),0,0,os.POSIX_FADV_DONTNEED)
     retained = []
     for name,size,expected in plan['files']:
         if Path(name).is_absolute() or '..' in Path(name).parts:
             raise ValueError(name)
+        if g128 and name.startswith('transformer/') and name.endswith(('.safetensors','.safetensors.index.json')):
+            continue
         if compact and name.startswith('transformer/'):
             continue
         url=f"https://huggingface.co/{plan['model']}/resolve/{plan['revision']}/{name}"

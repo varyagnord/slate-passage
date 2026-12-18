@@ -57,6 +57,9 @@ script="$home/bin/cover.py"
 if [[ $1 =~ ^[a-f0-9]{32}$ && -f $home/jobs/$1.avif ]];then
   script="$home/bin/edit_bench.py"
 fi
+if [[ $1 =~ ^[a-f0-9]{32}$ && -f $home/bin/resident.py ]]; then
+  script="$home/bin/resident.py"
+fi
 case "$1" in
   edit8|edit16|editpair) script="$home/bin/edit_bench.py" ;;
 esac

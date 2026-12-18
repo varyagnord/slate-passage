@@ -27,6 +27,7 @@ def queue(home):
             created INTEGER NOT NULL, updated INTEGER NOT NULL, result BLOB,
             UNIQUE(owner,idem))""")
         db.execute("CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, source BLOB NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS edit_profile(id TEXT PRIMARY KEY, steps INTEGER NOT NULL)")
         db.execute("BEGIN IMMEDIATE")
         now = int(time.time())
         db.execute("DELETE FROM jobs WHERE updated<? AND state IN ('expired','cancelled','failed')", (now-86400,))
@@ -35,6 +36,7 @@ def queue(home):
                           (state IN ('queued','running') AND updated<?)""", (now, now-3600, now-1200))
         yield db
         db.execute("DELETE FROM inputs WHERE id NOT IN (SELECT id FROM jobs WHERE state IN ('queued','running'))")
+        db.execute("DELETE FROM edit_profile WHERE id NOT IN (SELECT id FROM inputs)")
         db.commit()
     finally:
         db.close()
@@ -65,6 +67,10 @@ def command(home, action, owner, key, prompt=None, source=None):
                        (job,owner,key,digest,prompt,now,now))
             if source:
                 db.execute("INSERT INTO inputs VALUES(?,?)",(job,source))
+                steps = json.loads(source)["steps"] if source.startswith(b"{") else 40
+                if type(steps) != int or steps not in (4,8,40):
+                    raise ValueError("Invalid steps")
+                db.execute("INSERT INTO edit_profile VALUES(?,?)",(job,steps))
             return job
         if action == "cancel":
             db.execute("""UPDATE jobs SET state='cancelled', prompt=NULL, updated=?
@@ -90,12 +96,15 @@ def claim(home, batch):
         return [(r["id"],r["prompt"]) for r in rows]
 
 
-def claim_edit(home, batch):
+def claim_edit(home, batch, preferred=None):
     if not (home / "jobs/images.sqlite").exists():
         return None
     with queue(home) as db:
         row=db.execute("""SELECT j.id,j.prompt,i.source FROM jobs j JOIN inputs i ON i.id=j.id
-                  WHERE j.state='queued' ORDER BY j.created,j.rowid LIMIT 1""").fetchone()
+                  LEFT JOIN edit_profile p ON p.id=j.id
+                  WHERE j.state='queued'
+                  ORDER BY CASE WHEN j.created<=? THEN 0 WHEN p.steps=? THEN 1 ELSE 2 END,
+                           j.created,j.rowid LIMIT 1""", (int(time.time())-30, preferred)).fetchone()
         if not row:
             return None
         db.execute("UPDATE jobs SET state='running',batch=?,updated=? WHERE id=?",

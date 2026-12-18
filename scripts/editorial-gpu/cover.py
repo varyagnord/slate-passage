@@ -82,7 +82,7 @@ def publish(run, count, revision):
     marker.replace(run / ".complete")
 
 
-def main():
+def main(hot=None):
     home = Path.home() / "miro-art"
     name, profile, plain, briefs = job(home, sys.argv[1])
     run = home / "results" / name
@@ -109,9 +109,12 @@ def main():
         return
     if sys.argv[2:]:
         raise ValueError("Unexpected options")
+    warm = hot is not None and "pipe" in hot
+    if hot is not None and (base or (warm and hot["revision"] != plan["revision"])):
+        raise ValueError("Unexpected resident profile")
     stop = Event()
     pool = ThreadPoolExecutor(max_workers=1)
-    ahead = pool.submit(prime, weights(path / "text_encoder"), 2048, 320, stop=stop)
+    ahead = None if warm else pool.submit(prime, weights(path / "text_encoder"), 2048, 320, stop=stop)
     import torch
 
     torch.manual_seed(416)
@@ -120,7 +123,7 @@ def main():
 
     if (
         "3090" not in torch.cuda.get_device_name(0)
-        or torch.cuda.mem_get_info()[0] < 21 * 2**30
+        or (not warm and torch.cuda.mem_get_info()[0] < 21 * 2**30)
     ):
         raise RuntimeError("GPU0 unavailable")
     run.mkdir(mode=0o700, parents=True)
@@ -140,28 +143,34 @@ def main():
     from diffusers import ZImagePipeline, ZImageTransformer2DModel
     from transformers import Qwen3Model
 
-    ahead.result()
-    encoder = Qwen3Model.from_pretrained(
-        path / "text_encoder",
-        dtype=torch.bfloat16,
-        local_files_only=True,
-        use_safetensors=True,
-        use_kernels=False,
-        device_map="cuda",
-    )
-    mark("encoder_load")
-    ahead = pool.submit(prime, weights(folder), 1024, 320, stop=stop)
-    pipe = ZImagePipeline.from_pretrained(
-        path,
-        transformer=None,
-        text_encoder=encoder,
-        torch_dtype=torch.bfloat16,
-        local_files_only=True,
-        use_safetensors=True,
-        low_cpu_mem_usage=True,
-    )
-    del encoder
-    mark("pipeline_init")
+    if warm:
+        pipe = hot["pipe"]
+        pipe.scheduler = type(pipe.scheduler).from_config(pipe.scheduler.config)
+        for tensor in hot["parked"]:
+            tensor.data = tensor.data.cuda()
+    else:
+        ahead.result()
+        encoder = Qwen3Model.from_pretrained(
+            path / "text_encoder",
+            dtype=torch.bfloat16,
+            local_files_only=True,
+            use_safetensors=True,
+            use_kernels=False,
+            device_map="cuda",
+        )
+        mark("encoder_load")
+        ahead = pool.submit(prime, weights(folder), 1024, 320, stop=stop)
+        pipe = ZImagePipeline.from_pretrained(
+            path,
+            transformer=None,
+            text_encoder=encoder,
+            torch_dtype=torch.bfloat16,
+            local_files_only=True,
+            use_safetensors=True,
+            low_cpu_mem_usage=True,
+        )
+        del encoder
+        mark("pipeline_init")
     with torch.inference_mode():
         encoded = [
             pipe.encode_prompt(
@@ -174,21 +183,32 @@ def main():
             for idx, q in enumerate(briefs)
         ]
     mark("encode_batch")
-    pipe.text_encoder = None
-    gc.collect()
-    torch.cuda.empty_cache()
-    mark("encoder_release")
-    release(weights(path / "text_encoder"))
-    ahead.result()
-    pipe.transformer = ZImageTransformer2DModel.from_pretrained(
-        folder,
-        local_files_only=True,
-        use_safetensors=True,
-        torch_dtype=torch.bfloat16,
-        device_map={"": "cuda:0"},
-        low_cpu_mem_usage=True,
-    )
-    pipe.vae.to("cuda")
+    if hot is not None:
+        from hot_weights import blocks
+        if not warm:
+            hot["parked"] = blocks(pipe.text_encoder, 1536 << 20)
+        for tensor in hot["parked"]:
+            tensor.data = tensor.data.cpu()
+        torch.cuda.empty_cache()
+    if not warm:
+        if hot is None:
+            pipe.text_encoder = None
+        gc.collect()
+        torch.cuda.empty_cache()
+        mark("encoder_release")
+        release(weights(path / "text_encoder"))
+        ahead.result()
+        pipe.transformer = ZImageTransformer2DModel.from_pretrained(
+            folder,
+            local_files_only=True,
+            use_safetensors=True,
+            torch_dtype=torch.bfloat16,
+            device_map={"": "cuda:0"},
+            low_cpu_mem_usage=True,
+        )
+        pipe.vae.to("cuda")
+        if hot is not None:
+            hot.update(pipe=pipe, revision=plan["revision"])
     mark("remaining_weights")
     load_seconds = round(time.monotonic() - t, 2)
     print("load_seconds", load_seconds, run.name, flush=True)
@@ -204,11 +224,12 @@ def main():
     )
     # Give the GGUF room before restoring llama-server. Avoid demand paging on SATA.
     release(weights(folder) + weights(path / "vae"))
-    restore = pool.submit(prime, [GGUF, VISION], 20480, 320, stop=stop)
+    restore = None if hot is not None else pool.submit(prime, [GGUF, VISION], 20480, 320, stop=stop)
     sizes = [(1280, 720)] * len(briefs)
     # Record events on the current stream without synchronizing each denoising step.
     events = {}
 
+    handles = []
     def track(module, label):
         def stamp():
             event = torch.cuda.Event(enable_timing=True)
@@ -221,8 +242,8 @@ def main():
         def leave(*_):
             events[label][-1].append(stamp())
 
-        module.register_forward_pre_hook(enter)
-        module.register_forward_hook(leave)
+        handles.append(module.register_forward_pre_hook(enter))
+        handles.append(module.register_forward_hook(leave))
 
     track(pipe.transformer, "transformer")
     track(pipe.vae.decoder, "decoder")
@@ -268,10 +289,15 @@ def main():
         stats["bytes"] = (run / f"cover-{i}.avif").stat().st_size
         (run / f"timing-{i}.json").write_text(json.dumps(stats))
         print(json.dumps(stats), flush=True)
+    for hook in handles:
+        hook.remove()
     publish(run, len(briefs), plan["revision"])
     print("outputs_ready_seconds", round(time.monotonic() - start, 3), flush=True)
     from concurrent.futures import TimeoutError
 
+    if hot is not None:
+        pool.shutdown()
+        return
     try:
         restore.result(timeout=100)
     except TimeoutError:
