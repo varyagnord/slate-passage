@@ -1,3 +1,4 @@
+import {closeHistory} from '@tiptap/pm/history';
 import {composeTools,moduleRef,magicPaste} from './compose-tools.mjs';
 import {picker,shortcuts} from './symbols.mjs';
 import {Editor} from '@tiptap/core';
@@ -393,17 +394,75 @@ export function mount(field,key,url){
       return editor.chain().focus().insertContent([{type:'privateScreen',attrs:{id:draft.id}},{type:'text',text:' '}]).run()
     },
     editableRange(){
-      if(source||!dm)return null;
-      const {from,to,empty}=editor.state.selection,doc=editor.state.doc;
-      const start=empty?1:from,end=empty?doc.content.size-1:to;
-      if(start>=end)return false;
-      let unsafe=false;
-      doc.nodesBetween(start,end,n=>{if(n.isAtom&&!n.isText||n.marks.length||!n.isText&&n.type.name!=='paragraph')unsafe=true});
-      if(unsafe||!doc.resolve(start).sameParent(doc.resolve(end)))return false;
-      return {text:doc.textBetween(start,end),apply:text=>{
-        if(editor.state.doc!==doc)return false;
-        editor.view.dispatch(editor.state.tr.insertText(text,start,end));editor.view.focus();return true
-      }}
+      if(!dm)return null;
+      const raw=source, value=field.value, doc=editor.state.doc;
+      const sel=editor.state.selection;
+      const partial=raw?field.selectionStart!==field.selectionEnd:!sel.empty&&!sel.node;
+      const start=partial?(raw?field.selectionStart:sel.from):0;
+      const end=partial?(raw?field.selectionEnd:sel.to):(raw?value.length:doc.content.size);
+      const slots=[];
+      let gap='';
+      const anchors=[];
+      function collect(text,pos,marks=[]){
+        const left=Math.max(0,start-pos),right=Math.min(text.length,end-pos);
+        if(left>=right)return;
+        const fragment=text.slice(left,right),body=fragment.trim();
+        if(!body){gap+=fragment;return}
+        const from=pos+left+fragment.indexOf(body);
+        const prefix=gap+fragment.slice(0,fragment.indexOf(body));
+        slots.push({from,to:from+body.length,body,marks,prefix:slots.length?prefix:''});
+        gap=fragment.slice(fragment.indexOf(body)+body.length)
+      }
+      // Only text positions enter the request. Non-text nodes stay in the document.
+      function scan(text,pos,marks,pattern){
+        let offset=0;
+        for(const m of text.matchAll(pattern)){
+          collect(text.slice(offset,m.index),pos+offset,marks);
+          gap+=m[0].includes('\n')?'\n':' … ';
+          offset=m.index+m[0].length
+        }
+        collect(text.slice(offset),pos+offset,marks)
+      }
+      if(raw){
+        scan(value,0,[],/^```[^]*?^```[^\n]*|`[^`\n]*`|\[\[screen-[^\]]+\]\]|!?\[[^\]\n]*\]\([^\n]*?\)|https?:\/\/[^\s]+|<[^>]+>|^[ \t]*(?:[-+*>]|\d+\.)[ \t]+|\*+|~~|__|\r?\n/gim)
+      }else{
+        doc.nodesBetween(start,end,(n,pos)=>{
+          if(n.type.name==='privateScreen'||n.type.name==='moduleRef'){
+            anchors.push({index:slots.length,label:tr(n.type.name==='privateScreen'?'Скриншот':'Модуль')});
+            gap='';return false
+          }
+          if(n.type.spec.code||n.marks.some(m=>m.type.spec.code||m.attrs.title==='module-video')){
+            gap+=' … ';return false
+          }
+          if(n.isText)scan(n.text,pos,n.marks,/https?:\/\/[^\s]+|\r?\n/gi);
+          else if(n.isTextblock||n.type.name==='hardBreak')gap='\n\n';
+          else if(n.isAtom){gap='\n⋯\n';return false}
+        })
+      }
+      if(!slots.length)return false;
+      const parts=slots.map(s=>s.body);
+      const valid=()=>!editor.isDestroyed&&source===raw&&field.value===value&&(raw||editor.state.doc.eq(doc));
+      return {parts,anchors,valid,text:parts.join(''),prefixes:slots.map(s=>s.prefix),
+        apply(next){
+          if(!valid()||next.length!==slots.length)return false;
+          let result=value;
+          const tr=raw?null:closeHistory(editor.state.tr);
+          for(let i=slots.length-1;i>=0;i--){
+            const {from,to,marks,body}=slots[i];
+            if(next[i]===body)continue;
+            if(raw)result=result.slice(0,from)+next[i]+result.slice(to);
+            else tr.replaceWith(from,to,editor.schema.text(next[i],marks))
+          }
+          if(!raw)result=editor.storage.markdown.manager.serialize(tr.doc.toJSON());
+          if(field.maxLength>0&&result.length>field.maxLength)return false;
+          if(raw){
+            field.setRangeText(result,0,value.length,'preserve');
+            field.dispatchEvent(new Event('input',{bubbles:true}));field.focus()
+          }else{
+            editor.view.dispatch(tr);editor.view.dispatch(closeHistory(editor.state.tr));editor.view.focus()
+          }
+          return true
+        }}
     },
     insertText(text){return !source && symbol(text)},
     insertImage,

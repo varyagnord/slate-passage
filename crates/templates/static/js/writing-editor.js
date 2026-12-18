@@ -157,15 +157,19 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
   }
   function replace(result) {
     if (!result || field.value !== result.value) return;
+    if(result.range){
+      clearSuggestion();
+      status.textContent=result.range.apply(result.parts)?'':'Правка не применена. Проверьте длину и текущее содержимое сообщения.';
+      return
+    }
     if (result.value.length - (result.end - result.start) + result.text.length > field.maxLength) {
       status.textContent = 'С этим изменением текст превысит допустимую длину.';
       return;
     }
-    if(dm&&(result.range||result.inline)){
+    if(dm&&result.inline){
       if(result.inline&&!field.miro?.atEnd())return clearSuggestion();
       clearSuggestion();
-      if(result.range)result.range.apply(result.text);
-      else field.miro.insertText(result.text);
+      field.miro.insertText(result.text);
       status.textContent='';return
     }
     field.setRangeText(result.text, result.start, result.end, 'end');
@@ -280,8 +284,8 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     button.addEventListener('click', async () => {
       clearSuggestion();
       const value = field.value;
-      const range=dm&&field.hidden?field.miro?.editableRange():null;
-      if(range===false){status.textContent=tr('Выделите обычный текст без карточек и форматирования');return}
+      const range=dm?field.miro?.editableRange():null;
+      if(dm&&!range){status.textContent=tr('Добавьте текст сообщения');return}
       const partial = field.selectionStart !== field.selectionEnd;
       const start = partial ? field.selectionStart : 0;
       const end = partial ? field.selectionEnd : value.length;
@@ -303,19 +307,60 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
       status.textContent = 'Готовим вариант…';
       try {
         if (custom) research.querySelector('[data-edit-stop]').hidden = false;
-        const {text, proofs} = custom ? await writingRequest('/admin/blog/revise', {
+        const {text, proofs, parts} = custom ? await writingRequest('/admin/blog/revise', {
           instruction, query, text: original, draft: form.dataset.blogDraft || null, post: form.dataset.blogPost || null
         }, request.signal) : await writingRequest(form.dataset.assistant, {
-          operation: button.dataset.edit, text: original, before: value.slice(Math.max(0, start - 1200), start),
+          operation: button.dataset.edit, text: range?.parts.length>1?undefined:original, before: range?'':value.slice(Math.max(0, start - 1200), start),
+          parts:range?.parts.length>1?range.parts:undefined,
         }, request.signal);
         if (request.signal.aborted || pending !== request || field.value !== value) return;
+        if(range){
+          if(!range.valid())return;
+          const revised=range.parts.length===1?[text]:parts;
+          if(!Array.isArray(revised)||revised.length!==range.parts.length||
+             revised.some(t=>typeof t!=='string'||!t.trim()||/[\r\n\0]|\[\[screen-/.test(t.trim())))throw Error();
+          const next=revised.map(t=>t.trim());
+          if(next.every((t,i)=>t===range.parts[i])){
+            status.textContent='Помощник не предложил изменений.';return
+          }
+          edit={value,range,parts:next};
+          const left=dialog.querySelector('[data-writing-original]'),right=dialog.querySelector('[data-writing-revised]');
+          left.replaceChildren();right.replaceChildren();
+          let anchor=0;
+          function showAnchors(index){
+            while(range.anchors[anchor]?.index===index){
+              const {label}=range.anchors[anchor++];
+              for(const column of [left,right]){
+                const caption=document.createElement('span');
+                caption.className='mw-review-anchor';
+                caption.textContent=label;column.append(caption)
+              }
+            }
+          }
+          for(const [i,old] of range.parts.entries()){
+            showAnchors(i);
+            const replacement=next[i],prefix=range.prefixes[i];
+            if(range.anchors[anchor-1]?.index!==i){left.append(prefix);right.append(prefix)}
+            if(old===replacement){left.append(old);right.append(old);continue}
+            let a=0,b=0;
+            const size=Math.min(old.length,replacement.length);
+            while(a<size&&old[a]===replacement[a])a++;
+            while(b<size-a&&old.at(-1-b)===replacement.at(-1-b))b++;
+            for(const [column,content] of [[left,old],[right,replacement]]){
+              const span=document.createElement('span');
+              showChanges(span,content,a,b);column.append(span)
+            }
+          }
+          showAnchors(next.length);
+          status.textContent='';dialog.showModal();return
+        }
         if (text.trim() === original.trim()) {
           status.textContent = 'Помощник не предложил изменений.';
           return;
         }
         review.replaceChildren();
         if (proofs?.length) showProofs(review, proofs, false);
-        edit = {value, start:range?0:start, end:range?original.length:end, text, proofs, range};
+        edit = {value, start, end, text, proofs};
         let prefix = 0, suffix = 0;
         const max = Math.min(original.length, text.length);
         while (prefix < max && original[prefix] === text[prefix]) prefix++;

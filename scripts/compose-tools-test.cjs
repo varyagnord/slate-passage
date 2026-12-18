@@ -93,6 +93,40 @@ const fixture=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="
   assert.equal(await page.locator('#examples .mc-group').count(),1);
   await page.evaluate(()=>document.querySelector('#examples').remove());
   console.log('PASS #, Shift-Enter and adjacent cards');
+  // Copy editing must never serialize embedded objects into the model prompt.
+  const input=page.locator('[data-thread-compose] textarea[name=body]');
+  await input.evaluate(f=>f.miro.focus());
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+b');
+  await page.keyboard.insertText('Important');
+  await page.keyboard.press('Control+b');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('After');
+  const before=await input.inputValue();
+  assert.match(before,/module-ref/);
+  const spans=await input.evaluate(f=>{
+    const edit=f.miro.editableRange();
+    if(!edit.apply(edit.parts.map(t=>t.toUpperCase())))throw Error('Rejected a valid edit');
+    return edit.parts
+  });
+  assert.deepEqual(spans,['PRIVATE TEXT','Important','After']);
+  assert.equal(await input.inputValue(),before.replace('Important','IMPORTANT').replace('After','AFTER'));
+  assert.equal(await doc(1).locator('strong').last().innerText(),'IMPORTANT');
+  await page.keyboard.press('Control+z');
+  assert.equal(await input.inputValue(),before);
+  await doc(1).evaluate(d=>{
+    const t=Array.from(d.querySelectorAll('strong')).at(-1).firstChild;
+    window.getSelection().setBaseAndExtent(t,0,t,t.length)
+  });
+  await page.waitForFunction(()=>document.querySelector('[data-thread-compose] textarea').miro.editableRange()?.text==='Important');
+  assert.equal(await input.evaluate(f=>{
+    const edit=f.miro.editableRange();
+    f.miro.insertText('Changed');
+    return edit.apply(['Stale'])
+  }),false);
+  assert.match(await input.inputValue(),/Changed/);
+  console.log('PASS formatted DM, module position, one undo, explicit selection and stale result');
   assert.deepEqual(errors,[]);
   console.log('PASS templates, localized reaction strip, AI isolation, preview, text-only output and safe module links');
  }finally{await browser.close()}

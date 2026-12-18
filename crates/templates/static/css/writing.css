@@ -271,3 +271,6 @@ dialog.mc-picker{width:min(980px,95vw);max-width:95vw;max-height:92dvh;overflow:
 .mw-shot-frame.mw-shot-full img{max-width:none;max-height:none;cursor:zoom-out}
 .mw-shot-viewer button{color:white;background:#314059;border:1px solid #ffffff50;min-width:48px;height:44px;border-radius:22px;font-size:1.2rem;padding-inline:16px;cursor:pointer}
 .mw-shot-viewer button:focus-visible{outline:2px solid white;outline-offset:2px}
+
+.mw-review-anchor{display:flex;align-items:center;gap:8px;margin:12px 0;color:#51647e;font-size:.78rem}
+.mw-review-anchor::before,.mw-review-anchor::after{content:"";flex:1;height:1px;background:#dce4ee}
