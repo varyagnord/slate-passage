@@ -95,7 +95,10 @@ const fixture=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="
   console.log('PASS #, Shift-Enter and adjacent cards');
   // Copy editing must never serialize embedded objects into the model prompt.
   const input=page.locator('[data-thread-compose] textarea[name=body]');
-  await input.evaluate(f=>f.miro.focus());
+  // Tiptap schedules commands.focus() on the next frame. Wait for the
+  // contenteditable itself before sending shortcuts under CPU load.
+  await doc(1).focus();
+  await page.waitForFunction(()=>document.activeElement?.matches('[data-thread-compose] .mw-doc'));
   await page.keyboard.press('Control+End');
   await page.keyboard.press('Enter');
   await page.keyboard.press('Control+b');

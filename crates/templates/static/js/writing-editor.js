@@ -129,13 +129,28 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
   const status = controls.querySelector('[data-writing-status]');
   const hint = controls.querySelector('[data-writing-suggestion]');
   const dialog = controls.querySelector('[data-writing-dialog]');
-  let timer, pending, suggestion, edit;
+  let timer, pending, suggestion, edit, completionRequest;
+  const seller = dm && form.hasAttribute('data-seller-assist');
+  const stream = seller && document.getElementById('thread-messages');
+  const quote = () => seller ? form.querySelector('[data-quote-excerpt-input]')?.value || '' : '';
+  const revision = () => seller ? JSON.stringify([
+    stream?.querySelector('li[data-message-id]:last-of-type')?.dataset.messageId,
+    form.querySelector('[data-quote-id-input]')?.value, quote()
+  ]) : '';
+  if (stream) {
+    const observer = new MutationObserver(() => {
+      if (suggestion || completionRequest) clearSuggestion();
+    });
+    observer.observe(stream, {childList:true});
+    const bar = form.querySelector('[data-quote-bar]');
+    if (bar) observer.observe(bar, {attributes:true, attributeFilter:['hidden'], childList:true, subtree:true});
+  }
 
   function clearSuggestion() {
     clearTimeout(timer);
     pending?.abort();
     if (research) research.querySelector('[data-edit-stop]').hidden = true;
-    pending = undefined;
+    pending = completionRequest = undefined;
     if(dm&&suggestion)field.miro?.ghost('');
     suggestion = undefined;
     hint.hidden = true;
@@ -157,6 +172,7 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
   }
   function replace(result) {
     if (!result || field.value !== result.value) return;
+    if (result === suggestion && result.revision !== revision()) return clearSuggestion();
     if(result.range){
       clearSuggestion();
       status.textContent=result.range.apply(result.parts)?'':'Правка не применена. Проверьте длину и текущее содержимое сообщения.';
@@ -197,14 +213,17 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     const clean=dm?value.replace(/\[\[screen-[a-f0-9-]+\]\]/g,'').trimStart():value;
     if(clean.length<12)return;
     const request = new AbortController();
-    pending = request;
+    const context = revision();
+    pending = completionRequest = request;
     try {
       const {text} = await writingRequest(form.dataset.assistant,
-        {operation: 'complete', text: clean.slice(-1200), before: clean.slice(-3500, -1200)}, request.signal);
+        {operation: 'complete', text: clean.slice(-1200), before: clean.slice(-3500, -1200), ...(seller ? {quote:quote()} : {})}, request.signal);
       if (request.signal.aborted || pending !== request || field.value !== value ||
           completionOffset() !== start || (document.activeElement !== field && !field.miro?.atEnd())) return;
+      if (context !== revision() || !text?.trim()) return;
       const suffix=dm&&/\s$/.test(value)?text.trimStart():text;
-      suggestion = {value, start, end: start, text:suffix};
+      if (field.maxLength > 0 && value.length + suffix.length > field.maxLength) return;
+      suggestion = {value, start, end: start, text:suffix, revision:context};
       if(dm&&field.miro?.ghost(suffix)){
         suggestion.inline=true;
         status.textContent='';
@@ -216,6 +235,7 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     } catch (error) {
       if (!request.signal.aborted) status.textContent = 'Подсказки временно недоступны.';
     } finally {
+      if (completionRequest === request) completionRequest = undefined;
       if (pending === request) pending = undefined;
     }
   }

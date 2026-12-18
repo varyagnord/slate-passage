@@ -657,8 +657,8 @@ pub async fn seller_assist(
     if !owned {
         return Err(AppError::NotFound);
     }
-    if input.is_seller_draft() {
-        return writing::seller_draft_reply(&state, seller, thread, input).await;
+    if input.is_seller_draft() || input.operation == writing::Operation::Complete {
+        return writing::seller_reply(&state, seller, thread, input).await;
     }
     writing::conversation(&state, seller, thread, input).await
 }
