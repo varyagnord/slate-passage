@@ -209,6 +209,25 @@ def cached_mib(files):
     return pages * mmap.PAGESIZE // MIB
 
 
+def reserve_trial_cache(before):
+    """Retire inactive Z encoder pages only if a trial cannot fit the Qwen read."""
+    if not WINDOW.is_file() or (ROOT / "jobs/pending.json").exists() or stop_reason(False, before):
+        return
+    try:
+        free = int(Path("/proc/meminfo").read_text().split("MemFree:")[1].split()[0]) // 1024
+        targets = [GGUF, VISION]
+        missing = sum((p.stat().st_size + MIB - 1) // MIB for p in targets) - cached_mib(targets)
+        if free >= missing + 3328:
+            return
+        base = ROOT / "models/z"
+        shards = [p for p in base.glob("*/text_encoder/*.safetensors")
+                  if p.is_file() and p.resolve() == p and p.stat().st_uid == os.getuid()]
+        if WINDOW.is_file() and not (ROOT / "jobs/pending.json").exists() and not stop_reason(False, before):
+            release(shards)
+    except (OSError, IndexError, ValueError):
+        print("Skipping optional cache reservation", flush=True)
+
+
 def background(limit):
     if limit not in (8192, 20480):
         raise ValueError("Unexpected budget")

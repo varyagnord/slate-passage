@@ -50,3 +50,53 @@ class ConvRotTests(unittest.TestCase):
             # Products and sums fit exactly in FP32 for these random test vectors.
             expected = ((q.float() @ w.float().T) * (sx * scale.T)).bfloat16()
             t.testing.assert_close(kernels.linear(x, w, scale, None), expected, rtol=0, atol=0)
+
+    def test_full_sequence(self):
+        t = self.torch
+        if not t.cuda.is_available():
+            self.skipTest("CUDA required")
+        from convrot_kernels import project
+
+        # Actual image token count at 1280x720, including the reference.
+        for m,k,n in ((7728,12288,3072), (7728,3072,3072), (7728,3072,12288)):
+            q = t.randint(-128,128,(m,k),device="cuda",dtype=t.int8)
+            w = t.randint(-128,128,(n,k),device="cuda",dtype=t.int8)
+            q[0].fill_(-128)
+            w[0].fill_(-128)
+            u = t.ones(m,device="cuda")
+            v = t.ones((n,1),device="cuda")
+            def run():
+                return project(q,w,u,v,None,t.empty((m,n),device="cuda",dtype=t.bfloat16))
+            baseline = run()
+            for _ in range(12):
+                self.assertTrue(t.equal(run(),baseline))
+            a = t.tensor([0,1,127,128,129,m-2,m-1])
+            b = t.tensor([0,1,63,127,128,n-2,n-1])
+            expected = q[a].cpu().long() @ w[b].cpu().long().T
+            t.testing.assert_close(baseline[a[:,None],b].cpu(),expected.float().bfloat16(),
+                                   rtol=0,atol=0)
+            del baseline, q, w
+
+    def test_projection_guard(self):
+        from unittest.mock import patch
+        import trial_guard
+
+        t = self.torch
+        def fixture():
+            return self.cv.Rotated(t.zeros((16, 256), dtype=t.int8),
+                                   t.ones(16, 1), None, None, fast=True)
+
+        with patch.object(trial_guard, "inconsistent", side_effect=[0, 1, 0]):
+            net = t.nn.Sequential(fixture(), fixture())
+            before = [layer.q for layer in net]
+            held = trial_guard.check_projections(net)
+            self.assertIs(net[0].q, before[0])
+            self.assertIs(held[0], before[1])
+            self.assertIsNot(net[1].q, before[1])
+            self.assertTrue(t.equal(net[1].q, before[1]))
+        with patch.object(trial_guard, "inconsistent", return_value=1):
+            layer = fixture()
+            old = layer.q
+            with self.assertRaisesRegex(RuntimeError, "Unstable replacement"):
+                trial_guard.check_projections(layer)
+            self.assertIs(layer.q, old)

@@ -157,6 +157,10 @@ if __name__ == "__main__":
             raise ValueError("Invalid trial")
         steps = int(trial[2])
         lightning = steps == 8
+    repeat = bool(trial and trial[3].startswith(("audit", "plain")))
+    strict = repeat and trial[3].startswith("audit")
+    if strict:
+        os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
     job_file_editorial = api and (root/"jobs"/(sys.argv[1]+".editorial")).is_file()
     refs = []
     preserve = None
@@ -336,6 +340,12 @@ if __name__ == "__main__":
     first_read = preloader.submit(lambda: None if reuse else preheat())
     import numpy as np
     import torch
+    if strict:
+        torch.manual_seed(416)
+        np.random.seed(416)
+        torch.backends.cudnn.benchmark = False
+        torch.backends.cudnn.deterministic = True
+        torch.use_deterministic_algorithms(True, warn_only=True)
     from accelerate import init_empty_weights
     from diffusers import QwenImageEditPlusPipeline, QwenImageTransformer2DModel
     from diffusers.pipelines.qwenimage.pipeline_qwenimage_edit_plus import (
@@ -354,6 +364,12 @@ if __name__ == "__main__":
     ):
         raise RuntimeError("GPU0 unavailable")
     stats = {}
+    trace = None
+    if repeat:
+        from trial_trace import TrialTrace
+        trace = TrialTrace(out)
+        cases.append(cases[6])
+        indices.append(7)
     if trial:
         print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(), flush=True)
 
@@ -385,6 +401,8 @@ if __name__ == "__main__":
 
     def warm_qwen():
         before = swapout()
+        if trial and trial[3].startswith("auditguard"):
+            model_cache.reserve_trial_cache(before)
         # Keep read-ahead bounded; never write into or change the shared Qwen model.
         modelroot = Path("/opt/models/qwen4-atx-4.6")
         files = [
@@ -702,6 +720,12 @@ if __name__ == "__main__":
         pipe.transformer = load_transformer(
             pipe.scheduler, None if reuse else finish_encoder
         )
+        if trace:
+            pipe.transformer.register_forward_pre_hook(trace.inputs, with_kwargs=True)
+            if trial[1] == "fast" and trial[3].startswith("auditguard"):
+                from trial_guard import check_projections
+                quarantined = check_projections(pipe.transformer, thorough=steps == 40)
+                mark("guard")
         pipe.vae.to(device)
         torch.cuda.empty_cache()
         mark("weights")
@@ -711,6 +735,8 @@ if __name__ == "__main__":
         expected = pipe.scheduler.timesteps.clone()
 
         def step(p, i, t, kw):
+            if trace:
+                trace.record(f"step_{i+1}", latent=kw["latents"])
             if i == 0 and not torch.equal(expected, p.scheduler.timesteps):
                 raise RuntimeError("Schedule changed")
             if i == 0 or (i + 1) % 5 == 0:
@@ -739,6 +765,9 @@ if __name__ == "__main__":
         for idx, ((img, _), args) in enumerate(zip(cases, conditions, strict=True)):
             prefix = f"case_{offset + idx + 1:02}_" if suite or lightning or trial else ""
             torch.cuda.reset_peak_memory_stats()
+            seed = 415 + indices[idx] if trial or (lightning and not api) else 416 + offset + idx
+            if trace:
+                trace.begin(idx+1, seed, img, args)
             mark(prefix + "start")
             latent = pipe(
                 output_type="latent",
@@ -748,9 +777,7 @@ if __name__ == "__main__":
                 height=720,
                 true_cfg_scale=1.0 if lightning else 4.0,
                 num_inference_steps=steps,
-                generator=torch.Generator(device=device).manual_seed(
-                    415 + indices[idx] if lightning and not api else 416 + offset + idx
-                ),
+                generator=torch.Generator(device=device).manual_seed(seed),
                 callback_on_step_end=step,
             ).images
             mark(prefix + "render")
@@ -780,8 +807,14 @@ if __name__ == "__main__":
                 raise RuntimeError("Invalid result")
             if preserve is not None:
                 image=Image.composite(cases[i][0],image,preserve)
+            filename = (f"{offset + i + 1:02}.avif" if suite or trial else
+                        f"{indices[i]:02}.avif" if lightning and not api else
+                        "cover-0.avif" if api else "edited.avif")
+            if trace:
+                trace.index = i+1
+                trace.record("output", pixels=pixels, rgb=hashlib.sha256(image.tobytes()).hexdigest())
             image.save(
-                out / (f"{indices[i]:02}.avif" if lightning and not api else f"{offset + i + 1:02}.avif" if suite or trial else ("cover-0.avif" if api else "edited.avif")),
+                out / filename,
                 format="PNG" if api and not job_file_editorial else "AVIF", quality=86,
             )
             if suite:

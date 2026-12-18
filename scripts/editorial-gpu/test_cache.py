@@ -107,3 +107,38 @@ class SwapGuardTests(unittest.TestCase):
             for background in (True, False):
                 self.assertEqual(cache.stop_reason(background,100), "pressure")
                 self.assertIsNone(cache.stop_reason(background,101))
+
+
+class TrialCacheTests(unittest.TestCase):
+    def test_release_inactive_encoder_only_when_needed(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home).resolve()
+            window = root / "window"
+            window.touch()
+            pending = root / "jobs/pending.json"
+            pending.parent.mkdir()
+            shard = root / "models/z/rev/text_encoder/model.safetensors"
+            shard.parent.mkdir(parents=True)
+            shard.touch()
+            (shard.parent / "other.safetensors").symlink_to(shard)
+            with (patch.object(cache, "ROOT", root), patch.object(cache, "WINDOW", window),
+                  patch.object(cache, "GGUF", shard), patch.object(cache, "VISION", shard),
+                  patch.object(cache, "cached_mib", return_value=0),
+                  patch.object(cache, "stop_reason", return_value=None) as reason,
+                  patch.object(Path, "read_text", return_value="MemFree: 100 kB") as info,
+                  patch.object(cache, "release") as release):
+                cache.reserve_trial_cache(0)
+                release.assert_called_once_with([shard])
+                release.reset_mock()
+                info.return_value = "MemFree: 9999999 kB"
+                cache.reserve_trial_cache(0)
+                info.return_value = "MemFree: 100 kB"
+                pending.touch()
+                cache.reserve_trial_cache(0)
+                pending.unlink()
+                reason.return_value = "pressure"
+                cache.reserve_trial_cache(0)
+                reason.return_value = None
+                window.unlink()
+                cache.reserve_trial_cache(0)
+                release.assert_not_called()
