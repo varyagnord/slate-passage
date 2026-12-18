@@ -145,10 +145,18 @@ def validate(home, argv, source=None, profile=None):
 if __name__ == "__main__":
     from PIL import Image, ImageStat
 
+    trial = re.fullmatch(
+        r"trial-(current|convrot|fast)-(8|40)-([a-z0-9]{1,24})", sys.argv[1]
+    ) if len(sys.argv) > 1 else None
     suite = sys.argv[1:2] in (["suite8"], ["suite16"], ["text8"])
     api = bool(re.fullmatch("[0-9a-f]{32}",sys.argv[1]))
     lightning = sys.argv[1] in ("light4", "light8")
     steps = int(sys.argv[1][-1]) if lightning else 40
+    if trial:
+        if sys.argv[2:] not in ([], ["--check"]):
+            raise ValueError("Invalid trial")
+        steps = int(trial[2])
+        lightning = steps == 8
     job_file_editorial = api and (root/"jobs"/(sys.argv[1]+".editorial")).is_file()
     refs = []
     preserve = None
@@ -175,7 +183,30 @@ if __name__ == "__main__":
         adapter = root / f"models/lightning/Qwen-Image-Edit-2511-Lightning-{steps}steps-V1.0-bf16.safetensors"
         if adapter.stat().st_size != 849608296:
             raise ValueError("Missing adapter")
-    if lightning and not api:
+    if trial:
+        task = sys.argv[1]
+        indices = list(range(1, 17))
+        manifest = json.loads((root / "bin/edit-cases.json").read_bytes())
+        if len(manifest) != 16:
+            raise ValueError("Invalid trial size")
+        inputs = []
+        for i, row in enumerate(manifest, 1):
+            source = root / f"experiments/convrot/cases/{i:02}.avif"
+            if (row["id"] != i or row["seed"] != 415+i or source.is_symlink()
+                    or source.stat().st_size > 2097152
+                    or hashlib.sha256(source.read_bytes()).hexdigest() != row["sha256"]):
+                raise ValueError("Invalid trial fixtures")
+            inputs.append((source, row["instruction"]))
+        plan = json.loads((root / "bin/models.lock.json").read_bytes())
+        rev = next(m["revision"] for m in plan if m["profile"] == "edit")
+        path = root / "models/edit" / rev
+        out = root / "results" / task
+        if (not re.fullmatch("[a-f0-9]{40}", rev)
+                or (path / ".ready").read_text().strip() != rev
+                or not (root / "models/.runtime").is_file()
+                or out.is_symlink() or out.exists()):
+            raise ValueError("Missing model or duplicate trial")
+    elif lightning and not api:
         indices = [1,4,8,13,14,16]
         sources = [root / f"experiments/cases/{i:02}.avif" for i in indices]
         inputs = [(src, read_prompt(src)) for src in sources]
@@ -207,19 +238,87 @@ if __name__ == "__main__":
     reuse = suite and task == "suite16"
     if reuse:
         cached = condition_files(root, path.name, inputs, sys.argv[-1] == "--check")
+    candidate = None
+    if trial and trial[1] != "current":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import convrot
+        candidate = convrot.checkpoint(root)
     if sys.argv[-1] == "--check":
         sys.exit(0)
     out.mkdir(mode=0o700)
-    int8 = api or lightning or sys.argv[1] in ("edit8", "suite8", "text8")
+    int8 = bool(trial) or api or lightning or sys.argv[1] in ("edit8", "suite8", "text8")
     start = time.monotonic()
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from model_cache import stop_reason, swapout
 
+    if trial:
+        import resource
+        import model_cache
+        group = Path("/sys/fs/cgroup") / Path("/proc/self/cgroup").read_text().strip().split("::")[-1].lstrip("/")
+        if (group / "memory.swap.max").read_text().strip() != "0":
+            raise RuntimeError("Run trials with MemorySwapMax=0")
+        swap_start = swapout()
+        if not model_cache.WINDOW.is_file() or model_cache.available() < 12288:
+            raise RuntimeError("Missing exclusive GPU window or insufficient headroom")
+        if candidate and trial[1] == "fast":
+            # Optional locally extracted distribution headers for Triton's Python helper.
+            inc = Path(__file__).resolve().parent / "headers/usr/include"
+            if inc.is_dir():
+                os.environ["C_INCLUDE_PATH"] = os.pathsep.join(
+                    [str(inc / f"python{sys.version_info.major}.{sys.version_info.minor}"), str(inc)]
+                )
+        if subprocess.run(["systemctl", "is-active", "qwen4-red@0"],
+                          capture_output=True, timeout=4).stdout.strip() == b"inactive":
+            with model_cache.GGUF.open("rb") as f:
+                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        warmed = set()
+        if candidate and trial[3].startswith("warm"):
+            # Measure preparation separately, keeping its cost in the end-to-end clock.
+            files = model_cache.weights(path / "text_encoder")
+            free = int(Path("/proc/meminfo").read_text().split("MemFree:")[1].split()[0]) // 1024
+            budget = min(free - 6144, model_cache.available() - 12288, 16384)
+            if budget < 4096:
+                raise RuntimeError("Not enough physical memory for the warm trial")
+            model_cache.prime(files, budget, 240)
+            if swapout() != swap_start:
+                model_cache.release(files)
+                raise RuntimeError("Swap activity during warmup")
+            prewarm_seconds = round(time.monotonic() - start, 3)
+            (out / "prewarm.json").write_text(json.dumps({
+                "seconds": prewarm_seconds, "budget_mib": budget,
+                "resident_mib": model_cache.cached_mib(files),
+            }))
+            print("encoder prewarm seconds", prewarm_seconds, flush=True)
+        for file in model_cache.weights(path / "text_encoder") + (
+                [candidate] if candidate else model_cache.weights(path / "transformer")):
+            resident_mib = model_cache.cached_mib([file])
+            print(file.name, "resident MiB", resident_mib, flush=True)
+            if resident_mib >= file.stat().st_size >> 20:
+                warmed.add(file)
+
     # Overlap the first encoder read with importing the CUDA runtime. Limit the
     # working set to one shard and keep all reads inside our service cgroup.
     def preheat():
         before = swapout()
+        if candidate:
+            # Sequential read-ahead, bounded by the encoder size. Do not block
+            # model construction on a 4 GiB synchronous warmup.
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                for file in model_cache.weights(path / "text_encoder"):
+                    if file in warmed:
+                        continue
+                    with file.open("rb") as f:
+                        size = file.stat().st_size
+                        for begin in range(0, size, 96 << 20):
+                            free = int(Path("/proc/meminfo").read_text().split("MemFree:")[1].split()[0])
+                            if free < 4096 * 1024 or stop_reason(False, before):
+                                return
+                            jobs = [pool.submit(touch, f.fileno(), pos, min(size-pos, 8 << 20))
+                                    for pos in range(begin, min(begin+(96 << 20), size), 8 << 20)]
+                            for job in jobs:
+                                job.result()
+            return
         first = next(iter(sorted((path / "text_encoder").glob("*.safetensors"))))
         with first.open("rb") as f, ThreadPoolExecutor(max_workers=3) as pool:
             size = min(first.stat().st_size, 4096 << 20)
@@ -255,6 +354,9 @@ if __name__ == "__main__":
     ):
         raise RuntimeError("GPU0 unavailable")
     stats = {}
+    if trial:
+        print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(), flush=True)
+
 
     def mark(label):
         torch.cuda.synchronize()
@@ -264,6 +366,16 @@ if __name__ == "__main__":
             torch.cuda.max_memory_allocated() >> 20,
             torch.cuda.max_memory_reserved() >> 20,
         ]
+        if trial:
+            metrics = dict(worker_swap=int((group / "memory.swap.current").read_text()), t=stats[label][0], stage=label, rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                available=model_cache.available(), psi=model_cache.psi("memory"), swap=swapout()-swap_start,
+                read_bytes=int(Path("/proc/self/io").read_text().split("read_bytes: ")[1].split()[0]))
+            with (out / "metrics.jsonl").open("a") as log:
+                print(json.dumps(metrics), file=log)
+            # The worker must not be swappable. A host-wide counter includes
+            # unrelated services; stop at 1 MiB host writes or low headroom.
+            if metrics["swap"] * os.sysconf("SC_PAGE_SIZE") >= 1 << 20 or metrics["available"] < 8192:
+                raise RuntimeError("Memory pressure, stopping trial")
         print(label, stats[label], flush=True)
         (out / "stats.json").write_text(json.dumps(stats))
 
@@ -291,6 +403,9 @@ if __name__ == "__main__":
                         .split("MemAvailable:")[1]
                         .split()[0]
                     )
+                    if trial and int(Path("/proc/meminfo").read_text().split("MemFree:")[1].split()[0]) < 3072 * 1024:
+                        print("Low free memory, stopping prefetch", flush=True)
+                        return
                     if mem < 5 * 1024 * 1024 or stop_reason(False, before):
                         print("prefetch paused", size, flush=True)
                         return
@@ -389,7 +504,7 @@ if __name__ == "__main__":
         ) != (256, 8192, 0.5, 0.9):
             raise RuntimeError("Unsupported schedule")
         with safe_open(
-            next(folder.glob("*-00001-of-*.safetensors")), framework="pt", device="cpu"
+            candidate or next(folder.glob("*-00001-of-*.safetensors")), framework="pt", device="cpu"
         ) as f:
             net.time_text_embed.load_state_dict(
                 {
@@ -424,6 +539,13 @@ if __name__ == "__main__":
         pools = {}
         from safetensors.torch import load_file
         adapters = load_file(adapter) if lightning else {}
+        if candidate:
+            loaded = convrot.load(net, candidate, temb, ByStep, adapters, finish_encoder,
+                                  ahead, trial[1] == "fast", mark)
+            model_cache.release([candidate])
+            torch.cuda.empty_cache()
+            mark("convrot_loaded")
+            return loaded
         todo = set(net.state_dict())
         count = 0
         for i, shard in enumerate(sorted(folder.glob("*.safetensors"))):
@@ -520,8 +642,9 @@ if __name__ == "__main__":
         pipe.set_progress_bar_config(disable=True)
         mark("pipeline")
         conditions = []
-        first_read.result()
-        preloader.shutdown()
+        if not candidate:
+            first_read.result()
+            preloader.shutdown()
         from safetensors.torch import load_file, save_file
 
         if reuse:
@@ -538,6 +661,12 @@ if __name__ == "__main__":
                     use_safetensors=True,
                     use_kernels=False,
                 ).eval()
+            if candidate:
+                first_read.result()
+                preloader.shutdown()
+            if trial:
+                torch.cuda.synchronize()
+                model_cache.release(model_cache.weights(path / "text_encoder"))
             mark("encoder")
 
         def finish_encoder():
@@ -586,7 +715,9 @@ if __name__ == "__main__":
                 raise RuntimeError("Schedule changed")
             if i == 0 or (i + 1) % 5 == 0:
                 mark(prefix + "step_" + str(i + 1))
-            if i == steps//2-1 and idx == len(cases) - 1 and not (suite and int8):
+            if trial and idx == (0 if steps == 8 else len(cases) - 3) and i == 0:
+                tasks.append(warming.submit(warm_qwen))
+            if not trial and i == steps//2-1 and idx == len(cases) - 1 and not (suite and int8):
                 tasks.append(warming.submit(warm_qwen))
             if i == steps-1:
                 if not all(
@@ -606,7 +737,7 @@ if __name__ == "__main__":
 
         latents = []
         for idx, ((img, _), args) in enumerate(zip(cases, conditions, strict=True)):
-            prefix = f"case_{offset + idx + 1:02}_" if suite or lightning else ""
+            prefix = f"case_{offset + idx + 1:02}_" if suite or lightning or trial else ""
             torch.cuda.reset_peak_memory_stats()
             mark(prefix + "start")
             latent = pipe(
@@ -650,7 +781,7 @@ if __name__ == "__main__":
             if preserve is not None:
                 image=Image.composite(cases[i][0],image,preserve)
             image.save(
-                out / (f"{indices[i]:02}.avif" if lightning and not api else f"{offset + i + 1:02}.avif" if suite else ("cover-0.avif" if api else "edited.avif")),
+                out / (f"{indices[i]:02}.avif" if lightning and not api else f"{offset + i + 1:02}.avif" if suite or trial else ("cover-0.avif" if api else "edited.avif")),
                 format="PNG" if api and not job_file_editorial else "AVIF", quality=86,
             )
             if suite:
@@ -671,4 +802,12 @@ if __name__ == "__main__":
         if not api:
             (out / ".complete").write_text(digest if suite else path.name)
 
-    main()
+    try:
+        main()
+    finally:
+        if trial:
+            preloader.shutdown()
+            model_cache.release(model_cache.weights(path / "text_encoder"))
+            model_cache.release(model_cache.weights(path / "transformer"))
+            if candidate:
+                model_cache.release([candidate])
