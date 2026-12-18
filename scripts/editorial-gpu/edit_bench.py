@@ -194,8 +194,11 @@ if __name__ == "__main__":
         if len(manifest) != 16:
             raise ValueError("Invalid trial size")
         inputs = []
+        fixtures = root / "experiments/edit-cases"
+        if trial[1] in ("convrot", "fast"):
+            fixtures = root / "experiments/convrot/cases"
         for i, row in enumerate(manifest, 1):
-            source = root / f"experiments/convrot/cases/{i:02}.avif"
+            source = fixtures / f"{i:02}.avif"
             if (row["id"] != i or row["seed"] != 415+i or source.is_symlink()
                     or source.stat().st_size > 2097152
                     or hashlib.sha256(source.read_bytes()).hexdigest() != row["sha256"]):
