@@ -83,6 +83,14 @@ def run():
                 module = sql("update modules set is_demo=false,status='published',checkout_ready=true where slug='indexnow'; select id from modules where slug='indexnow'").splitlines()[-1]
                 subprocess.run(["node", "scripts/messages-test.cjs"], input=json.dumps([site, owner.cookies.get_dict(), module]), text=True, check=True)
                 return
+            if os.environ.get("MIRO_DM_TOPIC_TEST") == "1":
+                import dm_topic_fixture
+                proc.terminate()
+                proc.wait(timeout=10)
+                stream_server = dm_topic_fixture.configure(env, sql)
+                start_app()
+                dm_topic_fixture.verify(sql, site, user, stream_server)
+                return
             if os.environ.get("MIRO_LOCALE_TEST") == "1":
                 import locale_fixture
                 proc.terminate()

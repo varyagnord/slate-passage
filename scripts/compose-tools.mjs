@@ -160,7 +160,11 @@ export function composeTools({editor,field,wrap,foot,signal,node,button,insert,m
          if(!response.ok)throw Error();
          const data=await response.json();
          if(controller.signal.aborted||stale())return;
-         if(data.reason==='no_question'){note.textContent=tr('За 30 дней нет сообщений покупателя');return}
+         if(data.reason==='no_question'){note.textContent=tr('Нет сообщений покупателя');return}
+         if(data.modules){
+           context.firstChild.textContent=data.modules.map(m=>m.title).join(' · ')||tr('Нужно уточнить модуль');
+           context.lastChild.textContent=(data.resumed?tr('После перерыва · сообщений'):tr('За 30 дней · сообщений'))+' · '+data.message_count
+         }
          if(!data.text||data.engine!=='private')throw Error();
          // A model can echo the author's opening even when asked to continue.
          const continuation=text&&data.text.startsWith(text)&&/^\s/.test(data.text.slice(text.length))
@@ -169,13 +173,14 @@ export function composeTools({editor,field,wrap,foot,signal,node,button,insert,m
          const sources=node('div','mw-reply-links');
          if(data.sources.length){
            const base=new URL(section.dataset.moduleDocsUrl,location.href);
+           const paths=data.modules?.map(m=>new URL('../'+encodeURIComponent(m.slug)+'/',base.href.replace(/\/?$/,'/')).pathname)||[base.pathname.replace(/\/$/,'')+'/'];
            sources.append(node('small','',tr('Документация для проверки')));
            for(const source of data.sources){
              const url=new URL(source.url);
-             if(url.origin!==base.origin||!url.pathname.startsWith(base.pathname.replace(/\/$/,'')+'/')||!/^https?:$/.test(url.protocol))continue;
-             const link=node('a','',source.title);link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';sources.append(link)
+             if(url.origin!==base.origin||!paths.some(path=>url.pathname.startsWith(path))||!/^https?:$/.test(url.protocol))continue;
+             const link=node('a','',data.modules?.length>1?source.module+' · '+source.title:source.title);link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';sources.append(link)
            }
-         }else sources.append(node('small','',tr('Документация не опубликована')));
+         }else if(data.modules?.length) sources.append(node('small','',tr('Документация не опубликована')));
          note.textContent='';body.append(draft,sources,use);draft.setSelectionRange(0,0);draft.scrollTop=0
        }catch{
          if(controller.signal.aborted)return;
