@@ -106,14 +106,19 @@ try {
     console.log('editor',owner.url(),await owner.locator('[data-batch]').count());
     assert.equal(await owner.locator('[data-batch]').count(),1);
     {
-      await owner.locator('[data-batch] summary').click();
-      const f=owner.locator('[data-batch] input');
+      await owner.locator('[data-batch] > summary').click();
+      const f=owner.locator('[data-batch] input[type=file]');
       const upload=rows=>f.setInputFiles({name:'data.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(rows))});
       const item={slug:'unique-draft-one',title:'Проверка',summary:'Проверка полей',content:'Тестовый черновик',price:'900'};
-      await upload([item,item]); await owner.waitForFunction(()=>document.querySelector('[data-batch] [role=status]').textContent.includes('Строка'));
-      await upload([item,{...item,slug:'unique-draft-two'}]);
-      await owner.locator('[data-batch] button').last().click();
-      await owner.waitForFunction(()=>document.querySelector('[data-batch] [role=status]').textContent.includes('Сохранено'));
+      await upload([item,item]); await owner.waitForFunction(()=>document.querySelector('[data-batch] ol').textContent.includes('Строка'));
+      await upload([item,{...item,slug:'unique-draft-two',title:'Второй модуль'}]);
+      await owner.waitForFunction(()=>document.querySelectorAll('[data-batch] ol input[type=checkbox]:checked').length===2);
+      await owner.locator('[data-batch] [data-category]').selectOption({index:1});
+      const start = owner.locator('[data-batch] [data-start]');
+      assert.ok(await start.isDisabled());
+      await owner.locator('[data-batch] [data-rights]').check();
+      await start.click();
+      await waitFor(()=>sql("select count(*) from import_rows where external_id like 'unique-draft-%' and phase='saved'")==='2');
 
       assert.equal(sql("select count(*) from modules where slug like 'unique-draft-%' and status='draft'"),'2');
     }
