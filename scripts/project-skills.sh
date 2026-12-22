@@ -9,3 +9,5 @@ while read -r repo sha paths; do
     python3 "$installer" --repo "$repo" --ref "$sha" --dest .agents/skills --path "$path"
   done
 done <.agents/sources.txt
+
+sha256sum --check .agents/local-skills.sha256

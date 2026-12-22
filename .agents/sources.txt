@@ -4,3 +4,6 @@ actionbook/rust-skills 5c40d3ad785193231b7d0dbfb8e1eb447e5edd94 skills/m10-perfo
 trailofbits/skills c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5 plugins/sharp-edges/skills/sharp-edges plugins/rust-review/skills/rust-review
 trailofbits/skills c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5 plugins/differential-review/skills/differential-review plugins/audit-context-building/skills/audit-context-building
 openai/skills 49f948faa9258a0c61caceaf225e179651397431 skills/.curated/security-threat-model
+Dammyjay93/interface-design 2f9be3206855bcb2d1d0af262c8bae25cba6658d .claude/skills/interface-design
+pbakaus/impeccable 46fe6de8d5e75961bf8c950f2b6126ca9044c7a6 .agents/skills/impeccable
+addyosmani/web-quality-skills afa8da942115f2961fdbfa80807ea0b232ff6c00 skills/accessibility skills/core-web-vitals skills/performance
