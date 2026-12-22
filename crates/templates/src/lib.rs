@@ -465,6 +465,7 @@ pub struct ReviewView {
 #[derive(Template)]
 #[template(path = "module_detail.html")]
 pub struct ModuleDetailTemplate {
+    pub specs:Vec<(String,String)>,
     pub photo:String,
     pub search_title: String,
     pub updated_iso: String,
@@ -895,13 +896,14 @@ pub struct BlogArticleTemplate {
 #[derive(Template)]
 #[template(path = "admin_blog.html")]
 pub struct AdminBlogTemplate {
+    pub inspection:String,
     pub owner: bool,
     pub rules: String,
     pub rules_revision: i64,
     pub rules_history: Vec<(i64,String,String)>,
     pub default_rules: &'static str,
     pub cover: String,
-    pub dzen: bool,
+    pub dzen: String,
     pub lang: String,
     pub ai_enabled: bool,
     pub module_options: Vec<(String, String)>,
@@ -1361,6 +1363,7 @@ pub struct PriceRuleView {
 #[derive(Template)]
 #[template(path = "seller_product.html")]
 pub struct SellerProductTemplate {
+    pub specs:Vec<SpecGroup>,
     pub test_copy: bool,
     pub extra_categories: Vec<String>,
     pub lang: String,
@@ -1697,7 +1700,7 @@ mod gallery_editor_tests {
     #[test]
     fn gallery_forms_submit_to_the_author_or_admin_route() {
         for prefix in ["/seller/modules", "/admin/modules"] {
-            let editor = SellerProductTemplate {
+            let editor = SellerProductTemplate { specs:vec![],
                 test_copy: true,
                 lang: "ru".into(),
                 item: SellerProduct { id: "example".into(), ..Default::default() },
@@ -1827,6 +1830,13 @@ pub struct SupportStages {
 }
 
 #[derive(Template)]
+#[template(path = "growth_report.html")]
+pub struct GrowthReportTemplate {
+    pub metrics: Vec<(String, i64)>,
+    pub demand: Vec<(&'static str, i64)>,
+}
+
+#[derive(Template)]
 #[template(path = "editorial_plan.html")]
 pub struct EditorialPlanTemplate {
     pub today: String,
@@ -1843,6 +1853,8 @@ pub struct EditorialPlanTemplate {
 
 #[derive(serde::Serialize,serde::Deserialize)]
 pub struct NewsConfig {
+ #[serde(default)] pub follow:bool,
+ #[serde(default="covers_default")] pub covers:bool,
  #[serde(default)] pub daily:bool,
  pub hour:i32,pub days:i32,
  #[serde(default)] pub mail:bool,
@@ -1852,6 +1864,7 @@ pub struct NewsConfig {
  #[serde(default)] pub yandex:bool,
  pub folder:String,pub query:String,pub rules:String,pub feeds:String,pub links:String,pub instructions:String,
 }
+fn covers_default() -> bool { true }
 pub struct NewsRun {
  pub time:String,pub status:String,pub note:String,pub draft:String,pub sources:Vec<(String,String,String,String)>,
 }
@@ -1923,4 +1936,23 @@ impl ScreenshotSettings {
             && (4..=10).contains(&self.speed)
             && (640..=3072).contains(&self.max_side)
     }
+}
+
+pub struct SpecGroup{pub id:i64,pub kind:String,pub label:String,pub values:Vec<(i64,String,bool)>}
+#[derive(Template)]
+#[template(path="admin_specs.html")]
+pub struct SpecDesk{pub lang:String,pub groups:Vec<SpecGroup>}
+
+#[derive(Template)]
+#[template(path="admin_press.html")]
+pub struct PressDesk{
+ pub lang:String,pub revision:i64,pub links:bool,pub plans:bool,pub refresh:bool,pub inspections:bool,
+ pub launches:String,pub releases:String,pub rows:Vec<(String,String,String,String,String,i64,i64,String)>,
+ pub queue:Vec<(String,String,String)>,pub stats:String
+}
+#[derive(Template)]
+#[template(path="admin_vk.html")]
+pub struct VkDesk{
+ pub lang:String,pub peer:i64,pub connected:bool,pub can_write:bool,pub nonce:i32,
+ pub rows:Vec<(i64,String,String)>,pub next:u32,pub previous:u32,pub offset:u32
 }

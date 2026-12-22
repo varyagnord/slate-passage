@@ -50,6 +50,7 @@ const SEARCH: &[(&str, &str)] = &[
 
 #[derive(Deserialize)]
 pub struct Signal {
+    target: Option<String>,
     kind: String,
     subject: String,
 }
@@ -63,11 +64,19 @@ pub async fn signal(
     if !matches!(event.kind.as_str(), "view" | "module" | "end" | "search")
         || event.subject.is_empty()
         || event.subject.len() > 160
-        || (event.kind == "search" && !SEARCH.iter().any(|(key, _)| *key == event.subject))
+        || (event.kind == "search" && !SEARCH.iter().any(|(key, _)| *key == event.subject.strip_prefix("miss.").unwrap_or(&event.subject)))
     {
         return Err(AppError::BadRequest("Неизвестный показатель".into()));
     }
-    if super::promotion::visitor(&s, &h).await?.is_some() {
+    if let Some(visitor)=super::promotion::visitor(&s, &h).await? {
+        if event.kind=="module" && let Some(target)=event.target.as_deref().filter(|x|x.len()<=96) {
+          sqlx::query("INSERT INTO press_visits(visitor_id,module_id,post_id)
+           SELECT $1,m.id,p.id FROM blog_posts p JOIN modules m ON m.slug=$3 AND m.status='published' AND NOT m.is_demo
+           WHERE p.slug=$2 AND p.is_published AND p.published_at<=now()
+           AND (EXISTS(SELECT FROM blog_post_modules WHERE post_id=p.id AND module_id=m.id) OR EXISTS(SELECT FROM press_links WHERE post_id=p.id AND kind='module' AND target=m.id))
+           AND NOT EXISTS(SELECT FROM press_visits WHERE visitor_id=$1 AND module_id=m.id AND post_id=p.id AND clicked_at>now()-interval '10 minutes')")
+           .bind(visitor).bind(&event.subject).bind(target).execute(&s.db).await?;
+        }
         sqlx::query("INSERT INTO editorial_daily(kind,subject)
    SELECT $1,$2 WHERE $1='search' OR EXISTS(SELECT FROM blog_posts WHERE slug=$2 AND is_published AND published_at<=now())
    ON CONFLICT(day,kind,subject) DO UPDATE SET hits=editorial_daily.hits+1")
@@ -103,7 +112,7 @@ async fn render(s: &AppState, user: Uuid, check: Option<String>) -> Result<Respo
  sqlx::query_as::<_,(String,String,i64)>("
      (SELECT 'Форум'::text,left(title,300),views_count::bigint FROM forum_topics
        WHERE NOT hidden AND replies_count=0 AND length(title)>=4 ORDER BY views_count DESC,last_post_at DESC LIMIT 6)
-     UNION ALL SELECT 'Поиск',subject,sum(hits)::bigint FROM editorial_daily WHERE kind='search'
+     UNION ALL SELECT 'Поиск',subject,sum(hits)::bigint FROM editorial_daily WHERE kind='search' AND subject NOT LIKE 'miss.%'
        AND day>=(now() AT TIME ZONE 'Europe/Moscow')::date-29 GROUP BY subject HAVING sum(hits)>=3
      UNION ALL SELECT 'Поддержка',category,count(*) FROM support_tickets WHERE created_at>=now()-interval '30 days'
        AND category IN ('order_dispute','moderation','payout','privacy_152fz','partnership') GROUP BY category HAVING count(*)>=3").fetch_all(&s.db),
@@ -233,6 +242,13 @@ pub async fn update(
     if matches!(f.action.as_str(),"add"|"move") && (due.len()!=10 || !sqlx::query_scalar::<_,bool>("SELECT CASE WHEN $1 ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND pg_input_is_valid($1,'date') THEN $1::text::date BETWEEN DATE '2020-01-01' AND DATE '2100-12-31' ELSE false END").bind(due).fetch_one(&s.db).await?){
     return Err(AppError::BadRequest("Укажите дату в календаре".into()));
  }
+    if f.action=="add" {
+        let near=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM editorial_plan WHERE author_id=$1 AND NOT archived AND similarity(lower(topic),lower($2))>0.68)").bind(user).bind(topic).fetch_one(&s.db).await?;
+        if near{return Err(AppError::BadRequest("Похожая тема уже есть в плане. Уточните задачу для читателя.".into()));}
+        if editorial::available(&s).await? && let Ok(found)=semantic(&s,user,topic).await && found.first().is_some_and(|x|x.2.parse::<i32>().unwrap_or_default()>=90){
+          return Err(AppError::BadRequest(format!("Похожая статья уже опубликована «{}». Уточните тему.",found[0].1)));
+        }
+    }
     let changed=match f.action.as_str(){
    "check"=>return render(&s,user,Some(topic.into())).await,
    "sync" if editorial::available(&s).await?=>{
@@ -252,4 +268,27 @@ pub async fn update(
         return Err(AppError::EditConflict);
     }
     Ok(no_store(Redirect::to("/admin/blog/plan")))
+}
+
+pub async fn growth(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminSession>,
+) -> Result<Response, AppError> {
+    owner(&admin)?;
+    let metrics = sqlx::query_as(include_str!("growth.sql"))
+        .bind(OWNER)
+        .fetch_all(&state.db)
+        .await?;
+    let topics = sqlx::query_as::<_, (String, i64)>(
+        "SELECT substr(subject,6),sum(hits)::bigint FROM editorial_daily
+         WHERE kind='search' AND subject LIKE 'miss.%'
+           AND day>=(now() AT TIME ZONE 'Europe/Moscow')::date-29
+         GROUP BY subject ORDER BY sum(hits) DESC,subject",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let demand = topics.into_iter().filter_map(|(key, count)| {
+        SEARCH.iter().find(|(code, _)| *code == key).map(|(_, title)| (*title, count))
+    }).collect();
+    Ok(no_store(HtmlTemplate(miropencart_templates::GrowthReportTemplate { metrics, demand })))
 }

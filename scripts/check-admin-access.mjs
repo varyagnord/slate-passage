@@ -65,6 +65,120 @@ try {
   await owner.locator('#password').fill(ownerPass);
   await owner.locator('form[action="/admin/login"] button:not([type=button])').click();
   await owner.waitForURL(site+'/admin');
+  if (process.env.GROWTH_FIXTURE) {
+    const dir=process.env.GROWTH_FIXTURE, tag='growth';
+    const report=await owner.goto(site+'/admin/growth');
+    console.log("report",report.status(),report.headers()['cache-control']);
+    assert.equal(report.status(),200);
+    assert.ok(report.headers()['cache-control'].includes('no-store'));
+    assert.equal(await owner.locator('h1').innerText(),'Рост маркетплейса');
+    await owner.screenshot({path:dir+'/report.png',fullPage:true});
+    const outsider=await actor();
+    assert.notEqual((await outsider.request.get(site+'/admin/growth',{maxRedirects:0})).status(),200);
+    await outsider.goto(site+'/en/authors/apply');
+    assert.match(await outsider.locator('h1').innerText(),/Sell/);
+    await outsider.goto(site+'/catalog?q=shippingnonexistent999');
+    assert.equal(await outsider.locator('[data-growth-miss]').count(),1);
+    await outsider.goto(site+'/authors');
+    assert.equal(await outsider.getByText('Опубликованных модулей пока нет.').count(),0);
+    await outsider.close();
+    for(const w of [1440,390,320]){
+      const pg=await actor(); await pg.setViewportSize({width:w,height:1000});
+      for(const [i,path] of ['', 'authors/apply'].entries()){
+        await pg.goto(site+'/'+path);await pg.evaluate(()=>document.fonts.ready);await pg.waitForTimeout(300);
+        console.log('screen',w,i,await pg.evaluate(()=>[document.body.scrollWidth,document.querySelector('h1')?.innerText]));
+        await pg.screenshot({path:dir+'/'+tag+i+w+'.png',fullPage:true});
+        assert.ok(await pg.evaluate(()=>document.body.scrollWidth<=innerWidth));
+        if(i===1){
+          const fields=pg.locator('[data-estimate] input');
+          await fields.nth(1).fill('3',{timeout:3000});await pg.locator('[data-estimate] select').selectOption('20');
+          assert.equal((await pg.locator('.estimate strong').innerText()).replace(/\D/g,''),'4800');
+          await fields.first().fill('-1');assert.equal(await pg.locator('.estimate strong').innerText(),'—');
+        }else{
+          await pg.locator('#task-query').fill('IndexNow');
+          await pg.locator('.task-search>.primary-button').click();
+          await pg.waitForURL(/catalog.*IndexNow/,{timeout:5000});
+        }
+      }
+      await pg.close();
+    }
+    await owner.goto(site+'/seller/modules/new');
+    console.log('editor',owner.url(),await owner.locator('[data-batch]').count());
+    assert.equal(await owner.locator('[data-batch]').count(),1);
+    {
+      await owner.locator('[data-batch] summary').click();
+      const f=owner.locator('[data-batch] input');
+      const upload=rows=>f.setInputFiles({name:'data.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(rows))});
+      const item={slug:'unique-draft-one',title:'Проверка',summary:'Проверка полей',content:'Тестовый черновик',price:'900'};
+      await upload([item,item]); await owner.waitForFunction(()=>document.querySelector('[data-batch] [role=status]').textContent.includes('Строка'));
+      await upload([item,{...item,slug:'unique-draft-two'}]);
+      await owner.locator('[data-batch] button').last().click();
+      await owner.waitForFunction(()=>document.querySelector('[data-batch] [role=status]').textContent.includes('Сохранено'));
+
+      assert.equal(sql("select count(*) from modules where slug like 'unique-draft-%' and status='draft'"),'2');
+    }
+    console.log('GROWTH PASS');
+
+  }
+
+  if (process.env.PRESS_FIXTURE==='1') {
+    await (async () => {
+      owner.setDefaultTimeout(4500);
+      console.log('links',sql("select kind,count(*) from press_links group by 1"));
+      const mod=sql("select id from modules where status='published' and not is_demo order by id limit 1");
+      sql("update newsroom set owner_id=(select id from users where username='alfa_it');update modules set current_version='9.9.9' where id='"+mod+"';");
+      for (let path of ['admin/specs','admin/autopublish/vk','admin/blog/desk','admin/newsroom','admin/blog','admin/modules/new','admin/modules/'+mod,'blog/opencart-cache-checklist','en/blog/opencart-cache-checklist','es/blog/opencart-cache-checklist']) {
+       const res=await owner.goto(site+'/'+path);
+       console.log(path,res.status(),(await owner.locator('h1').allTextContents()).join().slice(0,40));
+       assert.equal(res.status(),200);
+       if(path==='admin/blog/desk'){
+         await owner.locator('details').filter({hasText:'Автоматизация и новости модулей'}).first().locator('summary').first().click();
+         await owner.locator('[name=plans]').check();
+         await owner.getByRole('button',{name:'Сохранить настройки'}).click();
+         assert.equal(sql('select plans from press_settings'),'t');
+       }
+       if(path==='admin/specs'&&res.ok()){
+        await owner.locator('form[method="post"] [placeholder="Например, СУБД"]').fill('СУБД');
+        await owner.getByRole('button',{name:'Добавить характеристику'}).click();
+        const g=owner.locator('section').filter({hasText:'СУБД'}).last();
+        await g.locator('[name=label]').fill('PostgreSQL 19');await g.getByRole('button').click();
+        console.log('dictionary',sql("select count(*) from spec_options where label='PostgreSQL 19'"));
+       }
+       if(path.startsWith('admin/modules/') && await owner.locator('[href="#specifications"]').count()){
+        await owner.locator('[href="#specifications"]').click();
+        await owner.locator('[data-spec]').last().evaluate(e=>e.checked=true);
+        console.log('options',await owner.evaluate(()=>new FormData(document.getElementById('product-card')).get('specs')));
+       }
+       if(path.startsWith('admin/'))for(const width of [1440,390]){
+        await owner.setViewportSize({width,height:900});await owner.waitForTimeout(140);
+        console.log(width,await owner.evaluate(()=>document.documentElement.scrollWidth));
+        await owner.evaluate(()=>scrollTo(0,0));assert.equal(await owner.evaluate(()=>document.documentElement.scrollWidth),width);
+       }
+      }
+      const slug=sql("select slug from modules where id='"+mod+"'");
+      await owner.goto(site+'/admin/modules/'+mod+'#specifications');
+      const response=await owner.evaluate(async()=>{
+       const f=document.getElementById('product-card');
+
+       const choices=f.querySelectorAll('[data-spec]'); choices[choices.length-1].checked=true;
+       const body=new URLSearchParams(new FormData(f));
+       const post=async()=>{let resp=await fetch(f.action,{method:'POST',body,headers:{'X-Module-Editor':'1'}});return [resp.status,(await resp.text()).slice(0,125)]};
+       const good=await post();body.set('specs','[99999999]');const bad=await post(); return {good,bad}
+      });
+
+      assert.equal(response.good[0],200);assert.equal(response.bad[0],400);
+      for(const prefix of ['', '/en','/es']){
+       let res=await owner.goto(site+prefix+'/module/'+slug);await owner.locator('[data-module-tab=specs]').click();await owner.waitForTimeout(140);assert.equal(res.status(),200);assert.ok((await owner.locator('body').innerText()).includes('PostgreSQL 19'));
+      }
+      console.log('spec persisted',sql("select count(*) from module_specs where module_id='"+mod+"'"));
+      console.log('plan',sql("begin;update press_settings set plans=true;update ai_blog_drafts set created_at=now()-interval '2 days';insert into editorial_plan(author_id,topic,due) select owner_id,'Как подключить СБП к кассе',current_date from newsroom;"+(await import('node:fs')).readFileSync('crates/app/src/services/press_plan.sql','utf8')+";select count(*) from editorial_plan where topic='Как подключить СБП к кассе' and draft_id is not null;rollback;"));
+      await waitFor(()=>sql("select count(*) from press_events where version='9.9.9' and handled and news_id is not null")==='1');
+      assert.equal(sql("select count(*) from module_specs where module_id='"+mod+"'"),'1');
+      assert.equal(sql("select count(*) from press_events where version='9.9.9' and handled and news_id is not null"),'1');
+      console.log('events',sql("select kind,handled,news_id is not null from press_events where version='9.9.9'"));
+    })();
+    console.log('PASS press desk, specifications and release draft');
+  } else {
   const cabinet=await owner.request.get(site+'/seller/modules');
   assert.equal(cabinet.status(),200);
   assert.match(await cabinet.text(),/href="\/admin"/);
@@ -148,7 +262,14 @@ try {
     await quote.click();
     assert.ok((await testBuyer.locator('[data-reply-quote-input]').inputValue()).length);
     const editor=testBuyer.locator('[data-forum-reply-form] [data-forum-textarea]');
-    await editor.fill('Текст');await editor.selectText();await editor.press('Control+b');
+    await editor.focus();
+    const rich=testBuyer.locator('[data-forum-reply-form] .ProseMirror[contenteditable=true]');
+    await rich.waitFor({timeout:6000});
+    await rich.click();
+    await rich.press('Control+a');
+    await testBuyer.keyboard.insertText('Текст');
+    await rich.press('Control+a');
+    await rich.press('Control+b');
     assert.equal(await editor.inputValue(),'**Текст**');
     const reply=await testBuyer.locator('[data-forum-reply-form]').evaluate(el=>Object.fromEntries(new FormData(el)));
     assert.equal((await post(testBuyer,topicPath,{...reply,quoted_excerpt:'forged-quote-123'})).status(),400);
@@ -327,6 +448,7 @@ try {
   console.log('PASS mail failure invalidation and audit');
   }
   await browser.close(); browser = undefined;
+  }
 } catch(error) {
   if(process.env.PAYOUT_FIXTURE==='1'){
     // Only error headlines from the disposable database, never SQL parameters.

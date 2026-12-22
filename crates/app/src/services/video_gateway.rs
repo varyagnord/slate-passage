@@ -1147,11 +1147,13 @@ pub async fn reject_job(
 
 pub async fn worker(state: AppState) {
     loop {
+        let slot = state.priority.admit().await;
         match process_one_job(&state).await {
             Ok(true) => continue,
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "video_gateway worker error"),
         }
+        drop(slot);
         tokio::time::sleep(Duration::from_secs(4)).await;
     }
 }

@@ -183,20 +183,30 @@ whenActivated(() => {
   };
 
   // Only an allow-listed subject leaves the browser. Do not send query text or the referrer.
-  const editorialSignal = (kind,subject) => {
+  const editorialSignal = (kind,subject,target) => {
     if (!privacyAllowed || readCookieChoice() !== 'yes') return;
     fetch('/api/v1/editorial/signal',{method:'POST',keepalive:true,referrerPolicy:'no-referrer',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,subject})}).catch(()=>{});
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,subject,target})}).catch(()=>{});
   };
+  function searchTopic(value) {
+      const rules={payment:/оплат|плат[её]ж|эквайр|сбп|payment/i,cache:/кеш|кэш|cache/i,
+        delivery:/достав|shipping/i,login:/авторизац|вход|login/i,notification:/уведомлен|notification/i,
+        image:/avif|изображен|webp/i,php:/php/i,seo:/индексац|seo/i,install:/установ|install/i};
+      const found=Object.keys(rules).find(key=>rules[key].test(value));
+      return found;
+  }
   if (privacyAllowed) {
+    // Only the allowlisted topic leaves the browser, never the query.
+    const emptyResult = document.querySelector('[data-growth-miss]');
+    if (emptyResult && readCookieChoice() === 'yes') {
+      const topic = searchTopic(document.querySelector('#catalog-results input[name=q]')?.value || '');
+      if (topic) editorialSignal('search','miss.'+topic);
+    }
     document.addEventListener('submit', event=>{
       if (event.defaultPrevented || readCookieChoice() !== 'yes') return;
       const field=event.target.querySelector('input[type="search"][name="q"]');
       if (!field) return;
-      const rules={payment:/оплат|плат[её]ж|эквайр|сбп|payment/i,cache:/кеш|кэш|cache/i,
-        delivery:/достав|shipping/i,login:/авторизац|вход|login/i,notification:/уведомлен|notification/i,
-        image:/avif|изображен|webp/i,php:/php/i,seo:/индексац|seo/i,install:/установ|install/i};
-      const found=Object.keys(rules).find(key=>rules[key].test(field.value));
+      const found = searchTopic(field.value);
       if(found) editorialSignal('search',found);
     });
   }
@@ -213,7 +223,7 @@ whenActivated(() => {
       const a=e.target.closest?.('a[href]');
       if (!clicked && a && (article.contains(a)||a.closest('#blog-related-modules')) && a.origin===location.origin && /\/module\/[a-z0-9-]+\/?$/i.test(a.pathname)){
         clicked=true;
-        editorialSignal('module',slug);
+        editorialSignal('module',slug,a.pathname.split('/').filter(Boolean).pop());
       }
     });
     if ('IntersectionObserver' in window && article.lastElementChild) {

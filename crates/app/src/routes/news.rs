@@ -462,10 +462,11 @@ pub async fn save(
     let events = if let Some(graph) = graph {
         let origin = state.config.primary_origin.as_str().trim_end_matches('/');
         let canonical_url = format!("{origin}/news/{slug}");
+        let source_kind = match sqlx::query_scalar::<_,String>("SELECT kind FROM press_events WHERE news_id=$1").bind(id).fetch_optional(&mut *tx).await?.as_deref(){Some("module_new")=>"module_new",Some("module_release")=>"module_release",_=>"news"};
         crate::services::autopublish::enqueue_event(
             &state, &mut tx, &graph,
             crate::services::autopublish::EnqueueInput {
-                source_kind: "news",
+                source_kind,
                 source_id: id,
                 category_slug: String::new(),
                 title: title.to_owned(),

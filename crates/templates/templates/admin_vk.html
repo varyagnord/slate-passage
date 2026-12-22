@@ -1,0 +1,20 @@
+{% extends "admin_shell.html" %}
+{% block title %}Сообщения сообщества ВК{% endblock %}
+{% block admin_content %}
+<div class="desk space-y-4">
+<a href="/admin/autopublish">← Каналы</a>
+<h1 class="text-3xl font-bold">Сообщения ВК</h1>
+{% if !connected %}Подключите ключ сообщества.{% else %}
+{% if peer!=0 %}<a href="/admin/autopublish/vk">Все диалоги</a><h2 class="font-bold">Диалог {{ peer }}</h2>{% endif %}
+{% if rows.is_empty() %}<p>Сообщений пока нет.</p>{% endif %}
+{% for (id,text,info) in rows %}<div class="border-t py-3 wrap-anywhere">
+{% if peer==0 %}<a href="/admin/autopublish/vk?peer={{ id }}">Открыть диалог {{ id }}</a> · {% endif %}{{ info }}
+<p class="whitespace-pre-wrap">{{ text }}</p></div>{% endfor %}
+{% if offset>0 %}<a href="?peer={{ peer }}&amp;offset={{ previous }}">Новее</a>{% endif %}
+{% if next>0 %}<a href="?peer={{ peer }}&amp;offset={{ next }}">Раньше</a>{% endif %}
+{% if can_write && offset==0 %}<form method="post" class="space-y-3">
+<input type="hidden" name="peer" value="{{ peer }}"><input type="hidden" name="nonce" value="{{ nonce }}">
+<label>Ответ от имени «Мир OpenCart»<textarea class="field-input" rows="4" name="body" required maxlength="4000"></textarea></label>
+<button class="primary-button">Отправить в ВК</button></form>{% endif %}
+{% endif %}</div>
+{% endblock %}

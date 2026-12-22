@@ -447,7 +447,7 @@ def blog_checks():
     assert b" 403 " in request(urlencode(add),"https://example.invalid",endpoint=plan).splitlines()[0]
     call(plan,dict(add,due="2027-02-29"),400)
     call(plan,add)
-    call(plan,add,409)
+    call(plan,add,400)  # similarity guard rejects a duplicate before INSERT
     rendered = call(plan,code=200)
     assert b"Check cache" in rendered and b"Check cache <button>" not in rendered
     key = sql("SELECT id FROM editorial_plan").decode()
@@ -511,13 +511,21 @@ def blog_checks():
     assert int(enclosure["length"])==len(call(article["cover"],code=200))
     body=item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded")
     assert body.count(enclosure["url"])==1 and "<b>Emphasis</b>" in body and origin+"/blog" in body
-    assert b'name="dzen" value="1" checked' in call(desk+"?post="+key,code=200)
+    assert b'<option value="publish" selected' in call(desk,code=200)
+    assert b'<option value="1" selected' in admin
+    call(desk+"/posts/"+key,dict(article,revision=rev,dzen="invalid"),400)
+    call(desk+"/posts/"+key,dict(article,revision=rev,dzen="publish"))
+    direct, = feed()
+    assert direct.findtext("guid")==item.findtext("guid")
+    assert direct.findtext("category")=="native-yes" and "native-draft" not in ET.tostring(direct,encoding="unicode")
+    assert b'<option value="publish" selected' in call(desk+"?post="+key,code=200)
+    rev=sql("SELECT (extract(epoch FROM updated_at)*1000000)::bigint FROM blog_posts WHERE slug='draft-check'").decode()
     article.pop("dzen")
     call(desk+"/posts/"+key,dict(article,revision=rev))
     call(desk+"/posts/"+key,dict(article,revision=rev),409)
     assert not feed()
     assert sql("SELECT count(*) FROM autopublish_outbox") == b"0"
-    print("Blog, rules, revisions, AVIF metadata and draft-only RSS OK")
+    print("Blog, rules, revisions, AVIF metadata and draft, direct and disabled RSS OK")
 
 
 def channel_checks():

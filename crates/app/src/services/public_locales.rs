@@ -55,6 +55,7 @@ pub async fn scheduler(state: AppState) {
 }
 
 async fn schedule(state: &AppState, sweep:bool) -> anyhow::Result<()> {
+    let _slot = state.priority.admit().await;
     if !ai_provider::configured_translation(state).await? {
         return Ok(());
     }

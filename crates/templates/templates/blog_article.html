@@ -33,7 +33,7 @@
   <section class="border-t border-(--border) pt-6" aria-labelledby="read-next">
     <h2 id="read-next" class="text-xl font-bold">{{ "Читайте также"|tr }}</h2>
     <ul class="mt-3 divide-y divide-(--border)">
-      {% for (slug, heading) in next %}<li><a href="{{ ""|locale_prefix }}/blog/{{ slug }}" class="flex items-center justify-between gap-5 py-4 font-medium hover:text-(--accent)">{{ heading }} <span aria-hidden="true">→</span></a></li>{% endfor %}
+      {% for (slug, heading) in next %}<li><a href="{{ slug }}" class="flex items-center justify-between gap-5 py-4 font-medium hover:text-(--accent)">{{ heading }} <span aria-hidden="true">→</span></a></li>{% endfor %}
     </ul>
   </section>
   {% endif %}

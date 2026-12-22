@@ -1059,9 +1059,11 @@ pub async fn decide_draft(
 pub async fn run(state: AppState) {
     tokio::time::sleep(Duration::from_secs(45)).await;
     loop {
+        let slot = state.priority.admit().await;
         if let Err(err) = run_cycle(&state, "worker").await {
             tracing::warn!(%err, "Цикл ИИ-форума завершился с ошибкой");
         }
+        drop(slot);
         tokio::time::sleep(Duration::from_secs(WORKER_INTERVAL_SECS)).await;
     }
 }

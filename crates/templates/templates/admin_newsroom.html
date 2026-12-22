@@ -1,18 +1,14 @@
 {% extends "admin_shell.html" %}
 {% block title %}Обзор новостей — Редакция{% endblock %}
 {% block admin_content %}
-<h1 class="text-3xl font-bold">Обзор новостей</h1>
-<p class="mt-2">Только черновики · {% if c.daily %}ежедневно в {{ c.hour }}:00 по Москве{% else %}расписание на паузе{% endif %}</p>
-<div class="surface mt-5 space-y-3">
-<h2 class="text-xl font-bold">Запуск по сохранённым настройкам</h2>
-<p>Обзор проверит источники без написания статьи. Поиск через ИИ расходует токены и при обзоре. Если подходящей новости нет, редакция пропустит выпуск.</p>
-<form method="post" class="flex flex-wrap gap-4">
+<div class="desk"><div class="desk-heading"><h1>Источники и обзоры</h1><form method="post" class="flex flex-wrap gap-4">
 <input type="hidden" name="revision" value="{{ revision }}">
-<button name="action" value="preview" class="primary-button">Собрать обзор</button>
-<button name="action" value="draft" class="admin-link">Подготовить черновик</button>
-<a class="admin-link" href="/admin/blog/plan">Календарь →</a>
-</form>
-</div>
+<button name="action" value="preview" class="btn">Собрать обзор</button>
+<button name="action" value="draft" class="primary-button">Подготовить черновик</button>
+</form></div>
+<nav class="desk-links" aria-label="Редакция"><a href="/admin/blog">Статьи</a><a aria-current="page" href="/admin/newsroom">Обзоры</a><a href="/admin/blog/plan">Календарь</a></nav>
+<div class="desk-layout"><div class="desk-story"><p class="mt-2">Только черновики · {% if c.daily %}ежедневно в {{ c.hour }}:00 по Москве{% else %}расписание на паузе{% endif %}</p>
+<p>Обзор проверит источники без написания статьи. Поиск через ИИ расходует токены и при обзоре. Если подходящей новости нет, редакция пропустит выпуск.</p>
 <section class="surface mt-5 space-y-3">
 <div class="flex flex-wrap items-center justify-between"><h2 class="text-xl font-bold">Последние запуски</h2><a href="/admin/newsroom" class="admin-link">Обновить журнал</a></div>
 {% if rows.is_empty() %}<p>Здесь появятся проверенные ссылки и результат отбора.</p>{% endif %}
@@ -27,18 +23,22 @@
 {% if loop.last && loop.index >= 4 %}</details>{% endif %}
 {% endfor %}
 </section>
-<form method="post" class="surface mt-5 space-y-5">
+</div><div class="desk-inspector"><form method="post" class="space-y-5">
 <input type="hidden" name="revision" value="{{ revision }}">
-<h2 class="text-xl font-bold">Настройки редакции</h2>
+<h2 class="text-xl font-bold">Ежедневный выпуск</h2>
 <label class="flex items-center gap-2"><input name="daily" type="checkbox" value="true" {% if c.daily %}checked{% endif %}> Ежедневно готовить один черновик</label>
+<label class="block"><input type="checkbox" name="covers" value="true" {% if c.covers %}checked{% endif %}> Готовить обложки к новым ИИ-черновикам блога</label>
+<p class="text-sm">Иллюстрация появится в редакторе. Перед публикацией проверьте её и нажмите «Выбрать обложку».</p>
 <p class="text-sm">После запуска расписания сегодняшнее задание может начаться сразу, если указанное время уже прошло. Черновики получит администратор, сохранивший настройки.</p>
-<div class="grid gap-4 sm:grid-cols-2">
+<div class="grid gap-4 ">
 <label>Час запуска, Москва<input class="field-input mt-2" required name="hour" type="number" min="0" max="23" value="{{ c.hour }}"></label>
 <label>Глубина поиска, дней<input class="field-input mt-2" required name="days" type="number" min="1" max="90" value="{{ c.days }}"></label></div>
-<details open><summary class="font-bold">Первоисточники и ленты</summary>
+<details><summary class="font-bold">Первоисточники и ленты</summary>
 <p class="mt-3">Один адрес на строку. Разрешение действует только для указанного домена и пути. Страницы без проверяемой даты и ссылки вне списка пропускаются.</p>
 <label class="block mt-3">Разрешённые домены и пути без https://<textarea name="rules" class="field-input mt-2" rows="5" required>{{ c.rules }}</textarea></label>
-<label class="block mt-3">RSS и Atom · до 10 лент<textarea name="feeds" class="field-input mt-2" rows="3">{{ c.feeds }}</textarea></label>
+<label class="block mt-3"><input type="checkbox" name="follow" value="true" {% if c.follow %}checked{% endif %}> Проверять ссылки из выбранной новости</label>
+<p class="text-sm">До четырёх ссылок из текста на другие разрешённые сайты. Один переход в глубину. В заметку попадёт только источник с датой и подтверждением события.</p>
+<label class="block mt-3">RSS и Atom · до 20 лент<textarea name="feeds" class="field-input mt-2" rows="3">{{ c.feeds }}</textarea></label>
 <label class="block mt-3">Ссылки от редактора · до 15 страниц HTTPS<textarea name="links" class="field-input mt-2" rows="2">{{ c.links }}</textarea></label>
 </details>
 <details><summary class="font-bold">Почта · {% if c.mail %}включена{% else %}выключена{% endif %}</summary>
@@ -65,4 +65,4 @@
 </details>
 <button name="action" value="save" class="primary-button">Сохранить настройки</button>
 </form>
-{% endblock %}
+</div></div></div>{% endblock %}

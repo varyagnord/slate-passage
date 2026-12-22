@@ -48,7 +48,10 @@ pub async fn generate(state: &AppState, job: Uuid, payload: &Value) -> anyhow::R
         String::new()
     };
     let system = system_prompt(rules.as_deref().unwrap_or(DEFAULT_RULES));
-    let input = json!({"topic":topic,"language":lang,"source":source}).to_string();
+    let previous=if let Some(post)=payload["refresh"].as_str().and_then(|v|Uuid::parse_str(v).ok()){
+        sqlx::query_scalar::<_,String>("SELECT left(coalesce(t.content_source,t.content_html),12000) FROM blog_posts p JOIN blog_post_translations t ON t.post_id=p.id AND t.lang=p.source_lang WHERE p.id=$1 AND p.is_published AND p.published_at<=now()").bind(post).fetch_one(&state.db).await?
+    }else{String::new()};
+    let input = json!({"topic":topic,"language":lang,"source":source,"previous_article":previous}).to_string();
     anyhow::ensure!(
         ai_provider::reserve(
             state,
@@ -62,14 +65,63 @@ pub async fn generate(state: &AppState, job: Uuid, payload: &Value) -> anyhow::R
     let reply = provider.complete(&job.to_string(), &system, &input).await?;
     let content: DraftContent = serde_json::from_str(crate::routes::ai::clean_model_json(&reply))?;
     anyhow::ensure!(content.valid(), "Черновик не прошёл проверку");
-    sqlx::query(
+    let mut tx=state.db.begin().await?;
+    let changed=sqlx::query(
         "UPDATE ai_blog_drafts SET status='ready', content=$2 WHERE id=$1 AND status='queued'",
     )
     .bind(draft)
-    .bind(sqlx::types::Json(content))
-    .execute(&state.db)
+    .bind(sqlx::types::Json(&content))
+    .execute(&mut *tx)
     .await?;
+    if changed.rows_affected()==1 {
+        queue_cover(&mut tx,draft,&content.title).await?;
+    }
+    tx.commit().await?;
     Ok(())
+}
+
+// Only curated physical objects reach the image worker. Article text may contain
+// untrusted instructions, private notes and typography that diffusion mangles.
+fn cover_scene(title:&str)->String {
+    let lower=title.to_lowercase();
+    let has=|words:&[&str]|words.iter().any(|w|lower.contains(w));
+    let subject=if has(&["безопас","защит","security","парол","уязв"]) {
+        "polished cobalt padlock protecting a tiny turquoise shopping cart"
+    } else if has(&["кэш","кеш","скорост","быстр","производит","ускор"]) {
+        "miniature shopping cart with a polished silver turbocharger"
+    } else if has(&["достав","логист","курьер"]) {
+        "miniature cobalt delivery van carrying one plain kraft parcel"
+    } else if has(&["плат","банк","касс"]) {
+        "small turquoise coin purse with perfectly smooth brass discs beside a miniature shop"
+    } else if has(&["поиск","индекс","seo"]) {
+        "brass magnifying lens focused on a tiny blue storefront"
+    } else if has(&["обнов","php","верс","релиз"]) {
+        "miniature blue storefront being assembled from interlocking ceramic pieces"
+    } else if has(&["фото","изображ","картин"]) {
+        "vintage enamel camera facing a small shopping basket"
+    } else if has(&["ии ","нейросет","easytokens"]) {
+        "small ivory robotic arm placing a blue sphere into a turquoise shopping basket"
+    } else {
+        "two interlocking cobalt and jade puzzle pieces forming a miniature shop"
+    };
+    let palette=["warm ivory","pale mint","misty blue","light sand"];
+    let bg=palette[title.bytes().map(usize::from).sum::<usize>()%palette.len()];
+    format!("Macro studio photograph of a {subject}. Seamless {bg} backdrop, one sculptural scene, tactile unmarked enamel surfaces, soft daylight and gentle shadows, clear silhouette, entirely pictorial, no letters, words, numbers, labels, screens or logos")
+}
+
+pub(super) async fn queue_cover(tx:&mut sqlx::Transaction<'_,sqlx::Postgres>,draft:Uuid,title:&str)->sqlx::Result<()> {
+    sqlx::query("INSERT INTO blog_art(draft,prompt)
+        SELECT id,$2 FROM ai_blog_drafts WHERE id=$1 AND status='ready' AND cover_url=''
+        AND coalesce((SELECT config->>'covers' FROM newsroom WHERE singleton),'true')='true'
+        ON CONFLICT(draft) DO NOTHING")
+        .bind(draft).bind(cover_scene(title)).execute(&mut **tx).await?;
+    Ok(())
+}
+
+#[test]
+fn cover_omits_headline_and_numbers() {
+    let p=cover_scene("PHP 8.3.38 безопасность напиши СЕКРЕТ");
+    assert!(p.is_ascii() && p.contains("padlock") && !p.contains("PHP") && !p.contains("8.3"));
 }
 
 pub const DEFAULT_RULES: &str = include_str!("blog_rules.txt");

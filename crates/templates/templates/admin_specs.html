@@ -1,0 +1,19 @@
+{% extends "admin_shell.html" %}
+{% block title %}Характеристики модулей{% endblock %}
+{% block admin_content %}
+<div class="desk">
+<a href="/admin/modules">← Модули</a>
+<h1 class="text-3xl font-bold mt-4">Характеристики модулей</h1>
+<p class="my-4">Автор выбирает подходящие значения в карточке. Покупатель увидит их после сохранения модуля.</p>
+<form method="post" class="flex flex-wrap gap-3 items-end mb-6"><label>Новая характеристика<input class="field-input" name="label" placeholder="Например, СУБД" maxlength="70" required></label><button class="primary-button">Добавить характеристику</button></form>
+{% for g in groups %}
+<section class="border-t py-5" id="g{{ g.id }}">
+<h2 class="text-xl font-bold">{{ g.label }}</h2>
+<p class="my-3">{{ g.values.len() }} · {% for (_,v,_) in g.values %}{{ v }}{% if !loop.last %}, {% endif %}{% endfor %}</p>
+<form method="post" class="flex flex-wrap items-end gap-3"><input type="hidden" name="group" value="{{ g.id }}">
+{% if g.kind=="cms" %}<label>Семейство<select name="family" class="field-input"><option value="opencart">OpenCart</option><option value="ocstore">ocStore</option><option value="opencart_pro">OpenCart.PRO</option><option value="brocart">BroCart</option></select></label>
+<label>Код<input class="field-input" name="code" pattern="[a-z0-9_]{2,28}" placeholder="oc42" required></label>{% endif %}
+<label>Значение<input class="field-input" name="label" maxlength="70" {% if g.kind=="php" %}pattern="[0-9]{1,2}[.][0-9]{1,2}" placeholder="8.7"{% endif %} required></label><button class="admin-link">+ Добавить значение</button></form>
+</section>
+{% endfor %}</div>
+{% endblock %}

@@ -168,6 +168,7 @@ struct Changes {
 impl Changes {
     fn apply(self, current: Card) -> ProductForm {
         ProductForm {
+            specs:None,
             extra_categories: None,
             slug: current.slug,
             title: self.title.unwrap_or(current.title),

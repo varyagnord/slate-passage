@@ -4,7 +4,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY crates/templates ./crates/templates
-COPY scripts/build-writing.mjs scripts/module-cards.mjs scripts/compose-tools.mjs scripts/writing-labels.json scripts/writing.mjs scripts/symbols.mjs scripts/unicode-license.txt scripts/forum-highlight.mjs scripts/precompress-assets.mjs scripts/fingerprint-assets.mjs scripts/build-image-editor.mjs scripts/exchange-brief.mjs scripts/media-editor.mjs scripts/media-avif.mjs scripts/compressible-extensions.txt ./scripts/
+COPY scripts/import-manifest.mjs scripts/build-writing.mjs scripts/module-cards.mjs scripts/compose-tools.mjs scripts/writing-labels.json scripts/writing.mjs scripts/symbols.mjs scripts/unicode-license.txt scripts/forum-highlight.mjs scripts/precompress-assets.mjs scripts/fingerprint-assets.mjs scripts/build-image-editor.mjs scripts/exchange-brief.mjs scripts/media-editor.mjs scripts/media-avif.mjs scripts/compressible-extensions.txt ./scripts/
 RUN npm run build
 
 FROM debian:trixie-slim AS media-tools

@@ -1,4 +1,6 @@
 {% extends "base.html" %}
+{% import "module_search.html" as tasks %}
+{% block head_scripts %}{% if !is_catalog %}<link rel="stylesheet" href="{{ "/static/css/growth.css"|asset }}">{% endif %}{% endblock %}
 {% import "breadcrumbs.html" as crumbs %}
 
 {% import "module_cards.html" as cards %}
@@ -36,12 +38,22 @@
 <div class="space-y-10">
 {% for block in "home"|site_blocks %}
 {% if block.id == "hero" %}
-<section class="brand-hero mb-10 border-b border-(--border) pt-5 pb-10 sm:pt-8 sm:pb-12">
-  <img src="{{ "/static/brand/community.avif"|asset }}" width="306" height="219" alt="" class="brand-community" fetchpriority="low" decoding="async">
-  <h1 class="max-w-[22ch] text-[clamp(2rem,3.6vw,3rem)] leading-[1.1] font-extrabold tracking-tight text-(--ink)">
-    {{ "Модули для OpenCart и ocStore"|tr }}
-  </h1>
-  <p class="mt-4 max-w-[65ch] leading-relaxed text-(--ink-secondary)">{{ "Расширения для оплаты, доставки и управления интернет-магазином."|tr }}</p>
+<section class="growth-hero">
+  <div>
+    <h1>{{ "Что нужно вашему магазину?"|tr }}</h1>
+    <p>{{ "Модули и инструкции для OpenCart и ocStore"|tr }}</p>
+    <div class="task-search">
+      {{ tasks::module_search(marketplace, "task-query", false) }}
+      <button class="primary-button" type="submit" form="task-form">{{ "Найти"|tr }}</button>
+    </div>
+    <nav class="tasks" aria-label="{{ "Категории"|tr }}">
+      <a href="{{ ""|locale_prefix }}/module/tbank-acquiring">{{ "Оплата"|tr }}</a>
+      <a href="{{ ""|locale_prefix }}/module/strizh">{{ "Вход на сайт"|tr }}</a>
+      <a href="{{ ""|locale_prefix }}/module/indexnow">{{ "Индексация"|tr }}</a>
+      <a href="{{ ""|locale_prefix }}/module/easychat-opencart">{{ "Чат"|tr }}</a>
+    </nav>
+  </div>
+  <img src="{{ "/static/brand/community.avif"|asset }}" width="306" height="219" alt="" decoding="async">
 </section>
 {% else if block.id == "chat" && chat_enabled %}
 <div>{% include "chat_widget.html" %}</div>
@@ -51,6 +63,7 @@
     <h2 id="featured-heading" class="text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Рекомендуемые модули"|tr }}</h2>
     <a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Все модули →"|tr }}</a>
   </div>
+  {% if !hub_links.is_empty() %}<nav class="growth-hubs" aria-label="{{ "Популярные подборки"|tr }}">{% for hub in hub_links %}<a href="{{ hub.href }}" aria-label="{{ hub.label }}">{% if hub.href.ends_with("/opencart-4") %}OpenCart 4{% else if hub.href.ends_with("/opencart-3") %}OpenCart 3{% else if hub.href.ends_with("/opencart-2-3") %}OpenCart 2.3{% else if hub.href.ends_with("/ocstore-3") %}ocStore 3{% else if hub.href.ends_with("/free") %}{{ "Бесплатные"|tr }}{% else %}{{ hub.label }}{% endif %}</a>{% endfor %}</nav>{% endif %}
   {{ cards::module_cards(featured_modules, false, false, first_images == "featured") }}
 </section>
 {% else if block.id == "newest" %}
@@ -62,16 +75,7 @@
 {% endif %}
 {% endif %}
 {% endfor %}
-{% if !hub_links.is_empty() %}
-<section aria-labelledby="hubs-heading" class="border-t border-(--border) pt-8">
-  <h2 id="hubs-heading" class="mb-4 text-lg font-bold text-(--ink)">{{ "Популярные подборки"|tr }}</h2>
-  <nav aria-label="{{ "Популярные подборки"|tr }}" class="flex flex-wrap gap-2.5">
-    {% for hub in hub_links %}
-    <a href="{{ hub.href }}" hx-preload="mousedown" class="inline-flex min-h-10 items-center rounded-lg border border-(--border) bg-(--surface-warm) px-3.5 py-2 text-sm font-medium text-(--ink-secondary) hover:border-(--accent) hover:text-(--accent)">{{ hub.label }}</a>
-    {% endfor %}
-  </nav>
-</section>
-{% endif %}
+
 </div>
 {% endif %}
 {% endblock %}

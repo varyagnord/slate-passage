@@ -109,6 +109,7 @@ pub async fn new(
     let categories = categories(&state).await?;
     Ok(super::visitor::no_store(HtmlTemplate(
         SellerProductTemplate {
+            specs:super::specs::options(&state,None).await?,
             extra_categories: vec![],
             lang,
             test_copy:true,
@@ -220,6 +221,7 @@ async fn editor(
     )?;
     Ok(super::visitor::no_store(HtmlTemplate(
         SellerProductTemplate {
+            specs:super::specs::options(&state,Some(id)).await?,
             lang,
             prefix,
             categories: cats,
@@ -455,8 +457,9 @@ pub(super) fn amount(input: &str) -> Option<i64> {
     )
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub struct ProductForm {
+    pub(super) specs:Option<String>,
     pub(super) slug: String,
     pub(super) title: String,
     pub(super) summary: String,
@@ -509,6 +512,13 @@ struct ValidProduct<'a> {
     video: Option<&'a str>,
     edit_video: bool,
     description_videos: Vec<String>,
+}
+
+pub(super) fn import_snapshot(form: &ProductForm) -> Result<serde_json::Value, AppError> {
+    use sha2::Digest;
+    let v = validate(form)?;
+    Ok(serde_json::json!({"title":v.title,"summary":v.summary,"price":v.price,"category":v.category_id,
+        "body":sha2::Sha256::digest(v.content.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>()}))
 }
 
 fn validate(form: &ProductForm) -> Result<ValidProduct<'_>, AppError> {
@@ -617,16 +627,35 @@ async fn save(
     id: Option<Uuid>,
     form: ProductForm,
 ) -> Result<String, AppError> {
+    let mut tx = state.db.begin().await?;
+    let id = persist(&mut tx, actor_id, owner_filter, prefix, is_admin, id, form).await?;
+    tx.commit().await?;
+    state.presentation.layout.invalidate();
+    state.presentation.advisor.invalidate();
+    state.cache.bump_catalog();
+    state.cache.bump_layout();
+    Ok(format!("{prefix}/{id}"))
+}
+
+pub(super) async fn persist(
+    tx: &mut Transaction<'_, Postgres>,
+    actor_id: Uuid,
+    owner_filter: Option<Uuid>,
+    prefix: &str,
+    is_admin: bool,
+    id: Option<Uuid>,
+    form: ProductForm,
+) -> Result<Uuid, AppError> {
     let product = validate(&form)?;
     let primary = product.category_id;
     let audit_title = product.title.to_owned();
     let audit_price = product.price;
     let extras = form.extra_categories.as_deref().map(parse_extra_categories).transpose()?;
     let faq = form.faq.as_deref().map(parse_faq).transpose()?;
-    let mut tx = state.db.begin().await?;
-    ensure_category(&mut tx, primary).await?;
+
+    ensure_category(tx, primary).await?;
     if let Some(extras) = &extras {
-        for &category in extras {ensure_category(&mut tx,category).await?;}
+        for &category in extras {ensure_category(tx,category).await?;}
     }
     let search_title = form.search_title.as_deref().map(str::trim);
     let search_description = form.search_description.as_deref().map(str::trim);
@@ -637,7 +666,7 @@ async fn save(
     }
     let was_existing = id.is_some();
     let id = if let Some(id) = id {
-        update_product(&mut *tx, id, owner_filter, product).await?;
+        update_product(&mut **tx, id, owner_filter, product).await?;
         id
     } else {
         sqlx::query_scalar(
@@ -646,11 +675,12 @@ async fn save(
                 CASE WHEN $8::text IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(jsonb_build_object('type','embed','source_url',$8::text,'in_gallery',false)) END)
              ON CONFLICT (slug) DO NOTHING RETURNING id",
         ).bind(actor_id).bind(product.category_id).bind(product.slug).bind(product.title).bind(product.summary).bind(&product.content).bind(product.price).bind(product.video).bind(&product.description_videos)
-        .fetch_optional(&mut *tx).await?.ok_or_else(|| AppError::BadRequest("Этот адрес модуля уже занят".into()))?
+        .fetch_optional(&mut **tx).await?.ok_or_else(|| AppError::BadRequest("Этот адрес модуля уже занят".into()))?
     };
+    if let Some(values)=form.specs.as_deref(){super::specs::save(tx,id,values).await?;}
     if let Some(enabled)=form.test_copy {
         sqlx::query("UPDATE modules SET test_copy=$2 WHERE id=$1 AND test_copy<>$2 AND ($3::uuid IS NULL OR seller_id=$3)")
-            .bind(id).bind(enabled).bind(owner_filter).execute(&mut *tx).await?;
+            .bind(id).bind(enabled).bind(owner_filter).execute(&mut **tx).await?;
     }
     if search_title.is_some() || search_description.is_some() || faq.is_some() {
         sqlx::query(
@@ -663,24 +693,24 @@ async fn save(
              WHERE (module_editorial.search_title,module_editorial.search_description,module_editorial.faq) IS DISTINCT FROM
                (coalesce($2,module_editorial.search_title),coalesce($3,module_editorial.search_description),coalesce($4,module_editorial.faq))",
         )
-        .bind(id).bind(search_title).bind(search_description).bind(faq).execute(&mut *tx).await?;
+        .bind(id).bind(search_title).bind(search_description).bind(faq).execute(&mut **tx).await?;
     }
     if prefix == "/admin/modules" && let Some(featured) = form.featured {
         sqlx::query("UPDATE modules SET is_featured=$2 WHERE id=$1 AND ($3::uuid IS NULL OR seller_id=$3) AND is_featured<>$2")
-            .bind(id).bind(featured).bind(owner_filter).execute(&mut *tx).await?;
+            .bind(id).bind(featured).bind(owner_filter).execute(&mut **tx).await?;
     }
     if let Some(mut extras) = extras {
         extras.retain(|category| *category != primary);
         sqlx::query("DELETE FROM module_extra_categories WHERE module_id=$1 AND NOT(category_id=ANY($2))")
-            .bind(id).bind(&extras).execute(&mut *tx).await?;
+            .bind(id).bind(&extras).execute(&mut **tx).await?;
         sqlx::query("INSERT INTO module_extra_categories(module_id,category_id) SELECT $1,id FROM unnest($2::uuid[]) id ON CONFLICT DO NOTHING")
-            .bind(id).bind(extras).execute(&mut *tx).await?;
+            .bind(id).bind(extras).execute(&mut **tx).await?;
     } else {
-        sqlx::query("DELETE FROM module_extra_categories WHERE module_id=$1 AND category_id=$2").bind(id).bind(primary).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM module_extra_categories WHERE module_id=$1 AND category_id=$2").bind(id).bind(primary).execute(&mut **tx).await?;
     }
     if is_admin && was_existing {
         super::admin_modules::record_audit(
-            &mut tx,
+            tx,
             id,
             actor_id,
             "edit_content",
@@ -692,12 +722,7 @@ async fn save(
         )
         .await?;
     }
-    tx.commit().await?;
-    state.presentation.layout.invalidate();
-    state.presentation.advisor.invalidate();
-    state.cache.bump_catalog();
-    state.cache.bump_layout();
-    Ok(format!("{prefix}/{id}"))
+    Ok(id)
 }
 
 // Only the enhanced editor negotiates JSON. Native forms keep their 303 redirect.

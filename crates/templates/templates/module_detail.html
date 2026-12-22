@@ -153,6 +153,7 @@
       <dl class="divide-y divide-(--border)">
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Сборки"|tr }}</dt><dd class="text-(--ink)">{{ builds|join(", ") }}</dd></div>
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Версии PHP"|tr }}</dt><dd class="text-(--ink) tabular-nums">{{ php_versions|join(", ") }}</dd></div>
+        {% for (label,v) in specs %}<div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ label }}</dt><dd>{{ v }}</dd></div>{% endfor %}
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Текущая версия"|tr }}</dt><dd class="text-(--ink) tabular-nums">{{ version }}</dd></div>
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Защита кода"|tr }}</dt><dd class="text-(--ink)">{{ protection|protection_label }}</dd></div>
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Лицензия"|tr }}</dt><dd class="text-(--ink)">{{ license_type|license_label }}</dd></div>

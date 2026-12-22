@@ -47,6 +47,35 @@ export async function checkAdminWorkspace({owner, site, post, sql, mail}) {
     ? [...document.querySelectorAll('body *')].filter(el=>el.getBoundingClientRect().right>innerWidth+1).slice(0,8).map(el=>el.tagName+' '+el.className)
     : []);
   assert.deepEqual(overflow,[]);
+  // Help belongs to a field or a choice group. It must not change form data.
+  for (const width of [390,1440]) {
+    await owner.setViewportSize({width,height:844});
+    await owner.goto(site+'/admin/brand');
+    assert.equal(await owner.locator('.preset-choice .staff-help-trigger').count(),0);
+    const group=owner.locator('fieldset:has(.preset-choice) legend .staff-help-trigger');
+    assert.equal(await group.count(),1);
+    const before=await owner.locator('.preset-choice input:checked').inputValue();
+    await group.click();
+    assert.equal(await owner.locator('.preset-choice input:checked').inputValue(),before);
+    await owner.keyboard.press('Escape');
+    await owner.goto(site+'/admin/blog');
+    const help=owner.locator('.staff-help-label:has(label[for="post-excerpt"]) button');
+    await owner.keyboard.press('Tab');
+    await help.focus();
+    await help.press('Enter');
+    const panel=owner.locator('#staff-help-panel:popover-open');
+    const rect=await panel.boundingBox({timeout:2000});
+    assert.ok(rect && rect.x>=0 && rect.x+rect.width<=width && rect.y>=0 && rect.y+rect.height<=844);
+    await owner.keyboard.press('Escape');
+    assert.equal(await panel.count(),0);
+    assert.equal(await owner.locator('label .staff-help-trigger').count(),0);
+    const count=await owner.locator('.staff-help-trigger').count();
+    await owner.evaluate(()=>document.dispatchEvent(new Event('htmx:after:settle')));
+    assert.equal(await owner.locator('.staff-help-trigger').count(),count);
+    await owner.locator('label[for="post-excerpt"]').click();
+    assert.equal(await owner.evaluate(()=>document.activeElement.id),'post-excerpt');
+  }
+  console.log('PASS grouped admin help, keyboard, viewport, label binding and idempotent HTMX');
   await owner.setViewportSize({width:1280,height:800});
 
   const address='workspace-notices@example.org';

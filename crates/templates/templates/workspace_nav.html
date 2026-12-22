@@ -33,6 +33,7 @@
       <a class="workspace-sublink" href="{{ "/seller/agreements"|local_path }}" hx-preload="mousedown"{% if ws_section == "agreements" %} aria-current="page"{% endif %}>{{ "Договор автора"|tr }}</a>
     </div>
     {% if ws_page.route != "/seller/modules/new" %}
+    <a class="admin-link" href="{{ "/seller/modules/new"|local_path }}#transfer">Перенос</a>
     <a class="primary-button workspace-new-btn" href="{{ "/seller/modules/new"|local_path }}" hx-preload="mousedown">{{ "Новый модуль"|tr }}</a>
     {% endif %}
   </div>

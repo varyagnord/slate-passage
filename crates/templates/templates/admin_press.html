@@ -1,0 +1,25 @@
+{% extends "admin_shell.html" %}
+{% block title %}Редакция и результаты{% endblock %}
+{% block admin_content %}
+<div class="desk space-y-5">
+<div class="desk-heading"><h1 class="text-3xl font-bold">Редакция и результаты</h1><a href="/admin/blog" class="primary-button">Написать статью</a></div>
+<nav class="flex flex-wrap gap-4"><a href="/admin/blog/plan">Календарь</a><a href="/admin/newsroom">Источники</a><a href="/admin/news">Новости и релизы</a><a href="/admin/autopublish">Каналы</a></nav>
+<details class="border-y py-4"><summary class="font-semibold cursor-pointer">Автоматизация и новости модулей</summary>
+<form method="post" class="space-y-4 mt-4">
+<input type="hidden" name="revision" value="{{ revision }}">
+<div class="grid gap-4 sm:grid-cols-2">
+<label>Первый выход модуля<select class="field-input" name="launches"><option value="off">Не создавать</option><option value="draft" {% if launches=="draft" %}selected{% endif %}>Создавать черновик</option><option value="publish" {% if launches=="publish" %}selected{% endif %}>Публиковать на сайте и по маршрутам</option></select></label>
+<label>Обновление версии<select class="field-input" name="releases"><option value="off">Не создавать</option><option value="draft" {% if releases=="draft" %}selected{% endif %}>Создавать черновик</option><option value="publish" {% if releases=="publish" %}selected{% endif %}>Публиковать на сайте и по маршрутам</option></select></label></div>
+<p>Для рассылки включите автопубликатор и настройте маршруты отдельно для каждого события. Дзен получает статьи через RSS.</p>
+<label class="block"><input type="checkbox" name="links" {% if links %}checked{% endif %}> Подбирать связанные статьи, модули, документацию и темы форума</label>
+<label class="block"><input type="checkbox" name="inspections" {% if inspections %}checked{% endif %}> Проверять в Google через 2 часа, затем раз в 3 дня до индексации и раз в месяц после</label>
+<label class="block"><input type="checkbox" name="plans" {% if plans %}checked{% endif %}> Готовить черновики к дате в календаре</label>
+<label class="block"><input type="checkbox" name="refresh" {% if refresh %}checked{% endif %}> Готовить обновления статей по релизам для проверки редактором</label>
+<button class="primary-button">Сохранить настройки</button></form></details>
+<details open><summary class="text-xl font-bold cursor-pointer">В работе · {{ queue.len() }}</summary>
+{% for (id,title,status) in queue %}<div class="flex justify-between gap-3 py-3 border-b">{% if status=="Черновик" || status=="Обновление" %}<a href="/admin/blog?draft={{ id }}">{{ title }}</a>{% else %}<span>{{ title }}</span>{% endif %}<span>{{ status }}</span></div>{% endfor %}</details>
+<h2 class="text-xl font-bold">Опубликовано · {{ rows.len() }}</h2>
+<p>Google · {{ stats }}. Сайт · 30 дней. Продажа учитывается после согласия на аналитику, по последнему переходу к купленному модулю за 7 дней до заказа. Возвращённые позиции исключены.</p>
+<div class="overflow-x-auto"><table class="press-report w-full text-left text-sm"><thead><tr><th>Статья</th><th>Google</th><th>Показы</th><th>Клики</th><th>Просмотры</th><th>К модулям</th><th>Заказы / сумма</th></tr></thead>
+<tbody>{% for (id,title,status,impressions,clicks,views,modules,sales) in rows %}<tr class="border-t"><td class="py-4 pr-3"><a href="/admin/blog?post={{ id }}">{{ title }}</a></td><td data-label="Google">{{ status }}</td><td data-label="Показы">{{ impressions }}</td><td data-label="Клики">{{ clicks }}</td><td data-label="Просмотры">{{ views }}</td><td data-label="К модулям">{{ modules }}</td><td data-label="Заказы / сумма">{{ sales }}</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

@@ -3,6 +3,9 @@
   if (!root || root.dataset.ready) return;
   const get = selector => root.querySelector(selector);
   const form = get('#product-card'), fields = form.elements;
+  form.addEventListener('formdata', ({formData}) => {
+    if (form.querySelector('[data-spec]')) formData.set('specs',JSON.stringify(Array.from(form.querySelectorAll('[data-spec]:checked'), el=>Number(el.value))));
+  });
   const tabs = [...root.querySelectorAll('.pe-tabs a')];
   const panels = tabs.map(a => document.getElementById(a.hash.slice(1)));
   if (!panels.every(p => p && root.contains(p))) return;

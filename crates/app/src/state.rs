@@ -8,6 +8,7 @@ use crate::config::AppConfig;
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
+    pub priority: Arc<crate::priority::Priority>,
     pub config: AppConfig,
     pub http: Client,
     pub russian_ca: crate::services::russian_ca::RussianCaStore,
@@ -24,6 +25,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: PgPool, config: AppConfig) -> anyhow::Result<Self> {
         Ok(Self {
+            priority: Arc::new(crate::priority::Priority::new(db.clone())),
             db,
             config,
             http: Client::builder().timeout(Duration::from_secs(30)).build()?,
@@ -45,6 +47,7 @@ impl AppState {
     pub fn with_db(&self, db: PgPool) -> Self {
         Self {
             db,
+            priority: self.priority.clone(),
             config: self.config.clone(),
             http: self.http.clone(),
             russian_ca: self.russian_ca.clone(),

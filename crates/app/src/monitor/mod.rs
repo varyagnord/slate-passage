@@ -253,6 +253,7 @@ pub(crate) fn safe_page(docs: bool, p: &str) -> String {
     }
 }
 pub async fn observe(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
+    let _traffic = s.priority.request();
     let id = if std::env::var("MONITOR_TRUST_PROXY_ID").as_deref() == Ok("1") {
         req.headers()
             .get("x-miro-request-id")

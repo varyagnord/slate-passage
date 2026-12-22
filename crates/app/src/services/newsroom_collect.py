@@ -96,6 +96,10 @@ class Article(html.parser.HTMLParser):
         super().__init__()
         self.skip=0
         self.title=[]
+        self.refs=[]
+        self.body=0
+        self.paragraphs=[]
+        self.in_p=False
         self.text=[]
         self.inside=False
         self.published=''
@@ -104,13 +108,21 @@ class Article(html.parser.HTMLParser):
         a=dict(attrs)
         if t in self.tags:
             self.skip+=1
-        if t=='time' and a.get('itemprop')=='datePublished' and a.get('datetime'):
+        if t=='p': self.in_p=True
+        if t in ('article','p','main'):
+            self.body+=1
+        if t=='a' and self.body and not self.skip and a.get('href') and len(self.refs)<100:
+            self.refs.append(a['href'])
+        if t=='time'  and a.get('itemprop')=='datePublished' and a.get('datetime'):
             self.published=a['datetime']
         if t=='title':
             self.inside=True
         if t=='meta' and (a.get('property')=='article:published_time' or a.get('itemprop')=='datePublished'):
             self.published=a.get('content')
     def handle_endtag(self,t):
+        if t=='p': self.in_p=False
+        if t in ('article','p','main'):
+            self.body=max(0,self.body-1)
         if t in self.tags:
             self.skip=max(0,self.skip-1)
         if t=='title':
@@ -118,6 +130,7 @@ class Article(html.parser.HTMLParser):
     def handle_data(self,s):
         if not self.skip:
             (self.title if self.inside else self.text).append(s)
+            if self.in_p: self.paragraphs.append(s)
 
 
 def plain(parts):
@@ -178,6 +191,18 @@ def yandex(c,key):
         yield node.text,'',''
 
 
+def official_release(url, day):
+    patterns = {
+        'php': r'https://www[.]php[.]net/releases/([0-9]+_[0-9]+_[0-9]+)[.]php',
+        'opencart': r'https://github[.]com/opencart/opencart/releases/tag/v?([0-9]+(?:[.][0-9]+){2,3})',
+        'ocstore': r'https://github[.]com/ocStore/ocStore/releases/tag/v?([0-9]+(?:[.][0-9]+){2,3})',
+    }
+    for product, pattern in patterns.items():
+        match = re.fullmatch(pattern, url)
+        if match:
+            return dict(product=product, version=match[1].replace('_','.'),url=url,published=day)
+
+
 def collect(cfg):
     c=cfg['config']
     rules=c['rules'].split()
@@ -185,6 +210,7 @@ def collect(cfg):
     recent=lambda d: cutoff<=d<=cfg['today']
     warnings=[]
     found={}
+    releases={}
     jobs=[('RSS '+u.urlsplit(url).netloc,feed(url,rules)) for url in c['feeds'].split()]
     if c['mail']:
         jobs.insert(0,('IMAP',mailbox(c,cfg['password'])))
@@ -192,13 +218,28 @@ def collect(cfg):
         jobs.append(('Яндекс',yandex(c,cfg['key'])))
     jobs.append(('EasyTokens',[(x,'','') for x in cfg['web']]))
     jobs.append(('Редактор',[(x,'','') for x in c['links'].split()]))
-    for channel,rows in jobs:
+    def load(job):
+        channel,rows=job
+        try:
+            return channel,list(rows)
+        except Exception:
+            return channel,None
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+        batches=list(pool.map(load,jobs))
+    for channel,rows in batches:
+        if rows is None:
+            warnings.append(channel)
+            continue
         try:
             for url,d,t in rows:
                 try:
                     url=approved(url,rules)
                 except (ValueError,AttributeError):
                     continue
+                if d and recent(d) and channel in ('RSS github.com','RSS www.php.net'):
+                    release=official_release(url,d)
+                    if release:
+                        releases[url]=release
                 if (not d or recent(d)) and url not in cfg['exclude']:
                     found.setdefault(url,(channel,d,t))
         except Exception:
@@ -214,21 +255,39 @@ def collect(cfg):
                 match=re.search(r'"datePublished"\s*:\s*"(\d{4}-\d{2}-\d{2})[T "]',markup)
                 if match:
                     page.published=match.group(1)
-            text=plain(page.text)
+            text=plain(page.paragraphs)
+            if len(text)<350:
+                text=plain(page.text)
             d=date(page.published) if page.published else d
             title=plain([t] if t else page.title)
             if recent(d) and title and len(text)>200 and url not in cfg['exclude']:
-                return dict(channel=channel,url=url,title=title[:180],date=d,text=text[:7000],sha256=hashlib.sha256(text[:7000].encode()).hexdigest())
+                refs=[]
+                if c.get('follow'):
+                    for href in page.refs:
+                        try:
+                            ref=approved(u.urljoin(url,href),rules)
+                            if u.urlsplit(ref).hostname!=u.urlsplit(url).hostname and u.urlsplit(ref).path.strip('/') and ref not in refs:
+                                refs.append(ref)
+                        except ValueError:
+                            continue
+                        if len(refs)==4:
+                            break
+                return dict(refs=refs,channel=channel,url=url,title=title[:180],date=d,text=text[:7000],sha256=hashlib.sha256(text[:7000].encode()).hexdigest())
         except Exception:
             return False
+    # Round-robin across publishers so a busy feed cannot crowd out releases.
+    publishers={}
+    for entry in sorted(found.items(),key=lambda x:x[1][1] or cfg['today'],reverse=True):
+        publishers.setdefault(u.urlsplit(entry[0]).hostname,[]).append(entry)
+    ranked=[group[i] for i in range(20) for group in publishers.values() if len(group)>i][:20]
     articles={}
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        for item in pool.map(read,sorted(found.items(),key=lambda x:x[1][1] or cfg['today'],reverse=True)[:20]):
+        for item in pool.map(read,ranked):
             if item:
                 articles[item['url']]=item
             elif item is False:
                 warnings.append('страница')
-    return dict(items=list(articles.values())[:10],warnings=sorted(set(warnings)),links=len(found))
+    return dict(releases=list(releases.values()),items=list(articles.values())[:16],warnings=sorted(set(warnings)),links=len(found))
 
 
 if __name__=='__main__':

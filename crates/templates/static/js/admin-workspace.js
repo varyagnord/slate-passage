@@ -39,3 +39,31 @@
     }
   }
 })();
+
+// Use delegated events so the connections panel also works after HTMX swaps.
+document.addEventListener('change', async ({target: input}) => {
+  if (!(input instanceof HTMLInputElement) || !input.matches('[data-oauth-file]')) return;
+  const file = input.files?.[0], form = input.form;
+  if (!file || !form) return;
+  const status = form.querySelector('[data-oauth-status]');
+  input.disabled = true;
+  try {
+    if (file.size > 32768) throw Error();
+    const app = JSON.parse(await file.text()).web;
+    if (typeof app?.client_id !== 'string' || !app.client_id.endsWith('.apps.googleusercontent.com') ||
+        app.client_id.length > 240 || typeof app.client_secret !== 'string' || !app.client_secret.trim() ||
+        app.client_secret.length > 512) throw Error();
+    if (!Array.isArray(app.redirect_uris) || !app.redirect_uris.includes(input.dataset.oauthFile)) {
+      status.textContent = 'В настройках Google добавьте адрес возврата ниже и скачайте JSON повторно.';
+      return;
+    }
+    form.elements.client_id.value = app.client_id;
+    form.elements.client_secret.value = app.client_secret;
+    status.textContent = 'Поля заполнены. Проверьте права и нажмите «Подключить через OAuth».';
+  } catch {
+    status.textContent = 'Нужен JSON веб-приложения из раздела «Клиенты» Google Cloud.';
+  } finally {
+    input.value = '';
+    input.disabled = false;
+  }
+});

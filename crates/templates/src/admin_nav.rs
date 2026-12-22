@@ -16,6 +16,7 @@ pub const GROUPS: &[Group] = &[
         label: "Главное",
         links: &[
             link("Обзор", "/admin"),
+            link("Рост маркетплейса", "/admin/growth"),
             link("Состояние сайта", "/admin/health"),
             link("Продвижение", "/admin/promotion"),
             link("ИИ-рост и SEO", "/admin/ai-growth"),

@@ -1,0 +1,17 @@
+{% extends "admin_shell.html" %}
+{% block title %}Рост маркетплейса — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="max-w-4xl space-y-6">
+  <h1 class="text-3xl font-bold tracking-tight">Рост маркетплейса</h1>
+  <p>Сторонние авторы за 30 дней, включая сегодня по Москве. Два последних показателя отражают текущее состояние каталога.</p>
+  <dl>{% for (label, value) in metrics %}
+    <div class="flex items-baseline justify-between gap-5 border-b border-(--border) py-3"><dt>{{ label }}</dt><dd class="text-xl font-bold tabular-nums">{{ value }}</dd></div>
+  {% endfor %}</dl>
+  <p class="text-sm text-(--muted)">Учитываем оплаченные позиции без возврата. Исключаем бесплатные лицензии, демомодули, тестовые платежи CloudPayments и собственные продажи площадки. Оплата не подтверждает установку.</p>
+  <h2 class="text-2xl font-bold tracking-tight">Что искали без результата</h2>
+  <p>Просмотры пустой выдачи по известным темам с согласием на аналитику. Названия тем подсказывают направление работы. Исходные запросы здесь не сохраняются.</p>
+  {% if demand.is_empty() %}<p>Пока нет данных за этот период.</p>{% else %}
+  <dl>{% for (label, value) in demand %}<div class="flex justify-between gap-4 border-b border-(--border) py-3"><dt>{{ label }}</dt><dd class="font-bold tabular-nums">{{ value }}</dd></div>{% endfor %}</dl>{% endif %}
+  <a class="admin-link" href="/admin/blog/plan">Редакционный календарь →</a>
+</div>
+{% endblock %}

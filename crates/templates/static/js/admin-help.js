@@ -1,8 +1,25 @@
 // The short hint and its expanded explanation share one anchored panel.
 (() => {
   if (!document.querySelector('nav[aria-label="Управление площадкой"]')) return;
-  const page = location.pathname.split('/')[2] || 'home';
+
   const hints = {
+    'blog.art-scene':['Опишите один предмет или действие, которое покажет смысл статьи.', 'Для обложки без надписей избегайте экранов, вывесок и документов.'],
+    'blog.cover':['Укажите адрес обложки из медиатеки или загрузите её выше.', 'Для ленты Дзена используйте AVIF шириной от 700 пикселей.'],
+    'blog.module_slugs':['Свяжите статью с модулями, которые она помогает настроить.', 'Чтобы выбрать несколько модулей, удерживайте Ctrl или ⌘.'],
+    'blog.dzen':['После публикации статья сможет попасть в ленту Дзена.', 'Настройки ленты доступны в разделе «Автопубликация». Попадание в RSS ещё не означает публикацию в Дзене.'],
+    'blog.slug':['Часть ссылки после /blog/. Используйте строчные латинские буквы, цифры и дефисы.', 'Например, opencart-cache. Выберите короткий адрес до публикации.'],
+    'newsroom.hour':['Редакция начнёт подбор материалов в этот час по московскому времени.', 'Если сегодня сбор ещё не запускался, выбор прошедшего часа может запустить его сразу.'],
+    'newsroom.days':['Сколько последних дней учитывать при поиске материалов.', 'Уменьшите период, если в подборке много старых новостей.'],
+    'newsroom.rules':['Укажите разрешённые домены или пути без https://.', 'Ссылки на ленты и страницы должны вести на разрешённые домены.'],
+    'ai-growth.auto_apply':['Разрешает применять подходящие предложения без ручной проверки.', 'Оставьте выключенным, чтобы сначала посмотреть изменения в очереди.'],
+    'ai-growth.min_confidence':['Порог для автоматического применения предложений.', 'При ручной проверке вы сами решаете, какие предложения принять.'],
+    'autopublish.min_interval_minutes':['Минимальная пауза между отправками в один канал.', 'Если поступит несколько публикаций, они будут ждать своей очереди.'],
+    'promotion.client_id':['ID приложения из настроек OAuth у провайдера.', 'Проверьте, что ID и секрет относятся к одному приложению.'],
+    'promotion.write':['Разрешает изменения в подключённом сервисе.', 'Для получения отчётов достаточно чтения. Для отправки карт сайта нужен доступ на запись.'],
+    'promotion.client_secret':['При повторном подключении с тем же ID поле можно оставить пустым.', 'При смене клиента используйте секрет нового приложения.'],
+    'security/administrators.mode':['Выберите способ подтверждения входа нового администратора.', 'При входе с ключом сотруднику потребуется привязать его после приглашения.'],
+    'security/administrators.email':['При отправке приглашения по почте ссылка придёт на этот адрес.'],
+
     'security.mode': ['Определяет, потребуется ли личный ключ после входа.', 'При обязательном ключе пароль и привязанный соцвход ведут к проверке ключа. При смене режима действующие сеансы завершаются.'],
     'settings.mode': ['Кто одобряет нового автора.', 'При ручном режиме заявки попадают на рассмотрение. При автоматическом одобрении подходящая заявка открывает кабинет автора сразу.'],
     'security.email':['Адрес для уведомлений.', 'После подтверждения на этот адрес будут приходить уведомления административного кабинета.'],
@@ -86,16 +103,6 @@
     'menu-item':['Видимость и название ссылки.', 'У посетителя появится ссылка, если включены и пункт меню, и соответствующая страница.'],
     'page-item':['Доступность страницы или её блока.', 'Измените видимость и сохраните настройки витрины. Обязательные блоки помечены в форме.'],
   };
-  const pageNotes = {
-    brand:'После сохранения оформление применяется к витрине. Посмотрите результат в предпросмотре.',
-    blog:'Черновик доступен редактору. Для появления статьи на сайте требуется публикация.',
-    news:'Сохранение черновика и публикация новости выполняются отдельно.',
-    forum:'Настройки определяют, где посетители увидят раздел и его обсуждения.',
-    categories:'Параметры используются в каталоге и его навигации после сохранения раздела.',
-    esignature:'Проверьте выбранного автора и реквизиты перед оформлением документа.',
-    modules:'Сведения относятся к выбранному модулю. Проверьте карточку перед публикацией.',
-    elba:'Изменения применяются к соответствующему сценарию оформления документов.',
-  };
   const sections = {
     '/admin':'Сводка работы площадки и заявки, ожидающие решения.',
     '/admin/health':'Журнал ответов с ошибкой. Откройте событие, чтобы увидеть время, страницу и доступные технические сведения.',
@@ -141,10 +148,13 @@
   const entries = new WeakMap();
   function position() {
     if (!current) return;
-    if (!current.isConnected) { close(); return; }
+    if (!current.isConnected || !current.getClientRects().length) { close(); return; }
     const a=current.getBoundingClientRect(), box=panel.getBoundingClientRect();
-    panel.style.left=Math.max(8,Math.min(a.left,innerWidth-box.width-8))+'px';
-    panel.style.top=Math.max(8,a.bottom+box.height+12<innerHeight?a.bottom+6:a.top-box.height-6)+'px';
+    panel.style.left=Math.max(8,Math.min(a.left+(a.width-box.width)/2,document.documentElement.clientWidth-box.width-8))+'px';
+    // Prefer the space above a caption so the field stays readable.
+    const above=a.top>=box.height+14 || a.top>innerHeight-a.bottom && a.bottom+box.height+14>innerHeight;
+    const top=above ? a.top-box.height-6 : a.bottom+6;
+    panel.style.top=Math.max(8,Math.min(innerHeight-box.height-8,top))+'px';
   }
   function close() {
     clearTimeout(timer);
@@ -161,30 +171,39 @@
     const [label,short,long,control]=entries.get(button);
     current=button; pinned=full;
     title.textContent=label; body.textContent=short;
+    panel.scrollTop=0;
     detail.textContent=long;
-    if (full && control.tagName==='SELECT') {
+    if (full && control.tagName==='SELECT' && !control.multiple) {
       const selected=control.selectedOptions[0];
       if (selected) detail.append(' Сейчас выбрано: '+selected.textContent.trim()+'.');
     }
     detail.hidden=!full || !detail.textContent;
-    button.setAttribute('aria-expanded',String(full));button.setAttribute('aria-describedby',panel.id);
+    button.setAttribute('aria-expanded','true');button.setAttribute('aria-describedby',panel.id);
     panel.setAttribute('role','tooltip');
     panel.showPopover();position();
   }
   function decorate() {
+    if (current && !current.isConnected) close();
+    const path=location.pathname.replace(/^\/admin\/?/,'').replace(/\/$/,'');
+    const page=path.split('/')[0];
+    const palette=host.querySelector('.preset-choice')?.closest('fieldset')?.querySelector('legend');
+    if (palette && !palette.dataset.hasHelp) {
+      addHelp(palette,palette,palette.textContent.trim(),...hints['brand.preset'],'staff-help-label');
+    }
     for (const control of host.querySelectorAll('form input:not([type=hidden]),form select,form textarea')) {
+      if (control.hidden || control.id === 'post-title' || control.closest('.preset-choice,[hidden],.sr-only')) continue;
       if (control.dataset.hasHelp || control.closest('dialog,[role=search]') || control.type==='submit') continue;
       const label=control.labels?.[0];
-      if (!label && !control.hasAttribute('aria-label')) continue;
+      if (label?.matches('[hidden],.sr-only') || (!label && !control.hasAttribute('aria-label'))) continue;
       const copy=label?.cloneNode(true) || document.createElement('span');
       for(const field of copy.querySelectorAll('input,select,textarea,button,svg'))field.remove();
       const name=(control.getAttribute('aria-label')||copy.textContent).trim();
       if (!name) continue;
-      const key=control.name || (control.hasAttribute('data-card-video')?'card-video':control.hasAttribute('data-card-previews')?'card-previews':control.closest('[data-items=menu]')?'menu-item':'page-item');
+      const key=control.name || (control.hasAttribute('data-card-video')?'card-video':control.hasAttribute('data-card-previews')?'card-previews':control.closest('[data-items=menu]')?'menu-item':control.closest('[data-items]')?'page-item':control.id);
       const inline=control.getAttribute('aria-describedby')?.split(/\s+/).map(id=>document.getElementById(id)?.textContent?.trim()).filter(Boolean).join(' ');
-      const entry=hints[page+'.'+key] || hints[key];
-      const short=entry?.[0] || inline || control.title || pageNotes[page] || '';
-      const long=entry?.[1] || pageNotes[page];
+      const entry=hints[path+'.'+key] || hints[page+'.'+key] || (Object.hasOwn(hints,key) ? hints[key] : null);
+      const short=entry?.[0] || inline || control.title || '';
+      const long=entry?.[1];
       if (!short && !long) continue;
       addHelp(label || control,control,name,short || long,long === short ? '' : (long || ''),'staff-help-field');
     }
@@ -200,7 +219,13 @@
   let generatedId = 0;
   function addHelp(anchor,control,name,short,long,layout) {
     const button=document.createElement('button');
-    button.type='button';button.className='staff-help-trigger';button.textContent='?';
+    button.type='button';button.className='staff-help-trigger';
+    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    icon.setAttribute('viewBox','0 0 20 20');
+    icon.setAttribute('aria-hidden','true');
+    const path=document.createElementNS(icon.namespaceURI,'path');
+    path.setAttribute('d','M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M7.7 7.6a2.35 2.15 0 1 1 3.6 1.83Q10 10.1 10 11.35 M10 14h.01');
+    icon.append(path);button.append(icon);
     button.setAttribute('aria-label','Справка: '+name);
     button.setAttribute('aria-expanded','false');button.setAttribute('aria-controls',panel.id);
     entries.set(button,[name,short,long,control]);
@@ -208,7 +233,9 @@
     const stacked = layout === 'staff-help-field' && anchor.tagName === 'LABEL'
       && anchor.contains(control) && anchor.lastElementChild === control
       && control.parentElement === anchor && !['checkbox', 'radio'].includes(control.type);
-    if (anchor.hasAttribute('data-id')) {
+    if (anchor.tagName==='LEGEND') {
+      anchor.append(button);
+    } else if (anchor.hasAttribute('data-id')) {
       // The presentation editor serializes direct child rows when saving.
       anchor.after(button);
     } else if (stacked) {
@@ -218,28 +245,46 @@
       anchor.before(field);
       field.append(wrapper);
       wrapper.append(anchor, button);
-      control.id ||= 'staff-help-input-' + (++generatedId);
+      if (!control.id) {
+        while (document.getElementById('staff-help-input-' + (++generatedId))) {}
+        control.id='staff-help-input-' + generatedId;
+      }
       anchor.htmlFor = control.id;
       field.append(control);
     } else {
-      wrapper.className = layout === 'staff-help-field' && anchor.tagName === 'LABEL' && !anchor.contains(control)
+      wrapper.className = layout === 'staff-help-field' && anchor.tagName === 'LABEL' && (!anchor.contains(control) || ['radio','checkbox'].includes(control.type))
         ? 'staff-help-label' : layout;
       anchor.before(wrapper);
       wrapper.append(anchor, button);
     }
     control.dataset.hasHelp='1';
       button.addEventListener('pointerenter',e=>{if(e.pointerType==='mouse')open(button);});
-      button.addEventListener('focus',()=>open(button));
+      button.addEventListener('focus',()=>{if(button.matches(':focus-visible'))open(button);});
       button.addEventListener('click',()=>pinned && current===button?close():open(button,true));
       const later=()=>{if(current===button && !pinned)timer=setTimeout(close,180);};
       button.addEventListener('pointerleave',later);button.addEventListener('blur',later);
   }
   if (typeof panel.showPopover!=='function') { panel.remove();return; }
-  decorate();
+  if (document.readyState !== 'complete') {
+    document.addEventListener('DOMContentLoaded',decorate,{once:true});
+  } else decorate();
   document.addEventListener('htmx:after:settle',decorate);
+  document.addEventListener('focusin',e=>{if(pinned && !panel.contains(e.target) && current!==e.target)close();});
   panel.addEventListener('pointerenter',()=>clearTimeout(timer));
   panel.addEventListener('pointerleave',()=>{if(!pinned)close();});
   document.addEventListener('pointerdown',e=>{if(current && !panel.contains(e.target) && !e.target.closest('.staff-help-trigger'))close();});
   document.addEventListener('keydown',e=>{if(e.key==='Escape')close();});
-  window.addEventListener('resize',position);document.addEventListener('scroll',position,true);
+  let frame;
+  function follow(e) {
+    if (!current || frame || e.target===panel) return;
+    frame=requestAnimationFrame(()=>{
+      frame=0;
+      if (!current) return;
+      const rect=current.getBoundingClientRect();
+      if (rect.bottom<=0 || rect.top>=innerHeight || rect.right<=0 || rect.left>=innerWidth) close();
+      else position();
+    });
+  }
+  window.addEventListener('resize',follow);
+  document.addEventListener('scroll',follow,true);
 })();

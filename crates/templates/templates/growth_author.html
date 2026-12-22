@@ -1,0 +1,44 @@
+<div class="join">
+  <section class="join-intro">
+    <div>
+      <h1>{{ "Продавайте модули для OpenCart"|tr }}</h1>
+      <p>{{ "Публикуйте обновления, ведите документацию и отвечайте покупателям в одном кабинете."|tr }}</p>
+      <div class="join-actions">
+        <a class="primary-button" href="{% if status == "guest" %}{{ ""|locale_prefix }}/authors/apply?begin=true{% else %}#application{% endif %}">{{ "Подать заявку"|tr }} →</a>
+        <a href="#start">{{ "Как начать"|tr }}</a>
+      </div>
+    </div>
+    <section class="estimate" aria-labelledby="calc-title">
+      <h2 id="calc-title">{{ "Сколько вы получите"|tr }}</h2>
+      <fieldset disabled data-estimate>
+        <label>{{ "Цена лицензии, ₽"|tr }}<input type="number" inputmode="decimal" min="0" max="9999999.99" step="0.01" value="2000" required></label>
+        <label>{{ "Продаж в месяц"|tr }}<input type="number" inputmode="numeric" min="1" max="100000" value="10" required></label>
+        <label>{{ "Комиссия"|tr }}<select><option value="15">15% · {{ "Агентская продажа"|tr }}</option><option value="20">20% · {{ "Сублицензия с НДС"|tr }}</option></select></label>
+      </fieldset>
+      <div aria-live="polite" aria-atomic="true">
+        <p>{{ "Продажи"|tr }} <span>20 000 ₽</span></p>
+        <p>{{ "Вознаграждение площадки"|tr }} <span>3 000 ₽</span></p>
+        <p>{{ "Автору"|tr }} <strong>17 000 ₽</strong></p>
+      </div>
+      <small>{{ "Оценка до налогов и возвратов, без индивидуальных скидок. Резерв — 14 дней."|tr }}</small>
+      <a href="{{ ""|locale_prefix }}/legal/author-tariffs">{{ "Тарифы и условия выплат"|tr }} →</a>
+    </section>
+  </section>
+  <section id="start">
+    <h2>{{ "От заявки до первой продажи"|tr }}</h2>
+    <ol>
+      <li><h3>{{ "Подайте заявку"|tr }}</h3>{{ "Расскажите о модуле и укажите поддерживаемые версии OpenCart."|tr }}</li>
+      <li><h3>{{ "Подготовьте карточку"|tr }}</h3>{{ "После одобрения создайте карточку или перенесите до 30 разработок за раз. Добавьте файлы и инструкции."|tr }}</li>
+      <li><h3>{{ "Откройте продажи"|tr }}</h3>{{ "Перед платными продажами оформите документы автора."|tr }}</li>
+    </ol>
+  </section>
+  <section class="join-help">
+    <h2>{{ "Кабинет автора"|tr }}</h2>
+    <div>
+      <details><summary>{{ "Как перенести несколько модулей?"|tr }}</summary><p>{{ "В кабинете автора выберите «Перенос». Загрузите JSON, CSV или ZIP с manifest.json, отметьте нужные разработки и сохраните до 30 черновиков за один раз. Файлы и обложки добавляются отдельно."|tr }}</p></details>
+      <details><summary>{{ "Как отвечать покупателям?"|tr }}</summary><p>{{ "В переписке можно цитировать вопрос, прикрепить снимок экрана и вставить карточку модуля. Черновик ответа можно отредактировать перед отправкой."|tr }}</p></details>
+      <details><summary>{{ "Когда можно получить выплату?"|tr }}</summary><p>{{ "После 14 дней резервирования можно подать заявку, если достигнут порог выплаты. Он зависит от статуса автора и банка."|tr }} <a href="{{ ""|locale_prefix }}/legal/author-tariffs">{{ "Все условия"|tr }}</a></p></details>
+      <div class="join-actions"><a href="{{ ""|locale_prefix }}/legal/author-offer">{{ "Агентская оферта для авторов"|tr }}</a><a href="{{ ""|locale_prefix }}/contact-admin">{{ "Связь с администрацией"|tr }}</a></div>
+    </div>
+  </section>
+</div>

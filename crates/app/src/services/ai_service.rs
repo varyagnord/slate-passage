@@ -139,6 +139,7 @@ pub async fn run_background_worker(state: AppState) {
             }
         }
 
+        let slot = state.priority.admit().await;
         let wait = match process_next_job(&state).await {
             Ok(true) => continue,
             Ok(false) => match next_job_deadline(&state).await {
@@ -153,6 +154,7 @@ pub async fn run_background_worker(state: AppState) {
                 SAFETY_POLL
             }
         };
+        drop(slot);
         match &mut listener {
             Some(connection) => {
                 if let Ok(Ok(None) | Err(_)) = tokio::time::timeout(wait, connection.try_recv()).await {

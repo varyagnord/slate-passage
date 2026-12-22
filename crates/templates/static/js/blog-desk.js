@@ -1,7 +1,8 @@
 (() => {
   const form=document.querySelector('form[data-writing-editor]');
   if (!form) return;
-  if (location.hash==='#rules' && document.querySelector('#rules')) document.querySelector('#rules').open=true;
+  function openPanel(){const panel=document.getElementById(location.hash.slice(1));if(panel instanceof HTMLDetailsElement)panel.open=true}
+  openPanel();window.addEventListener('hashchange',openPanel);
   const $=id=>document.getElementById(id);
   const text=$('post-text'), cover=$('cover'), img=$('blog-cover'), status=$('cover-info');
   const canvas=$('flow-preview'), steps=$('flow-steps'), note=$('flow-note'), insert=$('flow-add');
@@ -153,7 +154,7 @@
       button.disabled=busy;
       button.textContent=busy?'Готовим обложку…':phase==='ready'?'Создать другой вариант':'Создать обложку';
       state.textContent=({
-        empty:'Сюжет возьмём из поля выше или из заголовка. Вариант появится здесь и будет доступен 14 дней.',
+        empty:'Укажите предмет или действие без заголовка и надписей. Вариант появится здесь и будет доступен 14 дней.',
         queued:'Задание в очереди. Можно закрыть страницу и вернуться позже.',
         running:'Готовим иллюстрацию. Текст можно продолжать редактировать.',
         failed:'Три попытки не удались. Проверьте Red и повторите.',
@@ -172,7 +173,7 @@
   button.onclick=()=>submitArt(false);
   async function submitArt(edit){
     if(saving||pending)return;
-    const prompt=edit?document.getElementById('edit-instruction').value.trim():[document.getElementById('post-title').value,document.getElementById('art-scene').value].map(x=>x.trim()).filter(Boolean).join('. ').replace(/\s+/g,' ').slice(0,900);
+    const prompt=edit?document.getElementById('edit-instruction').value.trim():document.getElementById('art-scene').value.trim().replace(/\s+/g,' ').slice(0,900);
     if(prompt.length<8){state.textContent='Опишите сюжет подробнее, хотя бы в 8 символах.';return}
     saving=button.disabled=apply.disabled=true;
     try{

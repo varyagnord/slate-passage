@@ -554,6 +554,7 @@ pub async fn backfill_posters(state: AppState) {
     ).fetch_all(&state.db).await;
     let directory = state.config.media_dir.join("images");
     for (id, extension) in rows.unwrap_or_default() {
+        let _slot = state.priority.admit().await;
         let result = async {
             let _slot = state.media_jobs.acquire().await?;
             let root = Workspace::new()?;
@@ -641,6 +642,7 @@ pub async fn backfill_filmstrips(state: AppState) {
         let rows = match rows { Ok(rows) => rows, Err(error) => {tracing::warn!(%error,"Filmstrip backfill query failed");return;} };
         if rows.is_empty() {return;}
         for (id,ext,size) in rows {
+            let _slot = state.priority.admit().await;
             after = id;
             let result = async {
                 let _slot = state.media_jobs.acquire().await?;
@@ -675,6 +677,7 @@ pub async fn backfill_catalog_variants(state: AppState) {
     ).fetch_all(&state.db).await;
     let directory = state.config.media_dir.join("images");
     for (id,extension,size) in rows.unwrap_or_default() {
+        let _slot = state.priority.admit().await;
         let result = async {
             let _slot = state.media_jobs.acquire().await?;
             let root = Workspace::new()?;
@@ -746,6 +749,7 @@ pub async fn backfill_social_previews(state: AppState) {
     .await;
     let directory = state.config.media_dir.join("images");
     for (id, extension) in rows.unwrap_or_default() {
+        let _slot = state.priority.admit().await;
         let result = async {
             let _slot = state.media_jobs.acquire().await?;
             let root = Workspace::new()?;
@@ -1036,6 +1040,7 @@ pub async fn run_imports(state: AppState, incoming: PathBuf) {
             {
                 continue;
             }
+            let _admission = state.priority.admit().await;
             let Ok(_slot) = state.media_jobs.try_acquire() else {
                 break;
             };

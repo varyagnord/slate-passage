@@ -98,6 +98,15 @@
     <details {% if !item.connected %}open{% endif %}>
       <summary class="min-h-11 cursor-pointer">Параметры подключения</summary>
       <form class="grid gap-3" action="/admin/promotion/connect/{{ item.kind }}" method="post">
+        {% if item.kind=="google" %}
+        <ol class="list-decimal pl-5 text-sm">
+          <li>В <a class="admin-link" target="_blank" rel="noopener noreferrer" href="https://console.cloud.google.com/apis/library/searchconsole.googleapis.com">Google Cloud</a> выберите проект магазина и включите Search Console API.</li>
+          <li>В разделе <a class="admin-link" target="_blank" rel="noopener noreferrer" href="https://console.cloud.google.com/auth/clients">Клиенты</a> создайте веб-приложение. Добавьте адрес возврата ниже в разрешённые URI перенаправления.</li>
+          <li>Скачайте JSON клиента и выберите его здесь или заполните поля вручную. Для отправки карт разрешите действия через API.</li>
+        </ol>
+        <label>Заполнить из JSON Google<input type="file" accept=".json,application/json" class="block w-full" data-oauth-file="{{ page.market_origin }}/admin/promotion/oauth/google"></label>
+        <p role="status" data-oauth-status class="text-sm">Файл обрабатывается в браузере. При подключении магазин получит только ID и секрет клиента из файла.</p>
+        {% endif %}
         <p class="break-all text-sm">Адрес возврата <code>{{ page.market_origin }}/admin/promotion/oauth/{{ item.kind }}</code></p>
         <label>ID OAuth-приложения<input class="field-input w-full" name="client_id" required maxlength="240" value="{{ item.client }}"></label>
         <label>Секрет приложения<input class="field-input w-full" name="client_secret" type="password" maxlength="512" autocomplete="new-password"></label>

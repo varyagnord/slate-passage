@@ -1,22 +1,15 @@
 {% extends "base.html" %}
 {% block title %}{{ "Стать автором"|tr }} — Мир OpenCart{% endblock %}
 {% block seo %}<meta name="description" content="{{ "Опубликуйте модуль для OpenCart, добавьте установщики и документацию, отвечайте покупателям из кабинета автора."|tr }}">{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="{{ "/static/css/growth.css"|asset }}"><script src="{{ "/static/js/estimate.js"|asset }}" defer></script>{% endblock %}
 {% block content %}
-<section class="surface mx-auto max-w-2xl space-y-5">
-  <h1 class="text-3xl font-bold tracking-tight">{{ "Стать автором"|tr }}</h1>
-  {% if status == "guest" %}
-  <p>{{ "Опубликуйте модуль для OpenCart, добавьте установщики и документацию, отвечайте покупателям из кабинета автора."|tr }}</p>
-  <ol class="ms-5 list-decimal space-y-3">
-    <li>{{ "Расскажите о модуле и укажите поддерживаемые версии OpenCart."|tr }}</li>
-    <li>{{ "После одобрения заполните карточку, приложите файлы и инструкции."|tr }}</li>
-    <li>{{ "Перед платными продажами оформите документы автора."|tr }}</li>
-  </ol>
-  <p class="flex flex-wrap gap-4 text-sm">
-    <a class="admin-link" href="{{ ""|locale_prefix }}/legal/author-offer">{{ "Агентская оферта для авторов"|tr }}</a>
-    <a class="admin-link" href="{{ ""|locale_prefix }}/legal/author-tariffs">{{ "Тарифы для авторов (Прил. № 2)"|tr }}</a>
-  </p>
-  <a class="primary-button" href="{{ ""|locale_prefix }}/authors/apply?begin=true">{{ "Подать заявку"|tr }}</a>
-  {% else if status == "approved" %}
+{% if status == "guest" || status == "none" || status == "" %}
+  {% include "growth_author.html" %}
+{% endif %}
+{% if status != "guest" %}
+<section id="application" class="surface mx-auto max-w-2xl space-y-5">
+  <h2 class="text-3xl font-bold tracking-tight">{{ "Стать автором"|tr }}</h2>
+  {% if status == "approved" %}
   <p>{{ "Ваша заявка автора одобрена"|tr }}</p><a class="primary-button" href="/seller/modules">{{ "Открыть кабинет автора"|tr }}</a>
   {% else if status == "pending" %}
   <h2 class="text-xl font-semibold">{{ "Заявка на рассмотрении"|tr }}</h2>
@@ -32,4 +25,5 @@
   </form>
   {% endif %}
 </section>
+{% endif %}
 {% endblock %}

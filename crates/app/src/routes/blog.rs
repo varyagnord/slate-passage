@@ -165,12 +165,14 @@ pub async fn detail(
                             coalesce(ct.title, c.name_ru) AS category, m.compatible_builds AS builds,
                             CASE WHEN m.is_free THEN 0 ELSE module_public_unit_price(m.id, m.price_kopecks) END AS price_kopecks,
                             m.is_free, m.rating_avg::float8 AS rating, m.reviews_count, m.sales_count
-                     FROM blog_post_modules bpm
+                     FROM (SELECT module_id,sort_order FROM blog_post_modules WHERE post_id=$1
+                       UNION ALL SELECT target,1000 FROM press_links WHERE post_id=$1 AND kind='module'
+                       AND NOT EXISTS(SELECT FROM blog_post_modules WHERE post_id=$1)) bpm
                      JOIN modules m ON m.id=bpm.module_id
                      JOIN categories c ON c.id=m.category_id
                      LEFT JOIN public_locale_ready lt ON $2<>'ru' AND NOT lt.on_docs AND lt.path='/module/'||m.slug AND lt.lang=$2
                      LEFT JOIN public_locale_ready ct ON $2<>'ru' AND NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$2
-                     WHERE bpm.post_id=$1 AND m.status='published' AND NOT m.is_demo AND ($2='ru' OR lt.lang IS NOT NULL)
+                     WHERE m.status='published' AND NOT m.is_demo AND ($2='ru' OR lt.lang IS NOT NULL)
                      ORDER BY bpm.sort_order, m.sales_count DESC, m.title",
                 )
                 .bind(article.post_id)
@@ -189,14 +191,27 @@ pub async fn detail(
                         miropencart_templates::locale::path(&lang_q, &format!("/authors/{}", article.author_slug))
                     ));
                 }
-                let next=sqlx::query_as::<_,(String,String)>(
-                    "SELECT p.slug,coalesce(l.title,t.title) FROM blog_posts p
+                let mut next=sqlx::query_as::<_,(String,String)>(
+                    "SELECT '/blog/'||p.slug,coalesce(l.title,t.title) FROM blog_posts p
                      JOIN blog_post_translations t ON t.post_id=p.id AND t.lang=p.source_lang
                      LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path='/blog/'||p.slug AND l.lang=$2
                      WHERE p.id<>$1 AND p.is_published AND p.published_at<=now()
                        AND ($2='ru' OR p.source_lang=$2 OR l.lang IS NOT NULL)
-                     ORDER BY p.published_at DESC,p.slug LIMIT 3"
+                     ORDER BY coalesce((SELECT score FROM press_links WHERE post_id=$1 AND target=p.id AND kind='article'),0) DESC,
+                     CASE WHEN EXISTS(SELECT FROM press_settings WHERE links) THEN md5(p.id::text||$1::uuid::text) END,p.published_at DESC LIMIT 3"
                 ).bind(article.post_id).bind(&lang_q).fetch_all(&db).await?;
+                let more=sqlx::query_as::<_,(String,String)>(
+                 "WITH candidates AS (
+                  SELECT true docs,'/'||m.slug||'/'||d.slug path,d.title FROM press_links l JOIN module_docs_pages d ON d.id=l.target JOIN modules m ON m.id=d.module_id
+                  WHERE l.post_id=$1 AND l.kind='docs' AND d.is_published AND m.status='published' AND NOT m.is_demo
+                  UNION ALL SELECT false,'/forum/'||c.slug||'/'||f.slug,f.title FROM press_links l JOIN forum_topics f ON f.id=l.target JOIN forum_categories c ON c.id=f.category_id
+                  WHERE l.post_id=$1 AND l.kind='forum' AND NOT f.hidden)
+                  SELECT CASE WHEN q.docs THEN 'https://docs.miropencart.ru' ELSE '' END||$3||q.path,coalesce(l.title,q.title)
+                  FROM candidates q JOIN public_search_pages x ON x.path=q.path AND x.lang=$2 AND x.on_docs=q.docs
+                  LEFT JOIN public_locale_ready l ON l.path=q.path AND l.lang=$2 AND l.on_docs=q.docs WHERE $2='ru' OR l.title IS NOT NULL")
+                 .bind(article.post_id).bind(&lang_q).bind(miropencart_templates::locale::path(&lang_q,"/").trim_end_matches('/')).fetch_all(&db).await?;
+                for a in &mut next {a.0=miropencart_templates::locale::path(&lang_q,&a.0).to_string();}
+                next.extend(more);
                 let blog_posting_json = serde_json::json!({
                     "@context": "https://schema.org",
                     "@type": "BlogPosting",
@@ -332,11 +347,12 @@ pub async fn editor(
         "alice"=>"Алиса","giga"=>"GigaChat","cloud"=>"GigaChat · Cloud.ru",_=>"EasyTokens"
     }.to_owned();
     let mut view = AdminBlogTemplate {
+        inspection:String::new(),
         editor_name,
         evidence:vec![],
         owner, default_rules, rules_revision:history.first().map_or(0,|r|r.0),
         rules:history.first().map_or_else(||default_rules.to_owned(),|r|r.1.clone()),
-        rules_history:history,cover:String::new(), dzen:false,
+        rules_history:history,cover:String::new(), dzen:"publish".into(),
         lang,
         ai_enabled: settings.drafts,
         assistant_enabled: settings.writing,
@@ -359,9 +375,9 @@ pub async fn editor(
     if let Some(id) = query.post {
         let (post_opt, selected) = tokio::try_join!(
             async {
-                sqlx::query_as::<_, (String, String, String, String, String, String, String,bool)>(
+                sqlx::query_as::<_, (String, String, String, String, String, String, String,String)>(
                     "SELECT p.slug,(extract(epoch FROM p.updated_at)*1000000)::bigint::text,
-                            p.source_lang,t.title,t.excerpt,coalesce(t.content_source,t.content_html),coalesce(p.cover_url,''),p.dzen_draft
+                            p.source_lang,t.title,t.excerpt,coalesce(t.content_source,t.content_html),coalesce(p.cover_url,''),CASE WHEN p.dzen_publish THEN 'publish' WHEN p.dzen_draft THEN '1' ELSE 'off' END
                      FROM blog_posts p JOIN blog_post_translations t
                      ON t.post_id=p.id AND t.lang=p.source_lang WHERE p.id=$1 AND p.is_published",
                 )
@@ -382,6 +398,8 @@ pub async fn editor(
             },
         )?;
         let (slug, revision, lang, title, excerpt, body,cover,dzen) = post_opt.ok_or(AppError::NotFound)?;
+        view.inspection=sqlx::query_scalar::<_,String>("SELECT coalesce(data#>>'{inspectionResult,indexStatusResult,coverageState}','Нет результата')||' · '||to_char(fetched_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') FROM promotion_snapshots WHERE report='inspection' AND provider='google' AND resource=$1")
+        .bind(format!("{}/blog/{slug}",state.config.primary_origin.as_str().trim_end_matches('/'))).fetch_optional(&state.db).await?.unwrap_or_else(||"Нет проверки".into());
         view.post_id = id.to_string();
         view.cover=cover; view.dzen=dzen;
         view.post_slug = slug;
@@ -397,6 +415,14 @@ pub async fn editor(
             .bind(id).bind(admin.user_id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
         view.cover=cover;
         view.draft_id = id.to_string();
+        if let Some((post,slug,rev,cover,dzen))=sqlx::query_as::<_,(Uuid,String,String,String,String)>(
+           "SELECT p.id,p.slug,(extract(epoch FROM p.updated_at)*1000000)::bigint::text,coalesce(p.cover_url,''),CASE WHEN p.dzen_publish THEN 'publish' WHEN p.dzen_draft THEN '1' ELSE 'off' END
+            FROM press_refresh r JOIN blog_posts p ON p.id=r.post_id JOIN ai_blog_drafts d ON d.id=r.draft_id
+            WHERE r.draft_id=$1 AND p.is_published AND p.updated_at<=d.created_at AND p.source_lang=d.source_lang")
+            .bind(id).fetch_optional(&state.db).await?{
+           view.post_id=post.to_string(); view.post_slug=slug; view.post_revision=rev;view.cover=cover;view.dzen=dzen;
+           view.selected_modules=sqlx::query_scalar("SELECT slug FROM modules m JOIN blog_post_modules b ON b.module_id=m.id WHERE post_id=$1 ORDER BY b.sort_order").bind(post).fetch_all(&state.db).await?;
+        }
         view.draft_lang = lang;
         view.draft_title = body.0.title;
         view.draft_excerpt = body.0.excerpt;
@@ -564,9 +590,10 @@ fn article_fields(title: &str, excerpt: &str, content: &str) -> Result<String, A
 }
 
 struct ParsedBlogForm {
+    announce:bool,
     evidence:String,
     cover: String,
-    dzen: bool,
+    dzen: String,
     draft_id: Option<Uuid>,
     slug: String,
     source_lang: String,
@@ -579,7 +606,8 @@ struct ParsedBlogForm {
 
 fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
     let mut cover=String::new();
-    let mut dzen=false;
+    let mut announce=false;
+    let mut dzen=String::new();
     let mut evidence=String::new();
     let mut draft_id = None;
     let mut slug = String::new();
@@ -601,7 +629,9 @@ fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
                 revision = Some(v.parse::<i64>().map_err(|_| AppError::BadRequest("Некорректная ревизия".into()))?);
             }
             "cover" => cover=v.trim().to_owned(),
-            "dzen" => dzen=v=="1",
+            "announce"=>announce=v=="1",
+            "dzen" if dzen.is_empty() && matches!(v.as_ref(),"1"|"off"|"publish") => dzen=v.into_owned(),
+            "dzen" => return Err(AppError::BadRequest("Выберите один режим передачи в Дзен.".into())),
             "title" => title = v.into_owned(),
             "excerpt" => excerpt = v.into_owned(),
             "content" => content = v.into_owned(),
@@ -614,7 +644,7 @@ fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
             _ => {}
         }
     }
-    Ok(ParsedBlogForm {
+    Ok(ParsedBlogForm { announce,
         evidence,
         cover,dzen,
         draft_id,
@@ -667,10 +697,10 @@ pub async fn edit_post(
     validate_export(&state,&form,&html).await?;
     let mut tx = state.db.begin().await?;
     let (slug, lang): (String, String) = sqlx::query_as(
-        "UPDATE blog_posts SET updated_at=clock_timestamp(),cover_url=nullif($3,''),dzen_draft=$4
+        "UPDATE blog_posts SET updated_at=clock_timestamp(),cover_url=nullif($3,''),dzen_draft=($4::text='1'),dzen_publish=($4::text='publish')
          WHERE id=$1 AND is_published AND (extract(epoch FROM updated_at)*1000000)::bigint=$2
          RETURNING slug,source_lang"
-    ).bind(id).bind(revision).bind(&form.cover).bind(form.dzen).fetch_optional(&mut *tx).await?.ok_or(AppError::EditConflict)?;
+    ).bind(id).bind(revision).bind(&form.cover).bind(&form.dzen).fetch_optional(&mut *tx).await?.ok_or(AppError::EditConflict)?;
     sqlx::query(
         "UPDATE blog_post_translations SET title=$3,excerpt=$4,content_html=$5,content_source=$6,updated_at=now()
          WHERE post_id=$1 AND lang=$2"
@@ -678,6 +708,7 @@ pub async fn edit_post(
         .execute(&mut *tx).await?;
     attach_evidence(&mut tx,admin.user_id,None,Some(id),&form.evidence,&form.content).await?;
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
+    if form.announce {crate::services::press::announce(&state,&mut tx,"blog",id,&slug,&form.title,&form.excerpt,&form.cover).await?;}
     crate::services::editorial::enqueue(&mut tx).await?;
     tx.commit().await?;
     state.cache.bump_content();
@@ -725,6 +756,7 @@ pub async fn publish_post(
 ) -> Result<Redirect, AppError> {
     super::auth::require_same_origin(&state,&headers)?;
     let form = parse_blog_form(&raw)?;
+    if let Some(d)=form.draft_id && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM press_refresh WHERE draft_id=$1)").bind(d).fetch_one(&state.db).await?{return Err(AppError::EditConflict)}
     let slug = form.slug.trim();
     if slug.is_empty()
         || slug.len() > 96
@@ -761,14 +793,14 @@ pub async fn publish_post(
         }
     }
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO blog_posts (author_id, slug, source_lang,cover_url,dzen_draft) VALUES ($1,$2,$3,nullif($4,''),$5)
+        "INSERT INTO blog_posts (author_id, slug, source_lang,cover_url,dzen_draft,dzen_publish) VALUES ($1,$2,$3,nullif($4,''),$5::text='1',$5::text='publish')
          ON CONFLICT (slug) DO NOTHING RETURNING id",
     )
     .bind(admin.user_id)
     .bind(slug)
     .bind(&form.source_lang)
     .bind(&form.cover)
-    .bind(form.dzen)
+    .bind(&form.dzen)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::BadRequest("Такой адрес статьи уже используется".into()))?;
@@ -785,11 +817,14 @@ pub async fn publish_post(
     .execute(&mut *tx)
     .await?;
     if let Some(draft)=form.draft_id {
+        sqlx::query("INSERT INTO press_published SELECT id,$1 FROM ai_blog_drafts WHERE id=$2 AND author_id=$3 ON CONFLICT DO NOTHING")
+            .bind(id).bind(draft).bind(admin.user_id).execute(&mut *tx).await?;
         sqlx::query("UPDATE editorial_plan SET post_id=$1,revision=revision+1 WHERE draft_id=$2 AND author_id=$3")
             .bind(id).bind(draft).bind(admin.user_id).execute(&mut *tx).await?;
     }
     attach_evidence(&mut tx,admin.user_id,form.draft_id,Some(id),&form.evidence,&form.content).await?;
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
+    if form.announce {crate::services::press::announce(&state,&mut tx,"blog",id,&slug,&form.title,&form.excerpt,&form.cover).await?;}
     crate::services::editorial::enqueue(&mut tx).await?;
     tx.commit().await?;
     state.cache.bump_content();
@@ -825,8 +860,9 @@ pub async fn save_rules(
 }
 
 async fn validate_export(state:&AppState,form:&ParsedBlogForm,html:&str)->Result<(),AppError>{
-    if form.dzen && (form.cover.is_empty() || form.content.trim().chars().count()<300){
-        return Err(AppError::BadRequest("Для пробного импорта в Дзен добавьте обложку AVIF и текст от 300 символов либо снимите отметку Дзена.".into()));
+    let export=matches!(form.dzen.as_str(),"1"|"publish");
+    if export && (form.cover.is_empty() || form.content.trim().chars().count()<300){
+        return Err(AppError::BadRequest("Для передачи в Дзен добавьте обложку AVIF и текст от 300 символов либо выберите «Не передавать».".into()));
     }
-    crate::services::autopublish::dzen::check_media(state,&form.cover,html,form.dzen).await
+    crate::services::autopublish::dzen::check_media(state,&form.cover,html,export).await
 }

@@ -1,0 +1,21 @@
+[Unit]
+Description=Storefront Telegram Bot API loopback TCP relay
+PartOf=miropencart.service
+BindsTo=miropencart.service
+After=miropencart.service
+StartLimitIntervalSec=120
+StartLimitBurst=8
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/miro-telegram-loopback
+NoNewPrivileges=yes
+Restart=always
+RestartSec=5
+MemoryMax=96M
+TasksMax=32
+LimitNOFILE=512
+UMask=0077
+
+[Install]
+WantedBy=miropencart.service

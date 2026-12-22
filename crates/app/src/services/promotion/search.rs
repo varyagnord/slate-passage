@@ -103,6 +103,7 @@ pub async fn sync(state: &AppState, conn: &Connection, token: &Credentials) -> a
             snapshot(state, "google", "sitemaps", resource, maps).await?;
             for (kind, scope, dimensions) in [
                 ("web", "overall", vec!["date"]),
+                ("web", "overall", vec!["page"]),
                 ("web", "overall", vec!["page", "query"]),
                 ("image", "overall", vec!["date"]),
                 ("video", "overall", vec!["date"]),
@@ -238,7 +239,8 @@ pub async fn action(
         .ok_or_else(|| anyhow::anyhow!("Права на домен не подтверждены"))?;
     let base = format!("{YANDEX}/{id}/hosts/{}", segment(host));
     if job.action == "sitemap" {
-        let maps = get(state, token, &format!("{base}/user-added-sitemaps")).await?;
+        let maps = get(state, token, &format!("{base}/user-added-sitemaps")).await
+            .map_err(|e| { let label=format!("Проверка карт Яндекса — {e}"); e.context(label) })?;
         if maps["sitemaps"]
             .as_array()
             .into_iter()
@@ -256,7 +258,7 @@ pub async fn action(
             )
             .json(&json!({"url":target})),
         )
-        .await?;
+        .await.map_err(|e| {let label=format!("Отправка карты Яндексу — {e}"); e.context(label)})?;
         return Ok("Карта передана в Яндекс Вебмастер".into());
     }
     anyhow::ensure!(job.action == "recrawl", "Действие недоступно");

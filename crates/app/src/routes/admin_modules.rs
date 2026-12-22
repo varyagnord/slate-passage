@@ -1254,6 +1254,8 @@ pub async fn hub(
 
 #[derive(sqlx::FromRow)]
 struct ReleaseDbRow {
+    scan_file_id: Option<Uuid>,
+    scan_result: String,
     release_id: Uuid,
     file_id: Uuid,
     version: String,
@@ -1287,49 +1289,14 @@ async fn load_releases(
     let rows: Vec<ReleaseDbRow> = sqlx::query_as(
         "SELECT
             r.id AS release_id,
-            f.id AS file_id,
+            coalesce(f.id, r.id) AS file_id,
+            s.release_file_id AS scan_file_id,
+            coalesce(s.status, '') AS scan_result,
             r.version,
-            f.label,
-            f.filename,
-            f.file_size_bytes,
-            f.sha256_hex,
-            to_char(r.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created_at,
-            r.release_status,
-            r.quarantine_reason,
-            r.security_scan_status,
-            r.security_scan_notes,
-            coalesce(s.package_format, 'unknown') AS scan_package_format,
-            coalesce(s.entry_count, 0) AS scan_entry_count,
-            coalesce(s.php_file_count, 0) AS scan_php_count,
-            coalesce(s.xml_file_count, 0) AS scan_xml_count,
-            coalesce(s.total_uncompressed_bytes, 0)::bigint AS scan_uncompressed_bytes,
-            coalesce(s.critical_count, 0) AS scan_critical_count,
-            coalesce(s.warning_count, 0) AS scan_warning_count,
-            coalesce(s.duration_ms, 0) AS scan_duration_ms,
-            coalesce(s.ocmod_summary, '{}'::jsonb) AS scan_ocmod_summary,
-            coalesce(s.findings, '[]'::jsonb) AS scan_findings,
-            coalesce(to_char(s.scanned_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'), '') AS scan_scanned_at
-         FROM module_release_files f
-         JOIN module_releases r ON r.id = f.release_id
-         LEFT JOIN LATERAL (
-             SELECT package_format, entry_count, php_file_count, xml_file_count,
-                    total_uncompressed_bytes, critical_count, warning_count, duration_ms,
-                    ocmod_summary, findings, scanned_at
-             FROM module_release_scans
-             WHERE release_id = r.id
-             ORDER BY scanned_at DESC
-             LIMIT 1
-         ) s ON true
-         WHERE r.module_id = $1
-         UNION ALL
-         SELECT
-            r.id AS release_id,
-            r.id AS file_id,
-            r.version,
-            'Установщик' AS label,
-            regexp_replace(r.storage_key, '^.*/', '') AS filename,
-            r.file_size_bytes,
-            r.sha256_hex,
+            coalesce(f.label, 'Установщик') AS label,
+            coalesce(f.filename, regexp_replace(r.storage_key, '^.*/', '')) AS filename,
+            coalesce(f.file_size_bytes, r.file_size_bytes) AS file_size_bytes,
+            coalesce(f.sha256_hex, r.sha256_hex) AS sha256_hex,
             to_char(r.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS created_at,
             r.release_status,
             r.quarantine_reason,
@@ -1348,17 +1315,17 @@ async fn load_releases(
             coalesce(to_char(s.scanned_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'), '') AS scan_scanned_at
          FROM module_releases r
          LEFT JOIN LATERAL (
-             SELECT package_format, entry_count, php_file_count, xml_file_count,
-                    total_uncompressed_bytes, critical_count, warning_count, duration_ms,
-                    ocmod_summary, findings, scanned_at
+             SELECT release_file_id, status, package_format, entry_count, php_file_count,
+                    xml_file_count, total_uncompressed_bytes, critical_count, warning_count,
+                    duration_ms, ocmod_summary, findings, scanned_at
              FROM module_release_scans
              WHERE release_id = r.id
-             ORDER BY scanned_at DESC
+             ORDER BY scanned_at DESC, id DESC
              LIMIT 1
          ) s ON true
+         LEFT JOIN module_release_files f ON f.release_id = r.id
          WHERE r.module_id = $1
-           AND NOT EXISTS (SELECT 1 FROM module_release_files f WHERE f.release_id = r.id)
-         ORDER BY version DESC, filename",
+         ORDER BY r.created_at DESC, r.id, filename, f.id",
     )
     .bind(module_id)
     .fetch_all(&state.db)
@@ -1367,7 +1334,12 @@ async fn load_releases(
     Ok(rows
         .into_iter()
         .map(|r| {
-            let scan_findings = parse_scan_findings(&r.scan_findings);
+            let mut scan_findings = parse_scan_findings(&r.scan_findings);
+            scan_findings.sort_by_key(|item| match item.severity.as_str() {
+                "critical" => 0,
+                "warning" => 1,
+                _ => 2,
+            });
             let scan_notes_count = if !scan_findings.is_empty() {
                 scan_findings.len()
             } else {
@@ -1391,6 +1363,8 @@ async fn load_releases(
             let (scan_status_label, scan_status_tone) = scan_status_meta(&r.security_scan_status);
             let is_current = r.version == current_version;
             ReleaseFileRow {
+                scan_file_id: r.scan_file_id.map(|id| id.to_string()).unwrap_or_default(),
+                scan_result: r.scan_result,
                 release_id: r.release_id.to_string(),
                 file_id: r.file_id.to_string(),
                 version: r.version,

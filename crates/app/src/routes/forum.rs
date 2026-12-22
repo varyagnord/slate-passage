@@ -910,6 +910,24 @@ pub struct NewTopic {
     pub nonce: Option<Uuid>,
 }
 
+// Titles are plain text. This is a moderation rule, not a substitute for escaping.
+fn markup_in_title(title: &str) -> bool {
+    title.split('<').skip(1).any(|part| {
+        let Some((tag, _)) = part.split_once('>') else {return false};
+        let name = tag.trim_start_matches('/').split([' ', '\n', '\t', '\r', '/']).next().unwrap_or_default();
+        ["img", "svg", "script", "iframe", "object", "embed", "style", "video", "audio", "body", "link"]
+            .iter().any(|blocked| name.eq_ignore_ascii_case(blocked))
+    })
+}
+
+#[test]
+fn topic_titles_are_plain_text() {
+    assert!(markup_in_title("Тест <IMG src=x>"));
+    assert!(markup_in_title("<SvG/>"));
+    assert!(!markup_in_title("PHP < 8 и OpenCart > 3"));
+    assert!(!markup_in_title("Ошибка в шаблоне Twig"));
+}
+
 pub async fn create(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
@@ -928,6 +946,9 @@ pub async fn create(
 
     let title = form.title.trim();
     let body = form.body.trim();
+    if markup_in_title(title) {
+        return Err(AppError::BadRequest("Оставьте в заголовке только текст. Пример кода добавьте в сообщение.".into()));
+    }
     if title.chars().count() < 5 || title.chars().count() > 140 {
         return Err(AppError::BadRequest("Заголовок: от 5 до 140 символов".into()));
     }

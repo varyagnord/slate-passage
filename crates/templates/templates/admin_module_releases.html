@@ -1,0 +1,114 @@
+<section class="release-desk" aria-label="Релизы и файлы">
+  <div class="release-bar">
+    <h2>Релизы</h2>
+    {% if can_edit_any %}<a class="staff-btn-secondary" href="/admin/modules/{{ id }}#releases">Загрузить новый архив</a>{% endif %}
+  </div>
+  {% if releases.is_empty() %}
+  <p>Здесь появятся версии модуля и результаты проверки после загрузки первого ZIP-архива.</p>
+  {% endif %}
+  {% for files in self.release_groups() %}
+  {% let rel = files[0] %}
+  <article class="release-unit" aria-labelledby="version-{{ rel.release_id }}">
+    <div class="release-bar">
+      <div class="release-meta">
+        <h3 id="version-{{ rel.release_id }}">v{{ rel.version }}</h3>
+        <span class="staff-badge is-{{ rel.release_status_tone }}">{{ rel.release_status_label }}</span>
+        {% if rel.is_current %}<strong>Текущая версия</strong>{% endif %}
+        <span>Загружен {{ rel.created_at }} МСК</span>
+      </div>
+      {% if can_moderate %}
+      <div class="release-actions">
+        <form method="post" action="/admin/modules/{{ id }}/releases/{{ rel.release_id }}/scan">
+          <button type="submit" class="admin-link">Пересканировать</button>
+        </form>
+        {% if !rel.is_current && rel.release_status == "approved" %}
+        <form method="post" action="/admin/modules/{{ id }}/releases/{{ rel.release_id }}/rollback">
+          <button type="submit" class="staff-btn-secondary">Вернуть v{{ rel.version }} на витрину</button>
+        </form>
+        {% endif %}
+        <details class="release-status">
+          <summary class="admin-link">Статус релиза</summary>
+          <form method="post" action="/admin/modules/{{ id }}/releases/{{ rel.release_id }}/status">
+            <p>Решение касается всех архивов v{{ rel.version }}. При карантине или отзыве текущей версии покупатели получат предыдущую одобренную версию, если она есть.</p>
+            <label>Новый статус
+              <select class="field-input" name="release_status" required>
+                <option value="" selected disabled>Выберите статус</option>
+                <option value="approved" {% if rel.scan_status == "pending" %}disabled{% endif %}>Одобрить</option>
+                <option value="quarantined">Поместить в карантин</option>
+                <option value="revoked">Отозвать</option>
+              </select>
+            </label>
+            <label>Причина
+              <textarea class="field-input" name="reason_text" rows="2" maxlength="500" {% if rel.scan_status == "blocked" || rel.scan_status == "pending" %}required{% endif %}></textarea>
+              <small>Обязательна для карантина, отзыва и ручного допуска после блокировки. До 500 символов.</small>
+            </label>
+            {% if rel.scan_status == "pending" %}<p>Одобрить релиз можно после проверки.</p>{% endif %}
+            <label><input type="checkbox" name="notify_author" value="1" checked> Уведомить автора</label>
+            <button type="submit" class="primary-button">Применить к v{{ rel.version }}</button>
+          </form>
+        </details>
+      </div>
+      {% endif %}
+    </div>
+    {% if !rel.quarantine_reason.is_empty() %}<p class="release-reason">Причина решения — {{ rel.quarantine_reason }}</p>{% endif %}
+    <table aria-label="Архивы версии {{ rel.version }}">
+      <thead><tr><th scope="col">Платформа</th><th scope="col">Файл</th><th scope="col">Размер</th><th scope="col">SHA-256</th><th scope="col"><span class="sr-only">Скачать</span></th></tr></thead>
+      <tbody>
+      {% for file in files %}
+        <tr>
+          <th scope="row">{{ file.label }}</th>
+          <td>{{ file.filename }}</td>
+          <td>{{ file.size_label }}</td>
+          <td><details class="release-hash">
+            <summary><span>SHA-256 </span>{{ file.sha256_short }}…</summary>
+            <code>{{ file.sha256_full }}</code>
+          </details></td>
+          <td><a class="admin-link" href="/admin/modules/{{ id }}/releases/{{ file.file_id }}/download">Скачать ZIP<span class="sr-only"> {{ file.filename }}</span></a></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% if rel.scan_scanned_at.is_empty() %}
+      <p class="release-meta">Сканер · {{ rel.scan_status_label }}{% if rel.scan_notes_count > 0 %} · замечаний {{ rel.scan_notes_count }}{% endif %}</p>
+    {% else %}
+    <details class="release-report">
+      <summary>
+        <span class="release-meta">
+          <b>Отчёт сканера ZIP/OCMOD</b>
+          {% if rel.scan_critical_count > 0 %}<span class="staff-badge is-danger">Критические · {{ rel.scan_critical_count }}</span>{% endif %}
+          {% if rel.scan_warning_count > 0 %}<span class="staff-badge is-warn">Предупреждения · {{ rel.scan_warning_count }}</span>{% endif %}
+          <span>{{ rel.scan_scanned_at }} МСК</span>
+        </span>
+        <span class="release-source">
+          {% if rel.scan_result == "blocked" %}При проверке — блокировка{% else if rel.scan_result == "clean" %}Проверка пройдена{% else %}Есть замечания{% endif %}
+          {% if rel.scan_status != rel.scan_result %} · Текущий статус проверки — {{ rel.scan_status_label }}{% endif %}
+          {% if rel.scan_file_id.is_empty() %} · Отчёт без привязки к файлу{% else %}{% for file in files %}{% if file.file_id == rel.scan_file_id %} · {{ file.filename }}{% endif %}{% endfor %}{% endif %}
+        </span>
+      </summary>
+      <div class="release-info">
+        {% if files.len() > 1 %}<p>Сканер сохраняет один отчёт для релиза по архиву с наиболее серьёзным результатом.</p>{% endif %}
+        <p>{{ rel.scan_package_format }} · {{ rel.scan_stats_label }}</p>
+        {% if !rel.scan_ocmod_name.is_empty() %}<p>Метаданные OCMOD · {{ rel.scan_ocmod_name }}</p>{% endif %}
+        {% if !rel.scan_ocmod_targets.is_empty() %}
+        <details>
+          <summary>Изменяемые файлы OpenCart ({{ rel.scan_ocmod_targets.len() }})</summary>
+          {% for target in rel.scan_ocmod_targets %}<div><code>{{ target }}</code></div>{% endfor %}
+        </details>
+        {% endif %}
+      </div>
+      {% for f in rel.scan_findings %}
+      <details class="release-issue">
+        <summary>
+          <span class="staff-badge is-{{ f.severity_tone }}">{{ f.severity_label }}</span>
+          <strong>{{ f.title }}</strong>
+          <code>{% for part in f.file.split_inclusive('/') %}{{ part }}<wbr>{% endfor %}{{ f.line_label }}</code>
+        </summary>
+        {% if !f.detail.is_empty() %}<p>{{ f.detail }}</p>{% endif %}
+        {% if !f.snippet.is_empty() %}<pre><code>{{ f.snippet }}</code></pre>{% endif %}
+      </details>
+      {% endfor %}
+    </details>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>

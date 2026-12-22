@@ -1,0 +1,22 @@
+#!/usr/bin/python3 -I
+"""Bind only in storefront loopback. Forward opaque TLS to the fixed Telegram API."""
+import os, socket, subprocess, pwd
+pid=int(subprocess.check_output(['/usr/bin/podman','inspect','--format','{{.State.Pid}}','miropencart']))
+if pid<=1: raise RuntimeError('storefront not running')
+host=os.open('/proc/self/ns/net',os.O_RDONLY)
+net=os.open(f'/proc/{pid}/ns/net',os.O_RDONLY)
+if os.fstat(host).st_ino==os.fstat(net).st_ino: raise RuntimeError('unsafe namespace')
+os.setns(net,os.CLONE_NEWNET)
+listener=socket.socket()
+listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+listener.bind(('127.0.0.2',443))
+listener.listen(32)
+os.setns(host,os.CLONE_NEWNET)
+os.close(net)
+os.close(host)
+user=pwd.getpwnam('nobody')
+os.setgroups([])
+os.setgid(user.pw_gid)
+os.setuid(user.pw_uid)
+os.dup2(listener.fileno(),3,inheritable=True)
+os.execve('/usr/lib/systemd/systemd-socket-proxyd',['systemd-socket-proxyd','--connections-max=24','api.telegram.org:443'],dict(LISTEN_PID=str(os.getpid()),LISTEN_FDS='1'))

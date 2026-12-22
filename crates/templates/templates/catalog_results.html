@@ -23,6 +23,10 @@
   <div id="catalog-feedback" role="status"></div>
   {% if featured_modules.is_empty() %}
   <p class="text-(--ink-secondary)">{% if search_query.is_empty() %}{{ "В каталоге пока нет модулей."|tr }}{% else %}{{ "По этому запросу ничего не найдено."|tr }}{% endif %}</p>
+  {% if !search_query.is_empty() %}<div data-growth-miss class="flex flex-wrap gap-5">
+    <a class="admin-link" href="{{ ""|locale_prefix }}/forum/new">{{ "Создать тему"|tr }} →</a>
+    <a class="admin-link" href="{{ ""|locale_prefix }}/exchange">{{ "Найти разработчика"|tr }} →</a>
+  </div>{% endif %}
   {% else %}
   {{ cards::module_cards(featured_modules, false, true) }}
   {% endif %}

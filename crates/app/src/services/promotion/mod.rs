@@ -275,7 +275,12 @@ async fn process_job(state: &AppState) -> anyhow::Result<()> {
         Ok(Some(done)) => ("done", done),
         Ok(None) => ("pending", "Сервис готовит отчёт".into()),
         Err(error)
-            if job.attempts < 4 && matches!(job.action.as_str(), "sync" | "inspect" | "report") =>
+            if job.attempts < 4 && (matches!(job.action.as_str(), "sync" | "inspect" | "report")
+                || (job.action == "sitemap" && error.chain().any(|e| {
+                    let msg = e.to_string();
+                    msg.starts_with("API HTTP 5") || msg.starts_with("API HTTP 429")
+                        || msg == "Сеть или тайм-аут API"
+                }))) =>
         {
             ("pending", short_error(&error))
         }
@@ -447,13 +452,20 @@ pub async fn run(state: AppState) {
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                let (jobs,sync,events,rules,crm) = tokio::join!(process_job(&state),scheduled_sync(&state),
-                    measurement::deliver(&state),direct::evaluate_rules(&state),value::deliver(&state));
+                let gate = &state.priority;
+                let (jobs, sync, events, rules, crm) = tokio::join!(
+                    gate.run(process_job(&state)),
+                    gate.run(scheduled_sync(&state)),
+                    gate.run(measurement::deliver(&state)),
+                    gate.run(direct::evaluate_rules(&state)),
+                    gate.run(value::deliver(&state)),
+                );
                 for result in [jobs,sync,events,rules,crm] {
                     if let Err(error)=result { tracing::warn!(message=%short_error(&error),"Promotion background job"); }
                 }
             },
             _ = cleanup.tick() => {
+                let _slot = state.priority.admit().await;
                 if let Err(error)=sqlx::query("DELETE FROM promotion_visitors WHERE expires_at<now();
                     ").execute(&state.db).await { tracing::warn!(%error,"Promotion retention"); }
                 let _ = schedule_weekly(&state).await;

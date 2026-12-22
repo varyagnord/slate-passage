@@ -73,6 +73,8 @@ pub struct ScanFindingView {
 }
 
 pub struct ReleaseFileRow {
+    pub scan_file_id: String,
+    pub scan_result: String,
     pub release_id: String,
     pub file_id: String,
     pub version: String,
@@ -261,4 +263,11 @@ pub struct ManagePage {
     pub can_edit_any: bool,
     pub can_pricing: bool,
     pub can_transfer: bool,
+}
+
+impl ManagePage {
+    // load_releases orders by creation time and release ID before filename.
+    fn release_groups(&self) -> impl Iterator<Item = &[ReleaseFileRow]> {
+        self.releases.chunk_by(|a, b| a.release_id == b.release_id)
+    }
 }

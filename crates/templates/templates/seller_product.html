@@ -53,9 +53,36 @@
 </div></details>{% endif %}
 </div>
 <nav class="pe-tabs" aria-label="Редактор модуля">
-<a href="#basics">Основное</a><a href="#description">Описание</a><a href="#license">Цена и лицензия</a><a href="#search">Поиск</a>
+<a href="#basics">Основное</a><a href="#description">Описание</a><a href="#specifications">Характеристики</a><a href="#license">Цена и лицензия</a><a href="#search">Поиск</a>
 {% if !item.id.is_empty() %}<a href="#gallery">Галерея</a><a href="#pricing">Скидки</a><a href="#releases">Файлы</a>{% endif %}
 </nav>
+{% if item.id.is_empty() && prefix == "/seller/modules" %}
+<details class="py-4" data-batch hidden id="transfer" data-zip="{{ "/static/js/import-manifest.min.js"|asset }}">
+  <summary class="admin-link cursor-pointer">Перенести свои модули</summary>
+  <div class="space-y-4 my-4 max-w-3xl">
+    <p>Выберите до 30 разработок из своей выгрузки. Существующие карточки останутся без изменений. Черновики увидите только вы и администрация.</p>
+    <details data-sources><summary class="admin-link cursor-pointer">Подтвердить профиль на другой площадке</summary>
+      <p class="my-3">Укажите публичный адрес профиля или своего магазина. Администрация проверит полномочия. Ссылка сама по себе не загружает товары.</p>
+      <label>Адрес профиля<input type="url" data-address class="field-input" placeholder="https://liveopencart.ru/…" maxlength="350"></label>
+      <button type="button" class="admin-link" data-claim>Отправить на проверку</button>
+      <ul data-claims></ul>
+    </details>
+    <label class="block">Источник<select class="field-input" data-source><option value="">Моя выгрузка</option></select></label>
+    <button class="admin-link" type="button" data-live hidden>Найти модули в подтверждённом профиле LiveOpenCart</button>
+    <div><label>JSON или CSV до 256 КБ, ZIP до 32 МБ<input class="field-input" type="file" accept=".json,.csv,.zip,application/json,text/csv"></label>
+    <p class="text-sm my-3">Из ZIP читается только manifest.json в корне. Файлы релиза и обложки добавляются в черновике.</p>
+    <button type="button" class="admin-link" data-example>Скачать пример JSON</button>
+    <button type="button" class="admin-link" data-csv>Пример CSV</button></div>
+    <label class="block">Раздел по умолчанию<select class="field-input" data-category><option value="">Выберите раздел</option>{% for (id,name) in categories %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
+    <p role="status" class="wrap-anywhere"></p>
+    <ol class="space-y-3"></ol>
+    <label class="flex items-start gap-2"><input type="checkbox" data-rights>Подтверждаю право распространять выбранные разработки и использовать их описания и материалы.</label>
+    <button type="button" class="primary-button" data-start disabled>Создать черновики</button>
+    <section hidden data-history><h2 class="pe-name">Последние переносы</h2><p class="my-3">Можно закрыть страницу. Откройте готовые черновики, чтобы проверить совместимость, добавить обложки и файлы.</p><ul class="space-y-2"></ul></section>
+  </div>
+</details>
+<script src="{{ "/static/js/draft-import.js"|asset }}" defer></script>
+{% endif %}
 <div class="pe-grid">
 <form id="product-card" method="post" action="{{ prefix }}/{% if item.id.is_empty() %}new{% else %}{{ item.id }}{% endif %}" class="surface">
 <section id="basics" data-panel class="space-y-4"><h2 class="pe-name">Основное</h2>
@@ -81,6 +108,13 @@
     <label class="block">Краткое описание<textarea class="field-input mt-1" name="summary" rows="3" placeholder="Какую задачу магазина решает модуль?" maxlength="400" required>{{ item.summary }}</textarea></label>
 
 <div class="pe-count" data-length="summary"></div>
+</section>
+<section id="specifications" data-panel class="space-y-4">
+<h2 class="pe-name">Характеристики</h2><p>Отметьте только проверенные версии. Можно выбрать несколько значений. Пустые дополнительные поля скрыты от покупателей.</p>
+{% for g in specs %}{% if !g.values.is_empty() %}
+<fieldset class="border-t py-3"><legend class="font-semibold">{{ g.label }}</legend><div class="grid grid-cols-2 sm:grid-cols-3">
+{% for (id,v,on) in g.values %}<label class="flex items-center min-h-11 gap-2"><input type="checkbox" data-spec value="{{ id }}" {% if *on %}checked{% endif %}>{{ v }}</label>{% endfor %}</div></fieldset>
+{% endif %}{% endfor %}
 </section>
 <section id="description" data-panel class="space-y-4"><h2 class="pe-name">Описание</h2>
 

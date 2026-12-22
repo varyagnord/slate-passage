@@ -72,6 +72,24 @@ class News(unittest.TestCase):
                 self.assertFalse(result['items'])
                 self.assertTrue(result['warnings'])
 
+    def test_approved_references_are_bounded(self):
+        req=dict(config=dict(config,feeds='',follow=True,rules='www.php.net example.org'),web=[link],exclude=[],today='2026-12-01')
+        content=b'<title>Test</title><time itemprop="datePublished" datetime="2026-11-29"></time><nav><a href="https://example.org/ad"></a></nav><article>'+b'text '*60+b'<a href="https://evil.example.org/bad"></a><a href="http://127.0.0.1/private"></a>'+b''.join(b'<a href="https://example.org/document-'+str(i).encode()+b'?token=bad"></a>' for i in range(7))+b'</article>'
+        with patch.object(news,'fetch',return_value=(link,content)) as call:
+            refs=news.collect(req)['items'][0]['refs']
+            self.assertEqual(refs,['https://example.org/document-'+str(i) for i in range(4)])
+            self.assertEqual(call.call_count,1)
+            req['config']['follow']=False
+            self.assertFalse(news.collect(req)['items'][0]['refs'])
+
+    def test_verified_releases(self):
+        for url,version in [('https://www.php.net/releases/8_3_38.php','8.3.38'),
+                            ('https://github.com/opencart/opencart/releases/tag/4.1.0.4','4.1.0.4'),
+                            ('https://github.com/ocStore/ocStore/releases/tag/v3.0.4.1','3.0.4.1')]:
+            self.assertEqual(news.official_release(url,'2026-12-19')['version'],version)
+            for unsafe in (url+'-rc',url.replace('https://','https://other.example/')):
+                self.assertIsNone(news.official_release(unsafe,'2026-12-19'))
+
     def test_rss(self):
         rss=b'<rss><channel><item><title>PHP</title><link>'+link.encode()+b'</link><pubDate>Sat, 28 Nov 2026 10:00:00 GMT</pubDate></item></channel></rss>'
         with patch.object(news,'fetch',return_value=('https://www.php.net/feed',rss)):

@@ -185,9 +185,11 @@ pub fn wake(){UPDATED.notify_one()}
 
 pub async fn run(state: AppState) {
     loop {
+        let slot = state.priority.admit().await;
         if let Err(error) = tick(&state).await {
             tracing::warn!(error = %error, "IndexNow worker");
         }
+        drop(slot);
         tokio::select! {
             _=UPDATED.notified()=>tokio::time::sleep(Duration::from_secs(5)).await,
             _=tokio::time::sleep(Duration::from_secs(60))=>{}

@@ -453,11 +453,19 @@ pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
             &channel.provider,
             &graph.settings.default_utm_campaign,
         );
+        let mut announcement=input.excerpt.clone();
+        if input.source_kind=="blog" {
+            announcement=match channel.provider.as_str(){
+              "max"=>announcement.split_inclusive(['.','!','?']).next().unwrap_or("").to_owned(),
+              "vk"=>format!("{announcement}\n\nЧитайте материал и делитесь опытом в комментариях."),
+              _=>announcement,
+            };
+        }
         let rendered_text = render_post_body(
             &channel.provider,
             &channel.template_body,
             &input.title,
-            &input.excerpt,
+            &announcement,
             &tracked_url,
             &input.tags,
         );
@@ -522,7 +530,8 @@ pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
                 payload_json, rendered_text, status, next_run_at
              )
              SELECT $1, $2, $3, $4, $5::jsonb || jsonb_build_object('version',
-                 (SELECT extract(epoch FROM updated_at) FROM site_news WHERE id=$4)), $6, 'queued', sched.next_run_at
+                 CASE WHEN $3='blog' THEN (SELECT extract(epoch FROM updated_at) FROM blog_posts WHERE id=$4)
+                 ELSE (SELECT extract(epoch FROM updated_at) FROM site_news WHERE id=$4) END), $6, 'queued', sched.next_run_at
              FROM sched
              ON CONFLICT (dedupe_key) DO UPDATE SET
                payload_json=excluded.payload_json, rendered_text=excluded.rendered_text,
@@ -651,19 +660,20 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
                     cover_url: String,
                     section: String,
                     guid: String,
+                    direct: bool,
                     pub_rfc2822: String,
                 }
                 let rows: Vec<DzenNewsRow> = sqlx::query_as(
-                    "SELECT slug,title,excerpt,content_html,cover_url,section,guid,
+                    "SELECT slug,title,excerpt,content_html,cover_url,section,guid,direct,
                            to_char(published_at AT TIME ZONE 'UTC', 'Dy, DD Mon YYYY HH24:MI:SS \"GMT\"') AS pub_rfc2822
                      FROM (
-                       (SELECT id,slug,title,excerpt,content_html,cover_url,published_at,'news' AS section,'' AS guid
+                       (SELECT id,slug,title,excerpt,content_html,cover_url,published_at,'news' AS section,'' AS guid,false AS direct
                         FROM site_news WHERE published_at<=now() AND publish_dzen_rss
                         ORDER BY published_at DESC,id DESC LIMIT 50)
                        UNION ALL
-                       (SELECT p.id,p.slug,t.title,t.excerpt,t.content_html,coalesce(p.cover_url,''),p.published_at,'blog','urn:uuid:'||p.id::text
+                       (SELECT p.id,p.slug,t.title,t.excerpt,t.content_html,coalesce(p.cover_url,''),p.published_at,'blog','urn:uuid:'||p.id::text,p.dzen_publish
                         FROM blog_posts p JOIN blog_post_translations t ON t.post_id=p.id AND t.lang=p.source_lang
-                        WHERE p.is_published AND p.dzen_draft AND p.published_at<=now()
+                        WHERE p.is_published AND (p.dzen_draft OR p.dzen_publish) AND p.published_at<=now()
                         ORDER BY p.published_at DESC,p.id DESC LIMIT 50)
                      ) feed ORDER BY published_at DESC,id DESC LIMIT 50",
                 )
@@ -695,11 +705,12 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
                     let canonical = format!("{origin}/{}/{}",item.section,item.slug);
                     let cover = validate_cover_for_origin(state,&item.cover_url).unwrap_or_default();
                     let text = dzen::with_cover(origin,&item.content_html,&cover,&item.title);
+                    let mode=if item.direct {"native-yes"} else {"native-draft"};
                     let link=xml_escape(&canonical);
                     let guid=if item.guid.is_empty(){format!("<guid isPermaLink=\"true\">{link}</guid>")}
                         else{format!("<guid isPermaLink=\"false\">{}</guid>",xml_escape(&item.guid))};
                     let _=write!(xml,"<item><title>{}</title><link>{link}</link><pdalink>{link}</pdalink>{guid}<pubDate>{}</pubDate>
-                        <category>native-draft</category><category>format-article</category>
+                        <category>{mode}</category><category>format-article</category>
                         <dc:creator>Мир OpenCart</dc:creator>",xml_escape(&item.title),xml_escape(&item.pub_rfc2822));
                     if let Some(size)=dzen::cover_bytes(state,&item.cover_url).await {
                         let _=write!(xml,"<enclosure url=\"{}\" type=\"{}\" length=\"{size}\"/>",xml_escape(&cover), image_mime_for_url(&cover));
@@ -843,7 +854,11 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
                   ELSE EXISTS (SELECT FROM autopublish_route_graph r
                     WHERE r.channel_id=c.id AND r.source_kind=u.source_kind AND r.auto_publish AND r.enabled
                       AND (r.category_slug='' OR r.category_slug=u.payload_json->>'category'))
-                  AND (u.source_kind<>'news' OR EXISTS (
+                  AND (u.source_kind<>'blog' OR EXISTS (SELECT FROM blog_posts p WHERE p.id=u.source_id AND p.is_published AND p.published_at<=now()
+                    AND to_jsonb(extract(epoch FROM p.updated_at))=u.payload_json->'version'))
+                  AND (u.source_kind NOT IN ('module_new','module_release') OR EXISTS(
+                    SELECT FROM press_events e JOIN modules m ON m.id=e.module_id WHERE e.news_id=u.source_id AND m.status='published' AND NOT m.is_demo AND e.kind=u.source_kind AND coalesce(m.current_version,'')=e.version))
+                  AND (u.source_kind NOT IN ('news','module_new','module_release') OR EXISTS (
                     SELECT FROM site_news n WHERE n.id=u.source_id AND n.published_at<=now()
                     AND to_jsonb(extract(epoch FROM n.updated_at))=u.payload_json->'version'
                     AND CASE c.provider WHEN 'max' THEN n.publish_max WHEN 'vk' THEN n.publish_vk
@@ -920,11 +935,13 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
 
 pub async fn worker(state: AppState) {
     loop {
+        let slot = state.priority.admit().await;
         match process_one_outbox(&state).await {
             Ok(true) => continue,
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "autopublish worker cycle error"),
         }
+        drop(slot);
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }

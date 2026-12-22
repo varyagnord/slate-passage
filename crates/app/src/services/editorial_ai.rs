@@ -600,6 +600,7 @@ pub async fn worker(state: AppState) {
     }
 
     loop {
+        let slot = state.priority.admit().await;
         // Publish any scheduled drafts whose window has arrived
         let due: Vec<(Uuid, i32, bool)> = sqlx::query_as(
             "SELECT id, draft_version, autopublish_requested
@@ -615,6 +616,7 @@ pub async fn worker(state: AppState) {
             let _ = approve_and_publish(&state, id, ver, None, autopost, "max_button").await;
         }
 
+        drop(slot);
         if let Some(ref mut l) = listener {
             let _ = tokio::time::timeout(Duration::from_secs(30), l.recv()).await;
         } else {

@@ -45,7 +45,9 @@ fn provider_label(provider: &str) -> &'static str {
 fn source_label(kind: &str) -> &'static str {
     match kind {
         "news" => "Новости сайта",
-        "module_release" => "Новые релизы модулей",
+        "module_new" => "Новые модули",
+        "blog" => "Статьи блога",
+        "module_release" => "Обновления модулей",
         "forum_digest" => "Дайджест форума",
         "exchange_top" => "Крупные задачи Биржи",
         _ => "Событие",
@@ -698,7 +700,7 @@ pub async fn add_route(
     require_same_origin(&state, &headers)?;
     if !matches!(
         form.source_kind.as_str(),
-        "news" | "module_release" | "forum_digest" | "exchange_top"
+        "news" | "module_new" | "blog" | "module_release" | "forum_digest" | "exchange_top"
     ) || !(0..=1440).contains(&form.delay_minutes)
     {
         return Err(AppError::BadRequest("Проверьте параметры правила маршрутизации.".into()));

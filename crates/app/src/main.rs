@@ -6,6 +6,7 @@ mod monitor;
 mod i18n;
 mod routes;
 mod services;
+mod priority;
 mod state;
 
 use axum::{
@@ -511,6 +512,7 @@ async fn run_startup_warmup(worker_state: AppState, main_router: Router, docs_ro
             let Ok(_permit) = sem.acquire_owned().await else {
                 return (0usize, 0usize);
             };
+            let _slot = st.priority.admit().await;
             let mut ok_variants = 0usize;
             for &encoding in target.encodings {
                 if warm_single_page(
@@ -675,6 +677,7 @@ async fn main() -> anyhow::Result<()> {
     miropencart_templates::load_assets(&cfg.static_dir)?;
 
     // Фоновые воркеры работают через изолированный worker_state (общий SiteCache, отдельный PgPool)
+    tokio::spawn(routes::transfers::run(worker_state.clone()));
     tokio::spawn(services::ai_service::run_background_worker(worker_state.clone()));
     tokio::spawn(services::public_locales::scheduler(worker_state.clone()));
     tokio::spawn(services::indexnow::run(worker_state.clone()));
@@ -686,6 +689,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(services::dm_bridge::email_worker(worker_state.clone()));
     tokio::spawn(services::autopublish::worker(worker_state.clone()));
     tokio::spawn(services::video_gateway::worker(worker_state.clone()));
+    tokio::spawn(services::press::worker(worker_state.clone()));
     tokio::spawn(services::newsroom::worker(worker_state.clone()));
     tokio::spawn(services::editorial_ai::worker(worker_state.clone()));
     tokio::spawn(services::licensing_hub::invalidation_listener(worker_state.clone()));

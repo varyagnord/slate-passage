@@ -629,6 +629,7 @@ pub async fn integration_hub(
 
 #[derive(Clone, sqlx::FromRow)]
 struct ModuleDetailRow {
+    specs:sqlx::types::Json<Vec<(String,String)>>,
     pub photo:String,
     archived: bool,
     id: Uuid,
@@ -712,6 +713,10 @@ pub async fn module_detail(
                             LEFT JOIN cms_builds cms ON cms.code = build.code
                             ORDER BY build.position
                         ) AS builds,m.compatible_builds AS build_codes,
+                        coalesce((SELECT jsonb_agg(jsonb_build_array(label,vals) ORDER BY id) FROM
+ (SELECT g.id,g.label,string_agg(o.label,', ' ORDER BY o.id) vals FROM module_specs a
+ JOIN spec_options o ON o.id=a.option_id JOIN spec_groups g ON g.id=o.group_id
+ WHERE a.module_id=m.id GROUP BY g.id) specs),'[]') specs,
                         m.compatible_php, m.activation_sku, m.test_copy, m.protection_type, m.download_source, m.current_version,
                         m.license_type,m.seller_id,
                         coalesce(nullif(e.search_title,''),copy.fields->>'search-title','') AS search_title,
@@ -1198,6 +1203,7 @@ pub async fn module_detail(
     let clean_description = ammonia::clean(&description);
     let (description_html, toc_items) = crate::services::docs_markup::prepare_headings(&clean_description, "product-");
     let template = HtmlTemplate(ModuleDetailTemplate {
+        specs:module.specs.0.clone(),
         default_pane,
         relations,
         search_title,
@@ -1344,7 +1350,7 @@ pub async fn authors_wall(
                         COALESCE(array_agg(coalesce(t.title,m.title) ORDER BY coalesce(t.title,m.title),m.slug)
                             FILTER (WHERE m.id IS NOT NULL), '{}') AS titles
                  FROM users u
-                 LEFT JOIN modules m ON m.seller_id = u.id AND m.status = 'published'
+                 JOIN modules m ON m.seller_id = u.id AND m.status = 'published' AND NOT m.is_demo
                  LEFT JOIN public_locale_ready t ON $1<>'ru' AND NOT t.on_docs AND t.path='/module/'||m.slug AND t.lang=$1
                  LEFT JOIN public_locale_supplement_ready bio ON $1<>'ru' AND NOT bio.on_docs AND bio.path='/authors#bio/'||u.id AND bio.lang=$1
                  WHERE u.is_seller AND u.seller_status = 'approved' AND NOT u.is_anonymized

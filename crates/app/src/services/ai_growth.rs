@@ -747,6 +747,48 @@ async fn finish_run(
 // ============================================================================
 // ИНСТРУМЕНТ #1: Поисковый майнер хабов и спроса (`search_gap_miner`)
 // ============================================================================
+// Webmaster emits one observation per field and date. Weight position only
+// by impressions from the same date, never by market-wide demand.
+fn webmaster_rows(payload: &Value) -> Vec<Value> {
+    let mut out=Vec::new();
+    for row in payload["text_indicator_to_statistics"].as_array().into_iter().flatten().take(200) {
+        let Some(query)=row["text_indicator"]["value"].as_str() else {continue};
+        if row["text_indicator"]["type"]!="QUERY" {continue}
+        let mut days=std::collections::BTreeMap::new();
+        for field in row["statistics"].as_array().into_iter().flatten() {
+            let (Some(date),Some(value))=(field["date"].as_str(),field["value"].as_f64()) else {continue};
+            if !value.is_finite() || value<0.0 {continue}
+            let d=days.entry(date).or_insert((0.0,0.0,0.0));
+            match field["field"].as_str() {
+                Some("IMPRESSIONS")=>d.0=value,
+                Some("CLICKS")=>d.1=value,
+                Some("POSITION")=>d.2=value,
+                _=>{}
+            }
+        }
+        let (mut n,mut c,mut w)=(0.0,0.0,0.0);
+        for (impressions,clicks,pos) in days.into_values() {
+            if pos>0.0 && impressions>0.0 {
+                n+=impressions; c+=clicks; w+=pos*impressions;
+            }
+        }
+        if n>0.0 {out.push(json!({"query":query,"impressions":n as i64,"clicks":c,"position":w/n}));}
+    }
+    out
+}
+
+#[test]
+fn webmaster_query_by_day() {
+    let rows=webmaster_rows(&json!({"text_indicator_to_statistics":[
+        {"text_indicator":{"type":"QUERY","value":"ocstore"},"statistics":[
+            {"field":"POSITION","value":12.0,"date":"1"},{"field":"IMPRESSIONS","value":3,"date":"1"},
+            {"field":"IMPRESSIONS","value":1,"date":"2"},{"field":"POSITION","value":4,"date":"2"},
+            {"field":"DEMAND","value":900,"date":"1"},{"field":"CLICKS","value":1,"date":"1"}]},
+        {"text_indicator":{"type":"URL","value":"/"}}
+    ]}));
+    assert_eq!(rows,vec![json!({"query":"ocstore","impressions":4,"clicks":1.0,"position":10.0})]);
+}
+
 async fn run_search_gap_miner(
     state: &AppState,
     run_id: Uuid,
@@ -763,7 +805,7 @@ async fn run_search_gap_miner(
     let snapshots: Vec<(String, Value)> = sqlx::query_as(
         "SELECT provider, data
          FROM promotion_snapshots
-         WHERE report IN ('web_overall_page_query', 'popular_queries', 'queries')
+         WHERE (report IN ('web_overall_page_query', 'popular_queries', 'queries') OR (provider='webmaster' AND report='QUERY')) AND fetched_at>now()-interval '14 days'
          ORDER BY fetched_at DESC
          LIMIT 6",
     )
@@ -771,7 +813,12 @@ async fn run_search_gap_miner(
     .await?;
 
     let mut query_signals: Vec<(String, i64, f64, f64)> = Vec::new();
-    for (_prov, payload) in &snapshots {
+    for (provider_name, payload) in &snapshots {
+        let normalized;
+        let payload=if provider_name=="webmaster" && payload["text_indicator_to_statistics"].is_array() {
+            normalized=json!({"rows":webmaster_rows(payload)});
+            &normalized
+        } else {payload};
         if let Some(rows) = payload["rows"].as_array() {
             for row in rows.iter().take(200) {
                 let query = row["keys"]
@@ -781,9 +828,9 @@ async fn run_search_gap_miner(
                     .or_else(|| row["query"].as_str())
                     .unwrap_or_default()
                     .trim();
-                let impressions = row["impressions"].as_i64().unwrap_or(0);
+                let impressions = row["impressions"].as_f64().unwrap_or(0.0) as i64;
                 let clicks = row["clicks"].as_f64().unwrap_or(0.0);
-                let position = row["position"].as_f64().unwrap_or(10.0);
+                let Some(position) = row["position"].as_f64() else {continue};
                 if query.len() >= 4
                     && impressions >= min_impressions
                     && position >= pos_min
@@ -1512,6 +1559,8 @@ async fn run_graph_linker(
              SELECT a.module_id AS from_id, b.module_id AS to_id, count(DISTINCT a.order_id)::bigint AS score
              FROM order_items a
              JOIN order_items b ON b.order_id = a.order_id AND b.module_id <> a.module_id
+             JOIN orders paid ON paid.id=a.order_id
+             WHERE paid.paid_at IS NOT NULL AND a.refunded_by IS NULL AND b.refunded_by IS NULL
              GROUP BY a.module_id, b.module_id
              HAVING count(DISTINCT a.order_id) >= $1
          ), fallback_pairs AS (
@@ -2381,6 +2430,7 @@ pub async fn run(state: AppState) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
+        let _slot = state.priority.admit().await;
         if let Err(err) = tick(&state).await {
             tracing::warn!("ai_growth scheduler tick failed: {err}");
         }

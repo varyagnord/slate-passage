@@ -10,10 +10,13 @@
     <p class="mt-1 text-sm text-(--muted)">Единый реестр модулей авторов и площадки: модерация, витрина, версии и аудит действий.</p>
   </div>
   <div class="flex flex-wrap items-center gap-2">
-    <a class="primary-button" href="/admin/modules/new">+ Создать модуль площадки</a>
+    <a class="admin-link" href="/admin/specs">Характеристики</a> <a class="primary-button" href="/admin/modules/new">+ Создать модуль площадки</a>
   </div>
 </div>
 
+<details data-transfer-desk hidden class="my-4"><summary class="admin-link cursor-pointer">Переносы и подтверждение источников</summary>
+<p role="status"></p><ul class="space-y-4"></ul></details>
+<script defer src="{{ "/static/js/transfer-desk.js"|asset }}"></script>
 {% if !notice.is_empty() %}
 <p class="staff-notice mt-4" role="status">{{ notice }}</p>
 {% endif %}

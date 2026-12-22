@@ -199,11 +199,13 @@ async fn work(state: &AppState) -> Result<bool> {
 
 pub async fn run(state: AppState) {
     loop {
+        let slot = state.priority.admit().await;
         match work(&state).await {
             Ok(true) => continue,
             Err(error) => tracing::warn!(%error,"video metadata worker"),
             Ok(false) => {}
         }
+        drop(slot);
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
 }

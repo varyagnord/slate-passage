@@ -65,6 +65,8 @@ pub mod seller;
 mod seller_api;
 mod seller_integrations;
 mod seller_products;
+pub(crate) mod transfers;
+mod live_catalog;
 mod downloads;
 mod elba;
 mod esignature;
@@ -164,6 +166,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/alternatives", get(alternatives::index).post(alternatives::settings))
         .route("/admin/categories", get(categories::editor).post(categories::create))
         .route("/admin/categories/{id}", post(categories::update))
+        .route("/admin/module-imports", get(transfers::desk).post(transfers::review))
         .route("/admin/modules", get(admin_modules::hub))
         .route("/admin/modules/bulk", post(admin_modules::bulk_action).layer(DefaultBodyLimit::max(16384)))
         .route("/admin/modules/sla-settings", post(admin_modules::save_sla_settings).layer(DefaultBodyLimit::max(2048)))
@@ -203,6 +206,9 @@ pub fn main_router(state: AppState) -> Router {
         )
         .route("/admin/media/cover", post(media::set_cover))
         .route("/admin/ai", get(ai::editor).post(ai::save))
+        .route("/admin/blog/desk",get(press::desk).post(press::save).layer(DefaultBodyLimit::max(4096)))
+        .route("/admin/autopublish/vk",get(vk_desk::desk).post(vk_desk::reply).layer(DefaultBodyLimit::max(50000)))
+        .route("/admin/specs",get(specs::desk).post(specs::add).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/newsroom", get(newsroom::desk).post(newsroom::save).layer(DefaultBodyLimit::max(65536)))
         .route("/admin/ai/providers", post(text_routes::save).layer(DefaultBodyLimit::max(16384)))
         .route("/admin/ai/test", post(ai::test))
@@ -296,6 +302,7 @@ pub fn main_router(state: AppState) -> Router {
         )
         .route("/admin/blog/art/{id}", get(blog_art::status).post(blog_art::create).layer(DefaultBodyLimit::max(8192)))
         .route("/admin/blog/illustrations/{job}",get(blog_art::preview))
+        .route("/admin/growth", get(editorial::growth))
         .route("/admin/blog/plan", get(editorial::desk).post(editorial::update).layer(DefaultBodyLimit::max(8192)))
         .route("/admin/blog/rules", post(blog::save_rules).layer(DefaultBodyLimit::max(80_000)))
         .route("/admin/blog/drafts", post(blog::start_draft))
@@ -559,6 +566,9 @@ pub fn main_router(state: AppState) -> Router {
         .route("/seller/messages/{thread}/assist", post(messages::seller_assist).layer(DefaultBodyLimit::max(24_000)))
         .route("/messages/module/{module_id}/assist", post(messages::buyer_assist).layer(DefaultBodyLimit::max(24_000)))
         .route("/seller/modules/video-preview", post(seller_products::video_lookup))
+        .route("/seller/imports/proof", post(live_catalog::proof).layer(DefaultBodyLimit::max(1024)))
+        .route("/seller/imports/live", post(live_catalog::preview).layer(DefaultBodyLimit::max(1024)))
+        .route("/seller/imports", get(transfers::history).post(transfers::submit).layer(DefaultBodyLimit::max(524288)))
         .route("/seller/modules/new", get(seller_products::new).post(seller_products::create))
         .route("/seller/modules/{id}/alternatives", get(alternatives::editor).post(alternatives::save))
         .route("/seller/modules/{id}", get(seller_products::edit).post(seller_products::update))
@@ -608,4 +618,7 @@ pub fn main_router(state: AppState) -> Router {
         .merge(public_pages)
         .with_state(state)
 }
+pub mod press;
+pub mod vk_desk;
+pub mod specs;
 pub mod newsroom;
