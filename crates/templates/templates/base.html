@@ -7,7 +7,7 @@
   {% for link in marketplace|nav_links %}
   {% if link.id == "catalog" && !sections.is_empty() %}
   <div class="catalog-nav">
-    <a href="{{ link.href }}" hx-preload="mousedown" data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}</a>
+    <a href="{{ link.href }}"{% if (page.on_docs && link.id == "docs") || (!page.on_docs && link.id != "docs") %} hx-preload="mousedown"{% endif %} data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}</a>
     <details data-catalog-menu>
       <summary aria-label="{{ "Разделы каталога"|tr }}"><span aria-hidden="true"></span></summary>
       <div class="catalog-nav-panel">
@@ -17,7 +17,7 @@
     </details>
   </div>
   {% else %}
-  <a href="{{ link.href }}" hx-preload="mousedown" data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}{% if link.id == "forum" %}<span class="live-counter-badge" data-live-counter="forum" hidden>0</span>{% else if link.id == "exchange" %}<span class="live-counter-badge" data-live-counter="exchange" hidden>0</span>{% endif %}</a>
+  <a href="{{ link.href }}"{% if (page.on_docs && link.id == "docs") || (!page.on_docs && link.id != "docs") %} hx-preload="mousedown"{% endif %} data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}{% if link.id == "forum" %}<span class="live-counter-badge" data-live-counter="forum" hidden>0</span>{% else if link.id == "exchange" %}<span class="live-counter-badge" data-live-counter="exchange" hidden>0</span>{% endif %}</a>
   {% endif %}
   {% endfor %}
 </nav>
@@ -59,7 +59,7 @@
   <script defer src="{{ "/static/js/module-cards.min.js"|asset }}"></script>
   <script defer src="{{ "/static/js/basket.js"|asset }}"></script>
   {% block head_scripts %}{% endblock %}
-  <script src="{{ "/static/js/navigation.js"|asset }}" defer fetchpriority="low" data-search-src="{{ "/static/js/module-search.js"|asset }}"{% if !page.vitals_group().is_empty() %} data-vitals-page="{{ page.vitals_group() }}" data-vitals-src="{{ "/static/js/web-vitals.js"|asset }}" data-analytics-src="{{ "/static/js/promotion-analytics.js"|asset }}"{% endif %}></script>
+  <script src="{{ "/static/js/navigation.js"|asset }}" defer data-peer="{% if page.on_docs %}{{ page.market_origin }}{% else %}{{ page.docs_origin }}{% endif %}" data-search-src="{{ "/static/js/module-search.js"|asset }}"{% if !page.vitals_group().is_empty() %} data-vitals-page="{{ page.vitals_group() }}" data-vitals-src="{{ "/static/js/web-vitals.js"|asset }}" data-analytics-src="{{ "/static/js/promotion-analytics.js"|asset }}"{% endif %}></script>
 </head>
 <body{% if !page.signed_in && !page.on_docs %} data-public-replay{% endif %}{% if page.signed_in && !page.on_docs %} data-user-signed-in="1"{% endif %} class="antialiased selection:bg-[#E9E7DF] selection:text-(--accent)">
   <div id="hx-top-progress" class="hx-top-progress" aria-hidden="true"></div>

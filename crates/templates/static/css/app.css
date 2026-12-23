@@ -1380,6 +1380,10 @@ h1, h2, h3, h4 {
   @view-transition {
     navigation: auto;
   }
+  ::view-transition-group(root) {
+    animation-duration: 200ms;
+    animation-timing-function: ease-out;
+  }
   .live-toast {
     animation: miro-toast-in 180ms ease-out;
   }

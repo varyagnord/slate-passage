@@ -1,5 +1,86 @@
 const navigationScript = document.currentScript;
 
+// Native view transitions cover same-origin navigation. For the other site,
+// keep the header still and let the browser start navigation immediately.
+function setupSiteTransition() {
+  const configured = navigationScript?.dataset.peer;
+  if (!configured || !URL.canParse?.(configured)) return;
+  const peer = new URL(configured);
+  if (!/^https?:$/.test(peer.protocol) || peer.origin === location.origin) return;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const elements = [...document.querySelectorAll('body > main, body > footer')];
+  let animations = [];
+  let leaving = false;
+  function reset() {
+    for (const animation of animations) animation.cancel();
+    animations = [];
+  }
+  function fade(out) {
+    reset();
+    if (reduced.matches || !Element.prototype.animate) return;
+    // A slow, cancelled or failed request must never leave the page blank.
+    const frames = out ? [{opacity:1}, {opacity:0.65, offset:0.4}, {opacity:1}]
+                       : [{opacity:0.55}, {opacity:1}];
+    animations = elements.map(el => el.animate(frames, {
+      id: out ? 'site-leave' : 'site-enter', duration: out ? 360 : 200,
+      easing: out ? 'linear' : 'ease-out'
+    }));
+  }
+  reduced.addEventListener?.('change', reset);
+  const fromPeer = document.referrer && new URL(document.referrer).origin === peer.origin;
+  const nav = performance.getEntriesByType('navigation')[0];
+  if (fromPeer && nav?.type === 'navigate' && !document.prerendering) fade(false);
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && leaving) fade(false);
+    leaving = false;
+  });
+  window.addEventListener('pagehide', reset);
+
+  function peerLink(target) {
+    const link = target.closest?.('a[href]');
+    if (!link || link.origin !== peer.origin || link.hasAttribute('download') ||
+        (link.target && link.target !== '_self')) return null;
+    return link;
+  }
+  window.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey ||
+        event.altKey || event.shiftKey) return;
+    leaving = !!peerLink(event.target);
+    if (leaving) fade(true);
+  });
+
+  const connection = navigator.connection;
+  if (connection?.saveData || /2g$/.test(connection?.effectiveType)) return;
+  function hint(rel, href) {
+    const link = document.createElement('link');
+    link.rel = rel;
+    link.href = href;
+    link.fetchPriority = 'low';
+    document.head.append(link);
+  }
+  hint('preconnect', peer.origin);
+  const warmed = new Set();
+  const sections = new Set(['docs','catalog','forum','authors','blog','news','exchange']);
+  let timer;
+  function prepare(event) {
+    const a = peerLink(event.target);
+    if (!a || !a.closest('body > header') || !sections.has(a.dataset.navSection) ||
+        a.search || a.hash || warmed.size >= 2 || warmed.has(a.href)) return;
+    const url = a.href;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (document.visibilityState !== 'visible' ||
+          (!a.matches(':hover') && !a.matches(':focus-visible'))) return;
+      warmed.add(url);
+      hint('prefetch', url);
+    }, 110);
+  }
+  document.addEventListener('pointerover', prepare, {passive:true});
+  document.addEventListener('focusin', prepare);
+}
+setupSiteTransition();
+
+
 {
   const source = navigationScript?.dataset.searchSrc;
   if (source && document.querySelector('[data-module-search]')) {
