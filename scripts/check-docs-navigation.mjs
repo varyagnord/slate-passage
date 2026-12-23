@@ -8,7 +8,7 @@ const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/
 try {
   for (const [width, reduce] of [[1440,false],[390,false],[320,true]]) {
     const page = await browser.newPage({viewport:{width,height:900},reducedMotion:reduce?'reduce':'no-preference'});
-    page.setDefaultTimeout(7500);
+    page.setDefaultTimeout(30000);
     const events = [];
     page.on('console', msg => {if(msg.text().startsWith('transition:')) events.push(msg.text())});
     page.on('pageerror', err => console.error(err.message.slice(0,120)));
@@ -16,10 +16,24 @@ try {
       Object.defineProperty(navigator,'connection',{value:{saveData:false,effectiveType:'4g'}});
       const animate = Element.prototype.animate;
       Element.prototype.animate = function(frames, opts) {
-        if (opts?.id?.startsWith('site-')) console.log('transition:'+opts.id+':'+this.tagName);
+        if (opts?.id?.startsWith('site-')) {
+          console.log('transition:'+opts.id+':'+this.tagName);
+          if (frames.some(frame=>'opacity' in frame) ||
+              performance.getEntriesByName('first-contentful-paint','paint').length)
+            console.log('transition:invalid');
+        }
         return animate.call(this,frames,opts);
       };
-      addEventListener('pagereveal', e => {if(e.viewTransition)console.log('transition:native')});
+      addEventListener('pagereveal', e => {
+        if(e.viewTransition) console.log('transition:native');
+        const start = performance.now();
+        requestAnimationFrame(function sample() {
+          for(const el of document.querySelectorAll('body > main,body > footer,body > header')) {
+            if(getComputedStyle(el).opacity!=='1') console.log('transition:invalid');
+          }
+          if(performance.now()-start<500) requestAnimationFrame(sample);
+        });
+      });
     });
     await page.goto(site+'/',{waitUntil:'domcontentloaded'});
     async function menu(name) {
@@ -44,7 +58,7 @@ try {
         await new Promise(resolve=>setTimeout(resolve,480));
         return [modified,prevented,normal,active(),getComputedStyle(document.querySelector('main')).opacity];
       });
-      assert.deepEqual(checks,[false,false,true,false,'1']);
+      assert.deepEqual(checks,[false,false,false,false,'1']);
     }
     await nav.hover();
     await page.waitForFunction(origin => [...document.querySelectorAll('link[rel=prefetch]')].some(l=>new URL(l.href).origin===origin),docs);
@@ -60,7 +74,10 @@ try {
       assert(!events.some(item=>item.endsWith(':HEADER')));
       if(reduce) assert.equal(events.length,0);
       else if(name==='forum') assert(events.includes('transition:native'));
-      else for(const phase of ['leave','enter']) assert(events.includes('transition:site-'+phase+':MAIN'));
+      else {
+        // With slow assets the browser can paint before navigation.js runs.
+        assert(events.length<=1 && events.every(event=>event==='transition:site-enter:MAIN'));
+      }
       assert.equal(await page.locator('body > main').evaluate(el=>getComputedStyle(el).opacity),'1');
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     }

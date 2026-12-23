@@ -7,34 +7,19 @@ function setupSiteTransition() {
   if (!configured || !URL.canParse?.(configured)) return;
   const peer = new URL(configured);
   if (!/^https?:$/.test(peer.protocol) || peer.origin === location.origin) return;
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  const elements = [...document.querySelectorAll('body > main, body > footer')];
-  let animations = [];
-  let leaving = false;
-  function reset() {
-    for (const animation of animations) animation.cancel();
-    animations = [];
-  }
-  function fade(out) {
-    reset();
-    if (reduced.matches || !Element.prototype.animate) return;
-    // A slow, cancelled or failed request must never leave the page blank.
-    const frames = out ? [{opacity:1}, {opacity:0.65, offset:0.4}, {opacity:1}]
-                       : [{opacity:0.55}, {opacity:1}];
-    animations = elements.map(el => el.animate(frames, {
-      id: out ? 'site-leave' : 'site-enter', duration: out ? 360 : 200,
-      easing: out ? 'linear' : 'ease-out'
-    }));
-  }
-  reduced.addEventListener?.('change', reset);
-  const fromPeer = document.referrer && new URL(document.referrer).origin === peer.origin;
+  // Never animate the outgoing document or move content that is already visible.
   const nav = performance.getEntriesByType('navigation')[0];
-  if (fromPeer && nav?.type === 'navigate' && !document.prerendering) fade(false);
-  window.addEventListener('pageshow', event => {
-    if (event.persisted && leaving) fade(false);
-    leaving = false;
-  });
-  window.addEventListener('pagehide', reset);
+  if (nav?.type === 'navigate' && !document.prerendering && !location.hash &&
+      document.referrer && new URL(document.referrer).origin === peer.origin &&
+      window.PerformanceObserver?.supportedEntryTypes?.includes('paint') &&
+      !performance.getEntriesByName('first-contentful-paint', 'paint').length &&
+      matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+    const main = document.querySelector('body > main');
+    const entry = main?.animate?.([{translate:'0 3px'}, {translate:'0 0'}], {
+      id:'site-enter', duration:150, easing:'ease-out'
+    });
+    if (entry) window.addEventListener('pagehide', () => entry.cancel(), {once:true});
+  }
 
   function peerLink(target) {
     const link = target.closest?.('a[href]');
@@ -42,13 +27,6 @@ function setupSiteTransition() {
         (link.target && link.target !== '_self')) return null;
     return link;
   }
-  window.addEventListener('click', event => {
-    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey ||
-        event.altKey || event.shiftKey) return;
-    leaving = !!peerLink(event.target);
-    if (leaving) fade(true);
-  });
-
   const connection = navigator.connection;
   if (connection?.saveData || /2g$/.test(connection?.effectiveType)) return;
   function hint(rel, href) {
