@@ -8,6 +8,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
+  <meta name="htmx-config" content='{"defaultSwap":"outerMorph","selfRequestsOnly":true,"historyRestoreAsHxRequest":true,"implicitInheritance":false}'>
   <title>{% block title %}Управление площадкой — Мир OpenCart{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="{{ "/static/brand.svg"|asset }}">
   <link rel="stylesheet" href="{{ "/static/css/app.generated.css"|asset }}">
@@ -56,7 +57,7 @@
     <nav aria-label="Управление площадкой">
       {% for group in staff_nav_groups %}
       <section class="staff-nav-group"><h2>{{ group.label }}</h2>
-        {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth") %}<a class="staff-nav-link" href="{{ link.path }}"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
+        {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth") %}<a class="staff-nav-link" href="{{ link.path }}" hx-preload="mousedown"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
       </section>
       {% endfor %}
     </nav>
@@ -64,7 +65,7 @@
   <dialog id="staff-menu" class="staff-drawer" aria-labelledby="staff-menu-heading">
     <div class="staff-dialog-head"><h2 id="staff-menu-heading">Разделы админки</h2><form method="dialog"><button class="admin-link" autofocus>Закрыть</button></form></div>
     {% for group in staff_nav_groups %}<section class="staff-nav-group"><h3>{{ group.label }}</h3>
-      {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth") %}<a class="staff-nav-link" href="{{ link.path }}"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
+      {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth") %}<a class="staff-nav-link" href="{{ link.path }}" hx-preload="mousedown"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
     </section>{% endfor %}
     <a class="admin-link" href="/">Открыть сайт ↗</a>
   </dialog>
@@ -73,7 +74,7 @@
     <label class="sr-only" for="staff-search">Название раздела</label>
     <input id="staff-search" class="field-input" type="search" placeholder="Например, выплаты" autofocus>
     <div class="staff-quick-links">
-      {% for group in staff_nav_groups %}{% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth") %}<a class="staff-nav-link" data-group="{{ group.label }}" href="{{ link.path }}">{{ link.label }}</a>{% endif %}{% endfor %}{% endfor %}
+      {% for group in staff_nav_groups %}{% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth") %}<a class="staff-nav-link" data-group="{{ group.label }}" href="{{ link.path }}" hx-preload="mousedown">{{ link.label }}</a>{% endif %}{% endfor %}{% endfor %}
     </div>
     <p id="staff-search-empty" hidden role="status">Такого раздела нет.</p>
   </dialog>

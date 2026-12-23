@@ -30,6 +30,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="htmx-config" content='{"defaultSwap":"outerMorph","selfRequestsOnly":true,"historyRestoreAsHxRequest":true,"implicitInheritance":false}' />
   {% if !page.canonical.is_empty() %}<link rel="canonical" href="{{ page.canonical }}">{% endif %}
   {% if page.noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}
   {% if !page.prev_url.is_empty() && !page.noindex %}<link rel="prev" href="{{ page.prev_url }}">{% endif %}
@@ -69,7 +70,7 @@
         <span aria-hidden="true" class="brand-mark{% if mark.1 %} brand-tint{% endif %}">{% if mark.0.is_empty() %}{{ ""|planet|safe }}{% else %}<img src="{{ mark.0 }}" width="38" height="38" alt="">{% endif %}</span>
         <span class="brand-wordmark max-sm:sr-only" lang="ru">Мир OpenCart</span>
       </a>
-      {{ finder::module_search(marketplace, "header-module-search", true) }}
+      <div data-header-search class="header-search-slot hidden min-w-0 flex-1 md:block">{{ finder::module_search(marketplace, "header-module-search", true) }}</div>
       <details data-site-menu class="shrink-0 md:ms-auto lg:hidden">
         <summary class="flex min-h-11 cursor-pointer list-none items-center rounded-md px-2 text-sm font-medium whitespace-nowrap text-(--ink-secondary) hover:text-(--accent) focus-visible:outline-2 focus-visible:outline-(--accent) [&::-webkit-details-marker]:hidden">{{ "Меню"|tr }}</summary>
         <div class="absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] space-y-3 overflow-y-auto border-y border-(--border) bg-white px-4 py-4 shadow-lg sm:px-6">
@@ -183,7 +184,7 @@
   </main>
 
   {% block before_footer %}{% endblock %}
-  <footer class="cv-auto-footer mt-20 border-t border-(--border) bg-(--surface-warm)">
+  <footer class="mt-16 border-t border-(--border) bg-(--surface-warm)">
     <div class="brand-footer mx-auto grid max-w-7xl gap-6 px-4 py-10 text-sm text-(--muted) sm:grid-cols-2 sm:px-6 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
       <div>
         <p class="font-semibold text-(--ink)" lang="ru">ООО «АЛЬФА - ИТ» · ИНН 2900000310 · ОГРН 1232900006239</p>

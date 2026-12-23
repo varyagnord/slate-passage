@@ -14,7 +14,7 @@
         <section class="flex flex-col items-start gap-3">
           <h2 class="text-xl font-bold">{{ "Мне нужна доработка"|tr }}</h2>
           <p class="max-w-lg text-sm leading-6">{{ "Опишите результат, бюджет и срок. Сравните цены и планы работы в откликах. При выборе исполнителя деньги не списываются."|tr }}</p>
-          <a class="primary-button mt-auto min-h-11" href="{% if signed_in %}#new-task{% else %}{{ ""|locale_prefix }}/auth/login?next=/exchange{% endif %}">{% if signed_in %}{{ "Создать задачу"|tr }}{% else %}{{ "Войти и создать задачу"|tr }}{% endif %}</a>
+          <a class="primary-button mt-auto min-h-11" href="{% if signed_in %}#new-task{% else if !prefill_module_slug.is_empty() %}{{ ""|locale_prefix }}/auth/login?next=/exchange?module={{ prefill_module_slug }}%26service=install{% else %}{{ ""|locale_prefix }}/auth/login?next=/exchange{% endif %}">{% if signed_in %}{{ "Создать задачу"|tr }}{% else %}{{ "Войти и создать задачу"|tr }}{% endif %}</a>
         </section>
         <section class="flex flex-col items-start gap-3">
           <h2 class="text-xl font-bold">{{ "Я разработчик"|tr }}</h2>
@@ -121,6 +121,12 @@
         {{ "Перенос вопроса с форума"|tr }} <code>{{ from_forum_slug }}</code> {{ "в новую задачу."|tr }}
       </p>
       {% endif %}
+      {% if !prefill_module_slug.is_empty() %}
+      <div class="border border-blue-200 bg-blue-50 rounded-lg px-3.5 py-2.5 text-xs text-blue-950 space-y-1">
+        <p class="font-semibold">{{ "Установка и доработка"|tr }} <a class="underline" href="{{ ""|locale_prefix }}/module/{{ prefill_module_slug }}">{{ prefill_module_title }}</a></p>
+        <p>{{ "Укажите шаблон, бюджет и срок."|tr }}</p>
+      </div>
+      {% endif %}
 
       <div class="flex flex-wrap gap-1.5 text-xs">
         <button type="button" data-preset="vat5" class="exchange-preset min-h-11 px-2.5 py-1 border border-(--border) rounded-md bg-white hover:border-(--accent)">{{ "Настроить чеки"|tr }}</button>
@@ -140,7 +146,7 @@
         </label>
         <label class="block space-y-1">
           <span class="font-medium text-(--ink)">{{ "Заголовок задачи"|tr }}</span>
-          <input name="title" required minlength="8" maxlength="140" class="field-input w-full" placeholder="{{ "Настроить чеки 54-ФЗ НДС 5% на ocStore 3"|tr }}">
+          <input name="title" required minlength="8" maxlength="140" value="{{ prefill_title }}" class="field-input w-full" placeholder="{{ "Настроить чеки 54-ФЗ НДС 5% на ocStore 3"|tr }}">
         </label>
         <label class="block space-y-1">
           <span class="font-medium text-(--ink)">{{ "Что нужно сделать"|tr }}</span>
@@ -149,7 +155,7 @@
                     hx-trigger="input changed delay:850ms"
                     hx-include="#exchange-create-form" hx-params="not brief,illustrations"
                     hx-target="#exchange-ai-brief-panel"
-                    hx-swap="innerHTML"{% endif %}></textarea>
+                    hx-swap="innerHTML"{% endif %}>{{ prefill_summary }}</textarea>
           <small>{{ "Описание увидят другие пользователи. Уберите пароли, контакты и данные покупателей."|tr }}</small>
         </label>
         <details class="rounded-xl border border-(--border) px-4 py-2">
@@ -179,7 +185,7 @@
         <div class="grid sm:grid-cols-2 gap-3">
           <label class="block space-y-1">
             <span class="font-medium text-(--ink)">{{ "Версия OpenCart"|tr }}</span>
-            <input name="oc_version" maxlength="80" placeholder="{{ "Например, ocStore 3"|tr }}" class="field-input w-full">
+            <input name="oc_version" maxlength="80" value="{{ prefill_oc_version }}" placeholder="{{ "Например, ocStore 3"|tr }}" class="field-input w-full">
           </label>
           <label class="block space-y-1">
             <span class="font-medium text-(--ink)">{{ "Версия PHP"|tr }}</span>
@@ -189,15 +195,15 @@
         <div class="grid sm:grid-cols-3 gap-2">
           <label class="block space-y-1">
             <span class="font-medium text-(--ink)">{{ "Бюджет от, ₽"|tr }}</span>
-            <input type="number" name="budget_min_rub" min="500" required max="50000000" placeholder="6 000" class="field-input w-full tabular-nums">
+            <input type="number" name="budget_min_rub" min="500" required max="50000000" value="{% if !prefill_module_slug.is_empty() %}3000{% endif %}" placeholder="6 000" class="field-input w-full tabular-nums">
           </label>
           <label class="block space-y-1">
             <span class="font-medium text-(--ink)">{{ "До, ₽"|tr }}</span>
-            <input type="number" name="budget_max_rub" min="500" required max="50000000" placeholder="12 000" class="field-input w-full tabular-nums">
+            <input type="number" name="budget_max_rub" min="500" required max="50000000" value="{% if !prefill_module_slug.is_empty() %}6000{% endif %}" placeholder="12 000" class="field-input w-full tabular-nums">
           </label>
           <label class="block space-y-1">
             <span class="font-medium text-(--ink)">{{ "Срок (дн.)"|tr }}</span>
-            <input type="number" name="deadline_days" min="1" max="180" required placeholder="5" class="field-input w-full tabular-nums">
+            <input type="number" name="deadline_days" min="1" max="180" required value="{% if !prefill_module_slug.is_empty() %}2{% endif %}" placeholder="5" class="field-input w-full tabular-nums">
           </label>
         </div>
         <label class="block space-y-1">

@@ -78,9 +78,10 @@ async fn reconcile(state: &AppState) -> Result<(), AppError> {
         .collect();
     sqlx::query(
         "WITH incoming AS MATERIALIZED (
-        SELECT * FROM jsonb_to_recordset($1) AS i(on_docs boolean,path text,revision text)
+        SELECT on_docs, path, revision FROM jsonb_to_recordset($1) AS i(on_docs boolean,path text,revision text)
       ), changed AS (
-        INSERT INTO public_indexnow_pages AS saved SELECT * FROM incoming
+        INSERT INTO public_indexnow_pages AS saved(on_docs, path, revision)
+        SELECT on_docs, path, revision FROM incoming
         ON CONFLICT (on_docs,path) DO UPDATE SET revision=excluded.revision
         WHERE saved.revision<>excluded.revision RETURNING on_docs,path
       ), removed AS (
@@ -89,8 +90,8 @@ async fn reconcile(state: &AppState) -> Result<(), AppError> {
         RETURNING on_docs,path
       )
       INSERT INTO public_indexnow_jobs AS jobs(on_docs,path)
-      SELECT * FROM changed UNION ALL SELECT * FROM removed
-      ON CONFLICT (on_docs,path) DO UPDATE SET revision=excluded.revision,
+      SELECT on_docs, path FROM changed UNION ALL SELECT on_docs, path FROM removed
+      ON CONFLICT (on_docs,path) DO UPDATE SET revision=uuidv7(),
         due_at=now(),attempts=0,last_error=NULL",
     )
     .bind(sqlx::types::Json(rows))

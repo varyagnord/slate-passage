@@ -195,14 +195,30 @@ pub(super) async fn index_batch(state: &AppState, job_id: Uuid, module: Option<U
         let vectors = provider
             .embeddings(&format!("{job_id}:docs:{batch}:{}", group[0].3), &input)
             .await?;
+        let mut pages = Vec::with_capacity(group.len());
+        let mut positions = Vec::with_capacity(group.len());
+        let mut hashes = Vec::with_capacity(group.len());
+        let mut vecs = Vec::with_capacity(group.len());
         for ((page, pos, _, hash), vector) in group.iter().zip(vectors) {
-            sqlx::query("INSERT INTO module_doc_embeddings(page_id,position,model,content_hash,vector_data)
-              SELECT $1,$2,$3,$4,$5::text::vector FROM module_doc_chunks
-              WHERE page_id=$1 AND position=$2 AND md5(body)=$4
-              ON CONFLICT(page_id,position,model) DO UPDATE SET content_hash=excluded.content_hash,vector_data=excluded.vector_data")
-                .bind(page).bind(pos).bind(&provider.settings.embedding_model).bind(hash)
-                .bind(json!(vector).to_string()).execute(&state.db).await?;
+            pages.push(*page);
+            positions.push(*pos);
+            hashes.push(hash.as_str());
+            vecs.push(json!(vector).to_string());
         }
+        sqlx::query(
+            "INSERT INTO module_doc_embeddings(page_id,position,model,content_hash,vector_data)
+             SELECT u.page_id, u.pos, $3, u.hash, u.vec::vector
+             FROM UNNEST($1::uuid[], $2::int[], $4::text[], $5::text[]) AS u(page_id, pos, hash, vec)
+             JOIN module_doc_chunks c ON c.page_id = u.page_id AND c.position = u.pos AND md5(c.body) = u.hash
+             ON CONFLICT(page_id,position,model) DO UPDATE SET content_hash=excluded.content_hash,vector_data=excluded.vector_data",
+        )
+        .bind(&pages)
+        .bind(&positions)
+        .bind(&provider.settings.embedding_model)
+        .bind(&hashes)
+        .bind(&vecs)
+        .execute(&state.db)
+        .await?;
     }
     Ok(rows.len())
 }

@@ -92,11 +92,11 @@ impl Ledger {
     }
 }
 
-const COUNTS:&str="INSERT INTO monitor_minutes SELECT * FROM jsonb_to_recordset($1) AS r(minute bigint,site text,operation text,source text,status int,cause text,total bigint,first_at bigint,last_at bigint)
+const COUNTS:&str="INSERT INTO monitor_minutes(minute,site,operation,source,status,cause,total,first_at,last_at) SELECT minute,site,operation,source,status,cause,total,first_at,last_at FROM jsonb_to_recordset($1) AS r(minute bigint,site text,operation text,source text,status int,cause text,total bigint,first_at bigint,last_at bigint)
 ON CONFLICT(minute,site,operation,source,status,cause) DO UPDATE SET total=monitor_minutes.total+excluded.total,first_at=least(monitor_minutes.first_at,excluded.first_at),last_at=greatest(monitor_minutes.last_at,excluded.last_at)";
-const DETAILS:&str="WITH incoming AS (SELECT * FROM jsonb_to_recordset($1) AS r(id uuid,at bigint,site text,operation text,source text,status int,cause text,elapsed_ms bigint,page text,referring_page text,release text)),
-ranked AS (SELECT *,row_number() OVER(PARTITION BY at/60,site,operation,source,status,cause ORDER BY at,id) seq FROM incoming)
-INSERT INTO monitor_events SELECT id,at,site,operation,source,status,cause,elapsed_ms,page,referring_page,release FROM ranked r
+const DETAILS:&str="WITH incoming AS (SELECT id,at,site,operation,source,status,cause,elapsed_ms,page,referring_page,release FROM jsonb_to_recordset($1) AS r(id uuid,at bigint,site text,operation text,source text,status int,cause text,elapsed_ms bigint,page text,referring_page text,release text)),
+ranked AS (SELECT id,at,site,operation,source,status,cause,elapsed_ms,page,referring_page,release,row_number() OVER(PARTITION BY at/60,site,operation,source,status,cause ORDER BY at,id) seq FROM incoming)
+INSERT INTO monitor_events(id,at,site,operation,source,status,cause,elapsed_ms,page,referring_page,release) SELECT id,at,site,operation,source,status,cause,elapsed_ms,page,referring_page,release FROM ranked r
 WHERE status>=500 OR cause IN ('release_missing','payments_unconfigured','provider_payload','oauth_exchange')
 OR seq+(SELECT count(*) FROM monitor_events e WHERE e.at>=r.at/60*60 AND e.at<(r.at/60+1)*60 AND (e.site,e.operation,e.source,e.status,e.cause)=(r.site,r.operation,r.source,r.status,r.cause))<=3 ON CONFLICT(id) DO NOTHING";
 async fn ingest(pool: &PgPool, b: &Batch) -> anyhow::Result<()> {

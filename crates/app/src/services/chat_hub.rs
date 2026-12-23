@@ -55,6 +55,31 @@ pub enum UserLiveEvent {
         updated_at: String,
         unread: bool,
     },
+    ImportProgress {
+        batch: String,
+        total: i64,
+        processed: i64,
+        saved: i64,
+        queued: i64,
+        cancelled: i64,
+        warnings: i64,
+        media_imported: i64,
+        media_total: i64,
+        percent: i64,
+        started_at: Option<i64>,
+        last_title: String,
+        last_phase: String,
+        last_module: Option<String>,
+        last_notice: String,
+    },
+    ImportFinished {
+        batch: String,
+        total: i64,
+        saved: i64,
+        cancelled: i64,
+        warnings: i64,
+        media_imported: i64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

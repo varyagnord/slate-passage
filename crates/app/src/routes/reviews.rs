@@ -2,7 +2,7 @@ use axum::{
     Form,
     extract::{Extension, Path, State},
     http::{HeaderMap, HeaderValue},
-    response::{IntoResponse, Redirect, Response},
+    response::{Redirect, Response},
 };
 use miropencart_templates::{ModuleReviewsPartialTemplate, ReviewView};
 use serde::Deserialize;

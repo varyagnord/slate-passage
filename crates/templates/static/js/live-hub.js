@@ -141,6 +141,12 @@
   let liveWs = null;
   let liveTimer = null;
   let liveBackoff = 1500;
+  window.__miroLiveWsOpen = false;
+
+  function emitLiveWsState(open) {
+    window.__miroLiveWsOpen = open;
+    document.dispatchEvent(new CustomEvent('miro:live-ws-state', { detail: { open } }));
+  }
 
   function connectUserLive() {
     if (document.body?.dataset.userSignedIn !== '1' || typeof WebSocket !== 'function' || document.hidden) {
@@ -158,7 +164,10 @@
     }
     liveWs = sock;
     sock.onopen = () => {
-      if (liveWs === sock) liveBackoff = 1500;
+      if (liveWs !== sock) return;
+      liveBackoff = 1500;
+      stopImportPoll();
+      emitLiveWsState(true);
     };
     sock.onmessage = (event) => {
       if (liveWs !== sock) return;
@@ -172,12 +181,24 @@
       } else if (frame.type === 'inbox_bump') {
         handleInboxBump(frame);
         document.dispatchEvent(new Event('miro:inbox'));
+      } else if (frame.type === 'import_progress') {
+        renderImportBanner(Number(frame.queued || 0) > 0 ? frame : null);
+        document.dispatchEvent(new CustomEvent('miro:import-ws', { detail: frame }));
+      } else if (frame.type === 'import_finished') {
+        // Backend sends a dedicated ToastNotice alongside import_finished, so suppress duplicate banner toast
+        lastImportActive = false;
+        renderImportBanner(null);
+        document.dispatchEvent(new CustomEvent('miro:import-ws-done', { detail: frame }));
       }
     };
     sock.onclose = () => {
       if (liveWs !== sock) return;
       liveWs = null;
+      emitLiveWsState(false);
       if (document.hidden) return;
+      if (lastImportActive || (() => { try { return sessionStorage.getItem('miro_import_active') === '1'; } catch { return false; } })()) {
+        pollImportBanner();
+      }
       const delay = Math.min(20000, liveBackoff) + Math.floor(Math.random() * 400);
       liveBackoff = Math.min(20000, liveBackoff * 2);
       liveTimer = window.setTimeout(() => {
@@ -198,6 +219,7 @@
       old.onopen = old.onmessage = old.onclose = old.onerror = null;
       try { old.close(1000); } catch {}
     }
+    if (window.__miroLiveWsOpen) emitLiveWsState(false);
   }
 
   // Live order status WS on cloud_order.html (#order-card[data-order-ws-id])
@@ -278,26 +300,171 @@
     }
   });
 
+  // Background seller import progress banner across all cabinet pages
+  let importPollTimer = null;
+  let lastImportActive = false;
+
+  function formatEtaRu(sec) {
+    if (sec == null || !Number.isFinite(sec) || sec <= 0) return '';
+    if (sec < 5) return 'почти готово';
+    if (sec < 60) {
+      const r = sec <= 15 ? Math.round(sec) : Math.round(sec / 5) * 5;
+      return `~${r} сек`;
+    }
+    const mins = Math.floor(sec / 60);
+    const rem = Math.round((sec % 60) / 10) * 10;
+    if (rem >= 60) return `~${mins + 1} мин`;
+    return rem === 0 || mins >= 5 ? `~${mins} мин` : `~${mins} мин ${rem} сек`;
+  }
+
+  function renderImportBanner(active) {
+    const banner = document.querySelector('[data-import-live-banner]');
+    if (!banner) return;
+    if (!active || !active.queued) {
+      banner.hidden = true;
+      banner.dataset.active = '0';
+      try { sessionStorage.removeItem('miro_import_active'); } catch {}
+      if (lastImportActive) {
+        lastImportActive = false;
+        showToast(
+          'Фоновый импорт модулей завершён — черновики готовы к проверке.',
+          'success',
+          '/seller/modules/new#transfer',
+        );
+      }
+      return;
+    }
+    lastImportActive = true;
+    try { sessionStorage.setItem('miro_import_active', '1'); } catch {}
+    const total = Number(active.total || 0);
+    const processed = Number(active.processed || 0);
+    const pct = Math.max(2, Math.min(99, Number(active.percent || 0)));
+    const mediaImported = Number(active.media_imported || 0);
+    const mediaTotal = Number(active.media_total || 0);
+    let etaText = '';
+    if (active.started_at && processed >= 2) {
+      const elapsed = Math.max(1, Math.floor(Date.now() / 1000) - Number(active.started_at));
+      const perItem = Math.min(25, Math.max(0.35, elapsed / processed));
+      etaText = formatEtaRu(Math.round(Number(active.queued) * perItem));
+    } else if (active.queued > 0) {
+      etaText = formatEtaRu(Math.round(Number(active.queued) * 1.4));
+    }
+    const titleEl = banner.querySelector('[data-import-live-title]');
+    const metaEl = banner.querySelector('[data-import-live-meta]');
+    const barEl = banner.querySelector('[data-import-live-bar]');
+    const fillEl = banner.querySelector('[data-import-live-fill]');
+    const cancelBtn = banner.querySelector('[data-import-live-cancel]');
+    if (titleEl) titleEl.textContent = `Импорт: ${processed} / ${total} (${pct}%)`;
+    const parts = [`в очереди: ${active.queued}`];
+    if (mediaTotal > 0) parts.push(`AVIF: ${mediaImported}/${mediaTotal}`);
+    if (etaText) parts.push(`осталось ${etaText}`);
+    if (metaEl) metaEl.textContent = parts.join(' · ');
+    if (barEl) barEl.setAttribute('aria-valuenow', String(pct));
+    if (fillEl) fillEl.style.transform = `scaleX(${(pct / 100).toFixed(3)})`;
+    if (cancelBtn) {
+      cancelBtn.hidden = !active.batch;
+      cancelBtn.dataset.batch = active.batch || '';
+    }
+    banner.dataset.active = '1';
+    banner.hidden = false;
+  }
+
+  function stopImportPoll() {
+    if (importPollTimer !== null) {
+      clearTimeout(importPollTimer);
+      importPollTimer = null;
+    }
+  }
+
+  async function pollImportBanner() {
+    stopImportPoll();
+    const banner = document.querySelector('[data-import-live-banner]');
+    // When on /seller/modules/new, draft-import.js drives miro:import-progress directly
+    if (!banner || document.hidden || document.querySelector('[data-batch]')) return;
+    try {
+      const res = await fetch('/seller/imports', {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      renderImportBanner(data?.active || null);
+      if (
+        data?.active &&
+        Number(data.active.queued || 0) > 0 &&
+        !document.hidden &&
+        !window.__miroLiveWsOpen
+      ) {
+        importPollTimer = window.setTimeout(pollImportBanner, 3000);
+      }
+    } catch {
+      // silent backoff on transient network issue
+    }
+  }
+
+  document.addEventListener('miro:import-progress', (ev) => {
+    renderImportBanner(ev?.detail || null);
+  });
+
+  document.addEventListener('click', async (ev) => {
+    const btn = ev.target?.closest?.('[data-import-live-cancel]');
+    if (!btn || !btn.dataset.batch) return;
+    if (btn.dataset.armed !== '1') {
+      btn.dataset.armed = '1';
+      btn.dataset.origLabel = btn.textContent || 'Отменить остаток';
+      btn.textContent = 'Точно отменить?';
+      window.setTimeout(() => {
+        if (!btn.isConnected || btn.dataset.armed !== '1') return;
+        btn.dataset.armed = '0';
+        btn.textContent = btn.dataset.origLabel || 'Отменить остаток';
+      }, 5000);
+      return;
+    }
+    btn.dataset.armed = '0';
+    btn.disabled = true;
+    try {
+      const res = await fetch('/seller/imports', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'cancel', batch: btn.dataset.batch }),
+      });
+      if (res.ok) {
+        showToast('Остаток партии импорта отменён.', 'info');
+        pollImportBanner();
+        document.dispatchEvent(new Event('miro:import-refresh'));
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = btn.dataset.origLabel || 'Отменить остаток';
+    }
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       closeUserLive();
       closeOrderWs();
+      stopImportPoll();
     } else {
       connectUserLive();
       connectOrderWs();
+      pollImportBanner();
     }
   });
   window.addEventListener('online', () => {
     if (!document.hidden) {
       connectUserLive();
       connectOrderWs();
+      pollImportBanner();
     }
   });
   window.addEventListener('pagehide', () => {
     closeUserLive();
     closeOrderWs();
+    stopImportPoll();
   });
 
   connectUserLive();
   connectOrderWs();
+  pollImportBanner();
 })();

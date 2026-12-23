@@ -453,7 +453,7 @@ async fn load_dialogue(
            coalesce((SELECT string_agg(line,chr(10) ORDER BY created_at,id)
                      FROM lines WHERE size<=160000),'') AS transcript,
            (SELECT string_agg(body,' ' ORDER BY created_at DESC,id DESC)
-            FROM (SELECT * FROM lines WHERE buyer ORDER BY created_at DESC,id DESC LIMIT 4) recent) AS buyer
+            FROM (SELECT body, created_at, id FROM lines WHERE buyer ORDER BY created_at DESC,id DESC LIMIT 4) recent) AS buyer
          FROM totals, policy",
     )
     .bind(thread)

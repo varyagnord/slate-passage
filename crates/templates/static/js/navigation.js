@@ -19,7 +19,7 @@ const navigationScript = document.currentScript;
           event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
           event.target.closest('input, textarea, select, [contenteditable], [role="textbox"], dialog[open]')) return;
       const forms = [...document.querySelectorAll('[data-module-search]')];
-      const form = forms.find(item => item.getClientRects().length)
+      const form = forms.find(item => item.getClientRects().length && !item.closest('[data-hero-visible="1"]'))
         ?? forms.find(item => item.closest('details')?.getClientRects().length);
       if (!form) return;
       event.preventDefault();
@@ -59,20 +59,50 @@ const navigationScript = document.currentScript;
 }
 
 {
+  const hero = document.querySelector('[data-home-hero]');
+  const headerSearch = document.querySelector('[data-header-search]');
+  if (hero && headerSearch && 'IntersectionObserver' in window) {
+    headerSearch.dataset.heroVisible = '1';
+    const heroObserver = new IntersectionObserver(entries => {
+      const visible = entries.some(entry => entry.isIntersecting);
+      headerSearch.dataset.heroVisible = visible ? '1' : '0';
+      if (visible) headerSearch.setAttribute('aria-hidden', 'true');
+      else headerSearch.removeAttribute('aria-hidden');
+    }, {threshold: 0.15});
+    heroObserver.observe(hero);
+  }
+}
+
+{
   const chat = document.querySelector('[data-chat-src]');
   if (chat) {
     let loading;
+    const dock = chat.closest('[data-chat-dock]');
     const start = () => {
       loading ??= import(chat.dataset.chatSrc).then(() => {
-        observer.disconnect();
+        observer?.disconnect();
         chat.removeEventListener('focusin', start);
       }).catch(() => { loading = undefined; });
     };
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) start();
-    }, {rootMargin: '240px 0px'});
-    observer.observe(chat);
-    chat.addEventListener('focusin', start);
+    let observer;
+    if (dock) {
+      dock.addEventListener('toggle', () => {
+        if (dock.open) start();
+      });
+      dock.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || !dock.open) return;
+        event.preventDefault();
+        dock.open = false;
+        dock.querySelector('summary')?.focus();
+      });
+      if (dock.open) start();
+    } else {
+      observer = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) start();
+      }, {rootMargin: '240px 0px'});
+      observer.observe(chat);
+      chat.addEventListener('focusin', start);
+    }
   }
 }
 

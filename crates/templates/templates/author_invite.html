@@ -1,7 +1,20 @@
-<aside aria-labelledby="author-invite-title" class="mx-auto mt-10 max-w-7xl px-4 sm:px-6">
-  <div class="flex flex-wrap items-center justify-between gap-6 border-y border-(--border) py-8 sm:py-10">
-    <div class="max-w-2xl"><h2 id="author-invite-title" class="text-2xl font-bold tracking-tight">{{ "Делаете модули для OpenCart?"|tr }}</h2>
-      <p class="mt-2 text-(--muted)">{{ "Разместите модуль в нашем каталоге. У него будет своя страница с документацией, скриншотами и видео."|tr }}</p></div>
-    <a href="{{ ""|locale_prefix }}/authors/apply" class="primary-button">{{ "Стать автором"|tr }} →</a>
+<aside aria-labelledby="author-invite-title" class="mx-auto mt-12 max-w-7xl px-4 sm:px-6">
+  <div class="home-cta-band{% if !("exchange"|page_enabled) %} home-cta-band--single{% endif %}">
+    {% if "exchange"|page_enabled %}
+    <div class="home-cta-card home-cta-card--warm">
+      <div>
+        <h2 class="text-xl font-bold tracking-tight text-(--ink)">{{ "Биржа задач OpenCart"|tr }}</h2>
+        <p class="mt-2 text-sm leading-relaxed text-(--ink-secondary)">{{ "Найдите разработчика для магазина OpenCart или ocStore. Разместите задачу по настройке, доработке или интеграции и сравните предложения исполнителей."|tr }}</p>
+      </div>
+      <a href="{{ ""|locale_prefix }}/exchange" hx-preload="mousedown" class="home-cta-secondary">{{ "Биржа"|tr }} →</a>
+    </div>
+    {% endif %}
+    <div class="home-cta-card home-cta-card--cool">
+      <div>
+        <h2 id="author-invite-title" class="text-xl font-bold tracking-tight text-(--ink)">{{ "Делаете модули для OpenCart?"|tr }}</h2>
+        <p class="mt-2 text-sm leading-relaxed text-(--ink-secondary)">{{ "Разместите модуль в нашем каталоге. У него будет своя страница с документацией, скриншотами и видео."|tr }}</p>
+      </div>
+      <a href="{{ ""|locale_prefix }}/authors/apply" hx-preload="mousedown" class="primary-button">{{ "Стать автором"|tr }} →</a>
+    </div>
   </div>
 </aside>

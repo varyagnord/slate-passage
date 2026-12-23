@@ -20,6 +20,7 @@ pub struct AppState {
     pub password_checks: Arc<Semaphore>,
     pub speech_jobs: Arc<Semaphore>,
     pub chat_hub: Arc<crate::services::chat_hub::ChatHub>,
+    pub polite_http: Arc<crate::services::polite_http::PoliteHostHub>,
 }
 
 impl AppState {
@@ -39,6 +40,7 @@ impl AppState {
             password_checks: Arc::new(Semaphore::new(4)),
             speech_jobs: Arc::new(Semaphore::new(2)),
             chat_hub: Arc::new(crate::services::chat_hub::ChatHub::from_env()),
+            polite_http: Arc::new(crate::services::polite_http::PoliteHostHub::from_env()?),
         })
     }
 
@@ -59,6 +61,7 @@ impl AppState {
             password_checks: self.password_checks.clone(),
             speech_jobs: self.speech_jobs.clone(),
             chat_hub: self.chat_hub.clone(),
+            polite_http: self.polite_http.clone(),
         }
     }
 }

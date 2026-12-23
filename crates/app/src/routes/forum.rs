@@ -52,7 +52,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use bytes::Bytes;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
 use tokio::sync::{OwnedSemaphorePermit, broadcast};
@@ -696,7 +696,7 @@ pub async fn suggest(
                  LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.lang=$2
                    AND l.path='/forum/'||c.slug||'/'||t.slug
                  WHERE NOT t.hidden
-                   AND (l.title ILIKE '%' || $1 || '%' OR t.search_doc @@ plainto_tsquery('simple', $1) OR t.title ILIKE '%' || $1 || '%')
+                   AND (lower(l.title) LIKE '%' || lower($1) || '%' OR t.search_doc @@ plainto_tsquery('simple', $1) OR t.title ILIKE '%' || $1 || '%')
                  ORDER BY t.has_solution DESC, t.votes_count DESC, t.last_post_at DESC
                  LIMIT 3",
             )
@@ -713,7 +713,7 @@ pub async fn suggest(
                     AND l.path='/'||m.slug||'/'||d.slug
                  WHERE d.is_published AND m.status = 'published'
                    AND ($2 = '' OR m.slug = $2)
-                   AND (l.title ILIKE '%' || $1 || '%' OR d.title ILIKE '%' || $1 || '%' OR d.content_html ILIKE '%' || $1 || '%')
+                   AND (lower(l.title) LIKE '%' || lower($1) || '%' OR d.title ILIKE '%' || $1 || '%' OR to_tsvector('russian', d.title || ' ' || d.content_html) @@ websearch_to_tsquery('russian', $1))
                  ORDER BY d.updated_at DESC
                  LIMIT 2",
             )

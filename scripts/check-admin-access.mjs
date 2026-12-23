@@ -110,9 +110,9 @@ try {
       const f=owner.locator('[data-batch] input[type=file]');
       const upload=rows=>f.setInputFiles({name:'data.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(rows))});
       const item={slug:'unique-draft-one',title:'Проверка',summary:'Проверка полей',content:'Тестовый черновик',price:'900'};
-      await upload([item,item]); await owner.waitForFunction(()=>document.querySelector('[data-batch] ol').textContent.includes('Строка'));
+      await upload([item,item]); await owner.waitForFunction(()=>document.querySelector('[data-batch] [data-rows-list]').textContent.includes('Строка'));
       await upload([item,{...item,slug:'unique-draft-two',title:'Второй модуль'}]);
-      await owner.waitForFunction(()=>document.querySelectorAll('[data-batch] ol input[type=checkbox]:checked').length===2);
+      await owner.waitForFunction(()=>document.querySelectorAll('[data-batch] [data-rows-list] input[type=checkbox]:checked').length===2);
       await owner.locator('[data-batch] [data-category]').selectOption({index:1});
       const start = owner.locator('[data-batch] [data-start]');
       assert.ok(await start.isDisabled());
@@ -223,6 +223,11 @@ try {
     else {
       assert.equal(sent.status(),303);
       assert.equal(sql("select count(*) from exchange_tasks where category='speed-cwv' and title='Проверить скорость магазина'"),'1');
+      await testBuyer.goto(site+'/exchange?module=tbank-acquiring&service=install');
+      assert.equal(await testBuyer.locator('#new-task a[href="/module/tbank-acquiring"]').count(),1);
+      assert.equal(await testBuyer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await testBuyer.goto(site+'/exchange?module=not-a-real-module&service=install');
+      assert.equal(await testBuyer.locator('#new-task a[href="/module/tbank-acquiring"]').count(),0);
       await testBuyer.goto(site+'/exchange?category=speed-cwv');
       assert.equal(await testBuyer.locator('#exchange-create-form select[name=category]').inputValue(),'speed-cwv');
       assert.equal(await testBuyer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);

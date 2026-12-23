@@ -346,6 +346,16 @@ impl ModuleCardView {
     }
 }
 
+#[derive(Clone)]
+pub struct HomeForumTopic {
+    pub slug: String,
+    pub category_slug: String,
+    pub category_title: String,
+    pub title: String,
+    pub replies_count: i32,
+    pub has_solution: bool,
+}
+
 #[derive(Template)]
 #[template(path = "home.html")]
 pub struct HomeTemplate {
@@ -362,6 +372,7 @@ pub struct HomeTemplate {
     pub next: Option<String>,
     pub featured_modules: Vec<ModuleCardView>,
     pub newest_modules: Vec<ModuleCardView>,
+    pub forum_topics: Vec<HomeForumTopic>,
     pub hub_links: Vec<HubLink>,
     pub collection_json: String,
 }
@@ -1938,6 +1949,7 @@ impl ScreenshotSettings {
     }
 }
 
+#[derive(Clone)]
 pub struct SpecGroup{pub id:i64,pub kind:String,pub label:String,pub values:Vec<(i64,String,bool)>}
 #[derive(Template)]
 #[template(path="admin_specs.html")]

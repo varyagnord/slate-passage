@@ -256,7 +256,7 @@ async fn report(
     };
     response.headers_mut().append(
         axum::http::header::VARY,
-        "HX-Request, HX-Target".parse().unwrap(),
+        axum::http::HeaderValue::from_static("HX-Request, HX-Target"),
     );
     Ok(response)
 }

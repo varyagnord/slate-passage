@@ -82,6 +82,13 @@
       {% if "forum"|page_enabled %}
       <a href="/forum/new?module={{ slug }}" rel="nofollow" hx-preload="mousedown" class="block py-1 text-sm font-medium text-(--ink-secondary) hover:text-(--accent) hover:underline">{{ "Задать вопрос на форуме →"|tr }}</a>
       {% endif %}
+      {% if "exchange"|page_enabled %}
+      <div class="border-t border-(--border) pt-4 space-y-2">
+        <p class="text-sm font-semibold text-(--ink)">{{ "Установка и доработка"|tr }}</p>
+        <p class="text-xs leading-relaxed text-(--muted)">{{ "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем."|tr }}</p>
+        <a href="{{ ""|locale_prefix }}/exchange?module={{ slug }}&service=install#new-task" rel="nofollow" hx-preload="mousedown" class="flex min-h-11 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-center text-sm font-semibold text-(--accent) hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Создать задачу"|tr }}</a>
+      </div>
+      {% endif %}
     </section>
   </aside>
 

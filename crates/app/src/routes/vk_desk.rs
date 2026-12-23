@@ -16,7 +16,12 @@ use axum::{
 };
 use serde_json::Value;
 use uuid::Uuid;
-const GROUP: i64 = 244363878;
+fn configured_group_id() -> Option<i64> {
+    std::env::var("VK_COMMUNITY_GROUP_ID")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|&id| id > 0)
+}
 fn unavailable() -> AppError {
     AppError::BadRequest("ВК не подтвердил операцию. Перед повтором обновите диалог.".into())
 }
@@ -25,17 +30,25 @@ async fn call(
     method: &str,
     mut params: Vec<(&str, String)>,
 ) -> Result<Value, AppError> {
-    let data =
-        sqlx::query_scalar::<_, Vec<u8>>("SELECT ciphertext FROM vk_community WHERE group_id=$1")
-            .bind(GROUP)
+    let (group_id, data): (i64, Vec<u8>) = if let Some(gid) = configured_group_id() {
+        sqlx::query_as("SELECT group_id, ciphertext FROM vk_community WHERE group_id=$1")
+            .bind(gid)
             .fetch_optional(&state.db)
             .await?
-            .ok_or_else(unavailable)?;
+            .ok_or_else(unavailable)?
+    } else {
+        sqlx::query_as(
+            "SELECT group_id, ciphertext FROM vk_community ORDER BY updated_at DESC LIMIT 1",
+        )
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(unavailable)?
+    };
     let token = autopublish::open_token("vk-community", &data).map_err(|_| unavailable())?;
     params.extend([
         ("access_token", token),
         ("v", "5.199".into()),
-        ("group_id", GROUP.to_string()),
+        ("group_id", group_id.to_string()),
     ]);
     let res = state
         .oauth_http
@@ -72,11 +85,18 @@ pub async fn desk(
     let mut rows = Vec::new();
     let mut can_write = false;
     let mut next = 0;
-    let connected =
-        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM vk_community WHERE group_id=$1)")
-            .bind(GROUP)
+    let connected = if let Some(gid) = configured_group_id() {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM vk_community WHERE group_id=$1)",
+        )
+        .bind(gid)
+        .fetch_one(&state.db)
+        .await?
+    } else {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM vk_community)")
             .fetch_one(&state.db)
-            .await?;
+            .await?
+    };
     if connected {
         let mut params = vec![("offset", offset.to_string()), ("count", "30".to_owned())];
         let method = if peer == 0 {

@@ -41,7 +41,7 @@ pub async fn generate(state: &AppState, job: Uuid, payload: &Value) -> anyhow::R
     let source = if let Some(slug) = payload["module"].as_str().filter(|s| !s.is_empty()) {
         sqlx::query_scalar::<_, String>("SELECT concat_ws(E'\n',m.title,m.short_summary,
             (SELECT string_agg(d.title || ': ' || left(regexp_replace(d.content_html,'<[^>]*>',' ','g'),550), E'\n')
-             FROM (SELECT * FROM module_docs_pages WHERE module_id=m.id AND is_published ORDER BY sort_order,id LIMIT 3) d))
+             FROM (SELECT title, content_html, sort_order, id FROM module_docs_pages WHERE module_id=m.id AND is_published ORDER BY sort_order,id LIMIT 3) d))
             FROM modules m WHERE slug=$1 AND status='published'").bind(slug).fetch_optional(&state.db).await?
             .unwrap_or_default()
     } else {

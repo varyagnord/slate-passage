@@ -136,7 +136,7 @@ pub(crate) const CONTENT: &str = "concat_ws(E'\n', m.title, m.short_summary, arr
   array_to_string(m.compatible_php,' '), coalesce((
       SELECT string_agg(d.title || ' ' || left(regexp_replace(d.content_html,'<[^>]*>',' ','g'),1200),
                         E'\n' ORDER BY d.sort_order,d.id)
-      FROM (SELECT * FROM module_docs_pages WHERE module_id=m.id AND is_published ORDER BY sort_order,id LIMIT 4) d
+      FROM (SELECT title, content_html, sort_order, id FROM module_docs_pages WHERE module_id=m.id AND is_published ORDER BY sort_order,id LIMIT 4) d
   ),''))";
 
 pub async fn semantic(

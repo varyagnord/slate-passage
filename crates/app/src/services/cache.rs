@@ -1,10 +1,11 @@
 use std::{
     any::Any,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, hash_map::DefaultHasher},
     future::Future,
+    hash::{Hash, Hasher},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -22,6 +23,8 @@ use crate::error::AppError;
 
 const MAX_CACHED_PAGE_BYTES: usize = 2 * 1024 * 1024; // 2 MiB safety cap per HTML/XML page
 const MAX_INFLIGHT_REVALIDATIONS: usize = 2048; // Hard cap preventing unbounded SWR HashSet growth
+const REVALIDATE_SHARDS: usize = 16; // Striped locks eliminate contention on concurrent stale hits
+const CACHE_EPOCH_CHANNEL: &str = "miro_cache_epochs";
 const DEFAULT_PAGE_BUDGET_MB: u64 = 96; // Tuned for 4 GB RAM VPS (L2 Guest Pre-Compressed Pages)
 const DEFAULT_DATA_BUDGET_MB: u64 = 32; // Tuned for 4 GB RAM VPS (L1 Data & Fragments)
 const DEFAULT_SOFT_TTL_SECS: u64 = 60;
@@ -99,9 +102,9 @@ pub enum PageScope {
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct PageKey {
     pub on_docs: bool,
-    pub path: String,
-    pub query: String,
-    pub lang: String,
+    pub path: Arc<str>,
+    pub query: Arc<str>,
+    pub lang: Arc<str>,
     pub hx_request: bool,
     pub encoding: Encoding,
     pub epoch: u64,
@@ -111,6 +114,12 @@ impl PageKey {
     fn weight(&self) -> u32 {
         (64 + self.path.len() + self.query.len() + self.lang.len())
             .min(u32::MAX as usize) as u32
+    }
+
+    fn shard(&self) -> usize {
+        let mut h = DefaultHasher::new();
+        self.hash(&mut h);
+        (h.finish() as usize) % REVALIDATE_SHARDS
     }
 }
 
@@ -268,7 +277,12 @@ pub struct CacheSnapshot {
     pub data_budget_bytes: u64,
     pub search_hits: u64,
     pub search_misses: u64,
+    pub search_evictions: u64,
     pub search_entries: u64,
+    pub user_counters_hits: u64,
+    pub user_counters_misses: u64,
+    pub user_counters_evictions: u64,
+    pub user_counters_entries: u64,
     pub revalidating_inflight: usize,
     pub catalog_epoch: u64,
     pub reviews_epoch: u64,
@@ -334,7 +348,8 @@ pub struct SiteCache {
     license_verify: Cache<String, Bytes>,
     license_negative: Cache<String, ()>,
     callback_dedupe: Cache<String, ()>,
-    revalidating: Mutex<HashSet<PageKey>>,
+    revalidating: [Mutex<HashSet<PageKey>>; REVALIDATE_SHARDS],
+    revalidating_count: AtomicUsize,
     page_budget_bytes: u64,
     data_budget_bytes: u64,
     soft_ttl: Duration,
@@ -363,6 +378,10 @@ pub struct SiteCache {
     data_evictions: Arc<AtomicU64>,
     search_hits: AtomicU64,
     search_misses: AtomicU64,
+    search_evictions: Arc<AtomicU64>,
+    user_counters_hits: AtomicU64,
+    user_counters_misses: AtomicU64,
+    user_counters_evictions: Arc<AtomicU64>,
 }
 
 fn env_u64(name: &str, default: u64, min: u64, max: u64) -> u64 {
@@ -446,6 +465,8 @@ impl SiteCache {
             })
             .build();
 
+        let search_evictions = Arc::new(AtomicU64::new(0));
+        let search_ev_cb = search_evictions.clone();
         let search_budget = (data_budget_bytes / 4).max(4 * 1024 * 1024);
         let search = Cache::builder()
             .weigher(|k: &String, v: &Bytes| {
@@ -455,12 +476,30 @@ impl SiteCache {
             })
             .max_capacity(search_budget)
             .time_to_live(Duration::from_secs(DEFAULT_SEARCH_TTL_SECS))
+            .eviction_listener(move |_k, _v, cause| {
+                if matches!(
+                    cause,
+                    moka::notification::RemovalCause::Size | moka::notification::RemovalCause::Expired
+                ) {
+                    search_ev_cb.fetch_add(1, Ordering::Relaxed);
+                }
+            })
             .build();
 
+        let user_counters_evictions = Arc::new(AtomicU64::new(0));
+        let uc_ev_cb = user_counters_evictions.clone();
         let user_counters = Cache::builder()
             .max_capacity(10_000)
             .time_to_live(Duration::from_secs(30))
             .time_to_idle(Duration::from_secs(30))
+            .eviction_listener(move |_k, _v, cause| {
+                if matches!(
+                    cause,
+                    moka::notification::RemovalCause::Size | moka::notification::RemovalCause::Expired
+                ) {
+                    uc_ev_cb.fetch_add(1, Ordering::Relaxed);
+                }
+            })
             .build();
 
         // L1 Moka cache for /api/v1/license/verify (5-min TTL + 45s negative cache against brute force)
@@ -486,7 +525,8 @@ impl SiteCache {
             license_verify,
             license_negative,
             callback_dedupe,
-            revalidating: Mutex::new(HashSet::new()),
+            revalidating: std::array::from_fn(|_| Mutex::new(HashSet::new())),
+            revalidating_count: AtomicUsize::new(0),
             page_budget_bytes,
             data_budget_bytes,
             soft_ttl,
@@ -513,6 +553,10 @@ impl SiteCache {
             data_evictions,
             search_hits: AtomicU64::new(0),
             search_misses: AtomicU64::new(0),
+            search_evictions,
+            user_counters_hits: AtomicU64::new(0),
+            user_counters_misses: AtomicU64::new(0),
+            user_counters_evictions,
         }
     }
 
@@ -707,6 +751,8 @@ impl SiteCache {
                 mix(&mut h, self.forum_epoch());
             }
             PageScope::Exchange => {
+                mix(&mut h, self.catalog_epoch());
+                mix(&mut h, self.forum_epoch());
                 mix(&mut h, self.exchange_epoch());
             }
             PageScope::Sitemap => {
@@ -724,7 +770,7 @@ impl SiteCache {
         h
     }
 
-    // ---- L1 Fragment / Data Cache (Singleflight via Moka try_get_with) ----
+    // ---- L1 Fragment / Data Cache (Single-Lookup Singleflight via Moka try_get_with) ----
 
     pub async fn get_or_load<T, F, Fut>(
         &self,
@@ -737,16 +783,11 @@ impl SiteCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, AppError>> + Send,
     {
-        if let Some(entry) = self.data.get(&key).await
-            && let Ok(typed) = Arc::downcast::<T>(entry.value)
-        {
-            self.data_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(typed);
-        }
-        self.data_misses.fetch_add(1, Ordering::Relaxed);
+        let missed = AtomicBool::new(false);
         let entry = self
             .data
-            .try_get_with(key, async move {
+            .try_get_with(key, async {
+                missed.store(true, Ordering::Relaxed);
                 let value = load().await?;
                 let weight = weight_fn(&value).max(64);
                 Ok::<DataEntry, AppError>(DataEntry {
@@ -765,6 +806,11 @@ impl SiteCache {
                     }
                 }
             })?;
+        if missed.load(Ordering::Relaxed) {
+            self.data_misses.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.data_hits.fetch_add(1, Ordering::Relaxed);
+        }
         Arc::downcast::<T>(entry.value)
             .map_err(|_| AppError::Internal(anyhow::anyhow!("cache type mismatch")))
     }
@@ -780,18 +826,24 @@ impl SiteCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<Bytes, AppError>> + Send,
     {
-        if let Some(bytes) = self.search.get(&key).await {
-            self.search_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(bytes);
-        }
-        self.search_misses.fetch_add(1, Ordering::Relaxed);
-        self.search
-            .try_get_with(key, load())
+        let missed = AtomicBool::new(false);
+        let out = self
+            .search
+            .try_get_with(key, async {
+                missed.store(true, Ordering::Relaxed);
+                load().await
+            })
             .await
             .map_err(|arc_err| match Arc::try_unwrap(arc_err) {
                 Ok(err) => err,
                 Err(shared) => AppError::Internal(anyhow::anyhow!("{shared}")),
-            })
+            })?;
+        if missed.load(Ordering::Relaxed) {
+            self.search_misses.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.search_hits.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(out)
     }
 
     // ---- O(1) Isolated Per-User Live Unread Counters (never leaks into Guest L2) ----
@@ -805,18 +857,24 @@ impl SiteCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<UserUnreadCounters, AppError>> + Send,
     {
-        if let Some(counters) = self.user_counters.get(&user_id).await {
-            self.data_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(counters);
-        }
-        self.data_misses.fetch_add(1, Ordering::Relaxed);
-        self.user_counters
-            .try_get_with(user_id, load())
+        let missed = AtomicBool::new(false);
+        let out = self
+            .user_counters
+            .try_get_with(user_id, async {
+                missed.store(true, Ordering::Relaxed);
+                load().await
+            })
             .await
             .map_err(|arc_err| match Arc::try_unwrap(arc_err) {
                 Ok(err) => err,
                 Err(shared) => AppError::Internal(anyhow::anyhow!("{shared}")),
-            })
+            })?;
+        if missed.load(Ordering::Relaxed) {
+            self.user_counters_misses.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.user_counters_hits.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(out)
     }
 
     pub async fn invalidate_user_counters(&self, user_id: Uuid) {
@@ -847,24 +905,51 @@ impl SiteCache {
 
     /// Returns true if this caller won the right to spawn a background Soft-TTL refresh.
     pub fn try_begin_revalidate(&self, key: &PageKey) -> bool {
-        let mut guard = self.revalidating.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= MAX_INFLIGHT_REVALIDATIONS {
+        if self.revalidating_count.load(Ordering::Relaxed) >= MAX_INFLIGHT_REVALIDATIONS {
             return false;
         }
-        guard.insert(key.clone())
+        let mut guard = self.revalidating[key.shard()]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.insert(key.clone()) {
+            self.revalidating_count.fetch_add(1, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn finish_revalidate(&self, key: &PageKey) {
-        let mut guard = self.revalidating.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(key);
+        let mut guard = self.revalidating[key.shard()]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.remove(key) {
+            self.revalidating_count.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Applies a cross-node epoch invalidation event received via PG LISTEN/NOTIFY.
+    pub fn apply_remote_epoch(&self, scope: &str) {
+        match scope.trim() {
+            "catalog" => self.bump_catalog(),
+            "reviews" => self.bump_reviews(),
+            "layout" => self.bump_layout(),
+            "locale" => self.bump_locale(),
+            "content" => self.bump_content(),
+            "forum" => self.bump_forum(),
+            "ai_growth" => self.bump_ai_growth(),
+            "exchange" => self.bump_exchange(),
+            "autopublish" => self.bump_autopublish(),
+            "video_gateway" => self.bump_video_gateway(),
+            "editorial" => self.bump_editorial(),
+            "licensing" => self.bump_licensing(),
+            "all" => self.purge_all(),
+            _ => {}
+        }
     }
 
     pub fn snapshot(&self) -> CacheSnapshot {
-        let revalidating_inflight = self
-            .revalidating
-            .lock()
-            .map(|g| g.len())
-            .unwrap_or(0);
+        let revalidating_inflight = self.revalidating_count.load(Ordering::Relaxed);
         CacheSnapshot {
             page_hits: self.page_hits.load(Ordering::Relaxed),
             page_stale_hits: self.page_stale_hits.load(Ordering::Relaxed),
@@ -881,7 +966,12 @@ impl SiteCache {
             data_budget_bytes: self.data_budget_bytes,
             search_hits: self.search_hits.load(Ordering::Relaxed),
             search_misses: self.search_misses.load(Ordering::Relaxed),
+            search_evictions: self.search_evictions.load(Ordering::Relaxed),
             search_entries: self.search.entry_count(),
+            user_counters_hits: self.user_counters_hits.load(Ordering::Relaxed),
+            user_counters_misses: self.user_counters_misses.load(Ordering::Relaxed),
+            user_counters_evictions: self.user_counters_evictions.load(Ordering::Relaxed),
+            user_counters_entries: self.user_counters.entry_count(),
             revalidating_inflight,
             catalog_epoch: self.catalog_epoch(),
             reviews_epoch: self.reviews_epoch(),
@@ -1003,7 +1093,7 @@ fn allowed_query_params(on_docs: bool, path: &str) -> &'static [&'static str] {
     } else if path == "/forum" || path.starts_with("/forum/") {
         &["build", "category", "filter", "page", "q"]
     } else if path == "/exchange" {
-        &["category", "from_forum"]
+        &["category", "from_forum", "module", "service"]
     } else {
         // /, /authors*, /blog*, /news*, /legal/*, /contact-admin, /exchange/tasks/*, /sitemap*
         &[]
@@ -1134,6 +1224,22 @@ pub fn warmup_concurrency() -> usize {
         .unwrap_or(4)
 }
 
+/// Subscribes to PG LISTEN `miro_cache_epochs` for multi-replica Moka L1/L2 epoch invalidation.
+pub async fn epoch_sync_listener(state: crate::state::AppState) {
+    use sqlx::postgres::PgListener;
+    loop {
+        if let Ok(mut listener) = PgListener::connect(&state.config.database_url).await
+            && listener.listen(CACHE_EPOCH_CHANNEL).await.is_ok()
+        {
+            state.cache.purge_all();
+            while let Ok(Some(notif)) = listener.try_recv().await {
+                state.cache.apply_remote_epoch(notif.payload());
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1155,6 +1261,7 @@ mod tests {
 
     #[test]
     fn normalizes_query_and_strips_tracking_noise() {
+        assert_eq!(normalize_query_for_route(false, "/exchange", Some("service=install&module=sapsan&utm_source=test")), "module=sapsan&service=install");
         // Order-independent BTreeMap canonicalization
         assert_eq!(
             normalize_query_for_route(false, "/catalog", Some("page=2&build=oc4&utm_source=yandex&erid=2Vtzq&yclid=12345")),
@@ -1252,10 +1359,17 @@ mod tests {
         assert_ne!(home_before, cache.scope_epoch(PageScope::Home));
 
         let ex_before = cache.scope_epoch(PageScope::Exchange);
-        cache.bump_forum();
+        cache.bump_reviews();
         assert_eq!(ex_before, cache.scope_epoch(PageScope::Exchange));
+        // Exchange shows solved threads, module prefills and executor rankings.
+        cache.bump_forum();
+        let ex_forum = cache.scope_epoch(PageScope::Exchange);
+        assert_ne!(ex_before, ex_forum);
+        cache.bump_catalog();
+        let ex_catalog = cache.scope_epoch(PageScope::Exchange);
+        assert_ne!(ex_forum, ex_catalog);
         cache.bump_exchange();
-        assert_ne!(ex_before, cache.scope_epoch(PageScope::Exchange));
+        assert_ne!(ex_catalog, cache.scope_epoch(PageScope::Exchange));
 
         let mod_before = cache.scope_epoch(PageScope::Module);
         cache.bump_video_gateway();

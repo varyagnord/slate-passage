@@ -63,7 +63,7 @@ async fn view(
                 coalesce((SELECT string_agg(concat(x.attempt,' · ',to_char(x.started_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),
                     ' · ',x.result,CASE WHEN x.http_status IS NULL THEN '' ELSE ' · HTTP '||x.http_status END),
                     E'\\n' ORDER BY x.attempt DESC)
-                  FROM (SELECT * FROM seller_webhook_attempts WHERE delivery_id=d.id ORDER BY attempt DESC LIMIT 20) x),'')
+                  FROM (SELECT attempt, started_at, result, http_status FROM seller_webhook_attempts WHERE delivery_id=d.id ORDER BY attempt DESC LIMIT 20) x),'')
          FROM seller_webhook_deliveries d LEFT JOIN seller_webhook_attempts a ON a.delivery_id=d.id AND a.attempt=d.attempts
          WHERE d.module_id=$1 AND d.seller_id=$2 ORDER BY d.occurred_at DESC LIMIT 25"
     ).bind(module).bind(owner).fetch_all(&state.db).await?.into_iter()

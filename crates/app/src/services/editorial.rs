@@ -44,14 +44,22 @@ pub async fn index(state: &AppState, job: Uuid) -> anyhow::Result<()> {
             "Editorial budget exhausted"
         );
         let vectors = ai.embeddings(&format!("blog-{job}-{key}"), &inputs).await?;
-        let mut tx = state.db.begin().await?;
-        for ((id, _, hash), v) in chunk.iter().zip(vectors) {
-            sqlx::query("INSERT INTO editorial_vectors(object_id,model,fingerprint,embedding)
-                SELECT id,$2,$3,$4 FROM editorial_sources WHERE id=$1 AND md5(body)=$3
-                ON CONFLICT(object_id) DO UPDATE SET model=excluded.model,fingerprint=excluded.fingerprint,embedding=excluded.embedding")
-                .bind(id).bind(model).bind(hash).bind(v).execute(&mut *tx).await?;
-        }
-        tx.commit().await?;
+        let batch_rows: Vec<serde_json::Value> = chunk
+            .iter()
+            .zip(vectors)
+            .map(|((id, _, hash), v)| serde_json::json!({ "id": id, "hash": hash, "embedding": v }))
+            .collect();
+        sqlx::query(
+            "INSERT INTO editorial_vectors(object_id,model,fingerprint,embedding)
+             SELECT s.id, $2, r.hash, r.embedding
+             FROM jsonb_to_recordset($1::jsonb) AS r(id uuid, hash text, embedding real[])
+             JOIN editorial_sources s ON s.id = r.id AND md5(s.body) = r.hash
+             ON CONFLICT(object_id) DO UPDATE SET model=excluded.model,fingerprint=excluded.fingerprint,embedding=excluded.embedding",
+        )
+        .bind(serde_json::Value::Array(batch_rows))
+        .bind(model)
+        .execute(&state.db)
+        .await?;
     }
     Ok(())
 }

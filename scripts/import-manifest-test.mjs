@@ -14,3 +14,13 @@ await assert.rejects(
   manifest(zip({ 'manifest.json': new Uint8Array(262145) })),
 );
 await assert.rejects(manifest(new Blob(['bad'])));
+import { packageFiles } from './import-manifest.mjs';
+for (const [name, kind] of [['install.json','oc4_json'],['install.xml','ocmod_xml']]) {
+  const pkg = await packageFiles(zip({[name]:card,'upload/controller.php':card}));
+  assert.equal(pkg.kind, kind);
+  assert.deepEqual(pkg.bytes, card);
+  assert.equal(pkg.entries.length, 2);
+  await assert.rejects(packageFiles(zip({[name]:card,[name.toUpperCase()]:card})));
+  await assert.rejects(packageFiles(zip({[name]:new Uint8Array(262145)})));
+}
+assert.equal((await packageFiles(zip({'install.xml':card,'manifest.json':card}))).kind,'manifest');

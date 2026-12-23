@@ -1099,6 +1099,37 @@ h1, h2, h3, h4 {
   background:#eff4ff;color:var(--accent);font-weight:650;
 }
 .workspace-new-btn{white-space:nowrap;flex-shrink:0}
+.import-live-banner{
+  display:flex;flex-wrap:wrap;align-items:center;gap:.65rem 1rem;
+  margin-top:.55rem;padding:.6rem .9rem;border-radius:.7rem;
+  border:1px solid #bfdbfe;background:#f8fbff;color:var(--ink);font-size:.8125rem;
+}
+.import-live-banner[hidden]{display:none}
+.import-live-copy{display:flex;flex-wrap:wrap;align-items:baseline;gap:.3rem .65rem;min-width:0;flex:1 1 16rem}
+.import-live-title{font-weight:650;color:#1e3a8a;white-space:nowrap}
+.import-live-meta{color:var(--ink-secondary);font-variant-numeric:tabular-nums}
+.import-live-track{
+  position:relative;flex:1 1 10rem;max-width:16rem;height:.45rem;
+  border-radius:999px;background:#dbeafe;overflow:hidden;
+}
+.import-live-fill{
+  position:relative;width:100%;height:100%;border-radius:999px;
+  background:linear-gradient(90deg,#1d4ed8,#2563eb);
+  transform-origin:left center;transform:scaleX(0);
+}
+.import-live-actions{display:flex;align-items:center;gap:.75rem;flex-shrink:0}
+.import-live-link{
+  font-weight:600;color:var(--accent);text-decoration:none;white-space:nowrap;
+  min-height:2.25rem;display:inline-flex;align-items:center;
+}
+.import-live-link:hover{text-decoration:underline;text-underline-offset:3px}
+.import-live-cancel{
+  border:1px solid var(--border);background:var(--canvas);color:var(--ink-secondary);
+  border-radius:.5rem;padding:.3rem .65rem;min-height:2.25rem;font-size:.75rem;font-weight:600;
+  cursor:pointer;white-space:nowrap;
+}
+.import-live-cancel:hover{border-color:#fca5a5;color:#991b1b;background:#fef2f2}
+.import-live-cancel:focus-visible,.import-live-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .staff-account-popover{display:grid;gap:.15rem;padding:.45rem}
 .staff-popover-divider{height:1px;background:var(--border);margin:.25rem 0}
 .staff-popover-logout{width:100%;justify-content:flex-start;color:#991b1b}
@@ -1108,6 +1139,13 @@ h1, h2, h3, h4 {
   .account-chevron{transition:transform 150ms cubic-bezier(.16,1,.3,1),border-color 150ms ease}
   .account-switcher[open] .account-menu{animation:account-menu-in 150ms cubic-bezier(.16,1,.3,1)}
   @keyframes account-menu-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+  .import-live-fill{transition:transform 260ms cubic-bezier(.16,1,.3,1)}
+  .import-live-banner[data-active="1"] .import-live-fill::after{
+    content:'';position:absolute;inset:0;
+    background:linear-gradient(90deg,transparent,rgb(255 255 255 / .42),transparent);
+    animation:miro-bar-sheen 1.6s linear infinite;
+  }
+  @keyframes miro-bar-sheen{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
 }
 @media (max-width:40rem) {
   .account-menu{position:fixed;inset:4.25rem .75rem auto .75rem;width:auto}
@@ -1445,3 +1483,31 @@ h1, h2, h3, h4 {
 :is(.docs-copy,.forum-body) pre :is(.hljs-string,.hljs-attr){color:#a1e7bf}
 :is(.docs-copy,.forum-body) pre :is(.hljs-comment){color:#adbad1}
 :is(.docs-copy,.forum-body) pre :is(.hljs-number,.hljs-variable,.hljs-literal){color:#ffc884}
+
+/* Homepage header search sync with Hero & two-column pre-footer CTA band */
+.header-search-slot{transition:opacity 160ms ease,visibility 160ms ease}
+@media (min-width: 768px) {
+  .header-search-slot[data-hero-visible="1"]{opacity:0;visibility:hidden;pointer-events:none}
+}
+.home-cta-band{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.25rem;
+}
+.home-cta-band--single{grid-template-columns:minmax(0,1fr)}
+.home-cta-card{
+  display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:1.25rem;
+  border-radius:var(--brand-radius);border:1px solid var(--border);
+  padding:clamp(1.25rem,2.4vw,1.75rem);
+}
+.home-cta-card--warm{background:var(--surface-warm)}
+.home-cta-card--cool{background:#eef4fc;border-color:#d4e2f7}
+.home-cta-secondary{
+  display:inline-flex;align-items:center;justify-content:center;min-height:44px;
+  padding:.65rem 1.25rem;border-radius:.65rem;border:1px solid var(--border);
+  background:white;color:var(--ink);font-size:.9375rem;font-weight:650;
+  text-decoration:none;white-space:nowrap;transition:border-color 140ms ease,color 140ms ease;
+}
+.home-cta-secondary:hover{border-color:var(--accent);color:var(--accent)}
+.home-cta-secondary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width: 768px) {
+  .home-cta-band{grid-template-columns:minmax(0,1fr)}
+}

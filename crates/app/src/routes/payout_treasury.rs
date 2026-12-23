@@ -164,11 +164,11 @@ pub(super) async fn reserve_checked(s:&AppState,admin:Option<AdminSession>,reque
     lock_funds(&mut tx, &source).await?;
     // The chosen sale identifies the contract and source; allocate every positive,
     // mature line in that pool while holding the seller and account locks.
-    let inserted=sqlx::query("WITH anchor AS (SELECT * FROM payout_funding_groups WHERE order_id=$5)
+    let inserted=sqlx::query("WITH anchor AS (SELECT item_id, order_id, seller_id, seller_agreement_id, mode, preferred_bank, beneficiary_ref, report_version, group_free, account, bik FROM payout_funding_groups WHERE order_id=$5)
         INSERT INTO payout_instructions(id,item_id,order_id,seller_id,mode,bank,source_digest,beneficiary_ref,recipient_digest,amount,report_ref,reserved_by,recipient_version,recipient_name,recipient_inn,recipient_kpp,source_account,source_bik)
         SELECT $1,v.item_id,v.order_id,v.seller_id,v.mode,CASE WHEN v.mode='nominal' THEN v.preferred_bank ELSE coalesce((SELECT bank FROM payout_bank_statements WHERE source_digest=$2 AND beneficiary='' ORDER BY as_of DESC LIMIT 1),v.preferred_bank) END,$2,v.beneficiary_ref,k.recipient_digest,coalesce($7::bigint,v.group_free),v.report_version::text,$3,k.id,sp.legal_name,sp.inn,coalesce(sp.kpp,''),v.account,v.bik
         FROM anchor v JOIN seller_profiles sp ON sp.user_id=v.seller_id JOIN payout_policy p ON p.singleton
-        JOIN LATERAL(SELECT * FROM payout_recipient_versions WHERE seller_id=sp.user_id ORDER BY id DESC LIMIT 1) k ON k.usable_after<=now() AND k.inn=sp.inn
+        JOIN LATERAL(SELECT id, recipient_digest, usable_after, inn FROM payout_recipient_versions WHERE seller_id=sp.user_id ORDER BY id DESC LIMIT 1) k ON k.usable_after<=now() AND k.inn=sp.inn
         WHERE ($8::uuid IS NULL OR k.id=$8) AND coalesce($7::bigint,v.group_free)<=v.group_free AND coalesce($7::bigint,v.group_free)>=CASE WHEN sp.tax_regime<>'npd' THEN p.min_business
           WHEN v.preferred_bank='tochka' THEN p.min_npd_tochka WHEN v.preferred_bank='tbank' THEN p.min_npd_tbank END AND sp.legal_name<>''
         AND (sp.tax_regime<>'npd' OR EXISTS(SELECT FROM npd_orders n WHERE n.order_id=v.order_id AND n.pilot_id IS NULL) OR (SELECT count(DISTINCT n.kind) FROM npd_orders n JOIN payout_candidates g ON g.order_id=n.order_id
@@ -603,7 +603,7 @@ async fn check_funds(tx: &mut Tx<'_>, id: Uuid) -> Result<(), AppError> {
     lock_funds(tx, &source).await?;
     let ok:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM payout_instructions i
         CROSS JOIN LATERAL (SELECT '' AS beneficiary UNION SELECT i.beneficiary_ref WHERE i.beneficiary_ref IS NOT NULL) scope
-        LEFT JOIN LATERAL(SELECT * FROM payout_bank_statements WHERE source_digest=i.source_digest AND bank=i.bank AND beneficiary=scope.beneficiary ORDER BY as_of DESC LIMIT 1) f ON true
+        LEFT JOIN LATERAL(SELECT id, as_of, closing FROM payout_bank_statements WHERE source_digest=i.source_digest AND bank=i.bank AND beneficiary=scope.beneficiary ORDER BY as_of DESC LIMIT 1) f ON true
         WHERE i.id=$1 AND (f.id IS NULL OR f.as_of<now()-interval '1 day' OR f.closing
         +coalesce((SELECT sum(CASE WHEN m.direction='credit' THEN m.amount ELSE -m.amount END) FROM payout_bank_postings m
           WHERE m.bank=i.bank AND m.source_digest=i.source_digest AND m.booked_at>f.as_of AND (scope.beneficiary='' OR m.beneficiary=scope.beneficiary)),0)

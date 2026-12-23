@@ -196,9 +196,9 @@ async fn load_outbox(state: &AppState) -> Result<Vec<AutopublishOutboxView>, App
                 to_char(o.next_run_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI') AS next_run_at,
                 coalesce(to_char(o.published_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI'), '') AS published_at
          FROM (
-           (SELECT * FROM autopublish_outbox WHERE status='unknown' ORDER BY created_at DESC,id DESC LIMIT 40)
+           (SELECT id, channel_id, source_kind, status, attempts, external_url, last_error, payload_json, rendered_text, next_run_at, published_at, created_at FROM autopublish_outbox WHERE status='unknown' ORDER BY created_at DESC,id DESC LIMIT 40)
            UNION ALL
-           (SELECT * FROM autopublish_outbox WHERE status<>'unknown' ORDER BY created_at DESC,id DESC LIMIT 40)
+           (SELECT id, channel_id, source_kind, status, attempts, external_url, last_error, payload_json, rendered_text, next_run_at, published_at, created_at FROM autopublish_outbox WHERE status<>'unknown' ORDER BY created_at DESC,id DESC LIMIT 40)
          ) o JOIN autopublish_channels c ON c.id=o.channel_id
          ORDER BY (o.status='unknown') DESC, o.created_at DESC, o.id DESC",
     )

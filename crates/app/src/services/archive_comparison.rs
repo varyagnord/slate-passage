@@ -24,7 +24,7 @@ struct Facts {
 }
 const FACTS:&str="SELECT m.id,r.revision,m.title,left(m.short_summary,800) summary,
     coalesce((SELECT left(string_agg(d.title||' '||left(regexp_replace(d.content_html,'<[^>]*>',' ','g'),800),E'\n' ORDER BY d.sort_order,d.id),1800)
-    FROM (SELECT * FROM module_docs_pages WHERE module_id=m.id AND is_published ORDER BY sort_order,id LIMIT 3) d),'') docs,
+    FROM (SELECT title, content_html, sort_order, id FROM module_docs_pages WHERE module_id=m.id AND is_published ORDER BY sort_order,id LIMIT 3) d),'') docs,
     coalesce(p.task,'') task,coalesce(p.integration,'') integration,m.compatible_builds builds,m.compatible_php php,m.category_id category
     FROM modules m JOIN archive_fact_revisions r ON r.module_id=m.id LEFT JOIN module_match_profiles p ON p.module_id=m.id";
 #[derive(Deserialize)]

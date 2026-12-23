@@ -1,16 +1,31 @@
 {% extends "base.html" %}
 {% block title %}Мои модули — Мир OpenCart{% endblock %}
 {% block content %}
-<section class="mx-auto max-w-4xl space-y-4">
+<section class="mx-auto max-w-5xl space-y-5">
+  {% if prefix == "/seller/modules" %}{% include "workspace_nav.html" %}{% endif %}
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h1 class="text-3xl font-bold">Мои модули</h1>
-    <div class="flex flex-wrap gap-3">{% if prefix == "/seller/modules" %}<a class="admin-link" href="/seller/messages">Диалоги покупателей</a>{% endif %}<a class="primary-button" href="{{ prefix }}/new">Новый модуль</a></div>
+    <div class="flex flex-wrap gap-2.5">
+      {% if prefix == "/seller/modules" %}<a class="admin-link" href="{{ prefix }}/new#transfer">Перенести с других площадок</a>{% endif %}
+      <a class="primary-button" href="{{ prefix }}/new">Новый модуль</a>
+    </div>
   </div>
   <ul class="surface divide-y divide-slate-200">
     {% for row in rows %}
     <li><a class="flex min-h-12 flex-wrap items-center justify-between gap-2 py-2 hover:underline" href="{{ prefix }}/{{ row.id }}"><strong>{{ row.title }}</strong><span class="text-sm text-slate-600">{{ row.status }}</span></a></li>
     {% else %}
-    <li>Здесь появятся созданные вами модули.</li>
+    <li class="py-6 space-y-3">
+      <p class="font-semibold text-(--ink)">Здесь появятся созданные или перенесённые модули.</p>
+      {% if prefix == "/seller/modules" %}
+      <p class="text-sm text-(--muted)">Уже продаёте на LiveOpenCart, ProDelo, OpenCartForum или OpenCart.com? Перенесите до 120 карточек за одну партию в приватные черновики — с ценами, совместимостью, обложками в AVIF и FAQ.</p>
+      <div class="flex flex-wrap gap-2.5 pt-1">
+        <a class="primary-button" href="{{ prefix }}/new#transfer">Перенести каталог модулей</a>
+        <a class="admin-link" href="{{ prefix }}/new">Создать первый модуль вручную</a>
+      </div>
+      {% else %}
+      <p class="text-sm text-(--muted)">Нажмите «Новый модуль», чтобы создать карточку.</p>
+      {% endif %}
+    </li>
     {% endfor %}
   </ul>
 </section>

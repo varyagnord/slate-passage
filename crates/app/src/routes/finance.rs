@@ -128,7 +128,7 @@ async fn cycle(s: &AppState) -> Result<(), AppError> {
  AND NOT EXISTS(SELECT FROM seller_pay_requests r WHERE r.seller=p.seller AND r.state IN ('queued','review')))
  INSERT INTO seller_pay_requests(id,seller,anchor_id,amount,cadence,period,recipient_version)
  SELECT uuidv7(),d.seller,g.order_id,g.amount,d.cadence,d.period,g.recipient FROM due d JOIN LATERAL
- (SELECT * FROM seller_pay_options WHERE seller_id=d.seller AND amount>=minimum ORDER BY amount DESC,order_id LIMIT 1) g ON true
+ (SELECT order_id, amount, recipient FROM seller_pay_options WHERE seller_id=d.seller AND amount>=minimum ORDER BY amount DESC,order_id LIMIT 1) g ON true
  ON CONFLICT DO NOTHING").execute(&s.db).await?;
     sqlx::query("INSERT INTO payout_owner_notices(dedup,title,target) SELECT 'pay:'||id::text,'Новая заявка на выплату','/admin/treasury' FROM seller_pay_requests WHERE state='queued' ON CONFLICT DO NOTHING").execute(&s.db).await?;
     if std::env::var("PAYOUT_AUTO_RESERVE").as_deref() != Ok("1") {

@@ -472,6 +472,8 @@ pub struct ProductForm {
     pub(super) search_title: Option<String>,
     pub(super) search_description: Option<String>,
     pub(super) faq: Option<String>,
+    #[serde(default)]
+    pub(super) changelog_md: Option<String>,
     pub(super) featured: Option<bool>,
     pub(super) test_copy: Option<bool>,
 }
@@ -694,6 +696,25 @@ pub(super) async fn persist(
                (coalesce($2,module_editorial.search_title),coalesce($3,module_editorial.search_description),coalesce($4,module_editorial.faq))",
         )
         .bind(id).bind(search_title).bind(search_description).bind(faq).execute(&mut **tx).await?;
+    }
+    if let Some(raw_changelog) = form.changelog_md.as_deref() {
+        let clean: String = raw_changelog
+            .replace('\0', "")
+            .trim()
+            .chars()
+            .take(32_000)
+            .collect();
+        if !clean.is_empty() {
+            sqlx::query(
+                "UPDATE modules SET changelog_md=$2, updated_at=now()
+                 WHERE id=$1 AND ($3::uuid IS NULL OR seller_id=$3) AND btrim(changelog_md)=''",
+            )
+            .bind(id)
+            .bind(&clean)
+            .bind(owner_filter)
+            .execute(&mut **tx)
+            .await?;
+        }
     }
     if prefix == "/admin/modules" && let Some(featured) = form.featured {
         sqlx::query("UPDATE modules SET is_featured=$2 WHERE id=$1 AND ($3::uuid IS NULL OR seller_id=$3) AND is_featured<>$2")

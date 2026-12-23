@@ -33,9 +33,24 @@
       <a class="workspace-sublink" href="{{ "/seller/agreements"|local_path }}" hx-preload="mousedown"{% if ws_section == "agreements" %} aria-current="page"{% endif %}>{{ "Договор автора"|tr }}</a>
     </div>
     {% if ws_page.route != "/seller/modules/new" %}
-    <a class="admin-link" href="{{ "/seller/modules/new"|local_path }}#transfer">Перенос</a>
+    <a class="admin-link" href="{{ "/seller/modules/new"|local_path }}#transfer" title="Массовый перенос до 120 модулей с LiveOpenCart, ProDelo, OpenCartForum, OpenCart.com или .ocmod.zip">Перенос каталога</a>
     <a class="primary-button workspace-new-btn" href="{{ "/seller/modules/new"|local_path }}" hx-preload="mousedown">{{ "Новый модуль"|tr }}</a>
     {% endif %}
+  </div>
+  <div class="import-live-banner" data-import-live-banner hidden role="status" aria-live="polite">
+    <div class="import-live-copy">
+      <strong class="import-live-title" data-import-live-title>Импорт модулей</strong>
+      <span class="import-live-meta" data-import-live-meta></span>
+    </div>
+    <div class="import-live-track" role="progressbar" aria-label="Прогресс фонового импорта модулей" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-import-live-bar>
+      <div class="import-live-fill" data-import-live-fill></div>
+    </div>
+    <div class="import-live-actions">
+      {% if ws_page.route != "/seller/modules/new" %}
+      <a class="import-live-link" href="{{ "/seller/modules/new"|local_path }}#transfer">Открыть трекер →</a>
+      {% endif %}
+      <button type="button" class="import-live-cancel" data-import-live-cancel hidden>Отменить остаток</button>
+    </div>
   </div>
   {% endif %}
 </nav>

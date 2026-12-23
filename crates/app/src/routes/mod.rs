@@ -67,6 +67,7 @@ mod seller_integrations;
 mod seller_products;
 pub(crate) mod transfers;
 mod live_catalog;
+mod vcs_sync;
 mod downloads;
 mod elba;
 mod esignature;
@@ -568,7 +569,20 @@ pub fn main_router(state: AppState) -> Router {
         .route("/seller/modules/video-preview", post(seller_products::video_lookup))
         .route("/seller/imports/proof", post(live_catalog::proof).layer(DefaultBodyLimit::max(1024)))
         .route("/seller/imports/live", post(live_catalog::preview).layer(DefaultBodyLimit::max(1024)))
-        .route("/seller/imports", get(transfers::history).post(transfers::submit).layer(DefaultBodyLimit::max(524288)))
+        .route("/seller/imports/live-stream", post(live_catalog::preview_stream).layer(DefaultBodyLimit::max(1024)))
+        .route("/seller/imports/checkpoint", get(live_catalog::checkpoint_status))
+        .route("/seller/imports", get(transfers::history).post(transfers::submit).layer(DefaultBodyLimit::max(2 * 1024 * 1024)))
+        .route("/seller/imports/history-fragment", get(transfers::history_fragment))
+        .route("/seller/imports/concierge", get(transfers::concierge_list).post(transfers::concierge_create).layer(DefaultBodyLimit::max(4096)))
+        .route("/seller/imports/concierge-fragment", get(transfers::concierge_fragment))
+        .route("/seller/imports/vcs", get(vcs_sync::list).post(vcs_sync::upsert).layer(DefaultBodyLimit::max(4096)))
+        .route("/seller/imports/vcs-fragment", get(vcs_sync::fragment))
+        .route("/seller/imports/vcs/sync", post(vcs_sync::trigger_sync).layer(DefaultBodyLimit::max(1024)))
+        .route("/seller/imports/vcs/docs-sync", post(vcs_sync::sync_docs_only).layer(DefaultBodyLimit::max(1024)))
+        .route("/seller/imports/diff-apply", post(transfers::apply_diff).layer(DefaultBodyLimit::max(131_072)))
+        .route("/seller/imports/en-link", post(transfers::link_en_translation).layer(DefaultBodyLimit::max(131_072)))
+        .route("/seller/imports/enrich-draft", post(transfers::enrich_draft).layer(DefaultBodyLimit::max(131_072)))
+        .route("/webhooks/releases/{provider}/{hook_id}", post(vcs_sync::webhook).layer(DefaultBodyLimit::max(262_144)))
         .route("/seller/modules/new", get(seller_products::new).post(seller_products::create))
         .route("/seller/modules/{id}/alternatives", get(alternatives::editor).post(alternatives::save))
         .route("/seller/modules/{id}", get(seller_products::edit).post(seller_products::update))

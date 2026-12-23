@@ -439,8 +439,7 @@ pub async fn synergy_graph_cached(
             .bind(&oc)
             .bind(&clean)
             .fetch_all(&db)
-            .await
-            .unwrap_or_default();
+            .await?;
             let json = serde_json::to_vec(&rows).unwrap_or_else(|_| b"[]".to_vec());
             Ok(Bytes::from(json))
         })
@@ -474,8 +473,7 @@ pub async fn list_top_executors_graph(
                 )
                 .bind(&cat)
                 .fetch_all(&db)
-                .await
-                .unwrap_or_default();
+                .await?;
                 Ok(rows)
             },
         )

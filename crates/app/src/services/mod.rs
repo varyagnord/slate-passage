@@ -79,3 +79,5 @@ pub(crate) fn service_key(name: &str) -> anyhow::Result<[u8; 32]> {
 }
 pub mod nominal_providers;
 pub mod newsroom;
+pub mod import_enrichment;
+pub mod polite_http;

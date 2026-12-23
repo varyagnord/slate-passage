@@ -323,7 +323,7 @@ pub async fn save(
                     "Заполните оба поля, до 100 символов каждое.".into(),
                 ));
             }
-            sqlx::query("INSERT INTO module_match_profiles VALUES ($1,$2,$3) ON CONFLICT(module_id) DO UPDATE SET task=excluded.task,integration=excluded.integration")
+            sqlx::query("INSERT INTO module_match_profiles(module_id,task,integration) VALUES ($1,$2,$3) ON CONFLICT(module_id) DO UPDATE SET task=excluded.task,integration=excluded.integration")
                 .bind(id).bind(task).bind(integration).execute(&mut *tx).await?;
         }
     } else {
@@ -344,12 +344,19 @@ pub async fn save(
                     sqlx::query("INSERT INTO module_relation_proposals VALUES($1,$2,$3,$4) ON CONFLICT(source,target,kind) DO UPDATE SET note=excluded.note")
                         .bind(id).bind(target).bind(kind).bind(note).execute(&mut *tx).await?;
                 } else {
-                    sqlx::query("SELECT pg_advisory_xact_lock(345760112)").execute(&mut *tx).await?;
                     if action == "relation" {
-                        if kind=="requires" && sqlx::query_scalar::<_,bool>("WITH RECURSIVE reachable(id) AS (
-                            SELECT $1::uuid UNION SELECT r.to_module_id FROM reachable d JOIN module_relations r ON r.from_module_id=d.id WHERE r.relation_type='requires'
-                        ) SELECT EXISTS(SELECT FROM reachable WHERE id=$2)").bind(target).bind(id).fetch_one(&mut *tx).await? {
-                            return Err(AppError::BadRequest("Эта зависимость замыкает круг.".into()));
+                        if kind == "requires" {
+                            sqlx::query("SELECT pg_advisory_xact_lock(345760112)").execute(&mut *tx).await?;
+                            if sqlx::query_scalar::<_,bool>("WITH RECURSIVE reachable(id, depth, path) AS (
+                                SELECT $1::uuid, 0, ARRAY[$1::uuid]
+                                UNION ALL
+                                SELECT r.to_module_id, d.depth + 1, d.path || r.to_module_id
+                                FROM reachable d
+                                JOIN module_relations r ON r.from_module_id = d.id AND r.relation_type = 'requires'
+                                WHERE d.depth < 32 AND NOT (r.to_module_id = ANY(d.path))
+                            ) SELECT EXISTS(SELECT 1 FROM reachable WHERE id = $2)").bind(target).bind(id).fetch_one(&mut *tx).await? {
+                                return Err(AppError::BadRequest("Эта зависимость замыкает круг.".into()));
+                            }
                         }
                         sqlx::query("INSERT INTO module_relations(from_module_id,to_module_id,relation_type,note) VALUES($1,$2,$3,$4)
                             ON CONFLICT(from_module_id,to_module_id,relation_type) DO UPDATE SET note=excluded.note")

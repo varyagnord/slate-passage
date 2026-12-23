@@ -9,7 +9,6 @@ use crate::{
         chat_hub::{ExchangeFeedEvent, WS_PING_INTERVAL, WS_PONG_TIMEOUT},
         exchange::{
             self, AdminDisputeRow, ExchangeBidRow, ExchangeDealDetailRow, ExchangeMilestoneRow,
-            ExchangeSettingsRow,
         },
         exchange_domain::{OcmodGateStatus, detect_contact_leak},
     },
@@ -45,6 +44,8 @@ use uuid::Uuid;
 pub struct FeedQuery {
     pub category: String,
     pub from_forum: String,
+    pub module: String,
+    pub service: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -190,6 +191,47 @@ pub async fn index(
             }
         }
     }
+    let mut prefill_module_slug = String::new();
+    let mut prefill_module_title = String::new();
+    let mut prefill_title = String::new();
+    let mut prefill_summary = String::new();
+    let mut prefill_oc_version = String::new();
+    let mod_slug = q.module.trim();
+    if !mod_slug.is_empty()
+        && mod_slug.len() <= 80
+        && mod_slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        let found: Option<(String, Vec<String>)> = sqlx::query_as(
+            "SELECT m.title, ARRAY(SELECT coalesce((SELECT b.label FROM cms_builds b WHERE b.code=build LIMIT 1), build) FROM unnest(m.compatible_builds) build) FROM modules m WHERE m.slug=$1 AND m.status='published' AND NOT m.is_demo LIMIT 1",
+        )
+        .bind(mod_slug)
+        .fetch_optional(&state.db)
+        .await?;
+        if let Some((mod_title, builds)) = found {
+            prefill_module_slug = mod_slug.to_owned();
+            prefill_module_title = mod_title.clone();
+            prefill_oc_version = builds.first().cloned().unwrap_or_default();
+            let action_label = if q.service == "adapt" {
+                "Адаптация модуля"
+            } else {
+                "Установка и адаптация модуля"
+            };
+            prefill_title = format!("{action_label} «{mod_title}» под шаблон магазина")
+                .chars()
+                .take(140)
+                .collect();
+            let compat_note = if builds.is_empty() {
+                String::new()
+            } else {
+                format!(" Поддерживаемые сборки: {}.", builds.join(", "))
+            };
+            prefill_summary = format!(
+                "Нужна установка и проверка совместимости модуля «{mod_title}» (/module/{mod_slug}) на магазине OpenCart / ocStore.{compat_note} Задачи: поставить архив без правки ядра, адаптировать вывод под текущий шаблон и проверить работу на тестовой копии."
+            );
+        }
+    }
     let tpl = ExchangeIndexTemplate {
         lang,
         enabled: settings.enabled,
@@ -197,6 +239,11 @@ pub async fn index(
         b2b: settings.allow_b2b_nominal_escrow,
         active_category: q.category,
         from_forum_slug: q.from_forum,
+        prefill_module_slug,
+        prefill_module_title,
+        prefill_title,
+        prefill_summary,
+        prefill_oc_version,
         signed_in: viewer.is_some(),
         viewer_is_pro,
         fee_standard_pct: (settings.fee_standard_bps as f64 / 100.0).to_string().replace(".", ","),

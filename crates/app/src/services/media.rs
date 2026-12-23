@@ -1001,6 +1001,35 @@ async fn convert(
     Ok(StoredImage::new(id, extension, dimensions, size, score, original_kept))
 }
 
+/// Build a non-distorted 1280x720 branded catalog cover AVIF from an already-ingested media image.
+/// Uses the existing safe `normalize()` decoder so AVIF, GIF, WebP, PNG and JPEG are all supported.
+pub async fn create_branded_module_cover(
+    state: &AppState,
+    seller_id: Uuid,
+    source_image_url: &str,
+) -> anyhow::Result<StoredImage> {
+    let (source_id, source_ext) =
+        image_location(source_image_url).context("Неверный адрес исходного изображения")?;
+    let png_bytes = {
+        let _slot = timeout(Duration::from_secs(120), state.media_jobs.acquire()).await??;
+        let path = state
+            .config
+            .media_dir
+            .join("images")
+            .join(format!("{source_id}.{source_ext}"));
+        let bytes = fs::read(&path).await?;
+        ensure!(bytes.len() <= MAX_INPUT, "Изображение слишком велико");
+        let root = Workspace::new()?;
+        let _ = normalize(&root.0, &bytes, Format::from_bytes(&bytes)?).await?;
+        let first_frame = fs::read(frame(&root.0, 0)).await?;
+        tokio::task::spawn_blocking(move || {
+            crate::services::import_enrichment::render_branded_cover_png(&first_frame)
+        })
+        .await??
+    };
+    import(state, Some(seller_id), &png_bytes, false).await
+}
+
 /// Process files that operators atomically rename into the configured staging directory.
 pub async fn run_imports(state: AppState, incoming: PathBuf) {
     use tokio::io::AsyncReadExt;

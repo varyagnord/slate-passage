@@ -57,28 +57,194 @@
 {% if !item.id.is_empty() %}<a href="#gallery">Галерея</a><a href="#pricing">Скидки</a><a href="#releases">Файлы</a>{% endif %}
 </nav>
 {% if item.id.is_empty() && prefix == "/seller/modules" %}
-<details class="py-4" data-batch hidden id="transfer" data-zip="{{ "/static/js/import-manifest.min.js"|asset }}">
-  <summary class="admin-link cursor-pointer">Перенести свои модули</summary>
-  <div class="space-y-4 my-4 max-w-3xl">
-    <p>Выберите до 30 разработок из своей выгрузки. Существующие карточки останутся без изменений. Черновики увидите только вы и администрация.</p>
-    <details data-sources><summary class="admin-link cursor-pointer">Подтвердить профиль на другой площадке</summary>
-      <p class="my-3">Укажите публичный адрес профиля или своего магазина. Администрация проверит полномочия. Ссылка сама по себе не загружает товары.</p>
-      <label>Адрес профиля<input type="url" data-address class="field-input" placeholder="https://liveopencart.ru/…" maxlength="350"></label>
-      <button type="button" class="admin-link" data-claim>Отправить на проверку</button>
-      <ul data-claims></ul>
+<details class="import-shell" data-batch hidden id="transfer" data-zip="{{ "/static/js/import-manifest.min.js"|asset }}">
+  <summary class="import-shell-summary">
+    <span class="import-shell-head-copy">
+      <strong class="import-shell-title">Перенести каталог модулей с других площадок</strong>
+      <span class="import-shell-sub">До 120 шт. за партию · LiveOpenCart, ProDelo, OpenCartForum, OpenCart.com или .ocmod.zip / JSON / CSV → приватные черновики</span>
+    </span>
+  </summary>
+  <div class="import-shell-body space-y-4">
+    <p class="text-sm text-(--muted)">Существующие карточки останутся без изменений — все новые модули сохраняются как приватные черновики для проверки цен, обложек, видеообзоров и релизов перед публикацией.</p>
+    <ol data-steps class="grid gap-2 text-sm sm:grid-cols-3">
+      <li class="rounded-lg border border-(--border) bg-slate-50 p-3"><strong>1. Выберите источник</strong><span class="block text-(--muted) mt-0.5">Подтвердите профиль площадки (до 8 страниц каталога) или перетащите .ocmod.zip / JSON / CSV.</span></li>
+      <li class="rounded-lg border border-(--border) bg-slate-50 p-3"><strong>2. Сверьте карточки</strong><span class="block text-(--muted) mt-0.5">Дубликаты, версии OpenCart/PHP, видео, разделы и массовые правки цен с откатом к исходным.</span></li>
+      <li class="rounded-lg border border-(--border) bg-slate-50 p-3"><strong>3. Создайте черновики</strong><span class="block text-(--muted) mt-0.5">Партия отправляется частями в фоновую очередь — прогресс виден в шапке кабинета.</span></li>
+    </ol>
+    <div class="space-y-2" data-transfer-platforms>
+      <p class="text-xs font-semibold text-(--muted)">Быстрый выбор площадки:</p>
+      <div class="import-platform-grid" role="group" aria-label="Площадки для переноса">
+        <button type="button" class="import-platform-btn" data-pick-platform="liveopencart">LiveOpenCart</button>
+        <button type="button" class="import-platform-btn" data-pick-platform="prodelo">ProDelo</button>
+        <button type="button" class="import-platform-btn" data-pick-platform="opencartforum">OpenCartForum</button>
+        <button type="button" class="import-platform-btn" data-pick-platform="opencart">OpenCart.com</button>
+        <button type="button" class="import-platform-btn" data-pick-platform="files">Файлы (.ocmod.zip / JSON / CSV)</button>
+      </div>
+    </div>
+    <details class="rounded-lg border border-(--border) bg-slate-50/70 p-3.5" data-sources>
+      <summary class="cursor-pointer font-semibold text-sm">Подтвердить профиль на LiveOpenCart, ProDelo, OpenCartForum или OpenCart.com</summary>
+      <div class="space-y-3 pt-3">
+        <p class="text-sm text-(--muted)">Укажите публичный адрес профиля автора (<code>http://</code>, <code>www.</code> и <code>?page=…</code> нормализуются автоматически). После проверки кода <code>miro-verify-…</code> откроется чтение до 8 страниц каталога (до 120 модулей).</p>
+        <label class="block text-sm font-medium">Адрес профиля автора
+          <input type="url" data-address class="field-input mt-1" placeholder="https://prodelo.biz/… · https://liveopencart.ru/… · https://www.opencart.com/…" maxlength="350" autocomplete="url">
+        </label>
+        <p class="text-xs text-(--muted)" data-address-hint>Поддерживаются: <code>https://prodelo.biz/&lt;автор&gt;</code>, <code>https://liveopencart.ru/&lt;автор&gt;</code>, <code>https://www.opencart.com/index.php?route=marketplace/extension&amp;filter_member=&lt;автор&gt;</code>, <code>https://opencartforum.com/profile/&lt;id-имя&gt;</code>.</p>
+        <div class="flex flex-wrap items-center gap-3">
+          <button type="button" class="primary-button" data-claim>Отправить профиль на проверку</button>
+          <span class="text-xs font-medium wrap-anywhere" data-claim-status role="status" aria-live="polite"></span>
+        </div>
+        <ul data-claims class="mt-2 space-y-2 text-sm"></ul>
+      </div>
     </details>
-    <label class="block">Источник<select class="field-input" data-source><option value="">Моя выгрузка</option></select></label>
-    <button class="admin-link" type="button" data-live hidden>Найти модули в подтверждённом профиле LiveOpenCart</button>
-    <div><label>JSON или CSV до 256 КБ, ZIP до 32 МБ<input class="field-input" type="file" accept=".json,.csv,.zip,application/json,text/csv"></label>
-    <p class="text-sm my-3">Из ZIP читается только manifest.json в корне. Файлы релиза и обложки добавляются в черновике.</p>
-    <button type="button" class="admin-link" data-example>Скачать пример JSON</button>
-    <button type="button" class="admin-link" data-csv>Пример CSV</button></div>
-    <label class="block">Раздел по умолчанию<select class="field-input" data-category><option value="">Выберите раздел</option>{% for (id,name) in categories %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
-    <p role="status" class="wrap-anywhere"></p>
-    <ol class="space-y-3"></ol>
-    <label class="flex items-start gap-2"><input type="checkbox" data-rights>Подтверждаю право распространять выбранные разработки и использовать их описания и материалы.</label>
-    <button type="button" class="primary-button" data-start disabled>Создать черновики</button>
-    <section hidden data-history><h2 class="pe-name">Последние переносы</h2><p class="my-3">Можно закрыть страницу. Откройте готовые черновики, чтобы проверить совместимость, добавить обложки и файлы.</p><ul class="space-y-2"></ul></section>
+    <div class="space-y-2">
+      <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,220px)_auto] sm:items-end">
+        <label class="block text-sm font-medium">Источник переноса<select class="field-input mt-1" data-source><option value="">Мои файлы (.ocmod.zip, install.xml, .html, JSON, CSV)</option></select></label>
+        <label class="block text-sm font-medium" data-live-mode-wrap hidden>Режим сканирования<select class="field-input mt-1" data-live-mode><option value="careful">Бережный полный (до 120)</option><option value="quick">Быстрый превью (до 20)</option></select></label>
+        <div class="flex flex-wrap items-center gap-2">
+          <button class="primary-button" type="button" data-live hidden>Найти модули в подтверждённом профиле</button>
+          <button class="admin-link" type="button" data-live-resume hidden>Продолжить с сохранённого места</button>
+        </div>
+      </div>
+      <p class="text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2" data-live-checkpoint-hint hidden role="status" aria-live="polite"></p>
+    </div>
+    <div class="rounded-xl border border-dashed border-(--border) p-4 space-y-2 transition-colors" data-dropzone>
+      <label class="block font-medium">Перетащите или выберите архивы .ocmod.zip (до 120 шт.), install.xml, .html, JSON или CSV
+        <input class="field-input mt-1" type="file" multiple accept=".json,.csv,.zip,.xml,.html,.htm,application/json,text/csv,application/xml,text/xml,text/html">
+      </label>
+      <p class="text-sm text-(--muted)">Из <code>.ocmod.zip</code> автоматически читаются <code>manifest.json</code>, <code>install.xml</code> или <code>install.json</code> (до 32 МБ на архив, до 512 файлов). Также можно перетащить сохранённую страницу модуля <code>.html</code> из браузера (до 3 МБ). Файлы с ошибкой пропускаются по отдельности без сброса всей партии.</p>
+      <div class="flex flex-wrap gap-3 pt-1">
+        <button type="button" class="admin-link" data-example>Скачать пример JSON</button>
+        <button type="button" class="admin-link" data-csv>Пример CSV (UTF-8 / Excel)</button>
+      </div>
+    </div>
+    <details class="rounded-lg border border-(--border) p-4 space-y-3" data-browser-import>
+      <summary class="cursor-pointer font-semibold text-sm">Импорт прямо из вашего браузера (букмарклет или сохранённый .html)</summary>
+      <p class="text-xs text-(--muted)">Работает через вашу обычную сессию браузера с нулевой нагрузкой на чужие серверы — удобно, если площадка временно ограничивает серверный доступ. Никакие скрипты со сторонних страниц не выполняются.</p>
+      <div class="flex flex-wrap items-center gap-3">
+        <a class="admin-link font-semibold" data-bookmarklet-link href="#" title="Перетащите эту ссылку на панель закладок браузера">Перенести в Мир OpenCart</a>
+        <button type="button" class="admin-link" data-bookmarklet-copy>Скопировать код букмарклета</button>
+      </div>
+      <label class="block text-xs font-medium">Вставьте JSON, скопированный букмарклетом
+        <textarea class="field-input mt-1 font-mono text-xs" data-browser-json rows="3" placeholder='[{"slug":"my-module","title":"…","summary":"…","content":"…","price":"1500"}]'></textarea>
+      </label>
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="button" class="primary-button" data-browser-json-apply>Загрузить из буфера</button>
+        <p class="text-xs font-medium" data-browser-status role="status" aria-live="polite"></p>
+      </div>
+    </details>
+    <label class="block text-sm font-medium">Раздел каталога по умолчанию<select class="field-input mt-1" data-category><option value="">Выберите раздел</option>{% for (id,name) in categories %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
+    <div class="grid gap-2 rounded-lg border border-(--border) bg-slate-50 p-3 text-sm sm:grid-cols-2">
+      <label class="flex items-start gap-2"><input type="checkbox" data-import-media checked><span><strong>Обложки и скриншоты в AVIF</strong><span class="block text-xs text-(--muted)">Воркер в фоне скачает до 8 allowlist-изображений, проверит MIME/размер и добавит в галерею с SEO-именами и alt.</span></span></label>
+      <label class="flex items-start gap-2 transition-opacity" data-branded-cover-wrap><input type="checkbox" data-import-branded-cover checked><span><strong>Фирменная обложка каталога 1280×720</strong><span class="block text-xs text-(--muted)" data-branded-cover-hint>Отдельная карточка в рамке Мир OpenCart (без зеркалирования и искажений). Оригинальные скриншоты в галерее не меняются.</span></span></label>
+      <label class="flex items-start gap-2"><input type="checkbox" data-import-extra checked><span><strong>История версий и FAQ в отдельные вкладки</strong><span class="block text-xs text-(--muted)">Автоматически перенесёт changelog и до 12 пар «Вопрос / Ответ» в структуру карточки.</span></span></label>
+      <label class="flex items-start gap-2"><input type="checkbox" data-import-enrich checked><span><strong>Сводка фактов и базовый FAQ</strong><span class="block text-xs text-(--muted)">Добавит таблицу совместимости и до 4 фактологических FAQ без переписывания технических текстов — проверьте перед публикацией.</span></span></label>
+    </div>
+    <div class="rounded-lg border border-(--border) bg-slate-50 p-3 space-y-2 text-xs" data-bulk-toolbar hidden>
+      <div class="flex flex-wrap items-center gap-2">
+        <strong class="text-(--ink)" data-selected-count>Выбрано: 0</strong>
+        <button type="button" class="admin-link" data-select-all>Выбрать видимые</button>
+        <button type="button" class="admin-link" data-deselect-all>Снять видимые</button>
+        <button type="button" class="admin-link" data-discount-10>−10% к ценам</button>
+        <button type="button" class="admin-link" data-round-90>Округлить до 90 ₽</button>
+        <button type="button" class="admin-link" data-reset-prices hidden>Сбросить цены</button>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="flex items-center gap-1.5" data-bulk-cat-wrap>
+          <select class="field-input py-1 text-xs" data-bulk-cat aria-label="Раздел для отмеченных модулей">
+            <option value="">Назначить раздел отмеченным…</option>
+            {% for (id,name) in categories %}<option value="{{ id }}">{{ name }}</option>{% endfor %}
+          </select>
+          <button type="button" class="admin-link shrink-0" data-bulk-cat-apply>Применить</button>
+        </div>
+        <div class="flex items-center gap-1.5 sm:ml-auto" data-filter-wrap hidden>
+          <input type="search" class="field-input py-1 text-xs sm:w-56" data-filter-rows placeholder="Фильтр по названию или slug…" aria-label="Фильтр по названию или slug">
+          <button type="button" class="admin-link shrink-0" data-filter-clear hidden>Сбросить</button>
+        </div>
+      </div>
+      <p class="text-xs font-medium text-(--ink-secondary)" data-bulk-status role="status" aria-live="polite" hidden></p>
+    </div>
+    <section class="import-tracker" data-import-tracker hidden aria-label="Ход импорта модулей">
+      <div class="import-tracker-head">
+        <div class="min-w-0">
+          <strong class="import-tracker-title" data-tracker-headline>Подготовка импорта</strong>
+          <p class="import-tracker-detail" data-tracker-detail></p>
+        </div>
+        <div class="import-tracker-right">
+          <span class="import-tracker-pct" data-tracker-pct>0%</span>
+          <button type="button" class="import-tracker-cancel" data-live-stop hidden>Остановить скан</button>
+          <button type="button" class="import-tracker-cancel" data-tracker-cancel hidden>Отменить остаток</button>
+        </div>
+      </div>
+      <div class="import-tracker-track" role="progressbar" aria-label="Прогресс импорта модулей" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-tracker-bar>
+        <div class="import-tracker-fill" data-tracker-fill></div>
+      </div>
+      <ol class="import-tracker-stages" aria-label="Этапы импорта">
+        <li data-tracker-stage="scanning">1. Сканирование</li>
+        <li data-tracker-stage="submitting">2. Отправка</li>
+        <li data-tracker-stage="processing">3. Черновики и AVIF</li>
+        <li data-tracker-stage="done">4. Готово</li>
+      </ol>
+      <div class="import-tracker-metrics" data-tracker-metrics></div>
+    </section>
+    <p role="status" aria-live="polite" class="import-status-banner wrap-anywhere text-sm font-medium" data-import-status></p>
+    <ol data-rows-list class="space-y-3"></ol>
+    <div class="import-submit-bar space-y-2.5">
+      <label class="flex items-start gap-2 text-sm"><input type="checkbox" data-rights><span>Подтверждаю право распространять выбранные разработки и использовать их описания и материалы.</span></label>
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="button" class="primary-button" data-start disabled>Создать черновики</button>
+        <button type="button" class="admin-link" data-fix-slugs hidden>Автоисправить дубликаты slug</button>
+        <button type="button" class="admin-link" data-open-concierge>Перенесите за меня (Консьерж)</button>
+        <span class="text-xs font-medium text-(--muted)" data-start-hint></span>
+      </div>
+    </div>
+    <details class="rounded-lg border border-(--border) p-4 space-y-3" data-concierge>
+      <summary class="cursor-pointer font-semibold">Перенесите за меня (Консьерж) — для 10+ модулей или сложного каталога</summary>
+      <p class="text-sm text-(--muted)">В 1 клик отправьте ссылку на ваш профиль команде Мир OpenCart: бесплатно перенесём карточки, обложки в AVIF, документацию, историю версий и FAQ в ваши черновики.</p>
+      <div class="grid gap-3 sm:grid-cols-3">
+        <label class="block text-sm sm:col-span-2">Ссылка на профиль автора<input type="url" class="field-input mt-1" data-concierge-url placeholder="https://liveopencart.ru/… или https://prodelo.biz/…" maxlength="350"></label>
+        <label class="block text-sm">Сколько модулей<input type="number" class="field-input mt-1" data-concierge-count min="1" max="500" value="10"></label>
+      </div>
+      <div class="flex flex-wrap gap-4 text-sm">
+        <label class="flex items-center gap-2"><input type="checkbox" data-concierge-covers checked>Обложки и скриншоты</label>
+        <label class="flex items-center gap-2"><input type="checkbox" data-concierge-docs checked>Документация</label>
+        <label class="flex items-center gap-2"><input type="checkbox" data-concierge-faq checked>История версий и FAQ</label>
+      </div>
+      <label class="block text-sm">Комментарий (опционально)<textarea class="field-input mt-1" data-concierge-notes rows="2" maxlength="1000" placeholder="Например: модули на LiveOpenCart + ProDelo, документация в GitHub Wiki"></textarea></label>
+      <button type="button" class="primary-button" data-concierge-submit>Отправить заявку на бесплатный перенос</button>
+      <p class="text-sm font-medium" data-concierge-status role="status" aria-live="polite"></p>
+      <ul id="import-concierge-list" class="space-y-2 text-sm" data-concierge-list></ul>
+    </details>
+    <details class="rounded-lg border border-(--border) p-4 space-y-3" data-vcs-sync>
+      <summary class="cursor-pointer font-semibold">Синхронизация релизов и документации с GitHub / GitLab (README.md + docs/)</summary>
+      <p class="text-sm text-(--muted)">Укажите публичный или приватный репозиторий — при выходе нового тега <code>.ocmod.zip</code> автоматически пройдёт автосканер безопасности, обновит «Историю версий» и подтянет <code>README.md</code> + <code>docs/</code> в раздел «Инструкция по установке и настройке».</p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="block text-sm">Провайдер<select class="field-input mt-1" data-vcs-provider><option value="github">GitHub Releases</option><option value="gitlab">GitLab Releases</option></select></label>
+        <label class="block text-sm">Репозиторий (owner/repo)<input type="text" class="field-input mt-1 font-mono" data-vcs-repo placeholder="strizh-dev/oc-yookassa" maxlength="200"></label>
+        <label class="block text-sm">Шаблон архива<input type="text" class="field-input mt-1 font-mono" data-vcs-glob value="*.ocmod.zip" maxlength="120"></label>
+        <label class="block text-sm">Выберите черновик / модуль<select class="field-input mt-1" data-vcs-module-pick><option value="">Из истории переносов или введите UUID ниже</option></select></label>
+        <label class="block text-sm">ID черновика / модуля (UUID)<input type="text" class="field-input mt-1 font-mono" data-vcs-module placeholder="Подставится при выборе выше" maxlength="40"></label>
+        <label class="block text-sm">Папка документации (Markdown)<input type="text" class="field-input mt-1 font-mono" data-vcs-docs-path value="docs" placeholder="docs" maxlength="80"></label>
+      </div>
+      <label class="flex items-center gap-2 text-sm"><input type="checkbox" data-vcs-sync-docs checked>Импортировать <code>README.md</code> и <code>docs/</code> в инструкцию</label>
+      <label class="block text-sm">Токен приватного репозитория (введите заново при каждом сохранении)<input type="password" autocomplete="off" class="field-input mt-1 font-mono" data-vcs-token placeholder="ghp_… или glpat-… (необязательно для публичных)"></label>
+      <button type="button" class="primary-button" data-vcs-save>Подключить синхронизацию и получить Webhook</button>
+      <p class="text-sm font-medium wrap-anywhere" data-vcs-status role="status" aria-live="polite"></p>
+      <div class="hidden rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs space-y-1 wrap-anywhere" data-vcs-secret-box></div>
+      <ul id="import-vcs-list" class="space-y-2 text-sm" data-vcs-list></ul>
+    </details>
+    <section hidden data-history class="space-y-3 pt-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="pe-name">История партий переноса</h2>
+        <div class="import-history-filters" role="group" aria-label="Фильтр строк импорта">
+          <button type="button" class="import-filter-btn" data-history-filter="all" aria-pressed="true" hx-get="/seller/imports/history-fragment?filter=all" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">Все</button>
+          <button type="button" class="import-filter-btn" data-history-filter="warnings" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=warnings" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">С предупреждениями</button>
+          <button type="button" class="import-filter-btn" data-history-filter="queued" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=queued" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">В очереди</button>
+          <button type="button" class="import-filter-btn" data-history-filter="saved" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=saved" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">Готовые</button>
+        </div>
+      </div>
+      <p class="text-sm text-(--muted)">Можно спокойно переходить в другие разделы кабинета — очередь работает в фоне, а прогресс отображается в шапке кабинета и в «Моих модулях».</p>
+      <div id="import-history-fragment" class="space-y-3" data-history-batches></div>
+    </section>
   </div>
 </details>
 <script src="{{ "/static/js/draft-import.js"|asset }}" defer></script>
@@ -135,6 +301,19 @@
       <noscript><p class="pb-3 text-sm">{{ "Для редактирования вопросов включите JavaScript."|tr }}</p></noscript>
     </details>
     <script type="module" src="{{ "/static/js/product-faq.js"|asset }}"></script>
+    <div class="rounded-lg border border-(--border) bg-slate-50 p-3.5 space-y-2.5" data-enrich-box>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <strong class="text-sm">Уникальная сводка и FAQ по фактам карточки</strong>
+        <label class="flex items-center gap-1.5 text-xs text-(--muted)"><input type="checkbox" data-enrich-ai checked>С ИИ-черновиком (с проверкой версий и путей)</label>
+      </div>
+      <p class="text-xs text-(--muted)">Не переписывает техническую документацию и ничего не меняет без подтверждения: сначала покажет краткий анонс, таблицу совместимости и вопросы для проверки.</p>
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="button" class="admin-link" data-enrich-run>Предложить сводку и FAQ</button>
+        <span class="text-xs text-(--muted)" data-enrich-status role="status" aria-live="polite"></span>
+      </div>
+      <div hidden class="space-y-3 pt-1" data-enrich-result></div>
+    </div>
+    <script type="module" src="{{ "/static/js/product-enrich.js"|asset }}"></script>
     <details data-insert-video data-lookup="{{ prefix }}/video-preview" class="rounded-lg border border-(--border) p-4 space-y-3">
       <summary class="admin-link cursor-pointer">Вставить или загрузить видео</summary>
       <label class="block">Ссылка на ролик (RUTUBE / VK Видео)<input class="field-input mt-1" type="text" inputmode="url" data-inline-url placeholder="https://rutube.ru/video/… или https://vkvideo.ru/video…"></label>
@@ -232,7 +411,7 @@
   {% if !item.id.is_empty() %}
   <section data-panel id="gallery" class="surface space-y-4">
     <h2 class="text-xl font-bold">Галерея карточки</h2>
-    <p class="text-sm text-(--muted)">Поставьте первым скриншот, который лучше всего показывает модуль в работе.</p>
+    <p class="text-sm text-(--muted)">Поставьте первым скриншот, который лучше всего показывает модуль в работе. Для флагманских модулей рекомендуем добавить 1–2 оригинальных свежих скриншота интерфейса — они повышают доверие и уникальность карточки без зеркалирования и искажений.</p>
     <form method="post" action="{{ prefix }}/{{ item.id }}/gallery" data-gallery-form>
       <input type="hidden" name="revision" value="{{ item.gallery_revision }}">
       <input type="hidden" name="card_cover" value="{{ item.card_cover }}">

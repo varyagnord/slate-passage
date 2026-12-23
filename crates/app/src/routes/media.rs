@@ -259,6 +259,75 @@ pub async fn public_media(
     next.run(request).await
 }
 
+pub async fn serve_seo_media(
+    State(state): State<AppState>,
+    axum::extract::Path((seo_slug, id_ext)): axum::extract::Path<(String, String)>,
+) -> axum::response::Response {
+    use axum::http::header;
+    if !crate::services::import_enrichment::is_valid_seo_slug(&seo_slug)
+        || id_ext.contains('/')
+        || id_ext.contains("..")
+        || id_ext.contains('%')
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some((id_part, ext)) = id_ext.rsplit_once('.') else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let ext = match ext {
+        "avif" => "avif",
+        "jpg" => "jpg",
+        "png" => "png",
+        "webp" => "webp",
+        "gif" => "gif",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let Ok(id) = Uuid::parse_str(id_part) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let registered: sqlx::Result<bool> = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1 AND extension=$2)",
+    )
+    .bind(id)
+    .bind(ext)
+    .fetch_one(&state.db)
+    .await;
+    match registered {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    let file_path = state.config.media_dir.join("images").join(format!("{id}.{ext}"));
+    let Ok(bytes) = tokio::fs::read(&file_path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let content_type = match ext {
+        "avif" => "image/avif",
+        "jpg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "application/octet-stream",
+    };
+    let mut response = (StatusCode::OK, bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(content_type));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    if let Ok(disposition) =
+        header::HeaderValue::from_str(&format!("inline; filename=\"{seo_slug}.{ext}\""))
+    {
+        headers.insert(header::CONTENT_DISPOSITION, disposition);
+    }
+    response
+}
+
 pub fn legacy_covers() -> axum::Router<AppState> {
     let mut router = axum::Router::new();
     for slug in [

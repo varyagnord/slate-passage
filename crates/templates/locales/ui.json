@@ -953,7 +953,13 @@
     "Форум OpenCart": "OpenCart Forumu",
     "Форум · ответов": "Forum · cavablar",
     "Эксперт": "Ekspert",
-    "печатает ответ…": "cavab yazır…"
+    "печатает ответ…": "cavab yazır…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "İdxal bölməsinə JSON, CSV və ya ZIP yükləyin. 120-dək kart seçin və qaralamaları saxlayın.",
+    "Укажите шаблон, бюджет и срок.": "Şablonu, büdcəni və müddəti göstərin.",
+    "Установка и доработка": "Quraşdırma və uyğunlaşdırma",
+    "Проверка архивов OCMOD": "OCMOD arxivlərinin yoxlanması",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "Quraşdırma ayrıca ödənilir. Qiyməti və müddəti icraçı ilə razılaşdırın.",
+    "Мир OpenCart": "Мир OpenCart"
   },
   "be": {
     "Продавайте модули для OpenCart": "Прадавайце модулі для OpenCart",
@@ -1909,7 +1915,13 @@
     "Форум OpenCart": "Форум OpenCart",
     "Форум · ответов": "Форум · адказаў",
     "Эксперт": "Эксперт",
-    "печатает ответ…": "піша адказ…"
+    "печатает ответ…": "піша адказ…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "У раздзеле «Перанос» загрузіце JSON, CSV або ZIP. Выберыце да 120 картак і захавайце чарнавікі.",
+    "Укажите шаблон, бюджет и срок.": "Пазначце шаблон, бюджэт і тэрмін.",
+    "Установка и доработка": "Усталяванне і дапрацоўка",
+    "Проверка архивов OCMOD": "Праверка архіваў OCMOD",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "Усталяванне аплачваецца асобна. Узгадніце кошт і тэрмін з выканаўцам.",
+    "Мир OpenCart": "Мир OpenCart"
   },
   "de": {
     "Продавайте модули для OpenCart": "OpenCart-Module verkaufen",
@@ -2865,7 +2877,13 @@
     "Форум OpenCart": "OpenCart-Forum",
     "Форум · ответов": "Forum · Antworten",
     "Эксперт": "Experte",
-    "печатает ответ…": "schreibt Antwort…"
+    "печатает ответ…": "schreibt Antwort…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "Unter Import JSON, CSV oder ZIP hochladen. Bis zu 120 Einträge auswählen und als Entwürfe speichern.",
+    "Укажите шаблон, бюджет и срок.": "Geben Sie Theme, Budget und Frist an.",
+    "Установка и доработка": "Installation und Anpassung",
+    "Проверка архивов OCMOD": "Prüfung der OCMOD-Archive",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "Die Installation kostet extra. Vereinbaren Sie Preis und Termin mit dem Entwickler.",
+    "Мир OpenCart": "Мир OpenCart"
   },
   "en": {
     "Продавайте модули для OpenCart": "Sell OpenCart modules",
@@ -3830,7 +3848,13 @@
     "Форум OpenCart": "OpenCart Forum",
     "Форум · ответов": "Forum · replies",
     "Эксперт": "Expert",
-    "печатает ответ…": "typing a reply…"
+    "печатает ответ…": "typing a reply…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "Upload JSON, CSV or ZIP under Import. Select up to 120 listings and save drafts.",
+    "Укажите шаблон, бюджет и срок.": "Specify your theme, budget and deadline.",
+    "Установка и доработка": "Installation and customization",
+    "Проверка архивов OCMOD": "OCMOD archive checks",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "Installation is charged separately. Agree on a price and deadline with the developer.",
+    "Мир OpenCart": "Мир OpenCart"
   },
   "es": {
     "Продавайте модули для OpenCart": "Vende módulos para OpenCart",
@@ -4786,7 +4810,13 @@
     "Форум OpenCart": "Foro OpenCart",
     "Форум · ответов": "Foro · respuestas",
     "Эксперт": "Experto",
-    "печатает ответ…": "escribiendo una respuesta…"
+    "печатает ответ…": "escribiendo una respuesta…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "En Importar sube JSON, CSV o ZIP. Elige hasta 120 fichas y guarda los borradores.",
+    "Укажите шаблон, бюджет и срок.": "Indica la plantilla, el presupuesto y el plazo.",
+    "Установка и доработка": "Instalación y adaptación",
+    "Проверка архивов OCMOD": "Verificación de archivos OCMOD",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "La instalación se paga aparte. Acuerda el precio y el plazo con el desarrollador.",
+    "Мир OpenCart": "Мир OpenCart"
   },
   "fr": {
     "Продавайте модули для OpenCart": "Vendez vos modules OpenCart",
@@ -5742,7 +5772,13 @@
     "Форум OpenCart": "Forum OpenCart",
     "Форум · ответов": "Forum · réponses",
     "Эксперт": "Expert",
-    "печатает ответ…": "écrit une réponse…"
+    "печатает ответ…": "écrit une réponse…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "Importez un fichier JSON, CSV ou ZIP. Sélectionnez 120 fiches au maximum et enregistrez les brouillons.",
+    "Укажите шаблон, бюджет и срок.": "Précisez le thème, le budget et le délai.",
+    "Установка и доработка": "Installation et adaptation",
+    "Проверка архивов OCMOD": "Vérification des archives OCMOD",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "L’installation est facturée séparément. Convenez du prix et du délai avec le développeur.",
+    "Мир OpenCart": "Мир OpenCart"
   },
   "hy": {
     "Продавайте модули для OpenCart": "Վաճառեք OpenCart մոդուլներ",
@@ -6698,7 +6734,13 @@
     "Форум OpenCart": "OpenCart ֆորում",
     "Форум · ответов": "Ֆորում · պատասխաններ",
     "Эксперт": "Արտագիծ",
-    "печатает ответ…": "գրում է պատասխան…"
+    "печатает ответ…": "գրում է պատասխան…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "Ներմուծման բաժնում վերբեռնեք JSON, CSV կամ ZIP։ Ընտրեք մինչև 120 քարտ և պահեք սևագրերը։",
+    "Укажите шаблон, бюджет и срок.": "Նշեք ձևանմուշը, բյուջեն և ժամկետը։",
+    "Установка и доработка": "Տեղադրում և հարմարեցում",
+    "Проверка архивов OCMOD": "OCMOD արխիվների ստուգում",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "Տեղադրման վճարն առանձին է։ Գինն ու ժամկետը համաձայնեցրեք կատարողի հետ։",
+    "Мир OpenCart": "Мир OpenCart"
   },
   "ka": {
     "Продавайте модули для OpenCart": "გაყიდეთ OpenCart-ის მოდულები",
@@ -7654,7 +7696,13 @@
     "Форум OpenCart": "OpenCart ფორუმი",
     "Форум · ответов": "ფორუმი · პასუხი",
     "Эксперт": "ექსპერტი",
-    "печатает ответ…": "პასუხს წერს…"
+    "печатает ответ…": "პასუხს წერს…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "იმპორტის განყოფილებაში ატვირთეთ JSON, CSV ან ZIP. აირჩიეთ მაქსიმუმ 120 ბარათი და შეინახეთ მონახაზები.",
+    "Укажите шаблон, бюджет и срок.": "მიუთითეთ შაბლონი, ბიუჯეტი და ვადა.",
+    "Установка и доработка": "ინსტალაცია და მორგება",
+    "Проверка архивов OCMOD": "OCMOD არქივების შემოწმება",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "ინსტალაცია ცალკე ანაზღაურდება. ფასი და ვადა შემსრულებელთან შეათანხმეთ.",
+    "Мир OpenCart": "Мир OpenCart"
   },
   "kk": {
     "Продавайте модули для OpenCart": "OpenCart модульдерін сатыңыз",
@@ -8610,7 +8658,13 @@
     "Форум OpenCart": "OpenCart форум",
     "Форум · ответов": "Форум · жауаптар",
     "Эксперт": "Сарапшы",
-    "печатает ответ…": "жауап жазып жатыр…"
+    "печатает ответ…": "жауап жазып жатыр…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "Импорт бөлімінде JSON, CSV немесе ZIP жүктеңіз. 120 картаға дейін таңдап, нобайларды сақтаңыз.",
+    "Укажите шаблон, бюджет и срок.": "Үлгіні, бюджетті және мерзімді көрсетіңіз.",
+    "Установка и доработка": "Орнату және бейімдеу",
+    "Проверка архивов OCMOD": "OCMOD мұрағаттарын тексеру",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "Орнату бөлек төленеді. Баға мен мерзімді орындаушымен келісіңіз.",
+    "Мир OpenCart": "Мир OpenCart"
   },
   "uk": {
     "Продавайте модули для OpenCart": "Продавайте модулі для OpenCart",
@@ -9566,7 +9620,13 @@
     "Форум OpenCart": "Форум OpenCart",
     "Форум · ответов": "Форум · відповідей",
     "Эксперт": "Експерт",
-    "печатает ответ…": "друкує відповідь…"
+    "печатает ответ…": "друкує відповідь…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "У розділі «Перенесення» завантажте JSON, CSV або ZIP. Виберіть до 120 карток і збережіть чернетки.",
+    "Укажите шаблон, бюджет и срок.": "Вкажіть шаблон, бюджет і термін.",
+    "Установка и доработка": "Встановлення та доопрацювання",
+    "Проверка архивов OCMOD": "Перевірка архівів OCMOD",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "Встановлення оплачується окремо. Узгодьте ціну й термін із виконавцем.",
+    "Мир OpenCart": "Мир OpenCart"
   },
   "uz": {
     "Продавайте модули для OpenCart": "OpenCart modullarini soting",
@@ -10522,6 +10582,12 @@
     "Форум OpenCart": "OpenCart forumi",
     "Форум · ответов": "Forum · javoblar",
     "Эксперт": "Ekspert",
-    "печатает ответ…": "javob yozmoqda…"
+    "печатает ответ…": "javob yozmoqda…",
+    "В разделе «Перенос» загрузите JSON, CSV или ZIP. Выберите до 120 карточек и сохраните черновики.": "Import boʻlimida JSON, CSV yoki ZIP yuklang. 120 tagacha kartani tanlab, qoralamalarni saqlang.",
+    "Укажите шаблон, бюджет и срок.": "Shablon, byudjet va muddatni kiriting.",
+    "Установка и доработка": "Oʻrnatish va moslashtirish",
+    "Проверка архивов OCMOD": "OCMOD arxivlarini tekshirish",
+    "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем.": "Oʻrnatish uchun alohida toʻlanadi. Narx va muddatni ijrochi bilan kelishing.",
+    "Мир OpenCart": "Мир OpenCart"
   }
 }

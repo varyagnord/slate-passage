@@ -9,7 +9,6 @@ use crate::{
     },
     state::AppState,
 };
-use anyhow::Context;
 use serde::Deserialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::time::Duration;

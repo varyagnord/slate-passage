@@ -267,9 +267,9 @@ async fn warm_single_page(
 ) -> bool {
     let key = PageKey {
         on_docs,
-        path: path.to_owned(),
-        query: String::new(),
-        lang: lang.to_owned(),
+        path: Arc::from(path),
+        query: Arc::from(""),
+        lang: Arc::from(lang),
         hx_request: false,
         encoding,
         epoch: st.cache.scope_epoch(scope),
@@ -602,11 +602,27 @@ async fn main() -> anyhow::Result<()> {
         .acquire_timeout(Duration::from_secs(5))
         .idle_timeout(Duration::from_secs(300))
         .max_lifetime(Duration::from_secs(1800))
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::raw_sql(
+                    "SET application_name = 'miropencart-http'; \
+                     SET statement_timeout = '8s'; \
+                     SET lock_timeout = '3s'; \
+                     SET idle_in_transaction_session_timeout = '15s'; \
+                     SET jit = off;",
+                )
+                .execute(conn)
+                .await?;
+                Ok(())
+            })
+        })
         .connect(&cfg.database_url)
         .await?;
 
     // Накатываем миграции PostgreSQL 19 при старте
-    sqlx::migrate!("../../migrations").run(&pool).await?;
+    let mut migration_db = <sqlx::PgConnection as sqlx::Connection>::connect(&cfg.database_url).await?;
+    sqlx::migrate!("../../migrations").run(&mut migration_db).await?;
+    drop(migration_db);
 
     match args.as_slice() {
         [command] if command == "migrate" => return Ok(()),
@@ -670,6 +686,20 @@ async fn main() -> anyhow::Result<()> {
         .acquire_timeout(Duration::from_secs(10))
         .idle_timeout(Duration::from_secs(300))
         .max_lifetime(Duration::from_secs(1800))
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::raw_sql(
+                    "SET application_name = 'miropencart-worker'; \
+                     SET statement_timeout = '60s'; \
+                     SET lock_timeout = '5s'; \
+                     SET idle_in_transaction_session_timeout = '60s'; \
+                     SET jit = off;",
+                )
+                .execute(conn)
+                .await?;
+                Ok(())
+            })
+        })
         .connect(&cfg.database_url)
         .await?;
     let state = AppState::new(pool, cfg.clone())?;
@@ -677,6 +707,7 @@ async fn main() -> anyhow::Result<()> {
     miropencart_templates::load_assets(&cfg.static_dir)?;
 
     // Фоновые воркеры работают через изолированный worker_state (общий SiteCache, отдельный PgPool)
+    tokio::spawn(services::cache::epoch_sync_listener(worker_state.clone()));
     tokio::spawn(routes::transfers::run(worker_state.clone()));
     tokio::spawn(services::ai_service::run_background_worker(worker_state.clone()));
     tokio::spawn(services::public_locales::scheduler(worker_state.clone()));
@@ -737,6 +768,11 @@ async fn main() -> anyhow::Result<()> {
             Router::new()
                 .nest_service("/static", delivery::assets(&cfg.static_dir))
                 .layer(middleware::from_fn(delivery::static_cache)),
+        )
+        .merge(
+            Router::new()
+                .route("/img/{slug}/{id_ext}", axum::routing::get(routes::media::serve_seo_media))
+                .with_state(state.clone()),
         )
         .merge(
             Router::new()
@@ -804,9 +840,9 @@ async fn main() -> anyhow::Result<()> {
                     let query = services::cache::normalize_query_for_route(on_docs, &path, req.uri().query());
                     let page_key = PageKey {
                         on_docs,
-                        path: path.clone(),
-                        query: query.clone(),
-                        lang: language.clone(),
+                        path: Arc::from(path.as_str()),
+                        query: Arc::from(query.as_str()),
+                        lang: Arc::from(language.as_str()),
                         hx_request,
                         encoding,
                         epoch: st.cache.scope_epoch(scope),

@@ -1,11 +1,20 @@
 // Import jobs can only create unpublished drafts. Never accept an owner or publication state.
 use super::{
     auth::{AdminSession, require_same_origin},
-    media::seller_id,
+    media::{clean_editor_html, seller_id},
     seller_products::{ProductForm, persist},
 };
-use crate::{error::AppError, state::AppState};
-use axum::{Extension, Json, extract::State, http::HeaderMap};
+use crate::{
+    error::AppError,
+    services::chat_hub::UserLiveEvent,
+    state::AppState,
+};
+use axum::{
+    Extension, Json,
+    extract::{Query, State},
+    http::HeaderMap,
+    response::Html,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Acquire, types::Json as DbJson};
@@ -22,15 +31,66 @@ fn canonical(raw: &str) -> Option<String> {
         || !url.username().is_empty()
         || url.password().is_some()
         || url.host_str()?.len() > 200
-        || url.query().is_some()
         || url.fragment().is_some()
         || url.as_str().len() > 350
     {
         return None;
     }
-    let path = url.path().trim_end_matches('/').to_owned();
-    if path.contains('%') || path.contains("//") {
+    if let Some(host) = url.host_str().map(str::to_ascii_lowercase) {
+        if host == "www.liveopencart.ru" {
+            let _ = url.set_host(Some("liveopencart.ru"));
+        } else if host == "www.prodelo.biz" {
+            let _ = url.set_host(Some("prodelo.biz"));
+        } else if host == "www.opencartforum.com" {
+            let _ = url.set_host(Some("opencartforum.com"));
+        } else if host == "opencart.com" {
+            let _ = url.set_host(Some("www.opencart.com"));
+        }
+    }
+    if url.host_str() == Some("www.opencart.com") && url.path() == "/index.php" {
+        let mut route_ok = false;
+        let mut member: Option<String> = None;
+        for (k, v) in url.query_pairs() {
+            match k.as_ref() {
+                "route" if v == "marketplace/extension" => route_ok = true,
+                "filter_member" => {
+                    let trimmed = v.trim();
+                    let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if (2..=80).contains(&collapsed.len())
+                        && collapsed
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-. ".contains(&b))
+                        && collapsed != ".."
+                        && !collapsed.contains("..")
+                    {
+                        member = Some(collapsed.replace(' ', "%20"));
+                    } else {
+                        return None;
+                    }
+                }
+                "page" | "sort" | "order" | "limit" | "filter_license" | "filter_download_id" => {}
+                _ => return None,
+            }
+        }
+        return if let (true, Some(m)) = (route_ok, member) {
+            Some(format!(
+                "https://www.opencart.com/index.php?route=marketplace/extension&filter_member={m}"
+            ))
+        } else {
+            None
+        };
+    }
+    if url.query().is_some() {
         return None;
+    }
+    let mut path = url.path().trim_end_matches('/').to_owned();
+    if path.contains('%') || path.contains("//") || path.contains("..") {
+        return None;
+    }
+    if url.host_str() == Some("opencartforum.com") {
+        if let Some(stripped) = path.strip_suffix("/content") {
+            path = stripped.to_owned();
+        }
     }
     url.set_path(&path);
     Some(url.to_string())
@@ -51,12 +111,22 @@ pub enum Action {
     Start {
         source: Option<Uuid>,
         rights: bool,
+        #[serde(default)]
+        batch_id: Option<Uuid>,
         rows: Vec<Item>,
     },
 }
 #[derive(Deserialize)]
 pub struct Item {
     external_id: Option<String>,
+    #[serde(default)]
+    import_images: Vec<String>,
+    #[serde(default)]
+    import_media: bool,
+    #[serde(default)]
+    generate_branded_cover: bool,
+    #[serde(default)]
+    enrich_factual: bool,
     #[serde(flatten)]
     form: ProductForm,
 }
@@ -85,32 +155,79 @@ pub async fn submit(
             if count >= 5 {
                 return Err(bad("Дождитесь проверки предыдущих заявок."));
             }
-            sqlx::query("INSERT INTO import_sources(seller,address) VALUES($1,$2) ON CONFLICT(seller,address) DO UPDATE SET phase='pending',created=now(),challenge=NULL,expires=NULL,proved_at=NULL WHERE import_sources.phase='revoked' ").bind(seller).bind(address).execute(&mut *tx).await?;
+            let done = sqlx::query("INSERT INTO import_sources(seller,address) VALUES($1,$2) ON CONFLICT(seller,address) DO UPDATE SET phase='pending',created=now(),challenge=NULL,expires=NULL,proved_at=NULL WHERE import_sources.phase='revoked' ").bind(seller).bind(address).execute(&mut *tx).await?;
+            let claim_state = if done.rows_affected() > 0 { "created" } else { "exists" };
+            tx.commit().await?;
+            WAKE.notify_one();
+            return Ok(Json(json!({"ok":true,"claim_state":claim_state})));
         }
         Action::Revoke { id } => {
             sqlx::query("UPDATE import_sources SET phase='revoked',reviewed=now(),reviewer=$2,reason='Отозван автором' WHERE id=$1 AND seller=$2 AND phase<>'revoked'").bind(id).bind(seller).execute(&mut *tx).await?;
         }
         Action::Cancel { batch } => {
-            sqlx::query("UPDATE import_rows SET phase='cancelled',payload=NULL WHERE seller=$1 AND batch=$2 AND phase='queued'").bind(seller).bind(batch).execute(&mut *tx).await?;
+            let done = sqlx::query("UPDATE import_rows SET phase='cancelled',payload=NULL WHERE seller=$1 AND batch=$2 AND phase='queued'")
+                .bind(seller)
+                .bind(batch)
+                .execute(&mut *tx)
+                .await?;
+            let affected = done.rows_affected();
+            tx.commit().await?;
+            WAKE.notify_one();
+            if affected > 0 {
+                broadcast_import_snapshot(
+                    &s,
+                    seller,
+                    batch,
+                    "",
+                    "cancelled",
+                    None,
+                    "Остаток партии снят с очереди.",
+                    true,
+                )
+                .await;
+            }
+            return Ok(Json(json!({"ok":true,"cancelled":affected})));
         }
         Action::Start {
             source,
             rights,
+            batch_id,
             rows,
         } => {
-            if !rights || rows.is_empty() || rows.len() > 30 {
-                return Err(bad("Проверьте права и количество карточек."));
+            if !rights || rows.is_empty() || rows.len() > 120 {
+                return Err(bad("Проверьте права и количество карточек (до 120 за партию)."));
             }
             if let Some(id) = source {
                 sqlx::query_scalar::<_,Uuid>("SELECT id FROM import_sources WHERE id=$1 AND seller=$2 AND phase='verified' FOR SHARE").bind(id).bind(seller).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
             }
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM import_rows WHERE seller=$1 AND accepted_at>now()-interval '1 hour'").bind(seller).fetch_one(&mut *tx).await?;
-            if count + rows.len() as i64 > 120 {
-                return Err(bad("Можно обработать до 120 карточек в час."));
+            if count + rows.len() as i64 > 300 {
+                return Err(bad("Можно обработать до 300 карточек в час."));
             }
-            let batch = Uuid::now_v7();
+            let batch = if let Some(requested_batch) = batch_id {
+                let (own_rows, foreign_rows): (i64, i64) = sqlx::query_as(
+                    "SELECT count(*) FILTER (WHERE seller=$1), count(*) FILTER (WHERE seller<>$1) FROM import_rows WHERE batch=$2",
+                )
+                .bind(seller)
+                .bind(requested_batch)
+                .fetch_one(&mut *tx)
+                .await?;
+                if foreign_rows > 0 {
+                    return Err(AppError::Forbidden);
+                }
+                if own_rows + rows.len() as i64 > 120 {
+                    return Err(bad("В одной партии допускается до 120 карточек."));
+                }
+                requested_batch
+            } else {
+                Uuid::now_v7()
+            };
             for Item {
                 external_id,
+                import_images,
+                import_media,
+                generate_branded_cover,
+                enrich_factual,
                 mut form,
             } in rows
             {
@@ -123,9 +240,57 @@ pub async fn submit(
                 {
                     return Err(bad("Проверьте идентификаторы и названия."));
                 }
-                sqlx::query("INSERT INTO import_rows(batch,seller,source_id,external_id,title,payload) VALUES($1,$2,$3,$4,$5,$6)")
- .bind(batch).bind(seller).bind(source).bind(key).bind(&form.title).bind(DbJson(&form)).execute(&mut *tx).await?;
+                let queued_images: Vec<String> = if import_media {
+                    import_images
+                        .into_iter()
+                        .filter(|u| super::live_catalog::is_allowed_image_url(u))
+                        .take(8)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let changelog_preview = form
+                    .changelog_md
+                    .as_deref()
+                    .unwrap_or_default()
+                    .replace('\0', "")
+                    .chars()
+                    .take(16_000)
+                    .collect::<String>();
+                sqlx::query(
+                    "INSERT INTO import_rows(
+                        batch,seller,source_id,external_id,title,payload,source_images,changelog_md,
+                        generate_branded_cover,enrich_factual
+                     )
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+                )
+                .bind(batch)
+                .bind(seller)
+                .bind(source)
+                .bind(key)
+                .bind(&form.title)
+                .bind(DbJson(&form))
+                .bind(DbJson(&queued_images))
+                .bind(&changelog_preview)
+                .bind(generate_branded_cover && import_media)
+                .bind(enrich_factual)
+                .execute(&mut *tx)
+                .await?;
             }
+            tx.commit().await?;
+            WAKE.notify_one();
+            broadcast_import_snapshot(
+                &s,
+                seller,
+                batch,
+                "",
+                "queued",
+                None,
+                "",
+                false,
+            )
+            .await;
+            return Ok(Json(json!({"ok":true,"batch":batch})));
         }
     }
     tx.commit().await?;
@@ -137,12 +302,1009 @@ pub async fn history(
     h: HeaderMap,
 ) -> Result<axum::response::Response, AppError> {
     let seller = seller_id(&s, &h).await?;
-    let sources=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'address',address,'phase',phase,'proved',proved_at IS NOT NULL,'token',CASE WHEN expires>now() AND phase='pending' THEN challenge END) FROM import_sources WHERE seller=$1 ORDER BY created DESC").bind(seller).fetch_all(&s.db).await?;
-    let rows=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('batch',r.batch,'title',r.title,'phase',r.phase,'notice',r.notice,'module',m.id) FROM import_rows r LEFT JOIN modules m ON m.id=r.module_id AND m.seller_id=r.seller WHERE r.seller=$1 ORDER BY r.id DESC LIMIT 120").bind(seller).fetch_all(&s.db).await?;
+    let (sources, rows) = tokio::try_join!(
+        async {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT jsonb_build_object('id',id,'address',address,'phase',phase,'proved',proved_at IS NOT NULL,'token',CASE WHEN expires>now() AND phase='pending' THEN challenge END) FROM import_sources WHERE seller=$1 ORDER BY created DESC",
+            )
+            .bind(seller)
+            .fetch_all(&s.db)
+            .await
+        },
+        async {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT jsonb_build_object(
+                    'batch',r.batch,
+                    'title',r.title,
+                    'phase',r.phase,
+                    'notice',r.notice,
+                    'module',m.id,
+                    'media_imported',r.media_imported_count,
+                    'media_total',COALESCE(jsonb_array_length(r.source_images),0),
+                    'branded_cover',r.branded_cover_url IS NOT NULL,
+                    'enrich_factual',r.enrich_factual,
+                    'accepted_at',EXTRACT(EPOCH FROM r.accepted_at)::bigint
+                 )
+                 FROM import_rows r
+                 LEFT JOIN modules m ON m.id=r.module_id AND m.seller_id=r.seller
+                 WHERE r.seller=$1
+                 ORDER BY r.id DESC
+                 LIMIT 240",
+            )
+            .bind(seller)
+            .fetch_all(&s.db)
+            .await
+        }
+    )?;
+    let active = summarize_active_import(&rows);
     Ok(super::session::no_store(Json(
-        json!({"sources":sources,"rows":rows}),
+        json!({"sources":sources,"rows":rows,"active":active}),
     )))
 }
+
+fn summarize_active_import(rows: &[Value]) -> Value {
+    let Some(active_batch) = rows
+        .iter()
+        .find(|r| r.get("phase").and_then(Value::as_str) == Some("queued"))
+        .and_then(|r| r.get("batch").and_then(Value::as_str))
+    else {
+        return Value::Null;
+    };
+    let mut total: i64 = 0;
+    let mut saved: i64 = 0;
+    let mut queued: i64 = 0;
+    let mut cancelled: i64 = 0;
+    let mut warnings: i64 = 0;
+    let mut media_imported: i64 = 0;
+    let mut media_total: i64 = 0;
+    let mut started_at: i64 = i64::MAX;
+    for r in rows {
+        if r.get("batch").and_then(Value::as_str) != Some(active_batch) {
+            continue;
+        }
+        total += 1;
+        let phase = r.get("phase").and_then(Value::as_str).unwrap_or("");
+        match phase {
+            "queued" => queued += 1,
+            "cancelled" => cancelled += 1,
+            _ => saved += 1,
+        }
+        let notice = r.get("notice").and_then(Value::as_str).unwrap_or("").trim();
+        if !notice.is_empty() && phase != "cancelled" {
+            warnings += 1;
+        }
+        let mi = r.get("media_imported").and_then(Value::as_i64).unwrap_or(0).max(0);
+        let mt = r.get("media_total").and_then(Value::as_i64).unwrap_or(0).max(mi);
+        media_imported += mi;
+        media_total += mt;
+        if let Some(ts) = r.get("accepted_at").and_then(Value::as_i64) {
+            started_at = started_at.min(ts);
+        }
+    }
+    let processed = saved + cancelled;
+    let row_ratio = processed as f64 / (total.max(1) as f64);
+    let media_ratio = if media_total > 0 {
+        (media_imported as f64 / media_total as f64).min(1.0)
+    } else {
+        row_ratio
+    };
+    let percent = if queued > 0 {
+        (15.0 + (row_ratio * 0.85 + media_ratio * 0.15) * 83.0)
+            .round()
+            .clamp(15.0, 98.0) as i64
+    } else {
+        100
+    };
+    json!({
+        "batch": active_batch,
+        "total": total,
+        "processed": processed,
+        "saved": saved,
+        "queued": queued,
+        "cancelled": cancelled,
+        "warnings": warnings,
+        "media_imported": media_imported,
+        "media_total": media_total,
+        "percent": percent,
+        "started_at": if started_at == i64::MAX { Value::Null } else { json!(started_at) }
+    })
+}
+
+pub(crate) fn esc_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) async fn broadcast_import_snapshot(
+    state: &AppState,
+    seller: Uuid,
+    batch: Uuid,
+    last_title: &str,
+    last_phase: &str,
+    last_module: Option<Uuid>,
+    last_notice: &str,
+    emit_finished: bool,
+) {
+    let stats = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64, Option<i64>)>(
+        "SELECT
+            count(*)::bigint,
+            count(*) FILTER (WHERE phase NOT IN ('queued', 'cancelled'))::bigint,
+            count(*) FILTER (WHERE phase = 'queued')::bigint,
+            count(*) FILTER (WHERE phase = 'cancelled')::bigint,
+            count(*) FILTER (WHERE phase <> 'cancelled' AND btrim(coalesce(notice, '')) <> '')::bigint,
+            coalesce(sum(greatest(0, coalesce(media_imported_count, 0))), 0)::bigint,
+            coalesce(sum(greatest(greatest(0, coalesce(media_imported_count, 0)), coalesce(jsonb_array_length(source_images), 0))), 0)::bigint,
+            min(EXTRACT(EPOCH FROM accepted_at)::bigint)
+         FROM import_rows
+         WHERE seller = $1 AND batch = $2",
+    )
+    .bind(seller)
+    .bind(batch)
+    .fetch_optional(&state.db)
+    .await;
+    let Ok(Some((total, saved, queued, cancelled, warnings, media_imported, media_total, started_at))) = stats else {
+        return;
+    };
+    if total == 0 {
+        return;
+    }
+    let processed = saved + cancelled;
+    let row_ratio = processed as f64 / (total.max(1) as f64);
+    let media_ratio = if media_total > 0 {
+        (media_imported as f64 / media_total as f64).min(1.0)
+    } else {
+        row_ratio
+    };
+    let percent = if queued > 0 {
+        (15.0 + (row_ratio * 0.85 + media_ratio * 0.15) * 83.0)
+            .round()
+            .clamp(15.0, 98.0) as i64
+    } else {
+        100
+    };
+    let batch_str = batch.to_string();
+    state.chat_hub.publish_user_live(
+        seller,
+        UserLiveEvent::ImportProgress {
+            batch: batch_str.clone(),
+            total,
+            processed,
+            saved,
+            queued,
+            cancelled,
+            warnings,
+            media_imported,
+            media_total,
+            percent,
+            started_at,
+            last_title: last_title.chars().take(160).collect(),
+            last_phase: last_phase.to_owned(),
+            last_module: last_module.map(|m| m.to_string()),
+            last_notice: last_notice.chars().take(240).collect(),
+        },
+    );
+    if queued == 0 && emit_finished {
+        state.chat_hub.publish_user_live(
+            seller,
+            UserLiveEvent::ImportFinished {
+                batch: batch_str,
+                total,
+                saved,
+                cancelled,
+                warnings,
+                media_imported,
+            },
+        );
+        let (kind, title) = if cancelled > 0 && saved == 0 {
+            ("info", "Импорт партии остановлен.".to_owned())
+        } else if warnings > 0 {
+            (
+                "warn",
+                format!("Импорт завершён: {saved} из {total} черновиков, предупреждений: {warnings}."),
+            )
+        } else {
+            (
+                "success",
+                format!("Импорт завершён: {saved} черновиков готовы к проверке."),
+            )
+        };
+        state.chat_hub.publish_user_live(
+            seller,
+            UserLiveEvent::ToastNotice {
+                kind: kind.to_owned(),
+                title,
+                href: "/seller/modules/new#transfer".to_owned(),
+            },
+        );
+    }
+}
+
+#[derive(Deserialize)]
+pub struct HistoryFragmentQuery {
+    #[serde(default)]
+    filter: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct HistoryFragRow {
+    batch: Uuid,
+    title: String,
+    phase: String,
+    notice: String,
+    module_id: Option<Uuid>,
+    media_imported: i32,
+    media_total: i64,
+    branded_cover: bool,
+    enrich_factual: bool,
+    accepted_at: i64,
+    accepted_hm: String,
+}
+
+fn format_eta_ru(sec: i64) -> String {
+    if sec <= 0 {
+        return String::new();
+    }
+    if sec < 5 {
+        return "почти готово".into();
+    }
+    if sec < 60 {
+        let r = if sec <= 15 { sec } else { ((sec + 2) / 5) * 5 };
+        return format!("~{r} сек");
+    }
+    let mins = sec / 60;
+    let rem = ((sec % 60 + 5) / 10) * 10;
+    if rem >= 60 {
+        format!("~{} мин", mins + 1)
+    } else if rem == 0 || mins >= 5 {
+        format!("~{mins} мин")
+    } else {
+        format!("~{mins} мин {rem} сек")
+    }
+}
+
+pub async fn history_fragment(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<HistoryFragmentQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let seller = seller_id(&s, &h).await?;
+    let filter = match q.filter.as_deref().unwrap_or("all") {
+        "warnings" => "warnings",
+        "queued" => "queued",
+        "saved" => "saved",
+        _ => "all",
+    };
+    let rows: Vec<HistoryFragRow> = sqlx::query_as(
+        "SELECT
+            r.batch,
+            r.title,
+            r.phase,
+            coalesce(r.notice, '') AS notice,
+            m.id AS module_id,
+            greatest(0, coalesce(r.media_imported_count, 0))::int4 AS media_imported,
+            COALESCE(jsonb_array_length(r.source_images), 0)::bigint AS media_total,
+            (r.branded_cover_url IS NOT NULL) AS branded_cover,
+            r.enrich_factual,
+            EXTRACT(EPOCH FROM r.accepted_at)::bigint AS accepted_at,
+            to_char(r.accepted_at AT TIME ZONE 'Europe/Moscow', 'HH24:MI') AS accepted_hm
+         FROM import_rows r
+         LEFT JOIN modules m ON m.id = r.module_id AND m.seller_id = r.seller
+         WHERE r.seller = $1
+         ORDER BY r.id DESC
+         LIMIT 240",
+    )
+    .bind(seller)
+    .fetch_all(&s.db)
+    .await?;
+
+    let total_rows = rows.len();
+    let total_warnings = rows
+        .iter()
+        .filter(|r| !r.notice.trim().is_empty() && r.phase != "cancelled")
+        .count();
+    let total_queued = rows.iter().filter(|r| r.phase == "queued").count();
+
+    let mut groups: std::collections::BTreeMap<Uuid, Vec<&HistoryFragRow>> =
+        std::collections::BTreeMap::new();
+    for r in &rows {
+        groups.entry(r.batch).or_default().push(r);
+    }
+    let mut ordered_groups: Vec<(Uuid, Vec<&HistoryFragRow>, i64)> = groups
+        .into_iter()
+        .map(|(batch, items)| {
+            let started = items.iter().map(|r| r.accepted_at).min().unwrap_or(0);
+            (batch, items, started)
+        })
+        .collect();
+    ordered_groups.sort_by(|a, b| b.2.cmp(&a.2));
+
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    let mut out = format!(
+        r#"<div id="import-history-fragment" class="space-y-3" data-history-batches data-history-filter="{filter}" data-total-rows="{total_rows}" data-total-warnings="{total_warnings}" data-total-queued="{total_queued}">"#
+    );
+
+    let mut rendered_cards = 0usize;
+    for (idx, (batch, items, started_at)) in ordered_groups.iter().enumerate() {
+        let mut saved: i64 = 0;
+        let mut queued: i64 = 0;
+        let mut cancelled: i64 = 0;
+        let mut warnings: i64 = 0;
+        let mut media_imported: i64 = 0;
+        let mut media_total: i64 = 0;
+        for r in items {
+            match r.phase.as_str() {
+                "queued" => queued += 1,
+                "cancelled" => cancelled += 1,
+                _ => saved += 1,
+            }
+            if !r.notice.trim().is_empty() && r.phase != "cancelled" {
+                warnings += 1;
+            }
+            let mi = r.media_imported as i64;
+            let mt = r.media_total.max(mi);
+            media_imported += mi;
+            media_total += mt;
+        }
+        let filtered: Vec<&&HistoryFragRow> = items
+            .iter()
+            .filter(|r| {
+                let is_warn = !r.notice.trim().is_empty() && r.phase != "cancelled";
+                match filter {
+                    "warnings" => is_warn,
+                    "queued" => r.phase == "queued",
+                    "saved" => r.phase == "saved" && !is_warn,
+                    _ => true,
+                }
+            })
+            .collect();
+        if filter != "all" && filtered.is_empty() {
+            continue;
+        }
+        rendered_cards += 1;
+        let total = items.len() as i64;
+        let processed = saved + cancelled;
+        let row_ratio = processed as f64 / (total.max(1) as f64);
+        let media_ratio = if media_total > 0 {
+            (media_imported as f64 / media_total as f64).min(1.0)
+        } else {
+            row_ratio
+        };
+        let percent = if queued > 0 {
+            (15.0 + (row_ratio * 0.85 + media_ratio * 0.15) * 83.0)
+                .round()
+                .clamp(15.0, 98.0) as i64
+        } else {
+            100
+        };
+        let eta_sec = if queued > 0 {
+            let elapsed = (now_sec - *started_at).max(1);
+            let per_item = if processed >= 2 {
+                (elapsed as f64 / processed as f64).clamp(0.35, 25.0)
+            } else {
+                1.4
+            };
+            let media_rem = (media_total - media_imported).max(0) as f64;
+            ((queued as f64 * per_item) + (media_rem * 0.25).min(queued as f64 * 1.2))
+                .round()
+                .max(1.0) as i64
+        } else {
+            0
+        };
+        let stage = if queued > 0 {
+            "processing"
+        } else if cancelled > 0 && saved == 0 {
+            "cancelled"
+        } else {
+            "done"
+        };
+        let open_attr = if idx == 0 || queued > 0 || filter != "all" {
+            " open"
+        } else {
+            ""
+        };
+        let time_hm = items
+            .iter()
+            .min_by_key(|r| r.accepted_at)
+            .map(|r| r.accepted_hm.as_str())
+            .unwrap_or("—");
+        let head = if queued > 0 {
+            format!("Партия от {time_hm} МСК · обработано {processed} из {total} ({percent}%)")
+        } else if stage == "cancelled" {
+            format!("Партия от {time_hm} МСК · отменена ({cancelled} из {total})")
+        } else {
+            format!("Партия от {time_hm} МСК · готово {saved} из {total}")
+        };
+        let mut meta_parts: Vec<String> = Vec::new();
+        if queued > 0 {
+            meta_parts.push(format!("в очереди: {queued}"));
+        }
+        if warnings > 0 {
+            meta_parts.push(format!("предупреждений: {warnings}"));
+        }
+        if media_total > 0 {
+            meta_parts.push(format!("AVIF: {media_imported}/{media_total}"));
+        }
+        if queued > 0 && eta_sec > 0 {
+            meta_parts.push(format!("осталось {}", format_eta_ru(eta_sec)));
+        }
+        let meta_text = if meta_parts.is_empty() {
+            "Все строки обработаны без замечаний".to_owned()
+        } else {
+            meta_parts.join(" · ")
+        };
+        let scale = format!("{:.3}", percent as f64 / 100.0);
+        let batch_id = batch.to_string();
+        let cancel_btn = if queued > 0 {
+            format!(
+                r#"<button type="button" class="import-tracker-cancel" data-cancel-batch="{batch_id}">Отменить остаток</button>"#
+            )
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            r#"<details id="import-batch-{batch_id}" class="import-batch-card" data-state="{stage}"{open_attr}><summary class="import-batch-summary"><div class="min-w-0 flex-1"><strong>{head}</strong><div class="import-batch-meta">{meta}</div><div class="import-batch-mini-track"><div class="import-batch-mini-fill" style="transform:scaleX({scale})"></div></div></div>{cancel_btn}</summary><ul class="import-batch-rows">"#,
+            head = esc_html(&head),
+            meta = esc_html(&meta_text),
+        ));
+        for r in filtered {
+            let is_warn = !r.notice.trim().is_empty() && r.phase != "cancelled";
+            let status_base = if !r.notice.trim().is_empty() {
+                r.notice.as_str()
+            } else {
+                match r.phase.as_str() {
+                    "queued" => "В очереди",
+                    "saved" => "Черновик создан",
+                    "cancelled" => "Отменено",
+                    other => other,
+                }
+            };
+            let mut status_full = status_base.to_owned();
+            if r.media_imported > 0 {
+                if r.media_total > r.media_imported as i64 {
+                    status_full.push_str(&format!(" · AVIF: {}/{}", r.media_imported, r.media_total));
+                } else {
+                    status_full.push_str(&format!(" · AVIF: {}", r.media_imported));
+                }
+            } else if r.media_total > 0 && r.phase == "queued" {
+                status_full.push_str(&format!(" · AVIF в очереди: {}", r.media_total));
+            }
+            if r.branded_cover {
+                status_full.push_str(" · Обложка 1280×720");
+            }
+            if r.enrich_factual && r.phase == "saved" {
+                status_full.push_str(" · Факты + FAQ");
+            }
+            let tone = if is_warn {
+                "warn"
+            } else {
+                match r.phase.as_str() {
+                    "queued" => "queued",
+                    "cancelled" => "cancelled",
+                    _ => "saved",
+                }
+            };
+            let actions_html = if let Some(mid) = r.module_id {
+                format!(
+                    r#"<div class="flex flex-wrap items-center gap-2 shrink-0"><button type="button" class="admin-link" data-vcs-connect-module="{mid}" title="Подключить синхронизацию релизов и docs/ с GitHub / GitLab">GitHub</button><a class="admin-link shrink-0" href="/seller/modules/{mid}">Открыть →</a></div>"#
+                )
+            } else {
+                String::new()
+            };
+            let data_mod = r
+                .module_id
+                .map(|m| format!(r#" data-history-module-id="{m}" data-history-module-title="{}""#, esc_html(&r.title)))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                r#"<li class="import-batch-row"{data_mod}><div class="min-w-0 flex-1"><span class="font-medium wrap-anywhere">{title}</span><div class="import-row-status" data-tone="{tone}">{status}</div></div>{actions_html}</li>"#,
+                title = esc_html(&r.title),
+                status = esc_html(&status_full),
+            ));
+        }
+        out.push_str("</ul></details>");
+    }
+    if rendered_cards == 0 && total_rows > 0 {
+        out.push_str(r#"<p class="text-sm text-(--muted) py-2">По выбранному фильтру строк нет.</p>"#);
+    }
+    out.push_str("</div>");
+    Ok(super::session::no_store(Html(out)))
+}
+
+#[derive(sqlx::FromRow)]
+struct ConciergeFragRow {
+    profile_url: String,
+    estimated_modules: i16,
+    status: String,
+}
+
+pub async fn concierge_fragment(
+    State(s): State<AppState>,
+    h: HeaderMap,
+) -> Result<axum::response::Response, AppError> {
+    let seller = seller_id(&s, &h).await?;
+    let requests: Vec<ConciergeFragRow> = sqlx::query_as(
+        "SELECT profile_url, estimated_modules, status
+         FROM import_concierge_requests
+         WHERE seller_id = $1
+         ORDER BY created_at DESC
+         LIMIT 20",
+    )
+    .bind(seller)
+    .fetch_all(&s.db)
+    .await?;
+    let mut out = String::from(r#"<ul id="import-concierge-list" class="space-y-2 text-sm" data-concierge-list>"#);
+    for req in requests {
+        let badge = match req.status.as_str() {
+            "new" => "Принята в работу",
+            "in_progress" => "Переносим",
+            "completed" => "Готово",
+            "cancelled" => "Отменена",
+            other => other,
+        };
+        out.push_str(&format!(
+            r#"<li class="border-t py-2 wrap-anywhere">{} · ~{} мод. · {}</li>"#,
+            esc_html(&req.profile_url),
+            req.estimated_modules,
+            esc_html(badge),
+        ));
+    }
+    out.push_str("</ul>");
+    Ok(super::session::no_store(Html(out)))
+}
+
+#[derive(Deserialize)]
+pub struct ConciergeRequestInput {
+    profile_url: String,
+    #[serde(default = "default_estimated_modules")]
+    estimated_modules: i16,
+    #[serde(default = "default_true")]
+    include_covers: bool,
+    #[serde(default = "default_true")]
+    include_docs: bool,
+    #[serde(default = "default_true")]
+    include_faq: bool,
+    #[serde(default)]
+    notes: String,
+}
+
+fn default_estimated_modules() -> i16 {
+    10
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub async fn concierge_list(
+    State(s): State<AppState>,
+    h: HeaderMap,
+) -> Result<axum::response::Response, AppError> {
+    let seller = seller_id(&s, &h).await?;
+    let requests: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+            'id', id,
+            'profile_url', profile_url,
+            'estimated_modules', estimated_modules,
+            'include_covers', include_covers,
+            'include_docs', include_docs,
+            'include_faq', include_faq,
+            'notes', notes,
+            'status', status,
+            'created_at', created_at
+         )
+         FROM import_concierge_requests
+         WHERE seller_id = $1
+         ORDER BY created_at DESC
+         LIMIT 20",
+    )
+    .bind(seller)
+    .fetch_all(&s.db)
+    .await?;
+    Ok(super::session::no_store(Json(json!({ "requests": requests }))))
+}
+
+pub async fn concierge_create(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(input): Json<ConciergeRequestInput>,
+) -> Result<axum::response::Response, AppError> {
+    require_same_origin(&s, &h)?;
+    let seller = seller_id(&s, &h).await?;
+    let profile_url = canonical(&input.profile_url)
+        .ok_or_else(|| bad("Укажите открытый HTTPS-адрес профиля автора без параметров."))?;
+    if !(1..=500).contains(&input.estimated_modules) {
+        return Err(bad("Укажите ориентировочное количество модулей (от 1 до 500)."));
+    }
+    let notes = input.notes.trim().replace('\0', "");
+    if notes.chars().count() > 1000 {
+        return Err(bad("Комментарий должен быть не длиннее 1 000 символов."));
+    }
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM import_concierge_requests
+         WHERE seller_id = $1 AND created_at > now() - interval '24 hours'",
+    )
+    .bind(seller)
+    .fetch_one(&s.db)
+    .await?;
+    if recent >= 3 {
+        return Err(bad("Лимит заявок на консьерж-перенос: до 3 в сутки."));
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO import_concierge_requests(
+            seller_id, profile_url, estimated_modules, include_covers, include_docs, include_faq, notes
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         RETURNING id",
+    )
+    .bind(seller)
+    .bind(&profile_url)
+    .bind(input.estimated_modules)
+    .bind(input.include_covers)
+    .bind(input.include_docs)
+    .bind(input.include_faq)
+    .bind(&notes)
+    .fetch_one(&s.db)
+    .await?;
+    Ok(super::session::no_store(Json(json!({
+        "ok": true,
+        "id": id,
+        "status": "new",
+    }))))
+}
+
+const ALLOWED_DIFF_FIELDS: &[&str] = &["price", "summary", "content", "specs", "changelog_md"];
+const ALLOWED_LINK_SOURCES: &[&str] = &["liveopencart", "prodelo", "opencartforum", "opencartcom"];
+
+fn is_valid_diff_field(field: &str) -> bool {
+    ALLOWED_DIFF_FIELDS.contains(&field)
+}
+
+#[derive(Deserialize)]
+pub struct ApplyDiffInput {
+    module_id: Uuid,
+    fields: Vec<String>,
+    price: Option<String>,
+    summary: Option<String>,
+    content: Option<String>,
+    specs: Option<Vec<i64>>,
+    changelog_md: Option<String>,
+    source_kind: Option<String>,
+    external_id: Option<String>,
+    source_url: Option<String>,
+}
+
+pub async fn apply_diff(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(input): Json<ApplyDiffInput>,
+) -> Result<axum::response::Response, AppError> {
+    require_same_origin(&s, &h)?;
+    let seller = seller_id(&s, &h).await?;
+    if input.fields.is_empty()
+        || input.fields.len() > ALLOWED_DIFF_FIELDS.len()
+        || input.fields.iter().any(|f| !is_valid_diff_field(f))
+    {
+        return Err(bad("Выберите допустимые поля для выборочного обновления."));
+    }
+    let mut tx = s.db.begin().await?;
+    let owned: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM modules WHERE id = $1 AND seller_id = $2 FOR UPDATE",
+    )
+    .bind(input.module_id)
+    .bind(seller)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if owned.is_none() {
+        return Err(AppError::NotFound);
+    }
+
+    let mut applied: Vec<&'static str> = Vec::new();
+    for field in &input.fields {
+        match field.as_str() {
+            "price" if !applied.contains(&"price") => {
+                let raw_price = input
+                    .price
+                    .as_deref()
+                    .ok_or_else(|| bad("Укажите новую цену для обновления."))?;
+                let kopecks = super::seller_products::amount(raw_price)
+                    .ok_or_else(|| bad("Некорректный формат цены."))?;
+                sqlx::query(
+                    "UPDATE modules
+                     SET previous_price_kopecks = CASE WHEN price_kopecks <> $3 THEN price_kopecks ELSE previous_price_kopecks END,
+                         price_changed_at = CASE WHEN price_kopecks <> $3 THEN now() ELSE price_changed_at END,
+                         price_kopecks = $3,
+                         is_free = ($3 = 0),
+                         updated_at = now()
+                     WHERE id = $1 AND seller_id = $2",
+                )
+                .bind(input.module_id)
+                .bind(seller)
+                .bind(kopecks)
+                .execute(&mut *tx)
+                .await?;
+                applied.push("price");
+            }
+            "summary" if !applied.contains(&"summary") => {
+                let summary = input
+                    .summary
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .replace('\0', "");
+                let len = summary.chars().count();
+                if !(10..=400).contains(&len) {
+                    return Err(bad("Краткое описание должно быть от 10 до 400 символов."));
+                }
+                sqlx::query(
+                    "UPDATE modules SET short_summary = $3, updated_at = now()
+                     WHERE id = $1 AND seller_id = $2",
+                )
+                .bind(input.module_id)
+                .bind(seller)
+                .bind(&summary)
+                .execute(&mut *tx)
+                .await?;
+                applied.push("summary");
+            }
+            "content" if !applied.contains(&"content") => {
+                let raw = input.content.as_deref().unwrap_or_default();
+                let (marked, _) = crate::services::video_embed::description(raw);
+                let cleaned = clean_editor_html(&marked);
+                if cleaned.trim().is_empty() || cleaned.len() > 60_000 {
+                    return Err(bad("Описание пустое или превышает допустимый размер."));
+                }
+                sqlx::query(
+                    "UPDATE modules SET description_html = $3, updated_at = now()
+                     WHERE id = $1 AND seller_id = $2",
+                )
+                .bind(input.module_id)
+                .bind(seller)
+                .bind(&cleaned)
+                .execute(&mut *tx)
+                .await?;
+                applied.push("content");
+            }
+            "changelog_md" if !applied.contains(&"changelog_md") => {
+                let cl: String = input
+                    .changelog_md
+                    .as_deref()
+                    .unwrap_or_default()
+                    .replace('\0', "")
+                    .trim()
+                    .chars()
+                    .take(32_000)
+                    .collect();
+                if cl.is_empty() {
+                    return Err(bad("История версий пустая."));
+                }
+                sqlx::query(
+                    "UPDATE modules SET changelog_md = $3, updated_at = now()
+                     WHERE id = $1 AND seller_id = $2",
+                )
+                .bind(input.module_id)
+                .bind(seller)
+                .bind(&cl)
+                .execute(&mut *tx)
+                .await?;
+                applied.push("changelog_md");
+            }
+            "specs" if !applied.contains(&"specs") => {
+                let mut ids = input.specs.clone().unwrap_or_default();
+                ids.sort_unstable();
+                ids.dedup();
+                if ids.is_empty() || ids.len() > 64 {
+                    return Err(bad("Проверьте список версий CMS и PHP."));
+                }
+                let valid_count: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM spec_options o JOIN spec_groups g ON g.id = o.group_id
+                     WHERE o.id = ANY($1) AND g.kind IN ('cms', 'php')",
+                )
+                .bind(&ids)
+                .fetch_one(&mut *tx)
+                .await?;
+                if valid_count as usize != ids.len() {
+                    return Err(bad("Переданы неизвестные параметры совместимости."));
+                }
+                sqlx::query(
+                    "WITH chosen AS (
+                        SELECT o.id, o.code, g.kind
+                        FROM spec_options o JOIN spec_groups g ON g.id = o.group_id
+                        WHERE o.id = ANY($3) AND g.kind IN ('cms', 'php')
+                     ),
+                     vals AS (
+                        SELECT ARRAY(SELECT code FROM chosen WHERE kind = 'cms' ORDER BY id) AS cms,
+                               ARRAY(SELECT code FROM chosen WHERE kind = 'php' ORDER BY id) AS php
+                     )
+                     UPDATE modules
+                     SET compatible_builds = CASE WHEN cardinality(vals.cms) > 0 THEN vals.cms ELSE compatible_builds END,
+                         compatible_php = CASE WHEN cardinality(vals.php) > 0 THEN vals.php ELSE compatible_php END,
+                         updated_at = now()
+                     FROM vals
+                     WHERE id = $1 AND seller_id = $2",
+                )
+                .bind(input.module_id)
+                .bind(seller)
+                .bind(&ids)
+                .execute(&mut *tx)
+                .await?;
+                applied.push("specs");
+            }
+            _ => {}
+        }
+    }
+
+    if let (Some(kind), Some(ext_id)) = (
+        input.source_kind.as_deref().filter(|k| ALLOWED_LINK_SOURCES.contains(k)),
+        input.external_id.as_deref().map(str::trim).filter(|e| !e.is_empty() && e.len() <= 180 && !e.chars().any(char::is_control)),
+    ) {
+        let clean_url = input
+            .source_url
+            .as_deref()
+            .and_then(canonical)
+            .unwrap_or_default();
+        sqlx::query(
+            "INSERT INTO module_external_links(seller_id, module_id, source_kind, external_id, source_url, lang, last_synced_at)
+             VALUES ($1, $2, $3, $4, $5, 'ru', now())
+             ON CONFLICT (module_id, source_kind, lang) DO UPDATE
+             SET external_id = EXCLUDED.external_id,
+                 source_url = CASE WHEN EXCLUDED.source_url <> '' THEN EXCLUDED.source_url ELSE module_external_links.source_url END,
+                 last_synced_at = now()",
+        )
+        .bind(seller)
+        .bind(input.module_id)
+        .bind(kind)
+        .bind(ext_id)
+        .bind(&clean_url)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    s.cache.bump_catalog();
+    Ok(super::session::no_store(Json(json!({
+        "ok": true,
+        "module_id": input.module_id,
+        "applied_fields": applied,
+    }))))
+}
+
+#[derive(Deserialize)]
+pub struct LinkEnInput {
+    module_id: Uuid,
+    title: String,
+    summary: String,
+    content: String,
+    external_id: Option<String>,
+    source_url: Option<String>,
+}
+
+pub async fn link_en_translation(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(input): Json<LinkEnInput>,
+) -> Result<axum::response::Response, AppError> {
+    require_same_origin(&s, &h)?;
+    let seller = seller_id(&s, &h).await?;
+
+    let title = input.title.trim().replace('\0', "");
+    let summary = input.summary.trim().replace('\0', "");
+    if !(3..=160).contains(&title.chars().count()) || title.chars().any(char::is_control) {
+        return Err(bad("Укажите корректное англоязычное название (3–160 символов)."));
+    }
+    if !(10..=400).contains(&summary.chars().count()) {
+        return Err(bad("Краткое EN-описание должно быть от 10 до 400 символов."));
+    }
+    let cleaned_html = clean_editor_html(&input.content);
+    if cleaned_html.trim().is_empty() || cleaned_html.len() > 60_000 {
+        return Err(bad("EN-описание пустое или превышает допустимый размер."));
+    }
+
+    let mut tx = s.db.begin().await?;
+    let owned: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM modules WHERE id = $1 AND seller_id = $2 FOR UPDATE",
+    )
+    .bind(input.module_id)
+    .bind(seller)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if owned.is_none() {
+        return Err(AppError::NotFound);
+    }
+
+    sqlx::query(
+        "INSERT INTO module_translations(module_id, lang, title, short_summary, description_html, is_ai_translated, updated_at)
+         VALUES ($1, 'en', $2, $3, $4, false, now())
+         ON CONFLICT (module_id, lang) DO UPDATE
+         SET title = EXCLUDED.title,
+             short_summary = EXCLUDED.short_summary,
+             description_html = EXCLUDED.description_html,
+             is_ai_translated = false,
+             updated_at = now()",
+    )
+    .bind(input.module_id)
+    .bind(&title)
+    .bind(&summary)
+    .bind(&cleaned_html)
+    .execute(&mut *tx)
+    .await?;
+
+    if let Some(ext_id) = input
+        .external_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && e.len() <= 180 && !e.chars().any(char::is_control))
+    {
+        let clean_url = input
+            .source_url
+            .as_deref()
+            .filter(|u| u.starts_with("https://www.opencart.com/") && u.len() <= 350)
+            .unwrap_or_default();
+        sqlx::query(
+            "INSERT INTO module_external_links(seller_id, module_id, source_kind, external_id, source_url, lang, last_synced_at)
+             VALUES ($1, $2, 'opencartcom', $3, $4, 'en', now())
+             ON CONFLICT (module_id, source_kind, lang) DO UPDATE
+             SET external_id = EXCLUDED.external_id,
+                 source_url = CASE WHEN EXCLUDED.source_url <> '' THEN EXCLUDED.source_url ELSE module_external_links.source_url END,
+                 last_synced_at = now()",
+        )
+        .bind(seller)
+        .bind(input.module_id)
+        .bind(ext_id)
+        .bind(clean_url)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    s.cache.bump_catalog();
+    Ok(super::session::no_store(Json(json!({
+        "ok": true,
+        "module_id": input.module_id,
+        "lang": "en",
+        "title": title,
+    }))))
+}
+
+pub async fn enrich_draft(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(req): Json<crate::services::import_enrichment::EnrichDraftRequest>,
+) -> Result<axum::response::Response, AppError> {
+    require_same_origin(&s, &h)?;
+    let seller = seller_id(&s, &h).await?;
+    if req.title.trim().chars().count() < 2 || req.title.trim().chars().count() > 200 {
+        return Err(bad("Укажите название модуля для подготовки сводки."));
+    }
+    if req.content.len() > 60_000 || req.summary.chars().count() > 600 {
+        return Err(bad("Текст превышает допустимый размер."));
+    }
+    if !crate::services::auth::permit(&s.db, "import-enrich-seller", &seller.to_string(), 20, 600)
+        .await?
+    {
+        return Err(AppError::Classified(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "Слишком много запросов на подготовку сводки. Попробуйте через несколько минут.",
+            "import_enrich_limit",
+        ));
+    }
+    let suggestion =
+        crate::services::import_enrichment::suggest_draft_enrichment(&s, seller, &req).await;
+    Ok(super::session::no_store(Json(suggestion)))
+}
+
 pub async fn desk(
     State(s): State<AppState>,
     Extension(a): Extension<AdminSession>,
@@ -150,9 +1312,32 @@ pub async fn desk(
     if a.user_id != super::admin_access::OWNER || !a.fresh {
         return Err(AppError::Forbidden);
     }
-    let rows=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',i.id,'address',address,'seller',u.username,'phase',phase,'name',u.display_name,'proved',i.proved_at IS NOT NULL) FROM import_sources i JOIN users u ON u.id=i.seller WHERE i.phase<>'revoked' ORDER BY (phase='pending') DESC,created LIMIT 200").fetch_all(&s.db).await?;
-    let totals=sqlx::query_scalar::<_,Value>("SELECT coalesce(jsonb_object_agg(phase,n),'{}'::jsonb) FROM (SELECT phase,count(*) n FROM import_rows WHERE accepted_at>now()-interval '7 days' GROUP BY phase)t").fetch_one(&s.db).await?;
-    Ok(Json(json!({"rows":rows,"totals":totals})))
+    let (rows, totals, concierge) = tokio::try_join!(
+        async {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT jsonb_build_object('id',i.id,'address',address,'seller',u.username,'phase',phase,'name',u.display_name,'proved',i.proved_at IS NOT NULL) FROM import_sources i JOIN users u ON u.id=i.seller WHERE i.phase<>'revoked' ORDER BY (phase='pending') DESC,created LIMIT 200",
+            )
+            .fetch_all(&s.db)
+            .await
+        },
+        async {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT coalesce(jsonb_object_agg(phase,n),'{}'::jsonb) FROM (SELECT phase,count(*) n FROM import_rows WHERE accepted_at>now()-interval '7 days' GROUP BY phase)t",
+            )
+            .fetch_one(&s.db)
+            .await
+        },
+        async {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT jsonb_build_object('id',c.id,'seller',u.username,'name',u.display_name,'profile_url',c.profile_url,'estimated_modules',c.estimated_modules,'status',c.status,'notes',c.notes,'created_at',c.created_at)
+                 FROM import_concierge_requests c JOIN users u ON u.id=c.seller_id
+                 WHERE c.status IN ('new','in_progress') ORDER BY c.created_at ASC LIMIT 100",
+            )
+            .fetch_all(&s.db)
+            .await
+        }
+    )?;
+    Ok(Json(json!({"rows":rows,"totals":totals,"concierge":concierge})))
 }
 #[derive(Deserialize)]
 pub struct Review {
@@ -180,15 +1365,267 @@ pub async fn review(
     Ok(Json(json!({"ok":true})))
 }
 
+struct MediaIngestJob {
+    row_id: Uuid,
+    batch: Uuid,
+    seller_id: Uuid,
+    module_id: Uuid,
+    title: String,
+    category: String,
+    builds: Vec<String>,
+    generate_branded_cover: bool,
+    urls: Vec<String>,
+}
+
+struct RowTick {
+    seller: Uuid,
+    batch: Uuid,
+    title: String,
+    phase: String,
+    module_id: Option<Uuid>,
+    notice: String,
+}
+
+async fn ingest_module_media(state: &AppState, job: MediaIngestJob) {
+    let mut imported_urls: Vec<String> = Vec::new();
+    for url in job.urls.into_iter().take(8) {
+        if !super::live_catalog::is_allowed_image_url(&url) {
+            continue;
+        }
+        // Stop immediately if the author cancelled this batch/row.
+        let still_active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM import_rows WHERE id = $1 AND phase <> 'cancelled')",
+        )
+        .bind(job.row_id)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(true);
+        if !still_active {
+            break;
+        }
+        let dedupe_key = super::live_catalog::image_dedupe_key(&url);
+        let cached: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT stored_url, etag, last_modified FROM import_media_cache WHERE dedupe_key = $1",
+        )
+        .bind(&dedupe_key)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten();
+        if let Some((stored_url, _, _)) = cached
+            && !stored_url.is_empty()
+        {
+            imported_urls.push(stored_url);
+            continue;
+        }
+        let referer = url::Url::parse(&url).ok().and_then(|u| {
+            u.host_str().map(|host| format!("https://{host}/"))
+        });
+        let fetched = super::live_catalog::fetch_allowlisted_image_polite(
+            state,
+            &url,
+            referer.as_deref(),
+            None,
+            None,
+        )
+        .await;
+        let (bytes, etag, last_mod) = match fetched {
+            Ok(Some(v)) => v,
+            Ok(None) => continue,
+            Err(
+                crate::services::polite_http::PoliteError::Paused(_)
+                | crate::services::polite_http::PoliteError::RateLimited(_)
+                | crate::services::polite_http::PoliteError::AntiBot(_),
+            ) => {
+                tracing::info!(module_id = %job.module_id, "Media ingestion paused cleanly by host circuit breaker");
+                break;
+            }
+            Err(_) => continue,
+        };
+        match crate::services::media::import(state, Some(job.seller_id), &bytes, true).await {
+            Ok(stored) => {
+                let _ = sqlx::query(
+                    "INSERT INTO import_media_cache (dedupe_key, source_url, stored_url, etag, last_modified, fetched_at)
+                     VALUES ($1, $2, $3, $4, $5, now())
+                     ON CONFLICT (dedupe_key) DO UPDATE
+                     SET stored_url = EXCLUDED.stored_url,
+                         etag = coalesce(EXCLUDED.etag, import_media_cache.etag),
+                         last_modified = coalesce(EXCLUDED.last_modified, import_media_cache.last_modified),
+                         fetched_at = now()",
+                )
+                .bind(&dedupe_key)
+                .bind(&url)
+                .bind(&stored.url)
+                .bind(etag)
+                .bind(last_mod)
+                .execute(&state.db)
+                .await;
+                imported_urls.push(stored.url);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, module_id = %job.module_id, "AVIF import skipped for source image");
+            }
+        }
+    }
+    if imported_urls.is_empty() {
+        broadcast_import_snapshot(
+            state,
+            job.seller_id,
+            job.batch,
+            &job.title,
+            "saved",
+            Some(job.module_id),
+            "",
+            true,
+        )
+        .await;
+        return;
+    }
+    let mut entries: Vec<Value> = imported_urls
+        .iter()
+        .enumerate()
+        .map(|(idx, url)| {
+            let role = if idx == 0 { "cover" } else { "screen" };
+            let alt = crate::services::import_enrichment::seo_image_alt(
+                &job.title,
+                &job.category,
+                &job.builds,
+                role,
+                idx + 1,
+            );
+            let seo_slug =
+                crate::services::import_enrichment::seo_media_slug(&job.title, role, idx + 1);
+            let seo_path = crate::services::media::image_location(url)
+                .map(|(id, ext)| format!("/img/{seo_slug}/{id}.{ext}"))
+                .unwrap_or_default();
+            json!({
+                "type": "image",
+                "url": url,
+                "alt": alt,
+                "seo_slug": seo_slug,
+                "seo_url": seo_path,
+            })
+        })
+        .collect();
+
+    // Generate a separate non-distorted 1280x720 branded catalog cover (never mirrors or crops).
+    let mut branded_cover_url: Option<String> = None;
+    if job.generate_branded_cover {
+        match crate::services::media::create_branded_module_cover(
+            state,
+            job.seller_id,
+            &imported_urls[0],
+        )
+        .await
+        {
+            Ok(branded) => {
+                let cover_slug = crate::services::import_enrichment::seo_media_slug(
+                    &job.title,
+                    "branded-cover",
+                    1,
+                );
+                let cover_alt = crate::services::import_enrichment::seo_image_alt(
+                    &job.title,
+                    &job.category,
+                    &job.builds,
+                    "branded-cover",
+                    1,
+                );
+                let seo_url = crate::services::media::image_location(&branded.url)
+                    .map(|(id, ext)| format!("/img/{cover_slug}/{id}.{ext}"))
+                    .unwrap_or_default();
+                entries.push(json!({
+                    "type": "card_cover",
+                    "url": branded.url,
+                    "alt": cover_alt,
+                    "seo_slug": cover_slug,
+                    "seo_url": seo_url,
+                }));
+                branded_cover_url = Some(branded.url);
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, module_id = %job.module_id, "Branded cover framing skipped");
+            }
+        }
+    }
+
+    let first_cover = imported_urls[0].clone();
+    let imported_count = imported_urls.len() as i32;
+    let res = sqlx::query(
+        "UPDATE modules
+         SET cover_url = CASE WHEN btrim(coalesce(cover_url, '')) = '' THEN $2 ELSE cover_url END,
+             gallery_media = gallery_media || $3::jsonb,
+             updated_at = now()
+         WHERE id = $1 AND seller_id = $4",
+    )
+    .bind(job.module_id)
+    .bind(&first_cover)
+    .bind(Value::Array(entries))
+    .bind(job.seller_id)
+    .execute(&state.db)
+    .await;
+    if res.is_ok() {
+        let _ = sqlx::query(
+            "UPDATE import_rows
+             SET media_imported_count = $2,
+                 source_images = '[]'::jsonb,
+                 branded_cover_url = coalesce($3, branded_cover_url)
+             WHERE id = $1",
+        )
+        .bind(job.row_id)
+        .bind(imported_count)
+        .bind(branded_cover_url)
+        .execute(&state.db)
+        .await;
+        broadcast_import_snapshot(
+            state,
+            job.seller_id,
+            job.batch,
+            &job.title,
+            "media_saved",
+            Some(job.module_id),
+            "",
+            true,
+        )
+        .await;
+    } else {
+        broadcast_import_snapshot(
+            state,
+            job.seller_id,
+            job.batch,
+            &job.title,
+            "saved",
+            Some(job.module_id),
+            "",
+            true,
+        )
+        .await;
+    }
+}
+
 static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub async fn run(s: AppState) {
     loop {
-        let delay = match next(&s.db).await {
-            Ok(true) => {
+        let delay = match s.priority.run(next_with_media(&s.db)).await {
+            Ok((Some(tick), maybe_job)) => {
+                broadcast_import_snapshot(
+                    &s,
+                    tick.seller,
+                    tick.batch,
+                    &tick.title,
+                    &tick.phase,
+                    tick.module_id,
+                    &tick.notice,
+                    maybe_job.is_none(),
+                )
+                .await;
+                if let Some(job) = maybe_job {
+                    ingest_module_media(&s, job).await;
+                }
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 continue;
             }
-            Ok(false) => 30,
+            Ok((None, _)) => 30,
             Err(_) => {
                 tracing::warn!("module import queue unavailable");
                 60
@@ -197,12 +1634,31 @@ pub async fn run(s: AppState) {
         tokio::select! {_=WAKE.notified()=>(),_=tokio::time::sleep(Duration::from_secs(delay))=>()}
     }
 }
+
+#[cfg(test)]
 async fn next(pool: &sqlx::PgPool) -> Result<bool, AppError> {
+    Ok(next_with_media(pool).await?.0.is_some())
+}
+
+async fn next_with_media(pool: &sqlx::PgPool) -> Result<(Option<RowTick>, Option<MediaIngestJob>), AppError> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL lock_timeout='2s'")
         .execute(&mut *tx)
         .await?;
-    let Some((id,seller,source,key,DbJson(form)))=sqlx::query_as::<_,(Uuid,Uuid,Option<Uuid>,String,DbJson<ProductForm>)>("SELECT id,seller,source_id,external_id,payload FROM import_rows WHERE phase='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED").fetch_optional(&mut *tx).await? else{return Ok(false)};
+    let Some((id, batch, seller, source, key, DbJson(mut form), DbJson(source_images), generate_branded_cover, enrich_factual)) =
+        sqlx::query_as::<_, (Uuid, Uuid, Uuid, Option<Uuid>, String, DbJson<ProductForm>, DbJson<Vec<String>>, bool, bool)>(
+            "SELECT id,batch,seller,source_id,external_id,payload,source_images,generate_branded_cover,enrich_factual
+             FROM import_rows WHERE phase='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok((None, None));
+    };
+    let row_title = form.title.clone();
+    let row_category_id = form.category_id;
+    let mut job_builds: Vec<String> = Vec::new();
+    let mut job_category = String::new();
     // Serialise identity matching across worker replicas, even for different slugs.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,154))")
         .bind(seller.to_string())
@@ -234,21 +1690,105 @@ async fn next(pool: &sqlx::PgPool) -> Result<bool, AppError> {
                 (Some(old), Ok(new)) => differences(old, current, &new),
                 _ => "Есть совпадение. Проверьте карточку, данные сохранены без изменений.".into(),
             };
-        } else if key.starts_with("live:")
+        } else if ["live:", "prodelo:", "ocf:", "occom:"].iter().any(|p| key.starts_with(p))
             && (super::live_catalog::is_trial(&form.title)
                 || super::seller_products::amount(&form.price) == Some(0))
         {
             notice = "Для пробной версии проверьте условия доступа в основной карточке.".into();
-        } else if key.starts_with("live:")
-            && sqlx::query_scalar::<_, String>("SELECT title FROM modules WHERE seller_id=$1")
-                .bind(seller)
-                .fetch_all(&mut *tx)
-                .await?
-                .iter()
-                .any(|title| super::live_catalog::similarity(&form.title, title) > 0)
+        } else if ["live:", "prodelo:", "ocf:", "occom:"].iter().any(|p| key.starts_with(p))
+            && sqlx::query_scalar::<_, String>(
+                "SELECT title FROM modules WHERE seller_id=$1 ORDER BY id DESC LIMIT 1000",
+            )
+            .bind(seller)
+            .fetch_all(&mut *tx)
+            .await?
+            .iter()
+            .any(|title| super::live_catalog::similarity(&form.title, title) > 0)
         {
             notice = "Найдена похожая разработка. Проверьте каталог перед переносом.".into();
         } else {
+            if let Ok(Some(cat_name)) = sqlx::query_scalar::<_, String>(
+                "SELECT name_ru FROM categories WHERE id=$1",
+            )
+            .bind(row_category_id)
+            .fetch_optional(&mut *tx)
+            .await
+            {
+                job_category = cat_name;
+            }
+            let mut cms_labels: Vec<String> = Vec::new();
+            let mut php_labels: Vec<String> = Vec::new();
+            if let Some(specs_json) = form.specs.as_deref()
+                && let Ok(spec_ids) = serde_json::from_str::<Vec<i64>>(specs_json)
+                && !spec_ids.is_empty()
+                && let Ok(spec_rows) = sqlx::query_as::<_, (String, String)>(
+                    "SELECT g.kind, o.label
+                     FROM spec_options o JOIN spec_groups g ON g.id = o.group_id
+                     WHERE o.id = ANY($1) AND g.kind IN ('cms', 'php')
+                     ORDER BY o.id",
+                )
+                .bind(&spec_ids)
+                .fetch_all(&mut *tx)
+                .await
+            {
+                for (kind, label) in spec_rows {
+                    if kind == "cms" {
+                        cms_labels.push(label);
+                    } else if kind == "php" {
+                        php_labels.push(label);
+                    }
+                }
+            }
+            job_builds = cms_labels.clone();
+
+            if enrich_factual {
+                let price_kopecks = super::seller_products::amount(&form.price);
+                let is_free = price_kopecks == Some(0);
+                let changelog_str = form.changelog_md.as_deref().unwrap_or_default();
+                let existing_faq: Vec<(String, String)> = form
+                    .faq
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or_default();
+                let enriched_faq = crate::services::import_enrichment::build_factual_faq(
+                    &form.title,
+                    &cms_labels,
+                    &php_labels,
+                    changelog_str,
+                    is_free,
+                    form.test_copy,
+                    &existing_faq,
+                );
+                let faq_len = enriched_faq.len();
+                if !enriched_faq.is_empty()
+                    && let Ok(serialized) = serde_json::to_string(&enriched_faq)
+                {
+                    form.faq = Some(serialized);
+                }
+                form.summary = crate::services::import_enrichment::build_factual_summary(
+                    &form.summary,
+                    &cms_labels,
+                    &php_labels,
+                    price_kopecks,
+                    !changelog_str.trim().is_empty(),
+                    faq_len,
+                );
+                if !form.content.contains("Краткая сводка и совместимость") {
+                    let table_html = crate::services::import_enrichment::build_factual_specs_table_html(
+                        &form.title,
+                        &cms_labels,
+                        &php_labels,
+                        changelog_str,
+                        price_kopecks,
+                        form.test_copy,
+                        faq_len,
+                    );
+                    if !table_html.is_empty() && form.content.len() + table_html.len() <= 59_500 {
+                        form.content.push_str(&table_html);
+                    }
+                }
+            }
+
             let mut sp = tx.begin().await?;
             match persist(
                 &mut sp,
@@ -275,17 +1815,41 @@ async fn next(pool: &sqlx::PgPool) -> Result<bool, AppError> {
             }
         }
     }
+    let phase = if notice.is_empty() { "saved" } else { "review" };
     sqlx::query("UPDATE import_rows SET phase=$2,module_id=$3,notice=$4,payload=NULL,
       baseline=CASE WHEN $2='saved' THEN (SELECT jsonb_build_object('title',title,'summary',short_summary,'price',price_kopecks,'category',category_id,
         'body',encode(sha256(convert_to(description_html,'UTF8')),'hex')) FROM modules WHERE id=$3) END WHERE id=$1")
         .bind(id)
-        .bind(if notice.is_empty() { "saved" } else { "review" })
+        .bind(phase)
         .bind(module)
-        .bind(notice)
+        .bind(&notice)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(true)
+    let media_job = if phase == "saved" && !source_images.is_empty() {
+        module.map(|module_id| MediaIngestJob {
+            row_id: id,
+            batch,
+            seller_id: seller,
+            module_id,
+            title: row_title.clone(),
+            category: job_category,
+            builds: job_builds,
+            generate_branded_cover,
+            urls: source_images,
+        })
+    } else {
+        None
+    };
+    let tick = RowTick {
+        seller,
+        batch,
+        title: row_title,
+        phase: phase.to_owned(),
+        module_id: module,
+        notice,
+    };
+    Ok((Some(tick), media_job))
 }
 
 #[cfg(test)]
@@ -297,14 +1861,49 @@ mod tests {
             canonical("https://LIVEOPENCART.ru/varyagnord/").as_deref(),
             Some("https://liveopencart.ru/varyagnord")
         );
+        assert_eq!(
+            canonical("https://www.liveopencart.ru/varyagnord/").as_deref(),
+            Some("https://liveopencart.ru/varyagnord")
+        );
+        assert_eq!(
+            canonical("https://PRODELO.biz/developers/strizh-dev/").as_deref(),
+            Some("https://prodelo.biz/developers/strizh-dev")
+        );
+        assert_eq!(
+            canonical("https://www.prodelo.biz/strizh-dev/").as_deref(),
+            Some("https://prodelo.biz/strizh-dev")
+        );
+        assert_eq!(
+            canonical("https://www.opencartforum.com/profile/12345-strizh/content/").as_deref(),
+            Some("https://opencartforum.com/profile/12345-strizh")
+        );
+        assert_eq!(
+            canonical("https://opencart.com/index.php?route=marketplace/extension&filter_member=GeekoDev&page=2").as_deref(),
+            Some("https://www.opencart.com/index.php?route=marketplace/extension&filter_member=GeekoDev")
+        );
+        assert_eq!(
+            canonical("https://www.opencart.com/index.php?route=marketplace/extension&filter_member=HuntBee%20Services&page=3").as_deref(),
+            Some("https://www.opencart.com/index.php?route=marketplace/extension&filter_member=HuntBee%20Services")
+        );
+        assert_eq!(
+            canonical("https://opencart.com/index.php?route=marketplace/extension&filter_member=HuntBee+Services").as_deref(),
+            Some("https://www.opencart.com/index.php?route=marketplace/extension&filter_member=HuntBee%20Services")
+        );
         for bad in [
             "http://example.org",
             "https://user@example.org",
             "https://example.org/?secret=x",
             "https://example.org/#password",
+            "https://prodelo.biz/strizh-dev?page=2",
+            "https://www.opencart.com/index.php?route=marketplace/extension&filter_member=GeekoDev&evil=1",
+            "https://www.opencart.com/index.php?route=marketplace/extension&filter_member=Bad%2FName",
         ] {
             assert!(canonical(bad).is_none())
         }
+        assert!(is_valid_diff_field("price"));
+        assert!(is_valid_diff_field("specs"));
+        assert!(!is_valid_diff_field("status"));
+        assert!(!is_valid_diff_field("seller_id"));
     }
 }
 

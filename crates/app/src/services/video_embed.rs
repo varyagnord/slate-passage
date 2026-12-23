@@ -32,10 +32,17 @@ pub struct SafeVideoEmbed {
 
 /// Construct both public URLs from an allowlisted provider and its validated video ID.
 pub fn parse_video_embed(raw: &str) -> Option<SafeVideoEmbed> {
-    if raw.len() > 600 || raw.trim().contains(char::is_whitespace) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 600 || trimmed.chars().any(char::is_whitespace) {
         return None;
     }
-    let url = Url::parse(raw.trim()).ok()?;
+    let decoded = trimmed.replace("&amp;", "&");
+    let normalized = if decoded.starts_with("//") {
+        format!("https:{decoded}")
+    } else {
+        decoded
+    };
+    let url = Url::parse(&normalized).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
@@ -43,7 +50,8 @@ pub fn parse_video_embed(raw: &str) -> Option<SafeVideoEmbed> {
     {
         return None;
     }
-    let host = url.host_str()?.trim_start_matches("www.");
+    let host = url.host_str()?.to_ascii_lowercase();
+    let host = host.trim_start_matches("www.");
     let segments: Vec<_> = url.path().trim_matches('/').split('/').collect();
     let param = |name| {
         url.query_pairs()
@@ -52,7 +60,7 @@ pub fn parse_video_embed(raw: &str) -> Option<SafeVideoEmbed> {
     };
     let (provider, embed_url, original_url) = match host {
         "rutube.ru" => {
-            let (["video", id] | ["play", "embed", id]) = segments.as_slice() else {
+            let (["video" | "shorts", id] | ["play", "embed", id]) = segments.as_slice() else {
                 return None;
             };
             if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -68,7 +76,7 @@ pub fn parse_video_embed(raw: &str) -> Option<SafeVideoEmbed> {
             let id = match segments.as_slice() {
                 [id] if host == "youtu.be" => id.to_string(),
                 ["watch"] => param("v")?,
-                ["embed" | "shorts" | "live", id] => id.to_string(),
+                ["embed" | "shorts" | "live" | "v", id] => id.to_string(),
                 _ => return None,
             };
             if id.len() != 11
@@ -84,14 +92,24 @@ pub fn parse_video_embed(raw: &str) -> Option<SafeVideoEmbed> {
                 format!("https://www.youtube.com/watch?v={id}"),
             )
         }
-        "vk.com" | "vk.ru" | "vkvideo.ru" => {
+        "vk.com" | "m.vk.com" | "vk.ru" | "m.vk.ru" | "vkvideo.ru" | "m.vkvideo.ru" => {
             let (owner, id) = if segments == ["video_ext.php"] {
                 (param("oid")?, param("id")?)
+            } else if let Some(z) = param("z") {
+                let tail = z
+                    .strip_prefix("video")
+                    .or_else(|| z.strip_prefix("clip"))?;
+                let pair = tail.split('/').next()?;
+                let (owner, id) = pair.split_once('_')?;
+                (owner.to_string(), id.to_string())
             } else {
                 let [path] = segments.as_slice() else {
                     return None;
                 };
-                let (owner, id) = path.strip_prefix("video")?.split_once('_')?;
+                let tail = path
+                    .strip_prefix("video")
+                    .or_else(|| path.strip_prefix("clip"))?;
+                let (owner, id) = tail.split_once('_')?;
                 (owner.to_string(), id.to_string())
             };
             let owner = owner.parse::<i64>().ok()?;
@@ -103,10 +121,10 @@ pub fn parse_video_embed(raw: &str) -> Option<SafeVideoEmbed> {
             )
         }
         "dzen.ru" => {
-            let (["video", "watch", id] | ["embed", id]) = segments.as_slice() else {
+            let (["video", "watch", id] | ["embed" | "shorts", id]) = segments.as_slice() else {
                 return None;
             };
-            if id.len() < 8 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            if id.len() < 8 || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
                 return None;
             }
             (
@@ -117,7 +135,7 @@ pub fn parse_video_embed(raw: &str) -> Option<SafeVideoEmbed> {
         }
         "vimeo.com" | "player.vimeo.com" => {
             let id = *segments.last()?;
-            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            if !(5..=16).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             (
@@ -138,7 +156,7 @@ pub fn parse_video_embed(raw: &str) -> Option<SafeVideoEmbed> {
 /// Turn intentional embeds into ordinary working links before Ammonia strips iframes.
 /// The marker survives sanitizing and re-editing; prose links and code samples stay intact.
 pub fn description(input: &str) -> (String, Vec<String>) {
-    if !input.contains("://") {
+    if !input.contains("://") && !input.contains("//") {
         return (input.into(), vec![]);
     }
     let doc = dom_query::Document::fragment(input);
@@ -173,7 +191,10 @@ pub fn description(input: &str) -> (String, Vec<String>) {
             }
         };
         let raw = match name.as_ref() {
-            "iframe" => node.attr("src").map(|v| v.to_string()),
+            "iframe" => node
+                .attr("src")
+                .or_else(|| node.attr("data-src"))
+                .map(|v| v.to_string()),
             "a" if node.attr("title").as_deref() == Some("module-video") || alone() => {
                 node.attr("href").map(|v| v.to_string())
             }
@@ -253,12 +274,20 @@ mod tests {
                 "https://vk.com/video_ext.php?oid=-23&id=45",
             ),
             (
+                "https://m.vkvideo.ru/clip-23_45",
+                "https://vk.com/video_ext.php?oid=-23&amp;id=45",
+            ),
+            (
                 "https://youtu.be/abcdefghijk",
                 "https://www.youtube-nocookie.com/embed/abcdefghijk",
             ),
             (
-                "https://vimeo.com/24680",
-                "https://player.vimeo.com/video/24680",
+                "https://www.youtube.com/v/abcdefghijk",
+                "//www.youtube.com/embed/abcdefghijk",
+            ),
+            (
+                "https://vimeo.com/998294847",
+                "//player.vimeo.com/video/998294847",
             ),
             (
                 "https://dzen.ru/video/watch/abcdefgh",
@@ -268,11 +297,27 @@ mod tests {
                 URL,
                 "https://rutube.ru/play/embed/0c4eedeadebaf64bc65afc19aeb83431",
             ),
+            (
+                URL,
+                "https://rutube.ru/shorts/0c4eedeadebaf64bc65afc19aeb83431/",
+            ),
         ] {
             assert_eq!(
                 parse_video_embed(src).unwrap(),
                 parse_video_embed(embed).unwrap()
             );
         }
+        assert!(parse_video_embed("https://www.youtube.com/@somechannel").is_none());
+        let (body, urls) = description(
+            "<p><iframe src='//player.vimeo.com/video/998294847'></iframe><iframe data-src='https://vk.com/video_ext.php?oid=-145212982&amp;id=456239097'></iframe></p>",
+        );
+        assert_eq!(
+            urls,
+            vec![
+                "https://vimeo.com/998294847",
+                "https://vkvideo.ru/video-145212982_456239097"
+            ]
+        );
+        assert_eq!(body.matches("title=\"module-video\"").count(), 2);
     }
 }

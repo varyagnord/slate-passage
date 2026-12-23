@@ -13,14 +13,28 @@ use axum::{
 use miropencart_templates::{SpecDesk, SpecGroup};
 use uuid::Uuid;
 
-pub async fn options(state: &AppState, id: Option<Uuid>) -> Result<Vec<SpecGroup>, AppError> {
-    let rows=sqlx::query_as::<_,(i64,String,String,sqlx::types::Json<Vec<(i64,String,bool)>>)>(
- "SELECT g.id,g.label,g.kind,coalesce(jsonb_agg(jsonb_build_array(o.id,o.label,coalesce(CASE g.kind
+async fn load_options(db: &sqlx::PgPool, id: Option<Uuid>) -> Result<Vec<SpecGroup>, AppError> {
+    let rows = if let Some(module_id) = id {
+        sqlx::query_as::<_, (i64, String, String, sqlx::types::Json<Vec<(i64, String, bool)>>)>(
+            "SELECT g.id,g.label,g.kind,coalesce(jsonb_agg(jsonb_build_array(o.id,o.label,coalesce(CASE g.kind
  WHEN 'cms' THEN (o.code=ANY(m.compatible_builds) OR o.label=ANY(m.compatible_builds)) WHEN 'php' THEN o.code=ANY(m.compatible_php)
  ELSE a.option_id IS NOT NULL END,false)) ORDER BY o.id) FILTER(WHERE o.id IS NOT NULL),'[]')
  FROM spec_groups g LEFT JOIN spec_options o ON o.group_id=g.id
  LEFT JOIN modules m ON m.id=$1 LEFT JOIN module_specs a ON a.module_id=m.id AND a.option_id=o.id
- GROUP BY g.id ORDER BY g.id").bind(id).fetch_all(&state.db).await?;
+ GROUP BY g.id ORDER BY g.id",
+        )
+        .bind(module_id)
+        .fetch_all(db)
+        .await?
+    } else {
+        sqlx::query_as::<_, (i64, String, String, sqlx::types::Json<Vec<(i64, String, bool)>>)>(
+            "SELECT g.id,g.label,g.kind,coalesce(jsonb_agg(jsonb_build_array(o.id,o.label,false) ORDER BY o.id) FILTER(WHERE o.id IS NOT NULL),'[]')
+ FROM spec_groups g LEFT JOIN spec_options o ON o.group_id=g.id
+ GROUP BY g.id ORDER BY g.id",
+        )
+        .fetch_all(db)
+        .await?
+    };
     Ok(rows
         .into_iter()
         .map(|(id, label, kind, values)| SpecGroup {
@@ -30,6 +44,29 @@ pub async fn options(state: &AppState, id: Option<Uuid>) -> Result<Vec<SpecGroup
             values: values.0,
         })
         .collect())
+}
+
+pub async fn options(state: &AppState, id: Option<Uuid>) -> Result<Vec<SpecGroup>, AppError> {
+    if id.is_none() {
+        let key = format!("specs:base:v{}", state.cache.catalog_epoch());
+        let db = state.db.clone();
+        let cached = state
+            .cache
+            .get_or_load(
+                key,
+                |groups: &Vec<SpecGroup>| {
+                    let bytes: usize = groups
+                        .iter()
+                        .map(|g| 64 + g.label.len() + g.values.len() * 48)
+                        .sum();
+                    bytes.min(u32::MAX as usize) as u32
+                },
+                move || async move { load_options(&db, None).await },
+            )
+            .await?;
+        return Ok((*cached).clone());
+    }
+    load_options(&state.db, id).await
 }
 pub async fn desk(
     State(state): State<AppState>,
@@ -111,18 +148,25 @@ pub async fn add(
         .ok_or_else(bad)?
     };
     tx.commit().await?;
+    state.cache.bump_catalog();
     tracing::info!(actor=%admin.user_id,group=gid,"spec dictionary updated");
     Ok(Redirect::to(&format!("/admin/specs#g{gid}")))
+}
+fn parse_spec_ids(json: &str) -> Result<Vec<i64>, AppError> {
+    let mut ids: Vec<i64> = serde_json::from_str(json).map_err(|_| bad())?;
+    if ids.len() > 512 {
+        return Err(bad());
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 pub async fn save(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
     json: &str,
 ) -> Result<(), AppError> {
-    let ids: Vec<i64> = serde_json::from_str(json).map_err(|_| bad())?;
-    if ids.len() > 512 {
-        return Err(bad());
-    }
+    let ids = parse_spec_ids(json)?;
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM spec_options WHERE id=ANY($1)")
         .bind(&ids)
         .fetch_one(&mut **tx)
@@ -140,4 +184,20 @@ pub async fn save(
         .await?;
     sqlx::query("INSERT INTO module_specs SELECT $1,o.id FROM spec_options o JOIN spec_groups g ON g.id=o.group_id WHERE g.kind='custom' AND o.id=ANY($2) ON CONFLICT DO NOTHING").bind(id).bind(&ids).execute(&mut **tx).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deduplicates_spec_ids_and_enforces_limit() {
+        assert_eq!(parse_spec_ids("[5, 2, 5, 1, 2]").unwrap(), vec![1, 2, 5]);
+        assert!(parse_spec_ids("[]").unwrap().is_empty());
+        let over_limit = format!(
+            "[{}]",
+            (0..513).map(|n| n.to_string()).collect::<Vec<_>>().join(",")
+        );
+        assert!(parse_spec_ids(&over_limit).is_err());
+    }
 }

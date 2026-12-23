@@ -123,7 +123,8 @@ pub async fn verify(
         return Ok(Json(serde_json::json!({"ready":false,"method":"password"})).into_response());
     }
     let token = passwords::issue_token()?;
-    let hash = passwords::token_hash(&token).unwrap();
+    let hash = passwords::token_hash(&token)
+        .ok_or_else(|| anyhow::anyhow!("generated admin verification token failed hash"))?;
     let result=sqlx::query("INSERT INTO admin_pending_auth(token_hash,user_id,auth_epoch,purpose,expires_at,parent_session)
     SELECT $1,u.id,u.auth_epoch,'verify',now()+interval '5 minutes',$2 FROM users u JOIN admin_sessions s ON s.user_id=u.id WHERE u.id=$3 AND s.token_hash=$2 AND s.expires_at>now() AND EXISTS(SELECT 1 FROM user_passkeys WHERE user_id=u.id)")
         .bind(hash.as_slice()).bind(a.digest.as_slice()).bind(a.user_id).execute(&s.db).await?;
@@ -223,7 +224,8 @@ async fn grant(
     delivery: Delivery,
 ) -> Result<Response, AppError> {
     let token = passwords::issue_token()?;
-    let hash = passwords::token_hash(&token).unwrap();
+    let hash = passwords::token_hash(&token)
+        .ok_or_else(|| anyhow::anyhow!("generated admin grant token failed hash"))?;
     clear_grants(&mut tx, id).await?;
     let purpose = if invite { "invite" } else { "recover" };
     sqlx::query("INSERT INTO admin_access_grants(user_id,token_hash,auth_epoch,purpose,expires_at)
@@ -334,7 +336,8 @@ pub async fn change(
                 .delivery
                 .ok_or_else(|| bad("Выберите способ передачи ссылки."))?;
             let email = if delivery == Delivery::Mail {
-                let input = address(&f.email, delivery)?.unwrap();
+                let input = address(&f.email, delivery)?
+                    .ok_or_else(|| bad("Укажите адрес для письма."))?;
                 if email
                     .as_ref()
                     .is_some_and(|stored| !stored.eq_ignore_ascii_case(&input))
@@ -446,7 +449,8 @@ pub async fn change(
 async fn code(mut tx: Tx<'_>, id: Uuid) -> Result<Response, AppError> {
     clear_grants(&mut tx, id).await?;
     let token = passwords::issue_token()?;
-    let hash = passwords::token_hash(&token).unwrap();
+    let hash = passwords::token_hash(&token)
+        .ok_or_else(|| anyhow::anyhow!("generated admin setup code failed hash"))?;
     sqlx::query("INSERT INTO admin_key_codes VALUES($1,$2,'setup',now()+interval '15 minutes')")
         .bind(hash.as_slice())
         .bind(id)
@@ -511,9 +515,11 @@ pub async fn accept(
         return auth::logged_in(&s, token);
     }
     let pending = passwords::issue_token()?;
+    let pending_hash = passwords::token_hash(&pending)
+        .ok_or_else(|| anyhow::anyhow!("generated pending auth token failed hash"))?;
     let result=sqlx::query("INSERT INTO admin_pending_auth(token_hash,user_id,auth_epoch,purpose,expires_at,grant_hash,new_password_hash)
         SELECT $1,user_id,auth_epoch,'access',least(expires_at,now()+interval '5 minutes'),token_hash,$2 FROM admin_access_grants WHERE user_id=$3 AND auth_epoch=$4 AND token_hash=$5 AND expires_at>now()")
-        .bind(passwords::token_hash(&pending).unwrap().as_slice()).bind(hash).bind(id).bind(epoch).bind(digest.as_slice()).execute(&mut *tx).await?;
+        .bind(pending_hash.as_slice()).bind(hash).bind(id).bind(epoch).bind(digest.as_slice()).execute(&mut *tx).await?;
     if result.rows_affected() != 1 {
         return Err(expired());
     }

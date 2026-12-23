@@ -166,7 +166,7 @@ async fn refresh(state: &AppState) -> anyhow::Result<()> {
         }
     }
     let deleted=sqlx::query("DELETE FROM press_links x WHERE NOT EXISTS(SELECT FROM candidate_edges y WHERE (x.post_id,x.kind,x.target)=(y.post_id,y.kind,y.target))").execute(&mut *tx).await?;
-    let added=sqlx::query("INSERT INTO press_links SELECT * FROM candidate_edges ON CONFLICT(post_id,kind,target) DO UPDATE SET score=excluded.score WHERE press_links.score<>excluded.score").execute(&mut *tx).await?;
+    let added=sqlx::query("INSERT INTO press_links(post_id,kind,target,score) SELECT post_id,kind,target,score FROM candidate_edges ON CONFLICT(post_id,kind,target) DO UPDATE SET score=excluded.score WHERE press_links.score<>excluded.score").execute(&mut *tx).await?;
     tx.commit().await?;
     if deleted.rows_affected() + added.rows_affected() > 0 {
         state.cache.bump_content();
