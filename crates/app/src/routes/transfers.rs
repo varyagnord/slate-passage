@@ -205,6 +205,11 @@ pub async fn submit(
                 return Err(bad("Можно обработать до 300 карточек в час."));
             }
             let batch = if let Some(requested_batch) = batch_id {
+                // Two sellers may concurrently submit the same new client-generated UUID.
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,155))")
+                    .bind(requested_batch.to_string())
+                    .execute(&mut *tx)
+                    .await?;
                 let (own_rows, foreign_rows): (i64, i64) = sqlx::query_as(
                     "SELECT count(*) FILTER (WHERE seller=$1), count(*) FILTER (WHERE seller<>$1) FROM import_rows WHERE batch=$2",
                 )
@@ -222,6 +227,7 @@ pub async fn submit(
             } else {
                 Uuid::now_v7()
             };
+            let mut prepared = Vec::with_capacity(rows.len());
             for Item {
                 external_id,
                 import_images,
@@ -257,26 +263,28 @@ pub async fn submit(
                     .chars()
                     .take(16_000)
                     .collect::<String>();
-                sqlx::query(
-                    "INSERT INTO import_rows(
-                        batch,seller,source_id,external_id,title,payload,source_images,changelog_md,
-                        generate_branded_cover,enrich_factual
-                     )
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-                )
-                .bind(batch)
-                .bind(seller)
-                .bind(source)
-                .bind(key)
-                .bind(&form.title)
-                .bind(DbJson(&form))
-                .bind(DbJson(&queued_images))
-                .bind(&changelog_preview)
-                .bind(generate_branded_cover && import_media)
-                .bind(enrich_factual)
-                .execute(&mut *tx)
-                .await?;
+                prepared.push(json!({
+                    "key": key, "title": form.title, "payload": form,
+                    "images": queued_images, "changelog": changelog_preview,
+                    "cover": generate_branded_cover && import_media, "enrich": enrich_factual,
+                }));
             }
+            sqlx::query(
+                "INSERT INTO import_rows(
+                    batch,seller,source_id,external_id,title,payload,source_images,changelog_md,
+                    generate_branded_cover,enrich_factual
+                 )
+                 SELECT $1,$2,$3,r->>'key',r->>'title',r->'payload',r->'images',r->>'changelog',
+                        (r->>'cover')::boolean,(r->>'enrich')::boolean
+                 FROM jsonb_array_elements($4) WITH ORDINALITY AS input(r,pos)
+                 ORDER BY pos",
+            )
+            .bind(batch)
+            .bind(seller)
+            .bind(source)
+            .bind(DbJson(prepared))
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await?;
             WAKE.notify_one();
             broadcast_import_snapshot(
@@ -1640,6 +1648,26 @@ async fn next(pool: &sqlx::PgPool) -> Result<bool, AppError> {
     Ok(next_with_media(pool).await?.0.is_some())
 }
 
+async fn has_similar_title(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    seller: Uuid,
+    title: &str,
+) -> Result<bool, AppError> {
+    use futures_util::TryStreamExt;
+    let score = super::live_catalog::title_matcher(title);
+    let mut titles = sqlx::query_scalar::<_, String>(
+        "SELECT title FROM modules WHERE seller_id=$1 ORDER BY id DESC",
+    )
+    .bind(seller)
+    .fetch(&mut **tx);
+    while let Some(name) = titles.try_next().await? {
+        if score(&name) > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 async fn next_with_media(pool: &sqlx::PgPool) -> Result<(Option<RowTick>, Option<MediaIngestJob>), AppError> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL lock_timeout='2s'")
@@ -1696,14 +1724,7 @@ async fn next_with_media(pool: &sqlx::PgPool) -> Result<(Option<RowTick>, Option
         {
             notice = "Для пробной версии проверьте условия доступа в основной карточке.".into();
         } else if ["live:", "prodelo:", "ocf:", "occom:"].iter().any(|p| key.starts_with(p))
-            && sqlx::query_scalar::<_, String>(
-                "SELECT title FROM modules WHERE seller_id=$1 ORDER BY id DESC LIMIT 1000",
-            )
-            .bind(seller)
-            .fetch_all(&mut *tx)
-            .await?
-            .iter()
-            .any(|title| super::live_catalog::similarity(&form.title, title) > 0)
+            && has_similar_title(&mut tx, seller, &form.title).await?
         {
             notice = "Найдена похожая разработка. Проверьте каталог перед переносом.".into();
         } else {

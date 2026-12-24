@@ -2512,7 +2512,7 @@ fn words(title: &str) -> Vec<String> {
         .filter(|s| {
             !matches!(
                 *s,
-                "модуль"
+                "" | "модуль"
                     | "модуля"
                     | "для"
                     | "opencart"
@@ -2533,8 +2533,15 @@ fn words(title: &str) -> Vec<String> {
 }
 
 pub(super) fn similarity(source: &str, local: &str) -> u8 {
+    title_matcher(source)(local)
+}
+
+pub(super) fn title_matcher(source: &str) -> impl Fn(&str) -> u8 + use<> {
     let a = words(source);
-    let b = words(local);
+    move |local| title_score(&a, &words(local))
+}
+
+fn title_score(a: &[String], b: &[String]) -> u8 {
     if a.is_empty() || b.is_empty() {
         return 0;
     }
@@ -2547,7 +2554,7 @@ pub(super) fn similarity(source: &str, local: &str) -> u8 {
     {
         return 0;
     }
-    let same_prefix = a.iter().zip(&b).take_while(|(l, r)| l == r).count();
+    let same_prefix = a.iter().zip(b).take_while(|(l, r)| l == r).count();
     let distinctive = |w: &String| {
         w.chars().count() >= 5
             && !matches!(
@@ -2817,6 +2824,7 @@ fn compare(item: &mut Value, own: &[Value]) {
         return;
     }
 
+    let score_title = title_matcher(title);
     let mut hits = own
         .iter()
         .filter_map(|m| {
@@ -2826,7 +2834,7 @@ fn compare(item: &mut Value, own: &[Value]) {
                 .as_array()
                 .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(ext_id)));
             let linked = linked_row || linked_ext;
-            let score = if linked { 110 } else { similarity(title, name) };
+            let score = if linked { 110 } else { score_title(name) };
             if score == 0 {
                 return None;
             }
@@ -4517,6 +4525,9 @@ fn separates_editions_and_product_names() {
             "Сапсан — массовый редактор"
         ) > 0
     );
+    assert_eq!(similarity("Сапсан — Pro", "Стриж — Pro"), 0);
+    assert_eq!(similarity(" — ", " — "), 0);
+    assert_eq!(similarity("Сапсан — Pro", "Сапсан Pro"), 100);
     assert_eq!(similarity("Google Shopping", "Google Indexing API"), 0);
 }
 

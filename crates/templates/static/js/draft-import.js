@@ -2671,6 +2671,14 @@
     return r.json();
   }
 
+  // Even an open socket can miss the final frame on a reconnect.
+  function watchQueue() {
+    clearTimeout(timer);
+    if (isBoxOpen() && !document.hidden && hadActiveQueue) {
+      timer = setTimeout(refresh, window.__miroLiveWsOpen ? 30000 : 2500);
+    }
+  }
+
   async function refresh(opts = {}) {
     clearTimeout(timer);
     const id = ++tick;
@@ -2859,7 +2867,7 @@
             },
           }),
         );
-        if (isBoxOpen() && !document.hidden && !window.__miroLiveWsOpen) timer = setTimeout(refresh, 2500);
+        watchQueue();
       } else {
         document.dispatchEvent(new CustomEvent('miro:import-progress', { detail: null }));
         if (hadActiveQueue && groups[0]) {
@@ -2899,8 +2907,10 @@
         }
       }
     } catch {
+      if (id !== tick || !isBoxOpen()) return;
+      if (hadActiveQueue && !document.hidden) timer = setTimeout(refresh, 15000);
       setStatus(
-        'Не удалось обновить историю. Закройте и снова откройте перенос.',
+        hadActiveQueue ? 'Обновление задерживается. Повторим автоматически.' : 'Не удалось обновить историю. Закройте и снова откройте перенос.',
         'error',
       );
     }
@@ -3419,6 +3429,7 @@
         cancelBatch: p.batch || '',
       });
     }
+    watchQueue();
     scheduleHistoryMorph();
   });
 
@@ -3468,12 +3479,8 @@
 
   document.addEventListener('miro:live-ws-state', (ev) => {
     const open = Boolean(ev?.detail?.open);
-    if (open) {
-      clearTimeout(timer);
-    } else if (isBoxOpen() && !document.hidden && hadActiveQueue) {
-      clearTimeout(timer);
-      timer = setTimeout(refresh, 2500);
-    }
+    if (open && isBoxOpen() && !document.hidden && hadActiveQueue) refresh();
+    else watchQueue();
   });
 
   document.addEventListener('miro:import-refresh', () => {
@@ -3486,6 +3493,7 @@
   box.ontoggle = () => {
     if (isBoxOpen()) refresh();
     else {
+      ++tick;
       clearTimeout(timer);
       if (scanAbort) {
         scanAbort.abort();

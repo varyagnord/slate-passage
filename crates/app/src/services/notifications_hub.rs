@@ -644,31 +644,26 @@ pub async fn enqueue_subscription_tx(
         return Ok(());
     }
 
-    let cfg_enabled: bool = sqlx::query_scalar(
-        "SELECT web_push_enabled FROM site_push_settings WHERE id = 1",
+    // The insert trigger enforces site, role and recipient preferences.
+    let reminder = ["upcoming:", "failed:", "dunning:"]
+        .iter()
+        .any(|prefix| dedupe_key.starts_with(prefix))
+        .then_some(dedupe_key);
+    sqlx::query(
+        "INSERT INTO web_push_outbox
+            (id, subscription_id, user_id, category, urgency, title, body, url, tag, is_broadcast, reminder_key)
+         SELECT uuidv7(), s.id, $1, 'orders_billing', 'high', $2, $3, $4,
+                'sub-'||left(encode(sha256(convert_to($6,'UTF8')),'hex'),24), FALSE, $5
+         FROM web_push_subscriptions s WHERE s.user_id=$1 AND s.revoked_at IS NULL",
     )
-    .fetch_optional(&mut **tx)
-    .await?
-    .unwrap_or(false);
-
-    if cfg_enabled {
-        sqlx::query(
-            "INSERT INTO web_push_outbox
-                (id, subscription_id, user_id, category, urgency, title, body, url, tag, is_broadcast)
-             SELECT uuidv7(), s.id, $1, 'orders_billing', 'high', $2, $3, $4, 'sub-billing', FALSE
-             FROM web_push_subscriptions s
-             LEFT JOIN user_notification_prefs p ON p.user_id = s.user_id
-             WHERE s.user_id = $1
-               AND s.revoked_at IS NULL
-               AND COALESCE(p.notify_orders_billing, TRUE)",
-        )
-        .bind(user_id)
-        .bind(title)
-        .bind(body)
-        .bind(href)
-        .execute(&mut **tx)
-        .await?;
-    }
+    .bind(user_id)
+    .bind(title)
+    .bind(body)
+    .bind(href)
+    .bind(reminder)
+    .bind(dedupe_key)
+    .execute(&mut **tx)
+    .await?;
 
     Ok(())
 }

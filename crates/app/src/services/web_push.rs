@@ -478,25 +478,25 @@ async fn send_single_push(
     };
     let (url, client) = match validate_and_client_for(endpoint).await {
         Ok(v) => v,
-        Err(e) => return SendOutcome::Retryable(e.to_string()),
+        Err(_) => return SendOutcome::Retryable("Не удалось проверить адрес Web Push".into()),
     };
     let auth_hdr = match build_vapid_auth_header(cfg, &url) {
         Ok(v) => v,
-        Err(e) => return SendOutcome::Retryable(e.to_string()),
+        Err(_) => return SendOutcome::Retryable("Не удалось подписать Web Push".into()),
     };
     let resp = match client
         .post(url)
         .header(header::AUTHORIZATION, auth_hdr)
         .header(header::CONTENT_ENCODING, "aes128gcm")
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header("TTL", ttl_secs.clamp(60, 2_419_200).to_string())
+        .header("TTL", ttl_secs.clamp(1, 2_419_200).to_string())
         .header("Urgency", urgency)
         .body(encrypted)
         .send()
         .await
     {
         Ok(r) => r,
-        Err(e) => return SendOutcome::Retryable(e.to_string()),
+        Err(e) => return SendOutcome::Retryable(e.without_url().to_string()),
     };
 
     let status = resp.status();
@@ -505,16 +505,15 @@ async fn send_single_push(
     } else if status.as_u16() == 404 || status.as_u16() == 410 {
         SendOutcome::Gone(format!("Push endpoint отозван браузером ({status})"))
     } else if status.as_u16() == 400 || status.as_u16() == 403 {
-        let snippet = resp.text().await.unwrap_or_default();
-        let short: String = snippet.chars().take(160).collect();
-        SendOutcome::Retryable(format!("Push rejected {status}: {short}"))
+        // The endpoint is controlled by a subscriber. Never persist its response body.
+        SendOutcome::Retryable(format!("Push rejected {status}"))
     } else {
         SendOutcome::Retryable(format!("Push шлюз вернул HTTP {status}"))
     }
 }
 
-fn in_quiet_hours_local(utc_hour: u8, tz_offset_min: i16, q_start: i16, q_end: i16) -> bool {
-    let total_mins = (utc_hour as i32) * 60 + tz_offset_min as i32;
+fn in_quiet_hours_local(utc_minute: i32, tz_offset_min: i16, q_start: i16, q_end: i16) -> bool {
+    let total_mins = utc_minute + tz_offset_min as i32;
     let local_hour = ((total_mins.rem_euclid(1440)) / 60) as i16;
     if q_start == q_end {
         false
@@ -539,16 +538,26 @@ pub async fn process_outbox_batch(state: &AppState) -> usize {
     .await;
 
     let rows = sqlx::query(
-        "WITH picked AS (
+        "WITH expired AS (
+             SELECT id FROM web_push_outbox
+             WHERE state IN ('pending','failed') AND attempts < 6 AND next_retry_at<=now()
+               AND created_at + make_interval(secs=>ttl_secs) <= now()
+             ORDER BY next_retry_at,id LIMIT 128 FOR UPDATE SKIP LOCKED
+         ), discarded AS (
+             UPDATE web_push_outbox SET state='skipped',last_error='Истёк срок доставки'
+             WHERE id IN (SELECT id FROM expired)
+         ), picked AS (
              SELECT o0.id
              FROM web_push_outbox o0
              JOIN web_push_subscriptions s0 ON s0.id = o0.subscription_id
              WHERE push_allowed(o0.user_id,o0.category) AND s0.user_id=o0.user_id AND o0.state IN ('pending', 'failed')
                AND o0.attempts < 6
+               AND o0.created_at + make_interval(secs=>o0.ttl_secs) > now()
                AND o0.next_retry_at <= now()
                AND s0.revoked_at IS NULL
+               AND (o0.reminder_key IS NULL OR current_reminder(o0.reminder_key,o0.user_id))
              ORDER BY CASE o0.urgency WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
-                      o0.next_retry_at ASC
+                      o0.next_retry_at ASC, o0.id
              FOR UPDATE OF o0 SKIP LOCKED
              LIMIT $1
          )
@@ -560,7 +569,7 @@ pub async fn process_outbox_batch(state: &AppState) -> usize {
          LEFT JOIN user_notification_prefs pref ON pref.user_id = o2.user_id
          WHERE o.id = p.id
          RETURNING o.id, o.subscription_id, o.category, o.urgency,
-                   o.title, o.body, o.url, o.tag, o.ttl_secs, o.is_broadcast, o.attempts,
+                   o.title, o.body, o.url, o.tag, o.ttl_secs - floor(extract(epoch FROM now()-o.created_at))::int, o.is_broadcast, o.attempts,
                    s.endpoint, s.p256dh, s.auth_secret,
                    COALESCE(pref.quiet_hours_enabled, TRUE),
                    COALESCE(pref.quiet_start_hour, $2),
@@ -588,7 +597,8 @@ pub async fn process_outbox_batch(state: &AppState) -> usize {
     .unwrap_or_default();
 
     let count = rows.len();
-    let utc_hour = time::OffsetDateTime::now_utc().hour();
+    let now = time::OffsetDateTime::now_utc();
+    let utc_minute = i32::from(now.hour()) * 60 + i32::from(now.minute());
 
     stream::iter(rows.into_iter().map(
         |(
@@ -620,7 +630,7 @@ pub async fn process_outbox_batch(state: &AppState) -> usize {
                 if is_broadcast
                     && urgency != "high"
                     && quiet_on
-                    && in_quiet_hours_local(utc_hour, tz_off, q_start, q_end)
+                    && in_quiet_hours_local(utc_minute, tz_off, q_start, q_end)
                 {
                     let _ = sqlx::query(
                         "UPDATE web_push_outbox
@@ -796,10 +806,12 @@ mod tests {
     #[test]
     fn quiet_hours_handles_midnight_wrap() {
         // UTC 20:00 + 180 min (MSK) = 23:00 -> inside [22..9)
-        assert!(in_quiet_hours_local(20, 180, 22, 9));
+        assert!(in_quiet_hours_local(20 * 60, 180, 22, 9));
         // UTC 12:00 + 180 min (MSK) = 15:00 -> outside [22..9)
-        assert!(!in_quiet_hours_local(12, 180, 22, 9));
+        assert!(!in_quiet_hours_local(12 * 60, 180, 22, 9));
+        assert!(in_quiet_hours_local(16 * 60 + 30, 330, 22, 9));
+        assert!(!in_quiet_hours_local(16 * 60 + 29, 330, 22, 9));
         // Equal start/end disables quiet window
-        assert!(!in_quiet_hours_local(20, 180, 9, 9));
+        assert!(!in_quiet_hours_local(20 * 60, 180, 9, 9));
     }
 }

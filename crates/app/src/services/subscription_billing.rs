@@ -594,8 +594,14 @@ pub async fn charge_claimed_renewals(state: &AppState) -> Result<()> {
            AND s.auto_renew = TRUE
            AND s.status IN ('active', 'trialing')
            AND s.payment_token_cipher IS NOT NULL
+           AND s.payment_provider=i.provider AND s.mandate_amount=i.amount_kopecks
+           AND i.period_start=s.current_period_end AND i.period_start<=now() AND i.period_end>now()
+           AND i.receipt_lines IS NOT NULL AND commerce_allowed(s.seller_id,0)
+           AND EXISTS (SELECT FROM module_subscription_plans p WHERE p.id=s.plan_id AND p.enabled
+             AND p.seller_id=s.seller_id AND p.interval_unit=s.mandate_interval AND p.price_kopecks=i.amount_kopecks
+             AND (p.support_kopecks=0 OR p.support_schedule IS NOT NULL))
            AND NOT EXISTS (SELECT 1 FROM renewal_dispatch d WHERE d.invoice_id = i.id)
-         ORDER BY i.created_at
+         ORDER BY i.created_at,i.id
          LIMIT 8",
     ).bind(&source).bind(&state.config.cloudpayments_public_id).bind(state.config.cloudpayments_mode=="test")
     .fetch_all(&state.db)
@@ -604,14 +610,30 @@ pub async fn charge_claimed_renewals(state: &AppState) -> Result<()> {
     for (invoice_id, sub_id, buyer_id, amount_kopecks, email, token_cipher, receipt_payload) in candidates {
         let mut tx = state.db.begin().await?;
         if crate::routes::mspos::mode(&mut tx,state).await.ok().as_ref()!=Some(&source) {break}
-        let req_id: Option<Uuid> = sqlx::query_scalar("SELECT claim_renewal($1)")
+        let req_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT claim_renewal($1) FROM subscription_policy
+             WHERE id=1 AND mode='autopay' AND revision=$2 FOR SHARE",
+        )
             .bind(invoice_id)
-            .fetch_one(&mut *tx)
-            .await?;
-        tx.commit().await?;
+            .bind(policy.revision)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
         let Some(request_id) = req_id else {
             continue;
         };
+        // claim_renewal holds the subscription lock. Roll back the reservation
+        // if the mandate token changed since candidate selection.
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM module_subscriptions WHERE id=$1 AND payment_token_cipher=$2)",
+        )
+        .bind(sub_id)
+        .bind(&token_cipher)
+        .fetch_one(&mut *tx)
+        .await? {
+            continue;
+        }
+        tx.commit().await?;
 
         let token_bytes = match oauth_secret::open(&token_cipher, &token_aad(sub_id)) {
             Ok(b) => b,
@@ -934,8 +956,11 @@ pub async fn schedule_upcoming_and_dunning_notices(state: &AppState) -> Result<(
     let base = state.config.primary_origin.as_str().trim_end_matches('/');
 
     let mut pushed_any = false;
+    // Keep each bounded claim and its outbox writes atomic across replicas.
+    // No network calls while subscription rows are locked.
 
     if matches!(policy.reminders.as_str(),"all"|"before") && policy.remind_before_days > 0 {
+        let mut tx = state.db.begin().await?;
         let upcoming: Vec<(Uuid, Uuid, String, String, String, i64, String, bool, String)> = sqlx::query_as(
             "SELECT s.id, s.buyer_id, u.email, m.title, p.title, s.price_kopecks,
                     to_char(s.current_period_end AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY'),
@@ -954,10 +979,10 @@ pub async fn schedule_upcoming_and_dunning_notices(state: &AppState) -> Result<(
                  WHERE n.dedupe_key = 'upcoming:' || s.id::text || ':' || to_char(s.current_period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD')
                )
              ORDER BY s.current_period_end
-             LIMIT 32",
+             LIMIT 32 FOR UPDATE OF s SKIP LOCKED",
         )
         .bind(policy.remind_before_days as i32)
-        .fetch_all(&state.db)
+        .fetch_all(&mut *tx)
         .await?;
 
         for (sub_id, buyer_id, email, m_title, p_title, price_k, end_date, auto_renew, key_row) in upcoming {
@@ -980,9 +1005,8 @@ pub async fn schedule_upcoming_and_dunning_notices(state: &AppState) -> Result<(
             let body = format!(
                 "Здравствуйте!\n\nТариф: {p_title} ({m_title})\nОкончание оплаченного периода: {end_date}\n{action_line}\n\nМир OpenCart"
             );
-            let mut tx = state.db.begin().await?;
             enqueue_notice(&mut tx, sub_id, None, "upcoming_renewal", &email, &subject, &body, &key_row).await?;
-            let _ = crate::services::notifications_hub::enqueue_subscription_tx(
+            crate::services::notifications_hub::enqueue_subscription_tx(
                 &mut tx,
                 buyer_id,
                 "info",
@@ -991,17 +1015,21 @@ pub async fn schedule_upcoming_and_dunning_notices(state: &AppState) -> Result<(
                 "/account#subscriptions",
                 &key_row,
             )
-            .await;
-            tx.commit().await?;
+            .await?;
             pushed_any = true;
         }
+        tx.commit().await?;
     }
 
-    if !matches!(policy.reminders.as_str(),"all"|"failures") || policy.dunning_days.is_empty(){return Ok(())}
+    if !matches!(policy.reminders.as_str(),"all"|"failures") || policy.dunning_days.is_empty(){
+        if pushed_any { crate::services::web_push::wake_worker(); }
+        return Ok(());
+    }
     // Dunning follow-up notices (T+1 / T+3 / T+5) while past_due.
+    let mut tx = state.db.begin().await?;
     let due_dunning: Vec<(Uuid, Uuid, Option<Uuid>, String, String, String, i64, i32, String)> = sqlx::query_as(
         "SELECT s.id, s.buyer_id,
-                (SELECT i.id FROM subscription_invoices i WHERE i.subscription_id = s.id AND i.status IN ('failed', 'pending') ORDER BY i.created_at DESC LIMIT 1),
+                (SELECT i.id FROM subscription_invoices i WHERE i.subscription_id = s.id AND i.voided_at IS NULL AND i.period_start=s.current_period_end AND i.status IN ('failed', 'pending') ORDER BY i.created_at DESC LIMIT 1),
                 u.email, m.title, p.title, s.price_kopecks, s.dunning_attempts,
                 to_char(coalesce(s.grace_until, s.current_period_end) AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY')
          FROM module_subscriptions s
@@ -1009,14 +1037,16 @@ pub async fn schedule_upcoming_and_dunning_notices(state: &AppState) -> Result<(
          JOIN modules m ON m.id = s.module_id
          JOIN users u ON u.id = s.buyer_id
          WHERE s.status = 'past_due'
+           AND s.dunning_attempts BETWEEN 0 AND $1 - 1
            AND s.next_dunning_at IS NOT NULL
            AND s.next_dunning_at <= now()
            AND (s.grace_until IS NULL OR s.grace_until > now())
            AND u.email IS NOT NULL AND u.email <> ''
          ORDER BY s.next_dunning_at
-         LIMIT 24",
+         LIMIT 24 FOR UPDATE OF s SKIP LOCKED",
     )
-    .fetch_all(&state.db)
+    .bind(policy.dunning_days.len() as i32)
+    .fetch_all(&mut *tx)
     .await?;
 
     for (sub_id, buyer_id, inv_id, email, m_title, p_title, price_k, attempts, grace_date) in due_dunning {
@@ -1034,9 +1064,8 @@ pub async fn schedule_upcoming_and_dunning_notices(state: &AppState) -> Result<(
         let key = format!("dunning:{sub_id}:{inv_id:?}:{next_step}");
         if attempts<0 || attempts as usize >= policy.dunning_days.len(){continue}
         let days_gap:i32 = policy.dunning_days.get(next_step as usize).map(|d| i32::from(*d-policy.dunning_days[attempts as usize])).unwrap_or(0);
-        let mut tx = state.db.begin().await?;
         enqueue_notice(&mut tx, sub_id, inv_id, "payment_failed", &email, &subject, &body, &key).await?;
-        let _ = crate::services::notifications_hub::enqueue_subscription_tx(
+        crate::services::notifications_hub::enqueue_subscription_tx(
             &mut tx,
             buyer_id,
             "warning",
@@ -1045,7 +1074,7 @@ pub async fn schedule_upcoming_and_dunning_notices(state: &AppState) -> Result<(
             &rel_href,
             &key,
         )
-        .await;
+        .await?;
         if days_gap > 0 {
             sqlx::query(
                 "UPDATE module_subscriptions SET dunning_attempts = $2, next_dunning_at = now() + make_interval(days => $3), updated_at = now() WHERE id = $1",
@@ -1064,9 +1093,9 @@ pub async fn schedule_upcoming_and_dunning_notices(state: &AppState) -> Result<(
             .execute(&mut *tx)
             .await?;
         }
-        tx.commit().await?;
         pushed_any = true;
     }
+    tx.commit().await?;
     if pushed_any {
         crate::services::web_push::wake_worker();
     }
@@ -1084,7 +1113,7 @@ pub async fn dispatch_notices(state: &AppState) -> Result<()> {
          SET attempts = attempts + 1,lease_until=now()+interval '10 minutes'
          WHERE id IN (
            SELECT id FROM subscription_notices
-           WHERE state = 'pending' AND (lease_until IS NULL OR lease_until<now()) AND attempts < 5 AND (kind NOT IN ('upcoming_renewal','payment_failed') OR EXISTS (SELECT FROM subscription_policy WHERE reminders='all' OR reminders='failures' AND kind='payment_failed' OR reminders='before' AND kind='upcoming_renewal'))
+           WHERE state = 'pending' AND (lease_until IS NULL OR lease_until<now()) AND attempts < 5 AND (kind NOT IN ('upcoming_renewal','payment_failed') OR current_reminder(dedupe_key,NULL))
            ORDER BY created_at
            LIMIT 12
            FOR UPDATE SKIP LOCKED
