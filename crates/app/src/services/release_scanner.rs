@@ -920,11 +920,10 @@ pub fn scan_zip_bytes(bytes: &[u8]) -> ScanReport {
         }
 
         let is_php = trimmed_lower.ends_with(".php") || trimmed_lower.ends_with(".phtml");
-        let is_ocmod_xml = trimmed_lower == "install.xml"
-            || trimmed_lower.ends_with("/install.xml")
+        let is_ocmod_xml = super::archive_rules::install_xml(&trimmed_lower)
             || trimmed_lower.ends_with(".ocmod.xml");
         let is_install_json =
-            trimmed_lower == "install.json" || trimmed_lower.ends_with("/install.json");
+            super::archive_rules::install_json(&trimmed_lower);
         let is_xml = trimmed_lower.ends_with(".xml");
 
         if is_php {

@@ -1157,18 +1157,7 @@ pub async fn module_detail(
     let canonical = crate::i18n::PAGE.try_with(|page| page.canonical.clone()).unwrap_or_default();
     let canonical = state.config.primary_origin.join(&if canonical.is_empty() { format!("/module/{slug}") } else { canonical }).map_err(anyhow::Error::from)?;
     let image_urls: Vec<_> = images.iter().take(6).filter_map(|image| canonical.join(&image.stage).ok()).collect();
-    let social_image = module.cover_url.as_deref().and_then(|path| {
-        if module.cover_social_ready && let Some((media_id, _)) = media::image_location(path) {
-            return Some(media::social_preview_url(media_id));
-        }
-        path.strip_prefix("/static/products/")
-            .and_then(|name| name.strip_suffix(".avif"))
-            .and_then(|name| {
-                let social_path = format!("/static/social/{name}.jpg");
-                let asset = asset_url(&social_path);
-                (asset != social_path).then(|| asset.to_owned())
-            })
-    }).and_then(|path| canonical.join(&path).ok())
+    let social_image = social_cover(module.cover_url.as_deref(),module.cover_social_ready).and_then(|path| canonical.join(&path).ok())
     .or_else(|| image_urls.first().cloned()).map(|url| url.to_string()).unwrap_or_default();
     let origin_base = state.config.primary_origin.as_str().trim_end_matches('/');
     let identity = format!("{}#software-{id}", state.config.primary_origin.as_str());
@@ -2299,4 +2288,19 @@ mod gallery_tests {
         assert!(desc.contains("1990 ₽"));
         assert!(desc.chars().count() <= 180);
     }
+}
+
+pub(super) fn social_cover(cover:Option<&str>,ready:bool)->Option<String>{
+cover.and_then(|path| {
+        if ready && let Some((media_id, _)) = media::image_location(path) {
+            return Some(media::social_preview_url(media_id));
+        }
+        path.strip_prefix("/static/products/")
+            .and_then(|name| name.strip_suffix(".avif"))
+            .and_then(|name| {
+                let social_path = format!("/static/social/{name}.jpg");
+                let asset = asset_url(&social_path);
+                (!name.contains('/') && !name.is_empty()).then(|| asset.to_owned())
+            })
+    })
 }

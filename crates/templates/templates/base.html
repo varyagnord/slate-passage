@@ -68,6 +68,8 @@
   <script src="{{ "/static/js/pwa-push.js"|asset }}" defer fetchpriority="low"></script>
   <script defer src="{{ "/static/js/module-cards.min.js"|asset }}"></script>
   <script defer src="{{ "/static/js/basket.js"|asset }}"></script>
+  <link rel="stylesheet" href="{{ "/static/css/favorites.css"|asset }}">
+  <script defer src="{{ "favorites.js"|favorite_asset }}" data-qr="{{ "/static/js/favorite-qr.min.js"|asset }}" data-panel="{{ "favorite-panel.js"|favorite_asset }}"></script>
   {% block head_scripts %}{% endblock %}
   <script src="{{ "/static/js/navigation.js"|asset }}" defer data-peer="{% if page.on_docs %}{{ page.market_origin }}{% else %}{{ page.docs_origin }}{% endif %}" data-search-src="{{ "/static/js/module-search.js"|asset }}"{% if !page.vitals_group().is_empty() %} data-vitals-page="{{ page.vitals_group() }}" data-vitals-src="{{ "/static/js/web-vitals.js"|asset }}" data-analytics-src="{{ "/static/js/promotion-analytics.js"|asset }}"{% endif %}></script>
 </head>
@@ -101,6 +103,7 @@
           </div>
         </details>
         {% endif %}
+        <a class="fav-heart fav-head" href="{{ marketplace }}{{ header_locale_prefix }}/favorites" aria-label="{{ "Избранное"|tr }}" title="{{ "Избранное"|tr }}"><span data-fav-count hidden></span></a>
         <a href="{{ marketplace }}{{ header_locale_prefix }}/cart" aria-label="{{ "Корзина"|tr }}" class="relative inline-grid size-11 shrink-0 place-items-center rounded-xl hover:bg-blue-50 hover:text-blue-700">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h3l3 13h11l3-9H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></svg>
           <span hidden data-cart-count class="absolute end-0 top-0 rounded-full bg-blue-700 px-1.5 text-xs font-bold text-white"></span>

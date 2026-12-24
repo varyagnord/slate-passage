@@ -14,7 +14,7 @@
       <div class="forum-question-top">
         <span class="forum-avatar forum-avatar-lg" aria-hidden="true">{% if t.photo.is_empty() %}{{ t.author_initial }}{% else %}<img class="profile-thumb" alt="" loading="lazy" src="/photos/{{ t.photo }}?w=64" srcset="/photos/{{ t.photo }}?w=96 2x" width="36" height="36">{% endif %}</span>
         <div class="min-w-0 flex-1">
-          <h1>{{ t.title }}</h1>
+          <h1>{{ t.title }}</h1><button type="button" class="fav-later" data-bookmark>＋ {{ "Сохранить"|tr }}</button> <button type="button" class="fav-later" data-share="">↗ {{ "Поделиться"|tr }}</button>
           <p class="forum-meta">
             <strong>{{ t.author }}</strong> · {{ t.author_role|tr }} · {{ t.date }}
             · <span class="tabular-nums">{{ t.views }}</span> {{ "просм."|tr }}

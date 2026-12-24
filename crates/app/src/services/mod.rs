@@ -47,6 +47,7 @@ pub mod indexnow;
 pub mod promotion;
 pub mod cache;
 pub mod release_scanner;
+pub mod archive_rules;
 pub mod voice_realtime;
 pub mod chat_hub;
 pub mod ai_growth;

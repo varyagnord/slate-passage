@@ -9,6 +9,11 @@
       '; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
     return read().join(',') === list.join(',');
   }
+  window.miroCartAdd = slugs => {
+    const list=[...new Set([...read(), ...slugs])];
+    if(list.length>12 || !list.every(valid) || !save(list)) return false;
+    draw();return true;
+  };
   function draw() {
     const items = read();
     for (const badge of document.querySelectorAll('[data-cart-count]')) {
@@ -36,6 +41,7 @@
       draw();
     }
     if (remove && save(items.filter(s => s !== remove.dataset.remove))) {
+      if (remove.dataset.deferred) { location.reload(); return; }
       if (remove.dataset.cart) { location.assign(remove.dataset.cart); return; }
       draw();
       refreshCart();

@@ -69,6 +69,13 @@ function display(r,format='card',edit=false){
    link.append(cover(r),details(r),side)
  }
  box.append(link);
+ if(!edit&&format==='card'&&home===location.origin){
+   const tools=el('span','fav-actions'),fav=el('button','fav-heart'),share=el('button','',tr('Поделиться')+' ↗');
+   fav.type=share.type='button';fav.dataset.fav=r.slug;fav.setAttribute('aria-label',tr('В избранное')+' · '+r.title);
+   share.dataset.share=path(r);share.dataset.title=r.title;
+   tools.append(fav,share);box.append(tools);
+   queueMicrotask(()=>document.dispatchEvent(new Event('miro:cards')));
+ }
  if(!edit&&format==='card'&&/^https:\/\//.test(r.demo)){
    const demo=el('a','mc-demo',tr('Демо')+' ↗');demo.href=r.demo;demo.target='_blank';demo.rel='noopener noreferrer nofollow';box.append(demo)
  }

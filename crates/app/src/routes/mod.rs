@@ -47,6 +47,7 @@ pub mod chat;
 pub mod chat_bridge;
 pub(crate) mod cloud_checkout;
 mod basket;
+pub(crate) mod favorites;
 mod cloud_refunds;
 mod cp_credits;
 pub(crate) mod customer;
@@ -484,6 +485,8 @@ pub fn main_router(state: AppState) -> Router {
             "/checkout/{slug}",
             get(payments::checkout).post(payments::submit),
         )
+        .route("/favorites", get(favorites::page))
+        .route("/api/favorites", axum::routing::post(favorites::api).layer(DefaultBodyLimit::max(98304)))
         .route("/cart", get(basket::show).post(basket::place).layer(DefaultBodyLimit::max(32768)))
         .route("/checkout/demo/{id}", get(payments::result))
         .route(

@@ -98,6 +98,13 @@ pub mod filters {
     }
 
     #[askama::filter_fn]
+    pub fn favorite_asset(name: &str, values: &dyn Values) -> askama::Result<String> {
+        let lang = language(values);
+        let path = if lang == "ru" { format!("/static/js/{name}") }
+            else { format!("/static/js/fav-lang/{lang}/{name}") };
+        Ok(super::asset_url(&path).to_owned())
+    }
+    #[askama::filter_fn]
     pub fn asset(value: &str, _: &dyn askama::Values) -> askama::Result<String> {
         Ok(super::asset_url(value).to_owned())
     }
@@ -2349,3 +2356,7 @@ pub struct AdminStorageTemplate {
     pub backup_runs: Vec<AdminStorageBackupRunRow>,
     pub audit_log: Vec<AdminStorageAuditRow>,
 }
+
+#[derive(Template)]
+#[template(path="favorites.html")]
+pub struct Favorites { pub lang:String }

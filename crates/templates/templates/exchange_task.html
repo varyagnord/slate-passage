@@ -11,7 +11,7 @@
           <p class="text-xs font-mono text-(--muted) tabular-nums">
             {{ "Заказчик:"|tr }} {% if !buyer_photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ buyer_photo }}?w=32" srcset="/photos/{{ buyer_photo }}?w=64 2x" width="25" height="25">{% endif %}{{ buyer_name }}{% if oc_version!="Не указана" %} · {{ oc_version }}{% endif %}{% if php_version!="Не указана" %} · {{ php_version }}{% endif %}{% if !theme_name.is_empty() %} · {{ theme_name }}{% endif %} {{ "· Срок:"|tr }} {{ deadline_days }} {{ "дн. ·"|tr }} {{ created_at }}
           </p>
-          <h1 class="text-2xl font-bold text-(--ink) leading-snug">{{ title }}</h1>
+          <h1 class="text-2xl font-bold text-(--ink) leading-snug">{{ title }}</h1>{% if !is_private_nda && !page.noindex %}<button type="button" class="fav-later" data-bookmark>＋ {{ "Сохранить"|tr }}</button> <button type="button" class="fav-later" data-share="">↗ {{ "Поделиться"|tr }}</button>{% endif %}
         </div>
         <span class="font-mono text-lg font-extrabold text-(--ink) tabular-nums whitespace-nowrap shrink-0 sm:text-right">
           {{ budget_min }} – {{ budget_max }}

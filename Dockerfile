@@ -4,7 +4,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY crates/templates ./crates/templates
-COPY scripts/import-manifest.mjs scripts/build-writing.mjs scripts/module-cards.mjs scripts/compose-tools.mjs scripts/writing-labels.json scripts/writing.mjs scripts/symbols.mjs scripts/unicode-license.txt scripts/forum-highlight.mjs scripts/precompress-assets.mjs scripts/fingerprint-assets.mjs scripts/build-image-editor.mjs scripts/exchange-brief.mjs scripts/media-editor.mjs scripts/media-avif.mjs scripts/compressible-extensions.txt ./scripts/
+COPY scripts/build-favorite-locales.mjs scripts/favorite-qr.mjs scripts/zip-worker.mjs scripts/import-manifest.mjs scripts/build-writing.mjs scripts/module-cards.mjs scripts/compose-tools.mjs scripts/writing-labels.json scripts/writing.mjs scripts/symbols.mjs scripts/unicode-license.txt scripts/forum-highlight.mjs scripts/precompress-assets.mjs scripts/fingerprint-assets.mjs scripts/build-image-editor.mjs scripts/exchange-brief.mjs scripts/media-editor.mjs scripts/media-avif.mjs scripts/compressible-extensions.txt ./scripts/
 RUN --mount=type=cache,id=miro-assets-v1,target=/var/cache/miro-assets \
     MIRO_ASSET_CACHE=/var/cache/miro-assets npm run build
 
@@ -104,6 +104,10 @@ COPY --from=assets /app/crates/templates/static /app/static
 # Generate JPEGs once, without affecting AVIF delivery on the storefront.
 RUN set -eu; for file in /app/static/editorial/*.avif /app/static/products/*.avif; do \
     avifdec -j 2 -q 90 "$file" "${file%.avif}-social.jpg" >/dev/null; \
+    case "$file" in /app/static/products/*) \
+      base=${file##*/}; social=/app/static/social/${base%.avif}.jpg; \
+      if [ ! -s "$social" ]; then magick "${file%.avif}-social.jpg" -resize 1200x630 -background white -gravity center -extent 1200x630 -quality 88 "$social"; fi;; \
+    esac; \
     done
 RUN install -d -o appuser -g appuser /app/storage/public/images /app/storage/incoming /app/releases /app/monitor
 ENV STATIC_DIR=/app/static

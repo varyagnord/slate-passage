@@ -23,6 +23,7 @@
 <output class="w-6 text-center font-bold" data-count>1</output>
 <button type="button" class="size-11 cursor-pointer text-xl disabled:opacity-30" data-more aria-label="Добавить лицензию · {{ line.product.title }}">+</button></div>
 <strong data-subtotal class="min-w-20 text-right tabular-nums">{{ line.product.price }}</strong>
+{% if !preview %}<button type="button" class="fav-later" data-later="{{ line.product.slug }}">{{ "Отложить"|tr }}</button>{% endif %}
 <button class="size-11 cursor-pointer rounded-xl text-xl hover:bg-red-50 hover:text-red-700" type="button" data-remove="{{ line.product.slug }}" data-cart="{{ ""|locale_prefix }}/cart{% if preview %}?preview{% endif %}" aria-label="Удалить · {{ line.product.title }}">×</button></div>
 </div>
 <div class="mt-4 grid gap-2" data-slots></div>

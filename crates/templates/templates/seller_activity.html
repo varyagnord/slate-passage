@@ -6,6 +6,7 @@
 {% include "workspace_nav.html" %}
 {% block report %}
 <section id="author-report" class="space-y-4 wrap-anywhere">
+  {% if !id.is_empty() %}<div data-fav-seller="{{ id }}"></div>{% endif %}
   {% if !id.is_empty() %}<a class="admin-link" href="{{ "/seller/modules"|local_path }}?from={{ start }}&amp;to={{ end }}">← {{ "Мои модули"|tr }}</a>{% endif %}
   <header class="flex flex-wrap items-center justify-between gap-3">
     <h1 class="text-2xl font-bold tracking-tight sm:text-4xl">{{ title|tr }}</h1>
@@ -64,6 +65,7 @@
         <a href="{{ ""|locale_prefix }}/seller/modules/{{ row.id }}/statistics?from={{ start }}&amp;to={{ end }}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16v-5m6 5V6m6 10V2"/></svg>{{ "Статистика"|tr }}<span class="sr-only"> {{ row.title }}</span></a>
         <a href="{{ ""|locale_prefix }}/seller/modules/{{ row.id }}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3 13 10-10 4 4L7 17l-5 1zM11 5l4 4"/></svg>{{ "Изменить"|tr }}<span class="sr-only"> {{ row.title }}</span></a>
       </div>
+      <div class="col-span-full min-w-0 text-sm" data-fav-seller="{{ row.id }}"></div>
     </article>
     {% else %}<p class="p-5">{{ "Здесь появятся созданные вами модули."|tr }}</p>{% endfor %}
   </div>

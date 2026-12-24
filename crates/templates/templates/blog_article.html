@@ -9,7 +9,7 @@
 <div class="mx-auto max-w-3xl space-y-8">
   <article lang="{{ article_lang }}" class="pb-6">
     <div class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600"><time class="tabular-nums">{{ published }}</time><span>· {{ minutes }} {{ "мин чтения"|tr }}</span>{% if !author_slug.is_empty() %}<a class="font-medium text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/authors/{{ author_slug }}" hx-preload="mousedown">{{ author }}</a>{% else %}<span>{{ author }}</span>{% endif %}</div>
-    <h1 class="mt-3 text-balance text-3xl font-bold tracking-tight text-slate-900 sm:text-5xl">{{ title }}</h1>
+    <h1 class="mt-3 text-balance text-3xl font-bold tracking-tight text-slate-900 sm:text-5xl">{{ title }}</h1><button type="button" class="fav-later" data-bookmark>＋ {{ "Сохранить"|tr }}</button> <button type="button" class="fav-later" data-share="">↗ {{ "Поделиться"|tr }}</button>
     <p class="mt-4 mb-6 text-lg leading-relaxed text-slate-700">{{ excerpt }}</p>
     {% if !cover.is_empty() %}<img src="{{ cover }}" alt="" width="1440" height="810" fetchpriority="high" class="w-full aspect-video rounded-2xl object-cover mb-8">{% endif %}
     <div class="prose article-prose max-w-none text-base leading-relaxed sm:text-lg text-slate-800" hx-ignore>{{ content|safe }}</div>

@@ -12,7 +12,7 @@
   </div>
   <ul class="surface divide-y divide-slate-200">
     {% for row in rows %}
-    <li><a class="flex min-h-12 flex-wrap items-center justify-between gap-2 py-2 hover:underline" href="{{ prefix }}/{{ row.id }}"><strong>{{ row.title }}</strong><span class="text-sm text-slate-600">{{ row.status }}</span></a></li>
+    <li><a class="flex min-h-12 flex-wrap items-center justify-between gap-2 py-2 hover:underline" href="{{ prefix }}/{{ row.id }}"><strong>{{ row.title }}</strong><span class="text-sm text-slate-600">{{ row.status }}</span></a>{% if prefix == "/seller/modules" %}<div data-fav-seller="{{ row.id }}"></div>{% endif %}</li>
     {% else %}
     <li class="py-6 space-y-3">
       <p class="font-semibold text-(--ink)">Здесь появятся созданные или перенесённые модули.</p>

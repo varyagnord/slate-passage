@@ -1705,6 +1705,19 @@
     const fileErrors = [];
     const decoder = new TextDecoder('utf-8', { fatal: true });
     let zipMod = null;
+    const analyze = async file => {
+      if (window.Worker && box.dataset.worker) {
+        let worker;
+        try {
+          worker = new Worker(box.dataset.worker, {type:"module"});
+          const result = await new Promise((resolve,reject)=>{worker.onmessage=e=>resolve(e.data);worker.onerror=reject;worker.postMessage(file)});
+          if (result.error) throw new RangeError(result.error);
+          return result;
+        } catch(e) { if(e instanceof RangeError) throw e; } finally {worker?.terminate()}
+      }
+      zipMod ??= await import(box.dataset.zip);
+      return zipMod.packageFiles(file);
+    };
     for (const f of files) {
       try {
         const isZip = /\.zip$/i.test(f.name);
@@ -1713,8 +1726,7 @@
         if (!isZip && isHtml && f.size > 3 * 1024 * 1024) throw Error('size_limit_html');
         if (!isZip && !isHtml && f.size > 524288) throw Error('size_limit');
         if (isZip) {
-          zipMod = zipMod || (await import(box.dataset.zip));
-          const pkg = await zipMod.packageFiles(f);
+          const pkg = await analyze(f);
           if (seq !== revision) return;
           const text = decoder.decode(pkg.bytes);
           if (pkg.kind === 'manifest') {

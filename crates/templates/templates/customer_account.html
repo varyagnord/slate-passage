@@ -28,6 +28,7 @@
   {% if let Some(slug) = checkout %}<a class="primary-button" href="/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }}</a>{% endif %}
   <nav class="buyer-tabs" aria-label="{{ "Разделы кабинета"|tr }}">
     <a href="#library">{{ "Модули"|tr }}</a>
+    <a href="{{ ""|locale_prefix }}/favorites">{{ "Избранное"|tr }}</a>
     <a href="#orders">{{ "Заказы"|tr }}</a>
     {% if !licenses.is_empty() || !domain_pairs.is_empty() %}<a href="#licenses">{{ "Лицензии"|tr }}</a>{% endif %}
     {% if !subscriptions.is_empty() %}<a href="#subscriptions">{{ "Подписки"|tr }}</a>{% endif %}

@@ -17,6 +17,9 @@ self.onmessage = async ({ data: { file, wasmUrl, parallel, privateShot=false, qu
       probeCanvas.getContext('2d').fillRect(0, 0, 2, 2);
       native=(await probeCanvas.convertToBlob({type:'image/avif',quality:1})).type==='image/avif';
     }catch{ /* No native encoder. */ }
+    // A small public file without a native encoder is always passed through.
+    // Avoid allocating pixel buffers and reading back the canvas in that case.
+    if (!native && !privateShot && file.size < 1024 * 1024) return self.postMessage(null);
     let reference,context;
     if(privateShot&&!native&&scale>=0.5&&scale<1)reference=acceleratedResize(bitmap,canvas.width,canvas.height);
     if(!reference){
@@ -45,7 +48,7 @@ self.onmessage = async ({ data: { file, wasmUrl, parallel, privateShot=false, qu
       if (candidate.type !== 'image/avif') return self.postMessage(null);
     } else {
       // The compressed encoder itself costs about 0.8 MiB on a cold connection.
-      if (!privateShot && file.size < 1024 * 1024) return self.postMessage(null);
+
       const threaded=privateShot && parallel && self.crossOriginIsolated && typeof SharedArrayBuffer==='function';
       const encoder = threaded ? await parallelEncoder(parallel) : await createEncoder({ locateFile: () => wasmUrl });
       const bytes = encoder.encode(new Uint8Array(reference.buffer), canvas.width, canvas.height, {

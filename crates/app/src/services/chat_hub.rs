@@ -38,6 +38,7 @@ pub enum ThreadEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UserLiveEvent {
+    FavoritesChanged,
     UnreadSync {
         dm_unread: i64,
         forum_unread: i64,

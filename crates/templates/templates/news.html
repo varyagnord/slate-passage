@@ -19,7 +19,7 @@
   <article class="surface">
     <p class="mb-2 text-sm text-slate-600">{{ item.date }}</p>
     {% if article %}
-    <h1 class="text-3xl font-bold">{{ item.title }}</h1>
+    <h1 class="text-3xl font-bold">{{ item.title }}</h1><button type="button" class="fav-later" data-bookmark>＋ {{ "Сохранить"|tr }}</button> <button type="button" class="fav-later" data-share="">↗ {{ "Поделиться"|tr }}</button>
     <p class="mt-4 text-lg">{{ item.excerpt }}</p>
     <div class="prose-content mt-6" hx-ignore>{{ item.content_html|safe }}</div>
     {% else %}

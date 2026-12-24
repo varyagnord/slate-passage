@@ -27,3 +27,5 @@ crates/templates/static/.asset-manifest*
 /crates/templates/static/js/symbols.min.js
 /crates/templates/static/js/symbols-*.min.js
 /crates/templates/static/js/module-cards.min.js
+
+crates/templates/static/js/fav-lang/

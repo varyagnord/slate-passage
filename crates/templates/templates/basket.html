@@ -21,6 +21,7 @@
           <div class="mt-1 text-sm text-(--muted)">{{ "Лицензии"|tr }} · 1</div>
         </div>
         <span class="font-bold whitespace-nowrap tabular-nums">{{ item.price }}</span>
+        <button type="button" class="fav-later" data-later="{{ item.slug }}">{{ "Отложить"|tr }}</button>
         <button type="button" class="size-11 shrink-0 cursor-pointer rounded-xl text-xl text-(--muted) hover:bg-red-50 hover:text-red-700" data-remove="{{ item.slug }}" aria-label="{{ "Удалить"|tr }} · {{ item.title }}">×</button>
       </article>
       {% endfor %}

@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}{{ "Избранное"|tr }} · Мир OpenCart{% endblock %}
+{% block seo %}<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-5xl" data-favorites-page data-docs="{{ page.docs_origin }}">
+<a class="admin-link" href="{{ ""|locale_prefix }}/catalog">← {{ "Каталог"|tr }}</a>
+<h1 class="my-5 text-3xl font-bold" id="fav-title">{{ "Избранное"|tr }}</h1>
+<div id="fav-body" aria-live="polite">{{ "Загрузка…"|tr }}</div>
+</section>
+{% endblock %}

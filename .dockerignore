@@ -17,3 +17,5 @@ crates/templates/static/.asset-manifest*
 
 .agents
 tools/miro-fiscal
+
+crates/templates/static/js/fav-lang/

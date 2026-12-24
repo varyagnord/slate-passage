@@ -38,7 +38,7 @@
   </aside>
 
   <article class="min-w-0 rounded-xl border border-(--border) bg-white p-4 sm:p-8">
-    <h1 class="text-2xl font-bold text-slate-900">{{ active_title }}</h1>
+    <h1 class="text-2xl font-bold text-slate-900">{{ active_title }}</h1><button type="button" class="fav-later" data-bookmark>＋ {{ "Сохранить"|tr }}</button> <button type="button" class="fav-later" data-share="">↗ {{ "Поделиться"|tr }}</button>
     <div class="docs-copy prose mt-6 text-slate-700 leading-relaxed" data-doc-content hx-ignore>
       {{ active_html|safe }}
     </div>

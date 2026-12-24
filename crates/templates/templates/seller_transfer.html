@@ -4,7 +4,7 @@
 {% block content %}
 <section class="pe tr-page mx-auto max-w-6xl space-y-6">
   {% include "workspace_nav.html" %}
-  <div class="tr-shell" data-batch hidden id="transfer" data-zip="{{ "/static/js/import-manifest.min.js"|asset }}">
+  <div class="tr-shell" data-batch hidden id="transfer" data-worker="{{ "/static/js/zip-worker.min.js"|asset }}" data-zip="{{ "/static/js/import-manifest.min.js"|asset }}">
     <header class="tr-head">
       <div class="min-w-0">
         <a href="{{ "/seller/modules"|local_path }}" class="pe-back">← Мои модули</a>

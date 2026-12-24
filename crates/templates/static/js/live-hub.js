@@ -180,6 +180,7 @@
       let frame;
       try { frame = JSON.parse(event.data); } catch { return; }
       if (!frame || typeof frame.type !== 'string') return;
+      if (frame.type === 'favorites_changed') { document.dispatchEvent(new Event('miro:favorites')); return; }
       if (frame.type === 'unread_sync') {
         updateCounters(frame);
         if (document.querySelector('[data-notif-bell][open]') && document.getElementById('notif-bell-body') && typeof window.htmx?.ajax === 'function') {

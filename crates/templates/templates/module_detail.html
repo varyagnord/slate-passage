@@ -65,6 +65,7 @@
       {% else if !is_free && downloads.is_empty() %}
       <p class="text-sm text-(--muted)">{{ "Оформление заказа сейчас недоступно."|tr }}</p>
       {% endif %}
+      {% if !is_demo %}<div class="fav-actions"><button type="button" class="fav-heart" data-fav="{{ slug }}" aria-pressed="false"><span>{{ "В избранное"|tr }}</span></button><button type="button" data-share="/module/{{ slug }}">↗ {{ "Поделиться"|tr }}</button></div>{% endif %}
       {% if !subscription_plans.is_empty() %}
       <section class="sub-storefront border-t border-(--border) pt-4 space-y-3" aria-label="{{ "Тарифы подписки и поддержки"|tr }}">
         <div class="flex items-baseline justify-between gap-2">

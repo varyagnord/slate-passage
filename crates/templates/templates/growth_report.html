@@ -3,6 +3,7 @@
 {% block admin_content %}
 <div class="max-w-4xl space-y-6">
   <h1 class="text-3xl font-bold tracking-tight">Рост маркетплейса</h1>
+  {% if staff_owner %}<details data-fav-admin><summary>Избранное и рекомендации</summary></details>{% endif %}
   <p>Сторонние авторы за 30 дней, включая сегодня по Москве. Два последних показателя отражают текущее состояние каталога.</p>
   <dl>{% for (label, value) in metrics %}
     <div class="flex items-baseline justify-between gap-5 border-b border-(--border) py-3"><dt>{{ label }}</dt><dd class="text-xl font-bold tabular-nums">{{ value }}</dd></div>

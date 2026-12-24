@@ -6,7 +6,7 @@ const kinds = new Map([
   ['install.json', 'oc4_json'],
   ['install.xml', 'ocmod_xml'],
 ]);
-export async function packageFiles(blob) {
+export async function packageFiles(blob, chunkSize = 65536) {
   if (blob.size > 32 * 1024 * 1024) throw Error('archive limit');
   const entries = [];
   const files = new Map();
@@ -28,9 +28,9 @@ export async function packageFiles(blob) {
     file.start();
   });
   unzip.register(UnzipInflate);
-  for (let offset = 0; offset < blob.size; offset += 4096) {
-    const chunk = await blob.slice(offset, offset + 4096).arrayBuffer();
-    unzip.push(new Uint8Array(chunk), offset + 4096 >= blob.size);
+  for (let offset = 0; offset < blob.size; offset += chunkSize) {
+    const chunk = await blob.slice(offset, offset + chunkSize).arrayBuffer();
+    unzip.push(new Uint8Array(chunk), offset + chunkSize >= blob.size);
   }
   for (const [name, kind] of kinds) {
     const data = files.get(name);
