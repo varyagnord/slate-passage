@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Host builds only. Leave the caller's global Cargo settings untouched.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$(nproc)}"
+if [[ -z ${RUSTFLAGS+x} && -z ${CARGO_ENCODED_RUSTFLAGS+x} && -z ${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS+x} ]] &&
+   [[ $(uname -sm) == 'Linux x86_64' ]] && command -v ld.mold >/dev/null; then
+    # Cargo does not merge target-specific rustflags with build.rustflags.
+    export RUSTFLAGS="$(python3 -c 'import tomllib; print(" ".join(tomllib.load(open(".cargo/config.toml","rb"))["build"]["rustflags"]))') -C link-arg=-fuse-ld=mold"
+fi
+if command -v sccache >/dev/null && [[ -z ${RUSTC_WRAPPER+x} ]]; then
+    export RUSTC_WRAPPER=sccache
+fi
+# Smaller development objects. Keep release optimisation and incremental workspace builds.
+export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
+exec cargo "$@"

@@ -5,7 +5,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY crates/templates ./crates/templates
 COPY scripts/import-manifest.mjs scripts/build-writing.mjs scripts/module-cards.mjs scripts/compose-tools.mjs scripts/writing-labels.json scripts/writing.mjs scripts/symbols.mjs scripts/unicode-license.txt scripts/forum-highlight.mjs scripts/precompress-assets.mjs scripts/fingerprint-assets.mjs scripts/build-image-editor.mjs scripts/exchange-brief.mjs scripts/media-editor.mjs scripts/media-avif.mjs scripts/compressible-extensions.txt ./scripts/
-RUN npm run build
+RUN --mount=type=cache,id=miro-assets-v1,target=/var/cache/miro-assets \
+    MIRO_ASSET_CACHE=/var/cache/miro-assets npm run build
 
 FROM debian:trixie-slim AS media-tools
 ARG FFMPEG_VERSION=9.1
@@ -62,7 +63,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 FROM chef AS planner
 COPY Cargo.toml Cargo.lock ./
-COPY crates ./crates
+# Assets are built separately. CSS and JS edits must not invalidate Rust.
+COPY --exclude=templates/static crates ./crates
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
@@ -74,7 +76,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     RUSTFLAGS="-Z unstable-options --jobs-frontend=${RUST_FRONTEND_JOBS} --jobs-backend=0 --jobs-linker=0 -C linker=clang -C link-arg=-fuse-ld=lld" \
     CARGO_BUILD_JOBS="$(nproc)" cargo chef cook --release --recipe-path recipe.json
 COPY Cargo.toml Cargo.lock ./
-COPY crates ./crates
+# Assets are built separately. CSS and JS edits must not invalidate Rust.
+COPY --exclude=templates/static crates ./crates
 COPY migrations ./migrations
 COPY integrations ./integrations
 COPY docs/legal ./docs/legal

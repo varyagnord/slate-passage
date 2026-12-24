@@ -1,7 +1,7 @@
 import { availableParallelism } from 'node:os';
 import { createReadStream, createWriteStream, readFileSync, watch } from 'node:fs';
-import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { readFile, mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import * as zlib from 'node:zlib';
@@ -59,6 +59,47 @@ function sameFile(previous, current) {
     && previous.mtimeNs === current.mtimeNs && previous.ctimeNs === current.ctimeNs;
 }
 
+// Use a BuildKit cache outside the public directory. Identical hashed and
+// unversioned assets share one encoder job. A cache miss is always recoverable.
+const cacheDir = process.env.MIRO_ASSET_CACHE;
+const pending = new Map();
+
+async function encodeFile(path, original, codec, temporary) {
+  const stream = () => pipeline(
+    createReadStream(path),
+    codec.create(codec.options(codec.level)),
+    createWriteStream(temporary, { flags: 'wx' }),
+  );
+  if (!cacheDir || original.size > 8n * 1024n * 1024n) return stream();
+  const raw = await readFile(path);
+  const digest = createHash('sha256')
+    .update(JSON.stringify([process.version, codec.extension, codec.options(codec.level)]))
+    .update(raw).digest('hex');
+  const cached = join(cacheDir, digest);
+  if (pending.has(digest)) await pending.get(digest);
+  const job = (async () => {
+    let hit;
+    try {
+      const file = await metadata(cached);
+      if (file && file.size <= original.size + 65536n) {
+        const bytes = await readFile(cached);
+        if (codec.decode(bytes, { maxOutputLength: raw.length }).equals(raw)) hit = bytes;
+      }
+    } catch { /* An incomplete entry is replaced below. */ }
+    if (hit) return writeFile(temporary, hit, { flag: 'wx' });
+    await stream();
+    const partial = cached + '.' + randomUUID();
+    try {
+      await writeFile(partial, await readFile(temporary), { flag: 'wx' });
+      await rename(partial, cached);
+    } catch {
+      await rm(partial, { force: true }).catch(() => {});
+    }
+  })();
+  pending.set(digest, job);
+  try { await job; } finally { pending.delete(digest); }
+}
+
 async function compressFile(path, original, codec) {
   const output = path + codec.extension;
   const compressed = await metadata(output);
@@ -72,11 +113,7 @@ async function compressFile(path, original, codec) {
 
   const temporary = join(dirname(path), temporaryPrefix + randomUUID());
   try {
-    await pipeline(
-      createReadStream(path),
-      codec.create(codec.options(codec.level)),
-      createWriteStream(temporary, { flags: 'wx' }),
-    );
+    await encodeFile(path, original, codec, temporary);
 
     if (!sameFile(original, await metadata(path))) return false;
 
@@ -151,6 +188,12 @@ async function main() {
     throw new Error('Usage: node scripts/precompress-assets.mjs [--watch] [directory]');
   }
   const root = resolve(args[0] ?? 'crates/templates/static');
+  if (cacheDir) {
+    if (resolve(cacheDir) === root || resolve(cacheDir).startsWith(root + '/')) {
+      throw new Error('MIRO_ASSET_CACHE must be outside the public directory');
+    }
+    await mkdir(cacheDir, { recursive: true });
+  }
   const seen = new Map();
 
   if (!watching) {
