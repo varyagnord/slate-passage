@@ -729,6 +729,7 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
 
 pub mod dzen;
 mod transport;
+mod vk_id;
 use transport::{Failure,deliver_one};
 
 pub async fn send_test_post(state: &AppState, channel_id: Uuid) -> Result<Uuid, AppError> {
@@ -803,6 +804,7 @@ pub async fn send_test_post(state: &AppState, channel_id: Uuid) -> Result<Uuid, 
 async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
     #[derive(sqlx::FromRow)]
     struct Claimed {
+        channel_id: Uuid,
         id: Uuid,
         source_kind: String,
         payload_json: Value,
@@ -896,10 +898,17 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
         return Ok(true);
     }
 
-    let outcome = match job.token_ciphertext.as_deref().and_then(|cipher| open_token(&job.provider,cipher).ok()) {
-        Some(token) => deliver_one(job.id, state, &job.provider, &job.target_ref, &token,
+    let credential = if job.provider == "vk" {
+        vk_id::access(state, job.channel_id, &job.target_ref).await
+    } else {
+        job.token_ciphertext.as_deref()
+            .and_then(|cipher| open_token(&job.provider, cipher).ok())
+            .ok_or_else(|| Failure::Rejected("Проверьте токен канала и ключ шифрования".into()))
+    };
+    let outcome = match credential {
+        Ok(token) => deliver_one(job.id, state, &job.provider, &job.target_ref, &token,
             &job.rendered_text, &job.payload_json).await,
-        None => Err(Failure::Rejected("Проверьте токен канала и ключ шифрования".into())),
+        Err(error) => Err(error),
     };
     let (status, error, delay, remote_id, url) = match outcome {
         Ok((id,url)) => ("published",String::new(),0.,id,url),
@@ -934,6 +943,7 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
 }
 
 pub async fn worker(state: AppState) {
+    vk_id::preflight(&state).await;
     loop {
         let slot = state.priority.admit().await;
         match process_one_outbox(&state).await {
