@@ -186,13 +186,3 @@ mod tests {
         assert!(!with_cover(origin, "<p>Text</p>", "", "").contains("<img"));
     }
 }
-
-pub async fn cover_bytes(state:&AppState,path:&str)->Option<u64> {
-    let file=if COVERS.contains(&path){
-        state.config.static_dir.join(path.strip_prefix("/static/")?)
-    } else {
-        media::image_location(path)?;
-        state.config.media_dir.join(path.strip_prefix("/media/")?)
-    };
-    tokio::fs::metadata(file).await.ok().filter(|v|v.is_file() && v.len()>0).map(|v|v.len())
-}

@@ -101,6 +101,10 @@ ENV OPENSSL_ENGINES=/opt/miro-gost
 COPY --from=media-tools /opt/media/bin/ /usr/local/bin/
 COPY --from=builder /out/miropencart-app /app/miropencart-app
 COPY --from=assets /app/crates/templates/static /app/static
+# Generate JPEGs once, without affecting AVIF delivery on the storefront.
+RUN set -eu; for file in /app/static/editorial/*.avif /app/static/products/*.avif; do \
+    avifdec -j 2 -q 90 "$file" "${file%.avif}-social.jpg" >/dev/null; \
+    done
 RUN install -d -o appuser -g appuser /app/storage/public/images /app/storage/incoming /app/releases /app/monitor
 ENV STATIC_DIR=/app/static
 ENV MEDIA_DIR=/app/storage/public

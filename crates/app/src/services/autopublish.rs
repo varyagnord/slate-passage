@@ -483,6 +483,7 @@ pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
             "title": input.title,
             "excerpt": input.excerpt,
             "url": tracked_url,
+            "attach_cover": channel.attach_cover,
             "cover_url": if channel.attach_cover { &safe_cover } else { "" },
             "include_link_button": channel.include_link_button,
             "button_label": channel.button_label,
@@ -703,8 +704,16 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
                 for item in rows {
                     use std::fmt::Write;
                     let canonical = format!("{origin}/{}/{}",item.section,item.slug);
-                    let cover = validate_cover_for_origin(state,&item.cover_url).unwrap_or_default();
-                    let text = dzen::with_cover(origin,&item.content_html,&cover,&item.title);
+                    let Some((cover,size))=covers::resolve(state,&item.cover_url,&item.title).await else {
+                        return Err(AppError::NotFound);
+                    };
+                    let mut text = dzen::with_cover(origin,&item.content_html,&cover,&item.title);
+                    if !item.cover_url.is_empty() {
+                        let original = format!("src=\"{}\"",xml_escape(&format!("{origin}{}",item.cover_url)));
+                        if text.contains(&original) {
+                            text=dzen::article_html(origin,&item.content_html).replace(&original,&format!("src=\"{}\"",xml_escape(&cover)));
+                        }
+                    }
                     let mode=if item.direct {"native-yes"} else {"native-draft"};
                     let link=xml_escape(&canonical);
                     let guid=if item.guid.is_empty(){format!("<guid isPermaLink=\"true\">{link}</guid>")}
@@ -712,7 +721,7 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
                     let _=write!(xml,"<item><title>{}</title><link>{link}</link><pdalink>{link}</pdalink>{guid}<pubDate>{}</pubDate>
                         <category>{mode}</category><category>format-article</category>
                         <dc:creator>Мир OpenCart</dc:creator>",xml_escape(&item.title),xml_escape(&item.pub_rfc2822));
-                    if let Some(size)=dzen::cover_bytes(state,&item.cover_url).await {
+                    {
                         let _=write!(xml,"<enclosure url=\"{}\" type=\"{}\" length=\"{size}\"/>",xml_escape(&cover), image_mime_for_url(&cover));
                     }
                     let _=writeln!(xml,"<description><![CDATA[{}]]></description><content:encoded><![CDATA[{}]]></content:encoded></item>",cdata_safe(&item.excerpt),cdata_safe(&text));
@@ -728,20 +737,21 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
 }
 
 pub mod dzen;
+mod covers;
 mod transport;
 mod vk_id;
 use transport::{Failure,deliver_one};
 
 pub async fn send_test_post(state: &AppState, channel_id: Uuid) -> Result<Uuid, AppError> {
-    let row: Option<(Uuid, String, String, Option<Vec<u8>>, String, String)> = sqlx::query_as(
-        "SELECT id, provider, label, token_ciphertext, template_body, target_ref
+    let row: Option<(Uuid, String, String, Option<Vec<u8>>, String, String, bool)> = sqlx::query_as(
+        "SELECT id, provider, label, token_ciphertext, template_body, target_ref, attach_cover
          FROM autopublish_channels
          WHERE id = $1 AND enabled",
     )
     .bind(channel_id)
     .fetch_optional(&state.db)
     .await?;
-    let Some((id, provider, label, token_cipher, template_body, target_ref)) = row else {
+    let Some((id, provider, label, token_cipher, template_body, target_ref, attach_cover)) = row else {
         return Err(AppError::NotFound);
     };
     if provider == "dzen_rss" {
@@ -781,6 +791,7 @@ pub async fn send_test_post(state: &AppState, channel_id: Uuid) -> Result<Uuid, 
         "url": test_url,
         "target": target_ref,
         "cover_url": "",
+        "attach_cover": attach_cover,
         "include_link_button": true,
         "button_label": "Открыть новости",
     }))

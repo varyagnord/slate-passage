@@ -132,6 +132,42 @@ async fn send(
         &serde_json::from_slice(&body).unwrap_or_default(),
     )
 }
+fn max_body(text: &str, photo: Option<&str>, button: bool, url: &str, label: &str) -> Value {
+    let mut body = json!({"text":text,"notify":true});
+    let mut attachments = Vec::new();
+    if let Some(url) = photo {
+        attachments.push(json!({"type":"image","payload":{"url":url}}));
+    }
+    if button && !url.is_empty() {
+        attachments.push(json!({"type":"inline_keyboard","payload":{"buttons":[[{"type":"link","text":label,"url":url}]]}}));
+    }
+    if !attachments.is_empty() {
+        body["attachments"] = Value::Array(attachments);
+    }
+    body
+}
+
+fn telegram_caption(text: &str, payload: &Value, button: bool) -> String {
+    let url = payload["url"].as_str().unwrap_or_default();
+    if text.encode_utf16().count() <= 1000
+        && (button || url.is_empty() || text.contains(&escape_html(url)))
+    {
+        return text.to_owned();
+    }
+    // Shorten the unformatted source before escaping so entities and tags remain intact.
+    let title = payload["title"].as_str().unwrap_or("Мир OpenCart");
+    let excerpt = payload["excerpt"].as_str().unwrap_or_default();
+    let preview = truncate_chars_safe(&format!("{title}\n\n{excerpt}"), 470);
+    let mut result = escape_html(&preview);
+    if !button && !url.is_empty() {
+        result.push_str(&format!(
+            "\n\n<a href=\"{}\">Читать на сайте</a>",
+            escape_html(url).replace('"', "&quot;")
+        ));
+    }
+    result
+}
+
 pub(super) async fn deliver_one(
     job_id: Uuid,
     state: &AppState,
@@ -150,6 +186,23 @@ pub(super) async fn deliver_one(
 
     let post_url = payload["url"].as_str().unwrap_or_default();
     let cover_url = payload["cover_url"].as_str().unwrap_or_default();
+    let resolved = if payload["attach_cover"]
+        .as_bool()
+        .unwrap_or(!cover_url.is_empty())
+    {
+        Some(
+            covers::resolve(
+                state,
+                cover_url,
+                payload["title"].as_str().unwrap_or_default(),
+            )
+            .await
+            .ok_or(Failure::Retry(60))?,
+        )
+    } else {
+        None
+    };
+    let photo_url = resolved.as_ref().map(|(url, _)| url.as_str());
     let include_btn = payload["include_link_button"].as_bool().unwrap_or(true);
     let button_label = payload["button_label"]
         .as_str()
@@ -169,12 +222,12 @@ pub(super) async fn deliver_one(
                 None
             };
 
-            let use_photo = !cover_url.is_empty() && rendered_text.chars().count() <= 950;
-            let (method, body) = if use_photo {
+            let (method, body) = if let Some(photo) = photo_url {
+                let caption = telegram_caption(rendered_text, payload, include_btn);
                 let mut obj = json!({
                     "chat_id": target_ref,
-                    "photo": cover_url,
-                    "caption": rendered_text,
+                    "photo": photo,
+                    "caption": caption,
                     "parse_mode": "HTML",
                 });
                 if let Some(rm) = reply_markup {
@@ -204,14 +257,23 @@ pub(super) async fn deliver_one(
             .await
         }
         "vk" => {
-            let form = [
+            let attachment = match photo_url {
+                Some(url) => Some(covers::vk_photo(state, &client, token, target_ref, url).await?),
+                None => None,
+            };
+            let owner = format!("-{target_ref}");
+            let guid = job_id.simple().to_string();
+            let mut form = vec![
                 ("access_token", token),
                 ("v", VK_API_VERSION),
                 ("from_group", "1"),
-                ("owner_id", &format!("-{target_ref}")),
+                ("owner_id", owner.as_str()),
                 ("message", rendered_text),
-                ("guid", &job_id.simple().to_string()),
+                ("guid", guid.as_str()),
             ];
+            if let Some(photo) = attachment.as_deref() {
+                form.push(("attachments", photo));
+            }
             send(
                 client.post(format!("{VK_API}/wall.post")).form(&form),
                 provider,
@@ -220,22 +282,13 @@ pub(super) async fn deliver_one(
             .await
         }
         "max" => {
-            let mut body = json!({
-                "text": rendered_text,
-                "notify": true,
-            });
-            if include_btn && !post_url.is_empty() {
-                body["attachments"] = json!([{
-                    "type": "inline_keyboard",
-                    "payload": {
-                        "buttons": [[{
-                            "type": "link",
-                            "text": button_label,
-                            "url": post_url
-                        }]]
-                    }
-                }]);
-            }
+            let body = max_body(
+                rendered_text,
+                photo_url,
+                include_btn,
+                post_url,
+                button_label,
+            );
             send(
                 client
                     .post(format!("{MAX_API}/messages"))
@@ -254,6 +307,29 @@ pub(super) async fn deliver_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn image_and_button_coexist() {
+        let body = max_body(
+            "hello",
+            Some("https://example.org/a.jpg"),
+            true,
+            "https://example.org",
+            "Open",
+        );
+        assert_eq!(body["attachments"][0]["type"], "image");
+        assert_eq!(body["attachments"][1]["type"], "inline_keyboard");
+        assert!(
+            max_body("text", None, false, "", "")
+                .get("attachments")
+                .is_none()
+        );
+        let data =
+            json!({"title":"<title>","excerpt":"💡".repeat(2000),"url":"https://example.org"});
+        let caption = telegram_caption(&"x".repeat(1300), &data, false);
+        assert!(caption.encode_utf16().count() <= 1024);
+        assert!(caption.contains("&lt;title&gt;") && caption.ends_with("</a>"));
+    }
+
     #[test]
     fn requires_positive_ack() {
         for value in [

@@ -44,14 +44,14 @@ pub async fn announce(
 
 async fn event(state: &AppState) -> Result<(), AppError> {
     let mut tx = state.db.begin().await?;
-    let row=sqlx::query_as::<_,(Uuid,String,String,String,String,String,String,Uuid)>(
+    let row=sqlx::query_as::<_,(Uuid,String,String,String,String,String,String,Uuid,String)>(
  "SELECT e.id,e.kind,e.version,m.slug,m.title,m.short_summary,
  CASE WHEN m.status<>'published' OR m.is_demo OR e.version<>coalesce(m.current_version,'') THEN 'off'
- WHEN e.kind='module_new' THEN s.launches ELSE s.releases END,coalesce(n.owner_id,(SELECT id FROM users WHERE username='alfa_it'))
+ WHEN e.kind='module_new' THEN s.launches ELSE s.releases END,coalesce(n.owner_id,(SELECT id FROM users WHERE username='alfa_it')),coalesce(m.cover_url,'')
  FROM press_events e JOIN modules m ON m.id=e.module_id CROSS JOIN press_settings s CROSS JOIN newsroom n
  JOIN users u ON coalesce(n.owner_id,(SELECT id FROM users WHERE username='alfa_it'))=u.id AND u.role_code='superadmin' AND NOT u.is_anonymized
  WHERE NOT e.handled ORDER BY e.created_at LIMIT 1 FOR UPDATE OF e SKIP LOCKED").fetch_optional(&mut *tx).await?;
-    let Some((id, k, v, product, name, summary, mode, owner)) = row else {
+    let Some((id, k, v, product, name, summary, mode, owner, cover)) = row else {
         return Ok(());
     };
     let mut news: Option<Uuid> = None;
@@ -100,7 +100,7 @@ async fn event(state: &AppState) -> Result<(), AppError> {
  .bind(owner).bind(&slug).bind(&title).bind(&excerpt).bind(&text).bind(html).bind(live).fetch_one(&mut *tx).await?;
         news = Some(nid);
         if live {
-            announce(state, &mut tx, kind, nid, &slug, &title, &excerpt, "").await?;
+            announce(state, &mut tx, kind, nid, &slug, &title, &excerpt, &cover).await?;
         }
     }
     sqlx::query("UPDATE press_events SET handled=true,news_id=$2 WHERE id=$1")
