@@ -1,0 +1,243 @@
+{% extends "admin_shell.html" %}
+{% block title %}Подписки, режим площадки и очередь чеков 54-ФЗ{% endblock %}
+{% block admin_content %}
+<div class="flex flex-wrap items-center gap-4 text-sm">
+  <a class="admin-link" href="/admin/payments">← Эквайринг и чеки</a>
+  <a class="admin-link" href="/admin/payments/support">Этапы поддержки и зачёт авансов →</a>
+  <a class="admin-link" href="/admin/payments/subscriptions/export.csv?status={{ filter_status }}&model={{ filter_model }}{% if !query.is_empty() %}&q={{ query }}{% endif %}">Экспорт CSV</a>
+</div>
+
+<div class="mt-4 flex flex-wrap items-end justify-between gap-3">
+  <div>
+    <h1 class="text-3xl font-bold">Подписки площадки</h1>
+    <p class="mt-1 text-sm text-(--muted)">Управление режимом подписок, список всех подписчиков, сверка списаний и очередь чеков 54-ФЗ.</p>
+  </div>
+  <div class="flex flex-wrap gap-2 text-xs">
+    <span class="sub-ready-pill {% if acquiring_ready %}sub-ready-on{% else %}sub-ready-off{% endif %}">Эквайринг: {% if acquiring_ready %}готов{% else %}не настроен{% endif %}</span>
+    <span class="sub-ready-pill {% if kassir_ready %}sub-ready-on{% else %}sub-ready-off{% endif %}">Касса 54-ФЗ: {% if kassir_ready %}готова{% else %}не настроена{% endif %}</span>
+    <span class="sub-ready-pill {% if policy_mode != "off" %}sub-ready-on{% else %}sub-ready-off{% endif %}">Режим: {{ policy_label }}</span>
+  </div>
+</div>
+
+{% if !notice.is_empty() %}
+<div class="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900" role="status">{{ notice }}</div>
+{% endif %}
+
+<section id="policy" class="surface mt-5 scroll-mt-24 space-y-3">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-lg font-bold">Режим работы подписок на площадке</h2>
+      <p class="text-xs text-(--muted)">Применяется сразу на витрине, при оформлении заказа и в фоновом планировщике списаний. Ревизия #{{ policy_revision }}.</p>
+    </div>
+  </div>
+  <form method="post" action="/admin/payments/subscriptions/policy" class="grid gap-3 md:grid-cols-4 md:items-end">
+    <input type="hidden" name="revision" value="{{ policy_revision }}">
+    <label class="block text-sm md:col-span-2">
+      <span class="font-medium text-(--ink)">Режим</span>
+      <select class="field-input mt-1" name="mode" {% if !policy_edit %}disabled{% endif %}>
+        <option value="off"{% if policy_mode == "off" %} selected{% endif %}>Подписки выключены</option>
+        <option value="manual_only"{% if policy_mode == "manual_only" %} selected{% endif %}>Только ручное продление</option>
+        <option value="autopay"{% if policy_mode == "autopay" %} selected{% endif %}>С согласия покупателя</option>
+      </select>
+    </label>
+    <label class="block text-sm">
+      <span class="font-medium text-(--ink)">Напоминать за (дней)</span>
+      <input class="field-input mt-1 tabular-nums" type="number" name="remind_before_days" min="0" max="14" value="{{ remind_before_days }}" {% if !policy_edit %}disabled{% endif %}>
+    </label>
+    <label>Автонапоминания<select class="field-input w-full" name="reminders" {% if !policy_edit %}disabled{% endif %}><option value="all" {% if reminders == "all" %}selected{% endif %}>До продления и при ошибке</option><option value="before" {% if reminders == "before" %}selected{% endif %}>Только до продления</option><option value="failures" {% if reminders == "failures" %}selected{% endif %}>Только при ошибке</option><option value="off" {% if reminders == "off" %}selected{% endif %}>Отключены</option></select></label>
+    <label>Дни повторов после ошибки<input name="retry_days" class="field-input w-full" value="{{ retry_days }}" placeholder="1, 3, 5" {% if !policy_edit %}disabled{% endif %}><small>Оставьте пустым для одного уведомления.</small></label>
+    <button type="submit" class="primary-button" {% if !policy_edit %}disabled{% endif %}>Сохранить режим</button>
+  </form>
+  {% if policy_mode == "autopay" && !autopay_env_enabled %}
+  <p class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">Выбран режим автосписаний, но переменная окружения <code>SUBSCRIPTION_AUTOPAY_ENABLED=1</code> ещё не включена на сервере — до её активации продления работают в ручном режиме.</p>
+  {% endif %}
+  {% if !policy_edit %}
+  <p class="text-xs text-amber-800">Для изменения режима подписок подтвердите вход владельца (свежая сессия).</p>
+  {% endif %}
+  {% if !policy_log.is_empty() %}
+  <details class="border-t border-(--border) pt-2 text-xs">
+    <summary class="cursor-pointer font-medium text-(--muted)">История переключений ({{ policy_log.len() }})</summary>
+    <ul class="mt-2 space-y-1 text-(--ink-secondary) tabular-nums">
+      {% for entry in policy_log %}
+      <li>#{{ entry.revision }} · {{ entry.changed_at }} — {{ entry.mode_label }} (напоминание за {{ entry.remind_before_days }} дн.)</li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</section>
+
+<div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+  <div class="surface"><p class="text-xs text-(--muted)">Активные</p><p class="mt-1 text-2xl font-bold tabular-nums">{{ active_subs }}</p></div>
+  <div class="surface"><p class="text-xs text-(--muted)">Расчётный MRR</p><p class="mt-1 text-2xl font-bold tabular-nums">{{ mrr_kopecks }}</p></div>
+  <div class="surface"><p class="text-xs text-(--muted)">Долг / пауза</p><p class="mt-1 text-2xl font-bold tabular-nums {% if past_due_subs > 0 %}text-amber-700{% endif %}">{{ past_due_subs }} / {{ paused_subs }}</p></div>
+  <div class="surface"><p class="text-xs text-(--muted)">Автопродл. / отток</p><p class="mt-1 text-2xl font-bold tabular-nums">{{ auto_renew_pct }}% / {{ churn_30d_pct }}%</p></div>
+  <div class="surface"><p class="text-xs text-(--muted)">Чеки: очер. / сверка</p><p class="mt-1 text-2xl font-bold tabular-nums {% if reconcile_jobs > 0 %}text-rose-700{% endif %}">{{ pending_jobs }} / {{ reconcile_jobs }}</p></div>
+  <div class="surface"><p class="text-xs text-(--muted)">Списания на сверке</p><p class="mt-1 text-2xl font-bold tabular-nums {% if reconcile_dispatches > 0 %}text-amber-700{% endif %}">{{ reconcile_dispatches }}</p></div>
+</div>
+
+<section id="subscriptions" class="surface mt-5 scroll-mt-24 space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h2 class="text-lg font-bold">Все подписки площадки</h2>
+    <form method="get" action="/admin/payments/subscriptions" class="flex flex-wrap items-center gap-2 text-sm">
+      <select class="field-input py-1.5" name="status">
+        <option value="all"{% if filter_status == "all" %} selected{% endif %}>Все статусы</option>
+        <option value="active"{% if filter_status == "active" %} selected{% endif %}>Активные</option>
+        <option value="trialing"{% if filter_status == "trialing" %} selected{% endif %}>Пробные</option>
+        <option value="past_due"{% if filter_status == "past_due" %} selected{% endif %}>Ждут оплаты</option>
+        <option value="paused"{% if filter_status == "paused" %} selected{% endif %}>На паузе</option>
+        <option value="canceled"{% if filter_status == "canceled" %} selected{% endif %}>Отменённые</option>
+        <option value="expired"{% if filter_status == "expired" %} selected{% endif %}>Завершённые</option>
+      </select>
+      <select class="field-input py-1.5" name="model">
+        <option value="all"{% if filter_model == "all" %} selected{% endif %}>Все модели</option>
+        <option value="active_license"{% if filter_model == "active_license" %} selected{% endif %}>Аренда лицензии</option>
+        <option value="updates_support"{% if filter_model == "updates_support" %} selected{% endif %}>Обновления и поддержка</option>
+        <option value="support"{% if filter_model == "support" %} selected{% endif %}>Поддержка</option>
+      </select>
+      <input class="field-input py-1.5" type="search" name="q" value="{{ query }}" placeholder="Модуль, автор или email" maxlength="120">
+      <button type="submit" class="secondary-button py-1.5">Показать</button>
+    </form>
+  </div>
+
+  {% if subscriptions.is_empty() %}
+  <p class="text-sm text-(--muted)">Подписок по заданным фильтрам пока нет.</p>
+  {% else %}
+  <div class="overflow-x-auto">
+    <table class="w-full text-left text-sm">
+      <thead class="border-b border-(--border) text-xs text-(--muted)">
+        <tr>
+          <th class="py-2 pr-3">Модуль / тариф</th>
+          <th class="py-2 pr-3">Автор / покупатель</th>
+          <th class="py-2 pr-3">Статус</th>
+          <th class="py-2 pr-3">Тариф</th>
+          <th class="py-2 pr-3">Оплачено до / списание</th>
+          <th class="py-2">Оплачено / чек</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100">
+        {% for s in subscriptions %}
+        <tr class="align-top">
+          <td class="py-2 pr-3">
+            <strong>{{ s.module_title }}</strong>
+            <span class="block text-xs text-(--muted)">{{ s.plan_title }} · {{ s.model_label }}</span>
+          </td>
+          <td class="py-2 pr-3 text-xs">
+            <span class="font-medium">{{ s.seller_name }}</span>
+            <span class="block font-mono text-(--muted)">{{ s.buyer_email }}</span>
+          </td>
+          <td class="py-2 pr-3">
+            <span class="sub-status-badge sub-status-{{ s.status }}">{{ s.status_label }}</span>
+            {% if !s.grace_until.is_empty() %}<span class="block text-[11px] text-amber-700 tabular-nums">льготный до {{ s.grace_until }}</span>{% endif %}
+            {% if !s.last_error.is_empty() %}<span class="block max-w-48 text-[11px] text-rose-700">{{ s.last_error }}</span>{% endif %}
+          </td>
+          <td class="py-2 pr-3 tabular-nums whitespace-nowrap">{{ s.price }} / {{ s.interval_short }}{% if s.auto_renew %}<span class="block text-[11px] text-emerald-700">автопродление</span>{% endif %}</td>
+          <td class="py-2 pr-3 tabular-nums whitespace-nowrap text-xs">
+            <span>{{ s.period_end }}</span>
+            {% if !s.next_charge_at.is_empty() %}<span class="block text-(--muted)">списание {{ s.next_charge_at }}</span>{% endif %}
+          </td>
+          <td class="py-2 tabular-nums whitespace-nowrap text-xs">
+            <span class="font-medium">{{ s.total_paid }}</span>
+            <span class="block text-(--muted)">{{ s.fiscal_label }}</span>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if self.page > 1 || has_next %}
+  <div class="flex items-center justify-between text-sm">
+    {% if self.page > 1 %}
+    <a class="admin-link" href="/admin/payments/subscriptions?status={{ filter_status }}&model={{ filter_model }}&q={{ query }}&page={{ self.page - 1 }}#subscriptions">← Назад</a>
+    {% else %}<span></span>{% endif %}
+    <span class="text-xs text-(--muted) tabular-nums">Страница {{ self.page }}</span>
+    {% if has_next %}
+    <a class="admin-link" href="/admin/payments/subscriptions?status={{ filter_status }}&model={{ filter_model }}&q={{ query }}&page={{ self.page + 1 }}#subscriptions">Далее →</a>
+    {% else %}<span></span>{% endif %}
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+
+{% if !dispatches.is_empty() %}
+<section id="dispatches" class="surface mt-5 scroll-mt-24 space-y-3 overflow-x-auto">
+  <h2 class="text-lg font-bold">Журнал автоматических списаний</h2>
+  <table class="w-full text-left text-sm">
+    <thead class="border-b border-(--border) text-xs text-(--muted)">
+      <tr>
+        <th class="py-2 pr-3">Время (МСК)</th>
+        <th class="py-2 pr-3">Модуль</th>
+        <th class="py-2 pr-3">Сумма</th>
+        <th class="py-2 pr-3">Статус</th>
+        <th class="py-2">Bank ref / сверка</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100">
+      {% for d in dispatches %}
+      <tr class="align-top">
+        <td class="py-2 pr-3 tabular-nums whitespace-nowrap">{{ d.started_at }}</td>
+        <td class="py-2 pr-3">{{ d.module_title }}</td>
+        <td class="py-2 pr-3 tabular-nums whitespace-nowrap">{{ d.amount }}</td>
+        <td class="py-2 pr-3"><span class="sub-status-badge sub-status-{{ d.state }}">{{ d.state }}</span></td>
+        <td class="py-2 text-xs">
+          <span class="block font-mono break-all text-(--muted)">{% if !d.bank_reference.is_empty() %}{{ d.bank_reference }}{% else %}{{ d.request_id }}{% endif %}</span>
+          {% if policy_edit && (d.state == "reconcile" || d.state == "sending") %}
+          <form method="post" action="/admin/payments/subscriptions/dispatch/{{ d.invoice_id }}" class="mt-2 flex flex-wrap items-center gap-2">
+            <input class="field-input py-1 text-xs w-44" type="text" name="bank_reference" placeholder="ID транзакции банка" maxlength="120">
+            <input class="field-input py-1 text-xs w-40" type="text" name="note" placeholder="Примечание" maxlength="240">
+            <button type="submit" name="action" value="confirm" class="secondary-button py-1 text-xs">Подтвердить</button>
+            <button type="submit" name="action" value="decline" class="admin-link text-xs text-rose-700">Отклонить</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+<section id="fiscal" class="surface mt-5 scroll-mt-24 space-y-3 overflow-x-auto">
+  <h2 class="text-lg font-bold">Чеки подписок и зачёты авансов</h2>
+  <p class="text-xs text-(--muted)">Выдано чеков: <strong class="tabular-nums">{{ issued_jobs }}</strong>.</p>
+  {% if jobs.is_empty() %}
+  <p class="text-sm text-(--muted)">Заданий по чекам подписок пока нет.</p>
+  {% else %}
+  <table class="w-full text-left text-sm">
+    <thead class="border-b border-(--border) text-xs text-(--muted)">
+      <tr>
+        <th class="py-2 pr-3">Время</th>
+        <th class="py-2 pr-3">Модуль / тариф</th>
+        <th class="py-2 pr-3">Тип / этап</th>
+        <th class="py-2 pr-3">Сумма</th>
+        <th class="py-2 pr-3">Статус</th>
+        <th class="py-2">Документ / ошибка / действия</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100">
+      {% for j in jobs %}
+      <tr class="align-top">
+        <td class="py-2 pr-3 tabular-nums whitespace-nowrap">{{ j.created_at }}</td>
+        <td class="py-2 pr-3"><strong>{{ j.module_title }}</strong><br><span class="text-xs text-(--muted)">{{ j.plan_title }} · {{ j.buyer_email }}</span></td>
+        <td class="py-2 pr-3 whitespace-nowrap">{{ j.kind }} #{{ j.installment }}</td>
+        <td class="py-2 pr-3 tabular-nums whitespace-nowrap">{{ j.amount }}</td>
+        <td class="py-2 pr-3"><span class="sub-status-badge sub-status-{{ j.state }}">{{ j.state_label }}</span></td>
+        <td class="py-2 text-xs">
+          {% if !j.fiscal_url.is_empty() %}<a class="admin-link" href="{{ j.fiscal_url }}" target="_blank" rel="noopener noreferrer">Чек ОФД ↗</a>{% endif %}
+          {% if !j.provider_document_id.is_empty() %}<span class="block font-mono text-(--muted)">{{ j.provider_document_id }}</span>{% endif %}
+          {% if !j.last_error.is_empty() %}<span class="block text-rose-700">{{ j.last_error }}</span>{% endif %}
+          {% if policy_edit && j.state == "reconcile" %}
+          <form method="post" action="/admin/payments/subscriptions/fiscal/{{ j.invoice_id }}" class="mt-2 flex flex-wrap items-center gap-2">
+            <input type="hidden" name="kind" value="{{ j.kind }}">
+            <input type="hidden" name="installment" value="{{ j.installment }}">
+            <button type="submit" name="action" value="retry" class="secondary-button py-1 text-xs">Повторить</button>
+            <button type="submit" name="action" value="void" class="admin-link text-xs text-rose-700">Отменить</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

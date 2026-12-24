@@ -548,6 +548,19 @@ async fn make_poster(root: &Path, directory: &Path, id: Uuid) -> anyhow::Result<
     Ok(())
 }
 
+async fn read_media_source(state: &AppState, rel_name: &str) -> anyhow::Result<Vec<u8>> {
+    let local = state.config.media_dir.join("images").join(rel_name);
+    if let Ok(bytes) = fs::read(&local).await {
+        return Ok(bytes);
+    }
+    for (target, obj_key) in crate::services::storage_hub::synced_media_targets(state, rel_name).await {
+        if let Ok((bytes, _)) = crate::services::storage_hub::s3_get_bytes(&target, &obj_key).await {
+            return Ok(bytes);
+        }
+    }
+    anyhow::bail!("Исходное изображение {rel_name} недоступно ни на диске, ни в S3")
+}
+
 pub async fn backfill_posters(state: AppState) {
     let rows = sqlx::query_as::<_, (Uuid, String)>(
         "SELECT id,extension FROM media_images WHERE frame_count>1 AND NOT poster_ready",
@@ -558,12 +571,13 @@ pub async fn backfill_posters(state: AppState) {
         let result = async {
             let _slot = state.media_jobs.acquire().await?;
             let root = Workspace::new()?;
-            let bytes = fs::read(directory.join(format!("{id}.{extension}"))).await?;
+            let bytes = read_media_source(&state, &format!("{id}.{extension}")).await?;
             ensure!(bytes.len() <= MAX_INPUT, "Изображение слишком велико");
             let metadata = normalize(&root.0, &bytes, Format::from_bytes(&bytes)?).await?;
             make_poster(&root.0, &directory, id).await?;
             sqlx::query("UPDATE media_images SET poster_ready=true,duration_ms=$2 WHERE id=$1")
                 .bind(id).bind(metadata.duration_ms()).execute(&state.db).await?;
+            crate::services::storage_hub::enqueue_media_files(&state, id, &[format!("{id}-poster.avif")]).await;
             Ok::<_, anyhow::Error>(())
         }.await;
         if let Err(error) = result { tracing::warn!(%id, %error, "Не удалось подготовить постер"); }
@@ -647,12 +661,14 @@ pub async fn backfill_filmstrips(state: AppState) {
             let result = async {
                 let _slot = state.media_jobs.acquire().await?;
                 let root = Workspace::new()?;
-                let bytes = fs::read(directory.join(format!("{id}.{ext}"))).await?;
+                let bytes = read_media_source(&state, &format!("{id}.{ext}")).await?;
                 ensure!(bytes.len() <= MAX_INPUT, "Изображение слишком велико");
                 let info = normalize(&root.0,&bytes,Format::from_bytes(&bytes)?).await?;
                 let widths = make_filmstrip(&root.0,&directory,id,info.width,size).await?;
+                let names: Vec<String> = widths.iter().map(|w| format!("{id}-card-{w}.avif")).collect();
                 sqlx::query("UPDATE media_images SET filmstrip_widths=$2 WHERE id=$1")
                     .bind(id).bind(widths).execute(&state.db).await?;
+                crate::services::storage_hub::enqueue_media_files(&state, id, &names).await;
                 Ok::<_,anyhow::Error>(())
             }.await;
             if let Err(error) = result {tracing::warn!(%id,%error,"Filmstrip generation failed");}
@@ -681,12 +697,16 @@ pub async fn backfill_catalog_variants(state: AppState) {
         let result = async {
             let _slot = state.media_jobs.acquire().await?;
             let root = Workspace::new()?;
-            let bytes = fs::read(directory.join(format!("{id}.{extension}"))).await?;
+            let bytes = read_media_source(&state, &format!("{id}.{extension}")).await?;
             ensure!(bytes.len() <= MAX_INPUT, "Изображение слишком велико");
             let metadata = normalize(&root.0,&bytes,Format::from_bytes(&bytes)?).await?;
             let (small,large) = make_catalog_variants(&root.0,&directory,id,metadata.width,size,metadata.delays.len()).await?;
             sqlx::query("UPDATE media_images SET catalog_preview_checked=true,catalog_preview_480=$2,catalog_preview_832=$3 WHERE id=$1")
                 .bind(id).bind(small).bind(large).execute(&state.db).await?;
+            let mut names = Vec::new();
+            if small { names.push(format!("{id}-card-480.avif")); }
+            if large { names.push(format!("{id}-card-832.avif")); }
+            crate::services::storage_hub::enqueue_media_files(&state, id, &names).await;
             Ok::<_,anyhow::Error>(())
         }.await;
         if let Err(error)=result { tracing::warn!(%id,%error,"Не удалось подготовить превью каталога"); }
@@ -753,7 +773,7 @@ pub async fn backfill_social_previews(state: AppState) {
         let result = async {
             let _slot = state.media_jobs.acquire().await?;
             let root = Workspace::new()?;
-            let bytes = fs::read(directory.join(format!("{id}.{extension}"))).await?;
+            let bytes = read_media_source(&state, &format!("{id}.{extension}")).await?;
             ensure!(bytes.len() <= MAX_INPUT, "Изображение слишком велико");
             let _ = normalize(&root.0, &bytes, Format::from_bytes(&bytes)?).await?;
             make_social_preview(&root.0, &directory, id).await?;
@@ -761,6 +781,7 @@ pub async fn backfill_social_previews(state: AppState) {
                 .bind(id)
                 .execute(&state.db)
                 .await?;
+            crate::services::storage_hub::enqueue_media_files(&state, id, &[format!("{id}-social.jpg")]).await;
             Ok::<_, anyhow::Error>(())
         }
         .await;
@@ -979,6 +1000,18 @@ async fn convert(
                 false
             }
         };
+        let mut created_files = vec![format!("{id}.{extension}")];
+        if poster_ready { created_files.push(format!("{id}-poster.avif")); }
+        if small { created_files.push(format!("{id}-card-480.avif")); }
+        if large { created_files.push(format!("{id}-card-832.avif")); }
+        if social_preview_ready { created_files.push(format!("{id}-social.jpg")); }
+        if let Some(widths) = &filmstrip {
+            for w in widths {
+                if *w == 216 || *w == 324 {
+                    created_files.push(format!("{id}-card-{w}.avif"));
+                }
+            }
+        }
         sqlx::query("INSERT INTO media_images(id,uploaded_by,width,height,frame_count,size_bytes,min_quality,
                      extension,source_sha256,source_photo,original_kept,poster_ready,duration_ms,
                      catalog_preview_480,catalog_preview_832,catalog_preview_checked,filmstrip_widths,social_preview_ready)
@@ -987,17 +1020,21 @@ async fn convert(
             .bind(size).bind(score).bind(extension).bind(digest.as_slice()).bind(photo).bind(original_kept)
             .bind(poster_ready).bind(duration).bind(small).bind(large).bind(preview_checked).bind(filmstrip).bind(social_preview_ready)
             .execute(&mut *transaction).await?;
-        Ok::<_, anyhow::Error>(())
+        Ok::<Vec<String>, anyhow::Error>(created_files)
     }.await;
-    if let Err(error) = result {
-        let _ = fs::remove_file(&pending).await;
-        let _ = fs::remove_file(&path).await;
-        let _ = fs::remove_file(dir.join(format!("{id}-poster.avif"))).await;
-        let _ = fs::remove_file(dir.join(format!("{id}-social.jpg"))).await;
-        for width in [216,324,480,832] { let _ = fs::remove_file(dir.join(format!("{id}-card-{width}.avif"))).await; }
-        return Err(error);
-    }
+    let created_files = match result {
+        Ok(files) => files,
+        Err(error) => {
+            let _ = fs::remove_file(&pending).await;
+            let _ = fs::remove_file(&path).await;
+            let _ = fs::remove_file(dir.join(format!("{id}-poster.avif"))).await;
+            let _ = fs::remove_file(dir.join(format!("{id}-social.jpg"))).await;
+            for width in [216,324,480,832] { let _ = fs::remove_file(dir.join(format!("{id}-card-{width}.avif"))).await; }
+            return Err(error);
+        }
+    };
     transaction.commit().await?;
+    crate::services::storage_hub::enqueue_media_files(state, id, &created_files).await;
     Ok(StoredImage::new(id, extension, dimensions, size, score, original_kept))
 }
 
@@ -1012,12 +1049,7 @@ pub async fn create_branded_module_cover(
         image_location(source_image_url).context("Неверный адрес исходного изображения")?;
     let png_bytes = {
         let _slot = timeout(Duration::from_secs(120), state.media_jobs.acquire()).await??;
-        let path = state
-            .config
-            .media_dir
-            .join("images")
-            .join(format!("{source_id}.{source_ext}"));
-        let bytes = fs::read(&path).await?;
+        let bytes = read_media_source(state, &format!("{source_id}.{source_ext}")).await?;
         ensure!(bytes.len() <= MAX_INPUT, "Изображение слишком велико");
         let root = Workspace::new()?;
         let _ = normalize(&root.0, &bytes, Format::from_bytes(&bytes)?).await?;

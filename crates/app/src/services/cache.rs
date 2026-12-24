@@ -4,7 +4,7 @@ use std::{
     future::Future,
     hash::{Hash, Hasher},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -252,11 +252,12 @@ pub struct UserUnreadCounters {
     pub dm_unread: i64,
     pub forum_unread: i64,
     pub exchange_active: i64,
+    pub inbox_unread: i64,
 }
 
 impl UserUnreadCounters {
     pub fn total(self) -> i64 {
-        self.dm_unread + self.forum_unread + self.exchange_active
+        self.dm_unread + self.forum_unread + self.exchange_active + self.inbox_unread
     }
 }
 
@@ -382,6 +383,12 @@ pub struct SiteCache {
     user_counters_hits: AtomicU64,
     user_counters_misses: AtomicU64,
     user_counters_evictions: Arc<AtomicU64>,
+    epoch_tx: OnceLock<tokio::sync::mpsc::UnboundedSender<&'static str>>,
+}
+
+fn cache_instance_id() -> &'static str {
+    static INSTANCE_ID: OnceLock<String> = OnceLock::new();
+    INSTANCE_ID.get_or_init(|| Uuid::now_v7().simple().to_string())
 }
 
 fn env_u64(name: &str, default: u64, min: u64, max: u64) -> u64 {
@@ -557,6 +564,47 @@ impl SiteCache {
             user_counters_hits: AtomicU64::new(0),
             user_counters_misses: AtomicU64::new(0),
             user_counters_evictions,
+            epoch_tx: OnceLock::new(),
+        }
+    }
+
+    /// Attaches a 50ms-debounced `pg_notify('miro_cache_epochs', ...)` broadcaster so local epoch
+    /// bumps automatically synchronize across horizontally scaled app replicas without hot-path waits.
+    pub fn attach_epoch_broadcaster(&self, db: sqlx::PgPool) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
+        if self.epoch_tx.set(tx).is_err() {
+            return;
+        }
+        tokio::spawn(async move {
+            let mut pending: HashSet<&'static str> = HashSet::new();
+            while let Some(first) = rx.recv().await {
+                pending.insert(first);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                while let Ok(more) = rx.try_recv() {
+                    pending.insert(more);
+                }
+                let origin_id = cache_instance_id();
+                let payloads: Vec<String> = pending
+                    .drain()
+                    .map(|scope| format!("{origin_id}:{scope}"))
+                    .collect();
+                if !payloads.is_empty() {
+                    let _ = sqlx::query(
+                        "SELECT pg_notify($1, p) FROM UNNEST($2::text[]) AS p",
+                    )
+                    .bind(CACHE_EPOCH_CHANNEL)
+                    .bind(&payloads)
+                    .execute(&db)
+                    .await;
+                }
+            }
+        });
+    }
+
+    #[inline]
+    fn broadcast_scope(&self, scope: &'static str) {
+        if let Some(tx) = self.epoch_tx.get() {
+            let _ = tx.send(scope);
         }
     }
 
@@ -616,51 +664,63 @@ impl SiteCache {
 
     pub fn bump_catalog(&self) {
         self.catalog_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("catalog");
     }
 
     pub fn bump_reviews(&self) {
         self.reviews_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("reviews");
     }
 
     pub fn bump_layout(&self) {
         self.layout_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("layout");
     }
 
     pub fn bump_locale(&self) {
         self.locale_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("locale");
     }
 
     pub fn bump_content(&self) {
         self.content_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("content");
     }
 
     pub fn bump_forum(&self) {
         self.forum_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("forum");
     }
 
     pub fn bump_ai_growth(&self) {
         self.ai_growth_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("ai_growth");
     }
 
     pub fn bump_exchange(&self) {
         self.exchange_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("exchange");
     }
 
     pub fn bump_autopublish(&self) {
         self.autopublish_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("autopublish");
     }
 
     pub fn bump_video_gateway(&self) {
         self.video_gateway_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("video_gateway");
     }
 
     pub fn bump_editorial(&self) {
         self.editorial_epoch.fetch_add(1, Ordering::AcqRel);
         self.content_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("editorial");
     }
 
     pub fn bump_licensing(&self) {
         self.licensing_epoch.fetch_add(1, Ordering::AcqRel);
+        self.broadcast_scope("licensing");
     }
 
     /// Looks up a signed license verification payload in Moka L1.
@@ -700,25 +760,8 @@ impl SiteCache {
     }
 
     pub fn purge_all(&self) {
-        self.manual_epoch.fetch_add(1, Ordering::AcqRel);
-        self.catalog_epoch.fetch_add(1, Ordering::AcqRel);
-        self.reviews_epoch.fetch_add(1, Ordering::AcqRel);
-        self.layout_epoch.fetch_add(1, Ordering::AcqRel);
-        self.locale_epoch.fetch_add(1, Ordering::AcqRel);
-        self.content_epoch.fetch_add(1, Ordering::AcqRel);
-        self.forum_epoch.fetch_add(1, Ordering::AcqRel);
-        self.ai_growth_epoch.fetch_add(1, Ordering::AcqRel);
-        self.exchange_epoch.fetch_add(1, Ordering::AcqRel);
-        self.autopublish_epoch.fetch_add(1, Ordering::AcqRel);
-        self.video_gateway_epoch.fetch_add(1, Ordering::AcqRel);
-        self.editorial_epoch.fetch_add(1, Ordering::AcqRel);
-        self.licensing_epoch.fetch_add(1, Ordering::AcqRel);
-        self.pages.invalidate_all();
-        self.data.invalidate_all();
-        self.search.invalidate_all();
-        self.user_counters.invalidate_all();
-        self.license_verify.invalidate_all();
-        self.license_negative.invalidate_all();
+        self.purge_all_local();
+        self.broadcast_scope("all");
     }
 
     pub fn scope_epoch(&self, scope: PageScope) -> u64 {
@@ -881,6 +924,22 @@ impl SiteCache {
         self.user_counters.invalidate(&user_id).await;
     }
 
+    pub async fn invalidate_user_counters_batch(&self, user_ids: &[Uuid]) {
+        use futures_util::StreamExt;
+        if user_ids.is_empty() {
+            return;
+        }
+        futures_util::stream::iter(
+            user_ids
+                .iter()
+                .copied()
+                .map(|uid| async move { self.user_counters.invalidate(&uid).await }),
+        )
+        .buffer_unordered(32)
+        .collect::<Vec<()>>()
+        .await;
+    }
+
     // ---- L2 Guest Pre-Compressed Page Cache ("Mini-LSCache") ----
 
     pub async fn lookup_page(&self, key: &PageKey) -> Option<(Arc<CachedPage>, bool)> {
@@ -928,22 +987,83 @@ impl SiteCache {
         }
     }
 
-    /// Applies a cross-node epoch invalidation event received via PG LISTEN/NOTIFY.
-    pub fn apply_remote_epoch(&self, scope: &str) {
-        match scope.trim() {
-            "catalog" => self.bump_catalog(),
-            "reviews" => self.bump_reviews(),
-            "layout" => self.bump_layout(),
-            "locale" => self.bump_locale(),
-            "content" => self.bump_content(),
-            "forum" => self.bump_forum(),
-            "ai_growth" => self.bump_ai_growth(),
-            "exchange" => self.bump_exchange(),
-            "autopublish" => self.bump_autopublish(),
-            "video_gateway" => self.bump_video_gateway(),
-            "editorial" => self.bump_editorial(),
-            "licensing" => self.bump_licensing(),
-            "all" => self.purge_all(),
+    fn purge_all_local(&self) {
+        self.manual_epoch.fetch_add(1, Ordering::AcqRel);
+        self.catalog_epoch.fetch_add(1, Ordering::AcqRel);
+        self.reviews_epoch.fetch_add(1, Ordering::AcqRel);
+        self.layout_epoch.fetch_add(1, Ordering::AcqRel);
+        self.locale_epoch.fetch_add(1, Ordering::AcqRel);
+        self.content_epoch.fetch_add(1, Ordering::AcqRel);
+        self.forum_epoch.fetch_add(1, Ordering::AcqRel);
+        self.ai_growth_epoch.fetch_add(1, Ordering::AcqRel);
+        self.exchange_epoch.fetch_add(1, Ordering::AcqRel);
+        self.autopublish_epoch.fetch_add(1, Ordering::AcqRel);
+        self.video_gateway_epoch.fetch_add(1, Ordering::AcqRel);
+        self.editorial_epoch.fetch_add(1, Ordering::AcqRel);
+        self.licensing_epoch.fetch_add(1, Ordering::AcqRel);
+        self.pages.invalidate_all();
+        self.data.invalidate_all();
+        self.search.invalidate_all();
+        self.user_counters.invalidate_all();
+        self.license_verify.invalidate_all();
+        self.license_negative.invalidate_all();
+    }
+
+    /// Applies a cross-node epoch invalidation event received via PG LISTEN/NOTIFY
+    /// without re-broadcasting (sender echo suppression via instance ID prefix).
+    pub fn apply_remote_epoch(&self, raw_payload: &str) {
+        let trimmed = raw_payload.trim();
+        let scope = if let Some((sender_id, sc)) = trimmed.split_once(':') {
+            if sender_id == cache_instance_id() {
+                return;
+            }
+            sc
+        } else {
+            trimmed
+        };
+        match scope {
+            "catalog" => {
+                self.catalog_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "reviews" => {
+                self.reviews_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "layout" => {
+                self.layout_epoch.fetch_add(1, Ordering::AcqRel);
+                tokio::spawn(crate::services::web_push::invalidate_settings_cache());
+            }
+            "storage" => {
+                tokio::spawn(crate::services::storage_hub::invalidate_cache());
+            }
+            "locale" => {
+                self.locale_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "content" => {
+                self.content_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "forum" => {
+                self.forum_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "ai_growth" => {
+                self.ai_growth_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "exchange" => {
+                self.exchange_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "autopublish" => {
+                self.autopublish_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "video_gateway" => {
+                self.video_gateway_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "editorial" => {
+                self.editorial_epoch.fetch_add(1, Ordering::AcqRel);
+                self.content_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "licensing" => {
+                self.licensing_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "all" => self.purge_all_local(),
             _ => {}
         }
     }
@@ -1227,11 +1347,12 @@ pub fn warmup_concurrency() -> usize {
 /// Subscribes to PG LISTEN `miro_cache_epochs` for multi-replica Moka L1/L2 epoch invalidation.
 pub async fn epoch_sync_listener(state: crate::state::AppState) {
     use sqlx::postgres::PgListener;
+    state.cache.attach_epoch_broadcaster(state.db.clone());
     loop {
         if let Ok(mut listener) = PgListener::connect(&state.config.database_url).await
             && listener.listen(CACHE_EPOCH_CHANNEL).await.is_ok()
         {
-            state.cache.purge_all();
+            state.cache.purge_all_local();
             while let Ok(Some(notif)) = listener.try_recv().await {
                 state.cache.apply_remote_epoch(notif.payload());
             }
@@ -1423,6 +1544,7 @@ mod tests {
                     dm_unread: 2,
                     forum_unread: 1,
                     exchange_active: 1,
+                    inbox_unread: 0,
                 })
             })
             .await
@@ -1435,6 +1557,7 @@ mod tests {
                     dm_unread: 0,
                     forum_unread: 3,
                     exchange_active: 0,
+                    inbox_unread: 0,
                 })
             })
             .await
@@ -1448,6 +1571,7 @@ mod tests {
                     dm_unread: 99,
                     forum_unread: 99,
                     exchange_active: 99,
+                    inbox_unread: 0,
                 })
             })
             .await
@@ -1462,6 +1586,7 @@ mod tests {
                     dm_unread: 5,
                     forum_unread: 1,
                     exchange_active: 1,
+                    inbox_unread: 0,
                 })
             })
             .await

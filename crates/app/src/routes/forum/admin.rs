@@ -27,11 +27,15 @@ fn is_htmx(headers: &HeaderMap) -> bool {
 }
 
 fn hx_admin_feedback(message: &str) -> Response {
+    let escaped = message
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
     let mut resp = (
         StatusCode::OK,
         Html(format!(
-            "<span class=\"inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800\">{}</span>",
-            message
+            r#"<span class="inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800">{escaped}</span>"#
         )),
     )
         .into_response();
@@ -55,6 +59,9 @@ pub async fn require_moderation(
     mut req: Request,
     next: Next,
 ) -> Result<Response, AppError> {
+    if !req.method().is_safe() {
+        require_same_origin(&state, req.headers())?;
+    }
     if let Some((id, _, _,_)) = auth::admin_viewer(&state, req.headers()).await? {
         req.extensions_mut().insert(Moderator { id, platform_admin: true });
         return Ok(next.run(req).await);

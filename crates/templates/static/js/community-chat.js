@@ -13,6 +13,10 @@
   const status = document.getElementById('chat-status');
   const emoji = document.getElementById('chat-emoji');
   const emojiToggle = document.getElementById('chat-emoji-toggle');
+  const soundButton = document.getElementById('chat-sound-toggle');
+  const dock = panel.closest('[data-chat-dock]');
+  const dockToggle = dock?.querySelector('[data-chat-toggle]');
+  const dockBadge = dock?.querySelector('[data-chat-unread-badge]');
 
   const fileInput = document.getElementById('chat-image');
   let uploadedId;
@@ -23,9 +27,120 @@
     status.textContent = fileInput.files[0]?.name || '';
   });
 
+  const SOUND_KEY = 'miro_chat_sound';
+  const LAST_SEEN_KEY = 'miro_chat_last_seen_id';
+  const LAST_CHIME_KEY = 'miro_chat_last_chime_id';
+  const CHIME_COOLDOWN_MS = 3000;
+  const baseTitle = document.title;
+
+  function readStorage(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+  }
+  function writeStorage(key, value) {
+    try { localStorage.setItem(key, value); } catch {}
+  }
+
+  let soundEnabled = readStorage(SOUND_KEY) === '1';
+  let audioCtx = null;
+  let lastChimeAt = 0;
+  let recentSelfPosts = [];
+
+  function syncSoundUi() {
+    if (!soundButton) return;
+    soundButton.setAttribute('aria-pressed', soundEnabled ? 'true' : 'false');
+    const aria = soundEnabled ? panel.dataset.soundAriaOn : panel.dataset.soundAriaOff;
+    if (aria) soundButton.setAttribute('aria-label', aria);
+    const label = soundButton.querySelector('[data-sound-label]');
+    if (label) label.textContent = soundEnabled ? (panel.dataset.soundOn || '🔊') : (panel.dataset.soundOff || '🔇');
+    const iconOff = soundButton.querySelector('[data-sound-icon-off]');
+    const iconOn = soundButton.querySelector('[data-sound-icon-on]');
+    if (iconOff) iconOff.hidden = soundEnabled;
+    if (iconOn) iconOn.hidden = !soundEnabled;
+  }
+
+  async function unlockAudio() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return false;
+    try {
+      audioCtx ||= new Ctx();
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      return audioCtx.state === 'running';
+    } catch {
+      return false;
+    }
+  }
+
+  function playChime() {
+    if (!audioCtx || audioCtx.state !== 'running') return;
+    try {
+      const notes = [587.33, 880];
+      notes.forEach((freq, idx) => {
+        const t = audioCtx.currentTime + idx * 0.085;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(0.035, t + 0.014);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+        osc.connect(gain).connect(audioCtx.destination);
+        osc.start(t);
+        osc.stop(t + 0.18);
+      });
+    } catch {}
+  }
+
+  function maybeNotifySound(messageId) {
+    if (!soundEnabled || !messageId) return;
+    const now = Date.now();
+    if (now - lastChimeAt < CHIME_COOLDOWN_MS) return;
+    const trigger = () => {
+      if (readStorage(LAST_CHIME_KEY) === messageId) return;
+      if (Date.now() - lastChimeAt < CHIME_COOLDOWN_MS) return;
+      writeStorage(LAST_CHIME_KEY, messageId);
+      lastChimeAt = Date.now();
+      playChime();
+    };
+    if (navigator.locks?.request) {
+      navigator.locks.request('miro-chat-chime', trigger).catch(() => {});
+    } else if (document.hasFocus() || !document.hidden) {
+      trigger();
+    }
+  }
+
+  function isOwnRecentMessage(message) {
+    const now = Date.now();
+    recentSelfPosts = recentSelfPosts.filter(item => now - item.at < 15000);
+    if (!recentSelfPosts.length || !message) return false;
+    const body = String(message.body || '').trim().toLowerCase();
+    const hasFile = Boolean(message.attachment);
+    const idx = recentSelfPosts.findIndex(item => item.body === body && (!item.hasFile || hasFile));
+    if (idx >= 0) {
+      recentSelfPosts.splice(idx, 1);
+      return true;
+    }
+    return false;
+  }
+
+  soundButton?.addEventListener('click', async () => {
+    soundEnabled = !soundEnabled;
+    writeStorage(SOUND_KEY, soundEnabled ? '1' : '0');
+    syncSoundUi();
+    if (soundEnabled) {
+      const ok = await unlockAudio();
+      if (ok) playChime();
+    }
+  });
+  document.addEventListener('pointerdown', () => {
+    if (soundEnabled) unlockAudio();
+  }, { passive: true, once: true });
+  syncSoundUi();
+
   let displayed = null;
   let latestIds = new Set();
   let unread = false;
+  let unreadCount = 0;
+  let lastSeenId = readStorage(LAST_SEEN_KEY) || '';
   let sending = false;
   let pending = null;
   let previousTop = 0;
@@ -33,24 +148,66 @@
   const edge = 36;
   const maxLength = 600;
 
-  const atBottom = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= edge;
+  const isDockOpen = () => !dock || dock.open;
+  const atBottom = () => isDockOpen() && (viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= edge);
   const newestId = (win) => win?.messages?.at(-1)?.id;
+
+  function syncUnreadUi() {
+    const countText = unreadCount > 99 ? '99+' : String(unreadCount);
+    if (dockBadge) {
+      dockBadge.hidden = unreadCount <= 0;
+      dockBadge.textContent = countText;
+    }
+    if (dockToggle) {
+      const base = dockToggle.dataset.baseLabel || 'Chat';
+      const tpl = dockToggle.dataset.unreadLabel || `${base} ({n})`;
+      dockToggle.setAttribute('aria-label', unreadCount > 0 ? tpl.replace('{n}', String(unreadCount)) : base);
+    }
+    if (document.hidden && unreadCount > 0) {
+      document.title = `(${countText}) ${baseTitle}`;
+    } else if (document.title !== baseTitle) {
+      document.title = baseTitle;
+    }
+  }
+
+  function markRead(id) {
+    unread = false;
+    unreadCount = 0;
+    if (id) {
+      lastSeenId = id;
+      writeStorage(LAST_SEEN_KEY, id);
+    }
+    syncUnreadUi();
+  }
+
+  function computeUnreadAfter(messages, seenId) {
+    if (!Array.isArray(messages) || !messages.length || !seenId) return 0;
+    const idx = messages.findIndex(m => m.id === seenId);
+    if (idx === -1) return messages.length;
+    return Math.max(0, messages.length - idx - 1);
+  }
 
   function controls() {
     const enabled = displayed?.enabled ?? true;
-    const canJump = displayed?.newer || unread || !atBottom() || connectionFailed;
+    const canJump = displayed?.newer || unread || (isDockOpen() && !atBottom()) || connectionFailed;
     olderButton.disabled = !displayed?.older || !enabled || pending !== null;
     latestButton.disabled = !canJump || pending !== null;
-    latestButton.textContent = unread
-      ? panel.dataset.unread
-      : connectionFailed
+    if (unread) {
+      const tpl = panel.dataset.unreadTpl;
+      latestButton.textContent = unreadCount > 0 && tpl
+        ? tpl.replace('{n}', unreadCount > 99 ? '99+' : String(unreadCount))
+        : panel.dataset.unread;
+    } else {
+      latestButton.textContent = connectionFailed
         ? panel.dataset.reload
         : panel.dataset.latest;
+    }
     input.disabled = !enabled;
     fileInput.disabled = sending || !enabled;
     send.disabled = !enabled || sending;
     emoji.inert = !enabled;
     if (!enabled) emoji.open = false;
+    syncUnreadUi();
   }
 
   function buildMessage(message) {
@@ -127,18 +284,45 @@
 
   function latest(next, force) {
     const last = newestId(next);
-    const latestChanged = latestIds.size > 0 && last && !latestIds.has(last);
+    const hadLoaded = latestIds.size > 0;
+    const prevIds = new Set(latestIds);
     latestIds = new Set(next.messages.map(message => message.id));
+
+    if (!hadLoaded && !lastSeenId && last) {
+      // First visit: establish baseline silently instead of showing a fake unread count.
+      lastSeenId = last;
+      writeStorage(LAST_SEEN_KEY, last);
+    }
+
+    if (!isDockOpen()) {
+      const incoming = hadLoaded
+        ? next.messages.filter(m => m && m.id && !prevIds.has(m.id) && !isOwnRecentMessage(m))
+        : [];
+      unreadCount = next.enabled ? computeUnreadAfter(next.messages, lastSeenId) : 0;
+      unread = unreadCount > 0;
+      render(next, false);
+      if (incoming.length > 0) {
+        maybeNotifySound(incoming[incoming.length - 1].id);
+      }
+      return;
+    }
+
     if (force || !displayed?.enabled || (!displayed.newer && atBottom())) {
-      unread = false;
+      markRead(last);
       render(next, true);
     } else if (!displayed.newer && (!last
       || newestId(displayed) === last
-      || (!latestChanged && displayed.messages.some(message => message.id === last)))) {
+      || (!hadLoaded || next.messages.every(m => prevIds.has(m.id))))) {
       render(next, false);
-    } else if (latestChanged || (last && !displayed.messages.some(message => message.id === last))) {
+    } else if (hadLoaded && last && !prevIds.has(last)) {
+      const incoming = next.messages.filter(m => m && m.id && !prevIds.has(m.id) && !isOwnRecentMessage(m));
       displayed.newer = true;
-      unread ||= Boolean(latestChanged);
+      if (incoming.length > 0) {
+        unread = true;
+        unreadCount += incoming.length;
+        maybeNotifySound(incoming[incoming.length - 1].id);
+      }
+      syncUnreadUi();
     }
   }
 
@@ -148,8 +332,35 @@
     if (!fresh.length) return;
     for (const m of fresh) latestIds.add(m.id);
 
+    const othersFresh = fresh.filter(m => !isOwnRecentMessage(m));
+    const notifyId = othersFresh.length ? othersFresh[othersFresh.length - 1].id : '';
+    const lastId = fresh[fresh.length - 1].id;
+
+    if (!isDockOpen()) {
+      if (othersFresh.length > 0) {
+        unread = true;
+        unreadCount += othersFresh.length;
+      }
+      const limit = displayed.limit || 30;
+      const merged = [...displayed.messages, ...fresh];
+      const next = {
+        ...displayed,
+        older: displayed.older || merged.length > limit,
+        newer: false,
+        messages: merged.length > limit ? merged.slice(merged.length - limit) : merged,
+      };
+      render(next, false);
+      if (notifyId) maybeNotifySound(notifyId);
+      controls();
+      return;
+    }
+
     if (displayed.newer) {
-      unread = true;
+      if (othersFresh.length > 0) {
+        unread = true;
+        unreadCount += othersFresh.length;
+        if (notifyId) maybeNotifySound(notifyId);
+      }
       controls();
       return;
     }
@@ -166,10 +377,15 @@
       messages: nextMessages,
     };
     if (follow) {
-      unread = false;
+      markRead(lastId);
       render(next, true);
+      if (document.hidden && notifyId) maybeNotifySound(notifyId);
     } else {
-      unread = true;
+      if (othersFresh.length > 0) {
+        unread = true;
+        unreadCount += othersFresh.length;
+        if (notifyId) maybeNotifySound(notifyId);
+      }
       render(next, false);
     }
     controls();
@@ -183,14 +399,18 @@
       ...displayed,
       messages: displayed.messages.filter(m => m.id !== id),
     };
+    if (unreadCount > 0 && !isDockOpen()) {
+      unreadCount = computeUnreadAfter(next.messages, lastSeenId);
+      unread = unreadCount > 0;
+    }
     render(next, false);
     controls();
   }
 
   // Fallback HTTP polling (active only while WebSocket is disconnected or unavailable)
-  let pollDelayMs = 10000;
+  let pollDelayMs = 15000;
   let pollTimer = null;
-  let inViewport = !('IntersectionObserver' in window);
+  let inViewport = Boolean(dock) || !('IntersectionObserver' in window);
   let hasLoadedOnce = false;
   const MIN_POLL_MS = 10000;
   const MAX_POLL_MS = 60000;
@@ -339,17 +559,17 @@
         pollDelayMs = Math.min(MAX_POLL_MS, Math.round(pollDelayMs * 1.5));
       }
       if (displayed && displayed.generation !== next.generation) {
-        unread = false;
+        markRead(newestId(next));
         latestIds.clear();
         render(next, true);
       } else if (!next.enabled) {
-        unread = false;
+        markRead('');
         latestIds.clear();
         render(next, false);
       } else if (direction === 'latest') {
         latest(next, force);
       } else if (next.messages.length) {
-        if (!next.newer) unread = false;
+        if (!next.newer) markRead(newestId(next));
         render(next, false);
       } else {
         displayed[direction === 'before' ? 'older' : 'newer'] = false;
@@ -411,6 +631,8 @@
       turn('before');
     } else if (currentTop > previousTop && atBottom() && displayed?.newer) {
       turn('after');
+    } else if (atBottom() && !displayed?.newer && unread) {
+      markRead(newestId(displayed));
     }
     previousTop = currentTop;
     controls();
@@ -466,6 +688,8 @@
       }
       const payload = new URLSearchParams({ body });
       if (uploadedId) payload.set('image_id', uploadedId);
+      const selfFp = { body: body.trim().toLowerCase(), hasFile: Boolean(uploadedId), at: Date.now() };
+      recentSelfPosts.push(selfFp);
       const response = await fetch(form.action, {
         method: 'POST',
         headers: { Accept: 'application/json' },
@@ -481,15 +705,18 @@
           schedulePoll();
         }
       } else if (response.status === 409) {
+        recentSelfPosts = recentSelfPosts.filter(item => item !== selfFp);
         if (pending) await pending;
         await read();
         schedulePoll();
       } else {
+        recentSelfPosts = recentSelfPosts.filter(item => item !== selfFp);
         status.textContent = response.status === 429
           ? panel.dataset.rateLimit
           : panel.dataset.sendError;
       }
     } catch {
+      recentSelfPosts = recentSelfPosts.filter(item => item !== selfFp);
       status.textContent = panel.dataset.sendError;
     } finally {
       sending = false;
@@ -497,7 +724,23 @@
     }
   });
 
-  if ('IntersectionObserver' in window) {
+  if (dock) {
+    dock.addEventListener('toggle', () => {
+      if (dock.open) {
+        inViewport = true;
+        if (hasLoadedOnce && displayed?.enabled) {
+          markRead(newestId(displayed));
+          if (!displayed.newer) {
+            viewport.scrollTop = viewport.scrollHeight;
+            previousTop = viewport.scrollTop;
+          }
+          controls();
+        }
+        activateChat();
+      }
+    });
+    activateChat();
+  } else if ('IntersectionObserver' in window) {
     const observer = new IntersectionObserver(entries => {
       const visible = entries.some(entry => entry.isIntersecting);
       if (visible === inViewport) return;
@@ -522,6 +765,7 @@
   });
 
   document.addEventListener('visibilitychange', () => {
+    syncUnreadUi();
     if (!document.hidden && inViewport) {
       activateChat();
     } else if (document.hidden) {
@@ -533,6 +777,7 @@
     if (inViewport && !document.hidden) activateChat();
   });
   window.addEventListener('pagehide', () => {
+    document.title = baseTitle;
     clearPoll();
     closeWs();
   });

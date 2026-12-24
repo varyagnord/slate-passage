@@ -42,7 +42,18 @@ final class ReceiptEngine {
         final Supplier supplier;
         final long amount;
         final String title;
+        final int subject,method;
         Line(long amount,String title,Supplier supplier){
+            this(amount,title,supplier,9,4,false);
+        }
+        Line(long amount,String title,Supplier supplier,int subject,int method,boolean subscription){
+            this.subject=subject; this.method=method;
+            if(subscription){
+                if(amount<=0 || amount>100000000 || title.length()>128 || !title.matches("[^\\p{Cntrl}]+") ||
+                   !(subject==9 && method==4 && (title.startsWith("Право использования ПО ") || title.startsWith("Права на обновления ПО "))
+                    || subject==4 && (method==1 || method==4) && title.startsWith("Техническая поддержка ")))
+                    throw new IllegalArgumentException();
+            }else
             if(amount<=0 || amount>100000000 || title.length()>128 ||
                 !title.matches("Право использования модуля «[ -~А-Яа-яЁё№–—]+»") ||
                 title.substring(title.indexOf('«')+1,title.length()-1).trim().isEmpty())
@@ -128,8 +139,8 @@ final class ReceiptEngine {
         driver.invoke("SetTagAttribute",1187,"miropencart.ru");
         for(Line line:job.lines){
             driver.invoke("SetItemTaxes",5);
-            driver.invoke("SetTagAttribute",1212,"9");
-            driver.invoke("SetTagAttribute",1214,"4");
+            driver.invoke("SetTagAttribute",1212,Integer.toString(line.subject));
+            driver.invoke("SetTagAttribute",1214,Integer.toString(line.method));
             if(line.supplier!=null)line.supplier.apply(driver);
             driver.invoke("PrintRecItem","1",BigDecimal.valueOf(line.amount,2).toPlainString(),line.title,"");
         }
@@ -139,7 +150,8 @@ final class ReceiptEngine {
         driver.invoke("PrintRecTotal");
         if(new BigDecimal(driver.total()).compareTo(new BigDecimal(rub))!=0)
             return Shift.Action.REVIEW;
-        driver.invoke("PrintRecItemPay",1,rub,"БЕЗНАЛИЧНЫМИ");
+        boolean offset=job.lines.size()==1 && job.lines.get(0).subject==4 && job.lines.get(0).method==4;
+        driver.invoke("PrintRecItemPay",offset?3:1,rub,offset?"ЗАЧЁТ АВАНСА":"БЕЗНАЛИЧНЫМИ");
         driver.invoke("CloseRec");
         if(!driver.idle() || driver.last()!=last+1 || driver.documentType()!=(correction==null?3:0x1f))
             return Shift.Action.REVIEW;

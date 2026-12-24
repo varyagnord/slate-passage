@@ -343,21 +343,21 @@ pub async fn ai_brief_preview(
             "Прохождение автосканера безопасности и тест на staging-копии".to_owned(),
         ];
         let matched_modules = matches
-            .into_iter()
+            .iter()
             .map(|m| MatchedModuleView {
-                slug: m.slug,
-                title: m.title,
-                summary: m.summary,
+                slug: m.slug.clone(),
+                title: m.title.clone(),
+                summary: m.summary.clone(),
                 price: Kopecks(m.price_kopecks).to_string(),
             })
             .collect();
         let synergy_nodes = synergy
-            .into_iter()
+            .iter()
             .map(|n| SynergyNodeView {
-                node_kind: n.node_kind,
-                slug: n.slug,
-                title: n.title,
-                subtitle: n.subtitle,
+                node_kind: n.node_kind.clone(),
+                slug: n.slug.clone(),
+                title: n.title.clone(),
+                subtitle: n.subtitle.clone(),
                 price: if n.price_kopecks > 0 { Kopecks(n.price_kopecks).to_string() } else { String::new() },
             })
             .collect();
@@ -377,7 +377,7 @@ pub async fn ai_brief_preview(
     }
 
     let payload: Vec<_> = matches
-        .into_iter()
+        .iter()
         .map(|m| {
             json!({
                 "slug": m.slug,
@@ -389,7 +389,7 @@ pub async fn ai_brief_preview(
         })
         .collect();
     let synergy_payload: Vec<_> = synergy
-        .into_iter()
+        .iter()
         .map(|n| {
             json!({
                 "node_kind": n.node_kind,

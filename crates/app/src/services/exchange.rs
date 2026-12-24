@@ -13,8 +13,8 @@ use crate::{
     },
     state::AppState,
 };
+use std::sync::Arc;
 use axum::http::StatusCode;
-use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
@@ -386,10 +386,10 @@ pub async fn match_catalog_solutions(
 pub async fn match_catalog_solutions_cached(
     state: &AppState,
     goal_query: &str,
-) -> Result<Vec<MatchedModuleSolution>, AppError> {
+) -> Result<Arc<Vec<MatchedModuleSolution>>, AppError> {
     let clean: String = goal_query.trim().chars().take(160).collect();
     if clean.chars().count() < 3 {
-        return Ok(Vec::new());
+        return Ok(Arc::new(Vec::new()));
     }
     let key = format!(
         "exchange:ai-match:{}:{}",
@@ -397,15 +397,14 @@ pub async fn match_catalog_solutions_cached(
         clean.to_ascii_lowercase()
     );
     let db = state.db.clone();
-    let bytes = state
+    state
         .cache
-        .get_or_load_search(key, move || async move {
-            let rows = match_catalog_solutions(&db, &clean).await?;
-            let json = serde_json::to_vec(&rows).unwrap_or_else(|_| b"[]".to_vec());
-            Ok(Bytes::from(json))
-        })
-        .await?;
-    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+        .get_or_load(
+            key,
+            |v: &Vec<MatchedModuleSolution>| (v.len() * 192 + 64) as u32,
+            move || async move { match_catalog_solutions(&db, &clean).await },
+        )
+        .await
 }
 
 pub async fn synergy_graph_cached(
@@ -413,10 +412,10 @@ pub async fn synergy_graph_cached(
     category: &str,
     oc_version: &str,
     goal_query: &str,
-) -> Result<Vec<SynergyGraphNode>, AppError> {
+) -> Result<Arc<Vec<SynergyGraphNode>>, AppError> {
     let clean: String = goal_query.trim().chars().take(160).collect();
     if clean.chars().count() < 3 {
-        return Ok(Vec::new());
+        return Ok(Arc::new(Vec::new()));
     }
     let cat = category.trim().to_owned();
     let oc = oc_version.trim().to_owned();
@@ -428,23 +427,25 @@ pub async fn synergy_graph_cached(
         clean.to_ascii_lowercase()
     );
     let db = state.db.clone();
-    let bytes = state
+    state
         .cache
-        .get_or_load_search(key, move || async move {
-            let rows = sqlx::query_as::<_, SynergyGraphNode>(
-                "SELECT node_kind, entity_id, slug, title, subtitle, price_kopecks, relevance
-                 FROM exchange_task_synergy_graph($1, $2, $3)",
-            )
-            .bind(&cat)
-            .bind(&oc)
-            .bind(&clean)
-            .fetch_all(&db)
-            .await?;
-            let json = serde_json::to_vec(&rows).unwrap_or_else(|_| b"[]".to_vec());
-            Ok(Bytes::from(json))
-        })
-        .await?;
-    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+        .get_or_load(
+            key,
+            |v: &Vec<SynergyGraphNode>| (v.len() * 192 + 64) as u32,
+            move || async move {
+                let rows = sqlx::query_as::<_, SynergyGraphNode>(
+                    "SELECT node_kind, entity_id, slug, title, subtitle, price_kopecks, relevance
+                     FROM exchange_task_synergy_graph($1, $2, $3)",
+                )
+                .bind(&cat)
+                .bind(&oc)
+                .bind(&clean)
+                .fetch_all(&db)
+                .await?;
+                Ok(rows)
+            },
+        )
+        .await
 }
 
 #[allow(dead_code)]

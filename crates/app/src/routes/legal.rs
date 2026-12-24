@@ -256,9 +256,13 @@ pub async fn record_consent(
     ))
 }
 
-pub async fn request_data_deletion() -> impl IntoResponse {
-    (
+pub async fn request_data_deletion(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, AppError> {
+    super::auth::require_same_origin(&state, &headers)?;
+    Ok((
         StatusCode::ACCEPTED,
         "Запрос на удаление (анонимизацию) ПДн по 152-ФЗ принят в обработку",
-    )
+    ))
 }

@@ -32,6 +32,7 @@ final class Exchange {
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Authorization","Bearer "+secret);
             conn.setRequestProperty("Content-Type","application/json");
+            conn.setRequestProperty("X-Miro-Subscriptions","1");
             conn.setDoOutput(true);
             byte[] data=body.toString().getBytes(StandardCharsets.UTF_8);
             conn.setFixedLengthStreamingMode(data.length);
@@ -61,19 +62,32 @@ final class Exchange {
     static ReceiptEngine.Job decode(JSONObject data)throws Exception{
         JSONObject r=data.getJSONObject("receipt");
         int count=r.getJSONArray("Items").length();
-        require(count>=1 && count<=12 && r.length()==8 && r.getJSONObject("amounts").length()==1);
+        boolean subscription=r.getJSONObject("amounts").has("advancePayment");
+        require(count>=1 && count<=12 && r.length()==8 && r.getJSONObject("amounts").length()==(subscription?2:1));
         ReceiptEngine.Line[] lines=new ReceiptEngine.Line[count];
-        for(int i=0;i<count;i++)lines[i]=decodeLine(r,r.getJSONArray("Items").getJSONObject(i));
+        for(int i=0;i<count;i++)lines[i]=decodeLine(r,r.getJSONArray("Items").getJSONObject(i),subscription);
         require(data.get("amount") instanceof Integer);
         int amount=data.getInt("amount");
         Object total=r.getJSONObject("amounts").get("electronic");
+        if(subscription){
+            Object advance=r.getJSONObject("amounts").get("advancePayment");
+            require(advance instanceof Number && total instanceof Number);
+            boolean offset=lines[0].subject==4 && lines[0].method==4;
+            if(offset){
+                require(count==1 && "Income".equals(data.getString("kind")) && new BigDecimal(total.toString()).signum()==0);
+                total=advance;
+            }else{
+                require(new BigDecimal(advance.toString()).signum()==0);
+                for(ReceiptEngine.Line l:lines)require(l.subject!=4 || l.method==1);
+            }
+        }
         require(total instanceof Number && new BigDecimal(total.toString()).compareTo(BigDecimal.valueOf(amount,2))==0);
         String kind=data.getString("kind");
         require(kind.equals("Income") || kind.equals("IncomeReturn"));
         return new ReceiptEngine.Job(data.getString("source"),data.getString("id"),kind.equals("IncomeReturn"),
             amount,r.getString("email"),lines);
     }
-    private static ReceiptEngine.Line decodeLine(JSONObject r,JSONObject item)throws Exception{
+    private static ReceiptEngine.Line decodeLine(JSONObject r,JSONObject item,boolean subscription)throws Exception{
         ReceiptEngine.Supplier supplier=null;
         if(item.has("AgentSign")){
             require(Integer.valueOf(64).equals(item.get("AgentSign")));
@@ -82,15 +96,16 @@ final class Exchange {
                 org.get("Inn") instanceof String && org.get("Phone") instanceof String);
             supplier=new ReceiptEngine.Supplier(org.getString("Name"),org.getString("Inn"),org.getString("Phone"));
         }
-        require(item.length()==(supplier==null?8:10) && item.get("vat")==JSONObject.NULL && "шт".equals(item.get("measurementUnit"))
-            && Integer.valueOf(1).equals(item.get("quantity")) && Integer.valueOf(4).equals(item.get("method"))
-            && Integer.valueOf(9).equals(item.get("object")) && Integer.valueOf(1).equals(r.get("taxationSystem"))
+        int subject=item.getInt("object"),method=item.getInt("method");
+        require(item.get("object") instanceof Integer && item.get("method") instanceof Integer);
+        require(item.length()==(supplier==null?8:10) && item.get("vat")==JSONObject.NULL && (subject==4?"усл":"шт").equals(item.get("measurementUnit"))
+            && Integer.valueOf(1).equals(item.get("quantity")) && (subscription || (method==4 && subject==9)) && Integer.valueOf(1).equals(r.get("taxationSystem"))
             && "miropencart.ru".equals(r.get("calculationPlace")) && Integer.valueOf(2).equals(r.get("russiaTimeZone"))
             && Boolean.TRUE.equals(r.get("isInternetPayment")) && Boolean.FALSE.equals(r.get("isBso")));
         require(item.get("price") instanceof Number && item.get("amount") instanceof Number);
         BigDecimal rub=new BigDecimal(item.get("amount").toString());
         require(rub.compareTo(new BigDecimal(item.get("price").toString()))==0);
-        return new ReceiptEngine.Line(rub.movePointRight(2).longValueExact(),item.getString("label"),supplier);
+        return new ReceiptEngine.Line(rub.movePointRight(2).longValueExact(),item.getString("label"),supplier,subject,method,subscription);
     }
     void confirm(String id,JSONObject proof,boolean ofd)throws Exception{
         JSONObject response=post(new JSONObject().put("action","confirm").put("id",id).put("proof",proof).put("ofd",ofd));

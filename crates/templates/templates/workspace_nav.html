@@ -28,12 +28,13 @@
       <a class="workspace-sublink" href="{{ "/seller/messages"|local_path }}" hx-preload="mousedown"{% if ws_section == "messages" %} aria-current="page"{% endif %}>{{ "Диалоги покупателей"|tr }}<span class="live-counter-badge" data-live-counter="dm" hidden>0</span></a>
       <a class="workspace-sublink" href="{{ "/seller/notifications"|local_path }}" hx-preload="mousedown"{% if ws_section == "notifications" %} aria-current="page"{% endif %}>{{ "Уведомления"|tr }}</a>
       <a class="workspace-sublink" href="{{ "/seller/videos"|local_path }}" hx-preload="mousedown"{% if ws_section == "videos" %} aria-current="page"{% endif %}>{{ "Видео"|tr }}</a>
+      <a class="workspace-sublink" href="{{ "/seller/subscriptions"|local_path }}" hx-preload="mousedown"{% if ws_section == "subscriptions" %} aria-current="page"{% endif %}>{{ "Подписчики"|tr }}</a>
       <a class="workspace-sublink" href="{{ "/seller/payouts"|local_path }}" hx-preload="mousedown"{% if ws_section == "payouts" %} aria-current="page"{% endif %}>{{ "Выплаты"|tr }}</a>
       <a class="workspace-sublink" href="{{ "/seller/payouts/npd"|local_path }}" hx-preload="mousedown"{% if ws_section == "npd" %} aria-current="page"{% endif %}>{{ "Реестр НПД"|tr }}</a>
       <a class="workspace-sublink" href="{{ "/seller/agreements"|local_path }}" hx-preload="mousedown"{% if ws_section == "agreements" %} aria-current="page"{% endif %}>{{ "Договор автора"|tr }}</a>
     </div>
-    {% if ws_page.route != "/seller/modules/new" %}
-    <a class="admin-link" href="{{ "/seller/modules/new"|local_path }}#transfer" title="Массовый перенос до 120 модулей с LiveOpenCart, ProDelo, OpenCartForum, OpenCart.com или .ocmod.zip">Перенос каталога</a>
+    {% if ws_page.route != "/seller/modules/new" && ws_page.route != "/seller/transfer" %}
+    <a class="admin-link" href="{{ "/seller/transfer"|local_path }}" hx-preload="mousedown">Перенос каталога</a>
     <a class="primary-button workspace-new-btn" href="{{ "/seller/modules/new"|local_path }}" hx-preload="mousedown">{{ "Новый модуль"|tr }}</a>
     {% endif %}
   </div>
@@ -46,8 +47,8 @@
       <div class="import-live-fill" data-import-live-fill></div>
     </div>
     <div class="import-live-actions">
-      {% if ws_page.route != "/seller/modules/new" %}
-      <a class="import-live-link" href="{{ "/seller/modules/new"|local_path }}#transfer">Открыть трекер →</a>
+      {% if ws_page.route != "/seller/transfer" %}
+      <a class="import-live-link" href="{{ "/seller/transfer"|local_path }}">Открыть трекер →</a>
       {% endif %}
       <button type="button" class="import-live-cancel" data-import-live-cancel hidden>Отменить остаток</button>
     </div>

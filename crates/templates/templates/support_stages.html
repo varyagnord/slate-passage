@@ -1,7 +1,7 @@
 {% extends "admin_shell.html" %}
 {% block title %}Поддержка · зачёт авансов{% endblock %}
 {% block admin_content %}
-<a class="admin-link" href="/admin/payments">← Эквайринг и чеки</a>
+<a class="admin-link" href="/admin/payments">← Эквайринг и чеки</a> · <a class="admin-link" href="/admin/payments/subscriptions">Очередь чеков подписок →</a>
 <h1 class="text-3xl font-bold mt-4">Поддержка · зачёт авансов</h1>
 <p class="my-4">Первые 100 этапов по сроку, сначала требующие подтверждения. Время московское. Укажите номер отчёта после проверки оказанной услуги. Подтверждение ставит зачёт в очередь. Чек и выплата требуют отдельной проверки.</p>
 {% if stages.is_empty() %}<p class="surface">Этапов по оплаченным подпискам пока нет.</p>{% endif %}

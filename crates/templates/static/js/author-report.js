@@ -35,6 +35,5 @@
     if(e.key==='Escape')document.querySelector('.author-range details')?.removeAttribute('open');
   });
   document.addEventListener('htmx:after:swap',filter);
-  document.addEventListener('htmx:afterSwap',filter);
   filter();
 })();

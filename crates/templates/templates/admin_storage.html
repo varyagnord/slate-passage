@@ -1,0 +1,410 @@
+{% extends "admin_shell.html" %}
+{% block title %}Хранилища S3, маршрутизация отдачи и бэкапы{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/admin-storage.js"|asset }}"></script>{% endblock %}
+{% block admin_content %}
+<div class="flex flex-wrap items-center gap-4 text-sm">
+  <a class="admin-link" href="/admin/settings">← Общие настройки</a>
+  <a class="admin-link" href="/admin/media">Медиатека</a>
+  <a class="admin-link" href="/admin/modules">Модули и релизы</a>
+</div>
+
+<div class="mt-4 flex flex-wrap items-end justify-between gap-3">
+  <div>
+    <h1 class="text-3xl font-bold">Хранилища S3 и резервные копии</h1>
+    <p class="mt-1 text-sm text-(--muted)">Гибкое управление местом хранения файлов, источником текущей отдачи и репликацией бэкапов: используйте одно, несколько S3-хранилищ или только локальный диск.</p>
+  </div>
+  <div class="flex flex-wrap gap-2 text-xs">
+    <span class="rounded-full border px-3 py-1 font-medium {% if policy_enabled %}border-emerald-300 bg-emerald-50 text-emerald-900{% else %}border-slate-300 bg-slate-100 text-slate-800{% endif %}">
+      S3-подсистема: {% if policy_enabled %}включена{% else %}выключена (только локальный диск){% endif %}
+    </span>
+    <span class="rounded-full border px-3 py-1 font-medium {% if encryption_ready %}border-emerald-300 bg-emerald-50 text-emerald-900{% else %}border-amber-300 bg-amber-50 text-amber-900{% endif %}">
+      Шифрование ключей: {% if encryption_ready %}активно{% else %}требуется AUTH_SETTINGS_KEY{% endif %}
+    </span>
+  </div>
+</div>
+
+{% if !notice.is_empty() %}
+<div class="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900" role="status">{{ notice }}</div>
+{% endif %}
+{% if !error_msg.is_empty() %}
+<div class="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-900" role="alert">{{ error_msg }}</div>
+{% endif %}
+{% if !encryption_ready %}
+<div class="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
+  Переменная <code>AUTH_SETTINGS_KEY</code> (32 байта base64url) не задана на сервере — подключение новых S3-ключей заблокировано до её настройки, площадка безопасно работает на локальном диске.
+</div>
+{% endif %}
+
+<section class="mt-5 grid gap-3 lg:grid-cols-3" aria-label="Текущая маршрутизация файлов">
+  <div class="surface">
+    <p class="text-xs font-medium uppercase tracking-wide text-(--muted)">1. Куда сохраняются новые файлы</p>
+    <p class="mt-1 text-base font-bold">{{ write_mode_label }}</p>
+    <p class="mt-1 text-xs text-(--muted)">Активные места: <span class="font-medium text-(--ink)">{{ active_write_summary }}</span></p>
+  </div>
+  <div class="surface">
+    <p class="text-xs font-medium uppercase tracking-wide text-(--muted)">2. Откуда отдаётся сейчас</p>
+    <p class="mt-1 text-base font-bold">{{ serve_mode_label }}</p>
+    <p class="mt-1 text-xs text-(--muted)">Основной источник: <span class="font-medium text-(--ink)">{{ primary_serve_title }}</span></p>
+  </div>
+  <div class="surface">
+    <p class="text-xs font-medium uppercase tracking-wide text-(--muted)">3. Где хранятся резервные копии</p>
+    <p class="mt-1 text-base font-bold">{{ backup_mode_label }}</p>
+    <p class="mt-1 text-xs text-(--muted)">Бакеты: <span class="font-medium text-(--ink)">{{ active_backup_summary }}</span>{% if !last_backup_at.is_empty() %} · последняя {{ last_backup_at }}{% endif %}</p>
+  </div>
+</section>
+
+<div class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+  <div class="surface"><p class="text-xs text-(--muted)">Релизов (.zip)</p><p class="mt-1 text-2xl font-bold tabular-nums">{{ release_files_count }}</p></div>
+  <div class="surface"><p class="text-xs text-(--muted)">Медиа-файлов</p><p class="mt-1 text-2xl font-bold tabular-nums">{{ media_files_count }}</p></div>
+  <div class="surface"><p class="text-xs text-(--muted)">Синхронизировано реплик</p><p class="mt-1 text-2xl font-bold tabular-nums text-emerald-700">{{ synced_replicas }}</p></div>
+  <div class="surface"><p class="text-xs text-(--muted)">В очереди</p><p class="mt-1 text-2xl font-bold tabular-nums">{{ pending_replicas }}</p></div>
+  <div class="surface"><p class="text-xs text-(--muted)">Сбоев выгрузки</p><p class="mt-1 text-2xl font-bold tabular-nums {% if failed_replicas > 0 %}text-rose-700{% endif %}">{{ failed_replicas }}</p></div>
+</div>
+
+<section id="policy" class="surface mt-5 space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-lg font-bold">Политика хранения, отдачи и резервного копирования</h2>
+      <p class="text-xs text-(--muted)">Ревизия #{{ policy_revision }}. Переключается без перезапуска сервера; платные архивы с водяным знаком всегда подписываются на лету с сохранением защиты.</p>
+    </div>
+  </div>
+
+  <form method="post" action="/admin/storage/policy" class="space-y-4">
+    <input type="hidden" name="revision" value="{{ policy_revision }}">
+
+    <label class="flex items-start gap-3 rounded-lg border border-(--border) p-3 text-sm">
+      <input type="checkbox" name="enabled" class="mt-0.5"{% if policy_enabled %} checked{% endif %}>
+      <span>
+        <strong class="block">Использовать внешние S3-хранилища</strong>
+        <span class="text-xs text-(--muted)">Если выключено — площадка полностью игнорирует S3 и работает только на локальном диске (подключённые бакеты при этом не удаляются).</span>
+      </span>
+    </label>
+
+    <div class="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+      <label class="block text-sm">
+        <span class="font-medium">Куда записывать новые файлы</span>
+        <select id="policy-write-mode" name="write_mode" class="field-input mt-1">
+          <option value="local_only"{% if write_mode == "local_only" %} selected{% endif %}>Только локальный диск</option>
+          <option value="local_plus_primary_s3"{% if write_mode == "local_plus_primary_s3" %} selected{% endif %}>Локальный диск + Основное S3</option>
+          <option value="local_plus_all_write_s3"{% if write_mode == "local_plus_all_write_s3" %} selected{% endif %}>Локальный диск + Все S3 (зеркало)</option>
+          <option value="primary_s3_only"{% if write_mode == "primary_s3_only" %} selected{% endif %}>Основное S3 (буфер на сервере)</option>
+        </select>
+      </label>
+
+      <label class="block text-sm">
+        <span class="font-medium">Откуда отдавать файлы сейчас</span>
+        <select name="serve_mode" class="field-input mt-1">
+          <option value="local_only"{% if serve_mode == "local_only" %} selected{% endif %}>Только локальный диск</option>
+          <option value="local_first_then_s3"{% if serve_mode == "local_first_then_s3" %} selected{% endif %}>Локальный диск → фоллбэк на S3</option>
+          <option value="s3_proxy"{% if serve_mode == "s3_proxy" %} selected{% endif %}>Из S3 через сервер (+ фоллбэк)</option>
+          <option value="s3_redirect"{% if serve_mode == "s3_redirect" %} selected{% endif %}>Прямой редирект 307 в S3 / CDN</option>
+        </select>
+      </label>
+
+      <label class="block text-sm">
+        <span class="font-medium">Основное S3-хранилище</span>
+        <select name="primary_target_id" class="field-input mt-1">
+          <option value="">Автовыбор (по приоритету)</option>
+          {% for t in targets %}
+          <option value="{{ t.id }}"{% if primary_target_id == t.id %} selected{% endif %}>{{ t.title }} ({{ t.bucket }}){% if !t.enabled %} [выкл]{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label class="block text-sm">
+        <span class="font-medium">Резервное копирование</span>
+        <select name="backup_mode" class="field-input mt-1">
+          <option value="off"{% if backup_mode == "off" %} selected{% endif %}>Не делать бэкапы в S3</option>
+          <option value="all_backup_targets"{% if backup_mode == "all_backup_targets" %} selected{% endif %}>Во все бакеты с ролью Backup</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="grid gap-3 md:grid-cols-4 md:items-end">
+      <div class="space-y-1.5 text-sm md:col-span-2">
+        <span class="block font-medium">Что включать в резервную копию</span>
+        <div class="flex flex-wrap gap-4">
+          <label class="flex items-center gap-1.5"><input type="checkbox" name="backup_releases"{% if backup_releases %} checked{% endif %}> Релизы (.zip)</label>
+          <label class="flex items-center gap-1.5"><input type="checkbox" name="backup_media"{% if backup_media %} checked{% endif %}> Медиатека и превью</label>
+          <label class="flex items-center gap-1.5"><input type="checkbox" name="backup_db_manifest"{% if backup_db_manifest %} checked{% endif %}> JSON-манифест SHA-256</label>
+        </div>
+      </div>
+
+      <label class="block text-sm">
+        <span class="font-medium">Хранить бэкапы (дней)</span>
+        <input class="field-input mt-1 tabular-nums" type="number" name="backup_retention_days" min="1" max="3650" value="{{ backup_retention_days }}">
+      </label>
+
+      <label class="block text-sm">
+        <span class="font-medium">Авто-бэкап каждые (ч.)</span>
+        <input class="field-input mt-1 tabular-nums" type="number" name="backup_interval_hours" min="1" max="720" value="{{ backup_interval_hours }}">
+      </label>
+    </div>
+
+    <div id="policy-evict-wrap" class="flex flex-wrap items-center justify-between gap-3 border-t border-(--border) pt-3">
+      <label class="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="local_cache_evict_after_sync"{% if local_cache_evict_after_sync %} checked{% endif %}>
+        <span>Освобождать локальный диск после подтверждённой выгрузки и антивирусной проверки (только в режиме <code>primary_s3_only</code>)</span>
+      </label>
+      <button type="submit" class="primary-button">Сохранить политику</button>
+    </div>
+  </form>
+</section>
+
+<section id="targets" class="surface mt-5 space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-lg font-bold">Подключённые S3-хранилища ({{ targets.len() }})</h2>
+      <p class="text-xs text-(--muted)">Подключите одно или несколько хранилищ разных провайдеров (например, Selectel для раздачи + Yandex и VK Cloud для резервных копий).</p>
+    </div>
+  </div>
+
+  {% if targets.is_empty() %}
+  <p class="rounded-lg border border-dashed border-(--border) px-4 py-6 text-center text-sm text-(--muted)">
+    Пока не подключено ни одного S3-хранилища. Заполните форму ниже, если хотите вынести хранение, раздачу или бэкапы в облако.
+  </p>
+  {% else %}
+  <div class="space-y-3">
+    {% for t in targets %}
+    <article class="rounded-lg border border-(--border) p-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="text-base font-bold">{{ t.title }}</h3>
+            <code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">{{ t.slug }}</code>
+            <span class="rounded border px-2 py-0.5 text-xs font-medium {% if t.enabled %}border-emerald-300 bg-emerald-50 text-emerald-900{% else %}border-slate-300 bg-slate-100 text-slate-700{% endif %}">
+              {% if t.enabled %}Активно{% else %}Отключено{% endif %}
+            </span>
+            {% if t.is_primary %}<span class="rounded border border-sky-300 bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-900">Основное</span>{% endif %}
+            {% if t.role_write %}<span class="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs text-indigo-900">Хранение / Раздача</span>{% endif %}
+            {% if t.role_backup %}<span class="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs text-amber-900">Backup</span>{% endif %}
+          </div>
+          <p class="mt-1 text-xs text-(--muted)">
+            {{ t.provider_label }} · Бакет: <strong>{{ t.bucket }}</strong> · Регион: <code>{{ t.region }}</code> · {{ t.endpoint_url }}{% if !t.key_prefix.is_empty() %} · префикс <code>{{ t.key_prefix }}/</code>{% endif %}{% if !t.public_base_url.is_empty() %} · CDN: <code>{{ t.public_base_url }}</code>{% endif %}
+          </p>
+          <p class="mt-1 text-xs text-(--muted)">
+            Охват: {% if t.use_for_releases %}Релизы{% else %}<s>Релизы</s>{% endif %} · {% if t.use_for_media %}Медиа{% else %}<s>Медиа</s>{% endif %} · Приоритет: {{ t.priority }} · Реплик синхр./очер./сбои: <strong class="tabular-nums">{{ t.synced_count }}</strong> / <span class="tabular-nums">{{ t.pending_count }}</span> / <span class="tabular-nums {% if t.failed_count > 0 %}text-rose-700 font-semibold{% endif %}">{{ t.failed_count }}</span>
+          </p>
+          {% if t.test_state == "ok" %}
+          <p class="mt-1 text-xs text-emerald-700">Последний R/W-тест: успешно ({{ t.latency_label }}){% if !t.tested_at.is_empty() %} · {{ t.tested_at }}{% endif %}</p>
+          {% else if t.test_state == "err" %}
+          <p class="mt-1 text-xs text-rose-700">Ошибка R/W-теста{% if !t.tested_at.is_empty() %} ({{ t.tested_at }}){% endif %}: {{ t.test_error }}</p>
+          {% endif %}
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <form method="post" action="/admin/storage/targets/{{ t.id }}/test">
+            <button type="submit" class="admin-link">Проверить R/W</button>
+          </form>
+          <button type="button"
+                  class="admin-link"
+                  data-edit-target="1"
+                  data-target-id="{{ t.id }}"
+                  data-title="{{ t.title }}"
+                  data-slug="{{ t.slug }}"
+                  data-provider="{{ t.provider }}"
+                  data-endpoint="{{ t.endpoint_url }}"
+                  data-region="{{ t.region }}"
+                  data-bucket="{{ t.bucket }}"
+                  data-prefix="{{ t.key_prefix }}"
+                  data-path-style="{% if t.path_style %}1{% else %}0{% endif %}"
+                  data-access-key="{{ t.access_key_id }}"
+                  data-public-url="{{ t.public_base_url }}"
+                  data-priority="{{ t.priority }}"
+                  data-enabled="{% if t.enabled %}1{% else %}0{% endif %}"
+                  data-role-write="{% if t.role_write %}1{% else %}0{% endif %}"
+                  data-role-backup="{% if t.role_backup %}1{% else %}0{% endif %}"
+                  data-use-releases="{% if t.use_for_releases %}1{% else %}0{% endif %}"
+                  data-use-media="{% if t.use_for_media %}1{% else %}0{% endif %}">Изменить</button>
+          <form method="post" action="/admin/storage/targets/{{ t.id }}/toggle">
+            <button type="submit" class="admin-link">{% if t.enabled %}Выключить{% else %}Включить{% endif %}</button>
+          </form>
+          <details class="inline-block">
+            <summary class="admin-link cursor-pointer text-rose-700">Удалить</summary>
+            <form method="post" action="/admin/storage/targets/{{ t.id }}/delete" class="mt-1">
+              <button type="submit" class="rounded bg-rose-600 px-2.5 py-1 text-xs font-medium text-white">Подтвердить</button>
+            </form>
+          </details>
+        </div>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+<section id="target-form" class="surface mt-5 space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 id="s3-form-heading" class="text-lg font-bold">Подключить новое S3-хранилище</h2>
+      <p class="text-xs text-(--muted)">Выберите готовый шаблон провайдера или укажите свой Endpoint URL.{% if allow_private_endpoints %} Разрешены приватные локальные эндпоинты (<code>S3_ALLOW_PRIVATE_ENDPOINTS=1</code>).{% endif %}</p>
+    </div>
+    <button type="button" id="s3-form-reset" class="admin-link text-xs" hidden>Отменить редактирование (создать новое)</button>
+  </div>
+
+  <div class="flex flex-wrap gap-1.5 text-xs" aria-label="Быстрые шаблоны провайдеров">
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="yandex">Yandex Object Storage</button>
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="selectel">Selectel S3</button>
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="vk_cloud">VK Cloud</button>
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="cloud_ru">Cloud.ru</button>
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="timeweb">Timeweb</button>
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="beget">Beget S3</button>
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="firstvds">FirstVDS</button>
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="minio">MinIO</button>
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="aws">AWS S3</button>
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="cloudflare_r2">Cloudflare R2</button>
+    <button type="button" class="admin-link rounded border border-(--border) px-2.5 py-1" data-s3-preset="custom">Другое S3</button>
+  </div>
+
+  <form id="s3-target-form" method="post" action="/admin/storage/targets" class="space-y-4">
+    <input type="hidden" name="target_id" value="">
+
+    <div class="grid gap-3 md:grid-cols-3">
+      <label class="block text-sm">
+        <span class="font-medium">Название</span>
+        <input class="field-input mt-1" type="text" name="title" maxlength="80" required placeholder="Например, Selectel Основной">
+      </label>
+      <label class="block text-sm">
+        <span class="font-medium">Код (латиница, дефис)</span>
+        <input class="field-input mt-1" type="text" name="slug" maxlength="48" pattern="[a-z0-9][a-z0-9-]{1,47}" required placeholder="selectel-main">
+      </label>
+      <label class="block text-sm">
+        <span class="font-medium">Провайдер</span>
+        <select name="provider" class="field-input mt-1">
+          <option value="yandex">Yandex Object Storage</option>
+          <option value="selectel">Selectel S3</option>
+          <option value="vk_cloud">VK Cloud S3</option>
+          <option value="cloud_ru">Cloud.ru S3</option>
+          <option value="timeweb">Timeweb Cloud S3</option>
+          <option value="beget">Beget S3</option>
+          <option value="firstvds">FirstVDS S3</option>
+          <option value="minio">MinIO (Self-hosted)</option>
+          <option value="aws">Amazon S3</option>
+          <option value="cloudflare_r2">Cloudflare R2</option>
+          <option value="custom">Другое S3-совместимое</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="grid gap-3 md:grid-cols-4">
+      <label class="block text-sm md:col-span-2">
+        <span class="font-medium">Endpoint URL</span>
+        <input class="field-input mt-1" type="url" name="endpoint_url" maxlength="256" required placeholder="https://storage.yandexcloud.net">
+      </label>
+      <label class="block text-sm">
+        <span class="font-medium">Регион</span>
+        <input class="field-input mt-1" type="text" name="region" maxlength="64" required value="ru-central1">
+      </label>
+      <label class="block text-sm">
+        <span class="font-medium">Бакет (Bucket)</span>
+        <input class="field-input mt-1" type="text" name="bucket" maxlength="128" required placeholder="miropencart-prod">
+      </label>
+    </div>
+
+    <div class="grid gap-3 md:grid-cols-3">
+      <label class="block text-sm">
+        <span class="font-medium">Access Key ID</span>
+        <input class="field-input mt-1" type="text" name="access_key_id" maxlength="256" required autocomplete="off">
+      </label>
+      <label class="block text-sm">
+        <span class="font-medium">Secret Access Key</span>
+        <input class="field-input mt-1" type="password" name="secret_access_key" maxlength="512" required autocomplete="new-password" placeholder="Вводится один раз">
+        <span id="s3-secret-hint" class="mt-1 block text-xs text-(--muted)">Ключ шифруется AES-256-GCM при сохранении и никогда не отображается повторно.</span>
+      </label>
+      <label class="block text-sm">
+        <span class="font-medium">Префикс пути (опционально)</span>
+        <input class="field-input mt-1" type="text" name="key_prefix" maxlength="120" placeholder="prod">
+      </label>
+    </div>
+
+    <div class="grid gap-3 md:grid-cols-3">
+      <label class="block text-sm md:col-span-2">
+        <span class="font-medium">Публичный CDN / custom-домен для медиа (опционально)</span>
+        <input class="field-input mt-1" type="url" name="public_base_url" maxlength="256" placeholder="https://cdn.miropencart.ru">
+      </label>
+      <label class="block text-sm">
+        <span class="font-medium">Приоритет (меньше = выше)</span>
+        <input class="field-input mt-1 tabular-nums" type="number" name="priority" min="1" max="9999" value="100">
+      </label>
+    </div>
+
+    <div class="flex flex-wrap gap-5 text-sm">
+      <label class="flex items-center gap-1.5"><input type="checkbox" name="enabled" checked> Активно</label>
+      <label class="flex items-center gap-1.5"><input type="checkbox" name="path_style" checked> Path-Style URL (рекомендуется)</label>
+      <label class="flex items-center gap-1.5"><input type="checkbox" name="role_write" checked> Хранение и отдача (Write/Serve)</label>
+      <label class="flex items-center gap-1.5"><input type="checkbox" name="role_backup"> Резервные копии (Backup)</label>
+      <label class="flex items-center gap-1.5"><input type="checkbox" name="use_for_releases" checked> Релизы (.zip)</label>
+      <label class="flex items-center gap-1.5"><input type="checkbox" name="use_for_media" checked> Медиатека</label>
+    </div>
+
+    <div>
+      <button type="submit" class="primary-button">Сохранить S3-хранилище</button>
+    </div>
+  </form>
+</section>
+
+<section id="operations" class="surface mt-5 space-y-3">
+  <h2 class="text-lg font-bold">Синхронизация и обслуживание реплик</h2>
+  <p class="text-xs text-(--muted)">Синхронизация ставит в очередь все релизы и медиа-файлы, которые ещё не отправлены в выбранные активные S3-бакеты. Бэкап дополнительно создаёт JSON-манифест с контрольными суммами SHA-256.</p>
+  <div class="flex flex-wrap gap-3">
+    <form method="post" action="/admin/storage/sync/run">
+      <button type="submit" class="primary-button">Синхронизировать все файлы по политике</button>
+    </form>
+    <form method="post" action="/admin/storage/backup/run">
+      <button type="submit" class="admin-link rounded-lg border border-(--border) px-4 py-2 font-medium">Снять резервную копию сейчас</button>
+    </form>
+    {% if failed_replicas > 0 %}
+    <form method="post" action="/admin/storage/replicas/retry-failed">
+      <button type="submit" class="admin-link rounded-lg border border-rose-300 bg-rose-50 px-4 py-2 font-medium text-rose-900">Повторить сбойные ({{ failed_replicas }})</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+<section id="backups" class="surface mt-5 space-y-3">
+  <h2 class="text-lg font-bold">Журнал резервного копирования</h2>
+  {% if backup_runs.is_empty() %}
+  <p class="text-sm text-(--muted)">Запусков резервного копирования в S3 пока не было.</p>
+  {% else %}
+  <div class="overflow-x-auto">
+    <table class="w-full border-collapse text-left text-sm">
+      <thead>
+        <tr class="border-b border-(--border) text-xs text-(--muted)">
+          <th class="py-2 pr-3">Дата</th>
+          <th class="py-2 pr-3">Запуск</th>
+          <th class="py-2 pr-3">Статус</th>
+          <th class="py-2 pr-3">Бакеты</th>
+          <th class="py-2 pr-3">Выгружено / Актуально / Ошибки</th>
+          <th class="py-2 pr-3">Объём</th>
+          <th class="py-2">Сводка</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-(--border)">
+        {% for r in backup_runs %}
+        <tr>
+          <td class="py-2 pr-3 whitespace-nowrap tabular-nums">{{ r.started_at }}</td>
+          <td class="py-2 pr-3">{{ r.trigger_label }}</td>
+          <td class="py-2 pr-3 font-medium {% if r.status == "completed" %}text-emerald-700{% else if r.status == "failed" %}text-rose-700{% else %}text-amber-700{% endif %}">{{ r.status_label }}</td>
+          <td class="py-2 pr-3 tabular-nums">{{ r.targets_count }}</td>
+          <td class="py-2 pr-3 tabular-nums">{{ r.uploaded_objects }} / {{ r.skipped_objects }} / {{ r.failed_objects }}</td>
+          <td class="py-2 pr-3 whitespace-nowrap tabular-nums">{{ r.size_mb }} МиБ</td>
+          <td class="py-2 text-xs text-(--muted)">{{ r.summary }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+{% if !audit_log.is_empty() %}
+<section class="surface mt-5 space-y-3">
+  <h2 class="text-lg font-bold">Аудит изменений хранилищ</h2>
+  <ul class="space-y-1.5 text-xs text-(--ink-secondary)">
+    {% for a in audit_log %}
+    <li class="tabular-nums"><strong>{{ a.created_at }}</strong> — {{ a.action_label }}{% if !a.target_title.is_empty() %} ({{ a.target_title }}){% endif %}{% if !a.details.is_empty() %} · <code>{{ a.details }}</code>{% endif %}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

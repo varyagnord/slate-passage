@@ -59,7 +59,7 @@ async fn public_card(state: &AppState, product: &Product) -> Result<bool, AppErr
     eligible(state,product).await
 }
 
-async fn local_supplier(db: impl sqlx::PgExecutor<'_>,seller:Uuid)->sqlx::Result<Option<(String,String,String)>>{
+pub(crate) async fn local_supplier(db: impl sqlx::PgExecutor<'_>,seller:Uuid)->sqlx::Result<Option<(String,String,String)>>{
     let row:Option<(String,String,String)>=sqlx::query_as("SELECT sp.legal_name,sp.inn,u.seller_phone FROM seller_profiles sp
        JOIN users u ON u.id=sp.user_id JOIN marketplace_seller_fiscal f ON f.seller_id=u.id AND f.is_agent_sale
        WHERE sp.user_id=$1 AND ((sp.tax_regime='usn_no_vat' AND sp.legal_type IN ('ip','ooo')) OR
@@ -1614,6 +1614,12 @@ pub async fn webhook(
     let payload: Notification = serde_urlencoded::from_bytes(&body)
         .map_err(|_| AppError::Classified(StatusCode::BAD_REQUEST,"Неверный формат уведомления","provider_payload"))?;
     let mut tx = state.db.begin().await?;
+    if (payload.invoice_id.is_some() || payload.payment_transaction_id.is_some()) && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM subscription_invoices WHERE id=$1 OR (provider_tx_id=$2 AND provider='cloudpayments'))")
+        .bind(payload.invoice_id).bind(&payload.payment_transaction_id).fetch_one(&mut *tx).await? {
+        tx.rollback().await?;
+        return super::subscriptions::cloudpayments_subscription_webhook(State(state),Path(event),headers,body).await
+    }
     let code = handle_webhook(&state, &mut tx, &event, &payload, terminal).await?;
     if code != 0 {
         tracing::warn!(%event, code, "CloudPayments notification did not match the order");
@@ -1850,6 +1856,8 @@ pub(crate) async fn complete_payment(
         crate::services::seller_integrations::record_purchase(tx, order_id,
             crate::services::seller_integrations::PurchaseEvent::Paid).await?;
         crate::services::author_notifications::enqueue_order_paid_tx(tx, order_id).await?;
+        crate::services::notifications_hub::enqueue_order_paid_tx(tx, order_id).await?;
+        crate::services::web_push::wake_worker();
     }
     Ok(())
 }

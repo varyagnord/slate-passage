@@ -1153,8 +1153,27 @@ async fn perform_sync(state: &AppState, hook_id: Uuid) -> Result<SyncedReleaseSu
     .execute(&mut *tx)
     .await?;
 
+    let mod_meta: Option<(String, String)> = sqlx::query_as("SELECT slug, title FROM modules WHERE id = $1")
+        .bind(row.module_id)
+        .fetch_optional(&mut *tx)
+        .await?;
     tx.commit().await?;
+    crate::services::storage_hub::wake_worker();
     state.cache.bump_catalog();
+    if !quarantined
+        && let Some((slug, title)) = mod_meta
+    {
+        let st = state.clone();
+        let mod_id = row.module_id;
+        let seller_id = row.seller_id;
+        let ver = version.clone();
+        tokio::spawn(async move {
+            crate::services::notifications_hub::notify_module_release(
+                st, mod_id, seller_id, slug, title, release_id, ver,
+            )
+            .await;
+        });
+    }
 
     let docs_synced = if !quarantined && row.sync_docs {
         sync_repository_docs(

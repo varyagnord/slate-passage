@@ -154,7 +154,19 @@ setupSiteTransition();
         dock.open = false;
         dock.querySelector('summary')?.focus();
       });
-      if (dock.open) start();
+      if (dock.open) {
+        start();
+      } else {
+        const idle = window.requestIdleCallback || (cb => setTimeout(cb, 0));
+        const scheduleClosedWatch = () => {
+          if (document.hidden || dock.open || navigator.connection?.saveData) return;
+          setTimeout(() => {
+            if (!document.hidden) idle(start, {timeout: 2000});
+          }, 1800);
+        };
+        if (document.readyState === 'complete') scheduleClosedWatch();
+        else window.addEventListener('load', scheduleClosedWatch, {once: true});
+      }
     } else {
       observer = new IntersectionObserver(entries => {
         if (entries.some(entry => entry.isIntersecting)) start();

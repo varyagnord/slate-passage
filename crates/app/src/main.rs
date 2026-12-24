@@ -136,6 +136,8 @@ async fn render_dynamic(
                 | "/news/rss.xml"
                 | "/news/dzen.xml"
                 | "/speculation-rules.json"
+                | "/manifest.webmanifest"
+                | "/sw.js"
         ) || path.starts_with("/sitemaps/"))
     {
         if explicit.is_some() && path == "/news/rss.xml" {
@@ -725,6 +727,8 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(services::editorial_ai::worker(worker_state.clone()));
     tokio::spawn(services::licensing_hub::invalidation_listener(worker_state.clone()));
     tokio::spawn(services::subscriptions::worker(worker_state.clone()));
+    tokio::spawn(services::storage_hub::worker(worker_state.clone()));
+    tokio::spawn(services::web_push::worker(worker_state.clone()));
     tokio::spawn(services::marketplace_activation::run(worker_state.clone()));
     tokio::spawn(routes::chat_bridge::worker(worker_state.clone()));
     tokio::spawn(services::payout_npd::run(worker_state.clone()));

@@ -3,8 +3,9 @@
 {% macro site_nav(marketplace, desktop) %}
 {% let sections = ""|catalog_navigation %}
 {% let page = ""|page %}
-<nav aria-label="{{ "Основная навигация"|tr }}" class="{% if desktop %}header-sections mx-auto hidden max-w-7xl items-center justify-center gap-x-[clamp(0.65rem,2vw,2.2rem)] px-6 lg:flex{% else %}header-menu grid gap-x-4 sm:grid-cols-2{% endif %}">
+<nav aria-label="{{ "Основная навигация"|tr }}" class="{% if desktop %}header-sections hidden items-center lg:flex{% else %}header-menu grid gap-x-4 sm:grid-cols-2{% endif %}">
   {% for link in marketplace|nav_links %}
+  {% if !desktop || link.id != "contact-admin" %}
   {% if link.id == "catalog" && !sections.is_empty() %}
   <div class="catalog-nav">
     <a href="{{ link.href }}"{% if (page.on_docs && link.id == "docs") || (!page.on_docs && link.id != "docs") %} hx-preload="mousedown"{% endif %} data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}</a>
@@ -18,6 +19,7 @@
   </div>
   {% else %}
   <a href="{{ link.href }}"{% if (page.on_docs && link.id == "docs") || (!page.on_docs && link.id != "docs") %} hx-preload="mousedown"{% endif %} data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}{% if link.id == "forum" %}<span class="live-counter-badge" data-live-counter="forum" hidden>0</span>{% else if link.id == "exchange" %}<span class="live-counter-badge" data-live-counter="exchange" hidden>0</span>{% endif %}</a>
+  {% endif %}
   {% endif %}
   {% endfor %}
 </nav>
@@ -55,7 +57,15 @@
   {% if (page.route=="/admin" || page.route.starts_with("/admin/")) && page.route!="/admin/login" && page.route!="/admin/access" && page.route!="/admin/passkey" %}<script defer src="{{ "/static/js/admin-help.js"|asset }}"></script>{% endif %}
   <script src="{{ "/static/js/htmx.min.js"|asset }}" defer fetchpriority="low"></script>
   <script src="{{ "/static/js/hx-preload.min.js"|asset }}" defer fetchpriority="low"></script>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#1D4ED8" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Мир OC" />
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ "/static/apple-touch-icon.png"|asset }}" />
   <script src="{{ "/static/js/live-hub.js"|asset }}" defer fetchpriority="low"></script>
+  <script src="{{ "/static/js/pwa-push.js"|asset }}" defer fetchpriority="low"></script>
   <script defer src="{{ "/static/js/module-cards.min.js"|asset }}"></script>
   <script defer src="{{ "/static/js/basket.js"|asset }}"></script>
   {% block head_scripts %}{% endblock %}
@@ -63,22 +73,34 @@
 </head>
 <body{% if !page.signed_in && !page.on_docs %} data-public-replay{% endif %}{% if page.signed_in && !page.on_docs %} data-user-signed-in="1"{% endif %} class="antialiased selection:bg-[#E9E7DF] selection:text-(--accent)">
   <div id="hx-top-progress" class="hx-top-progress" aria-hidden="true"></div>
-  <header class="sticky top-0 z-30 border-b border-(--border) bg-white">
-    <div class="mx-auto flex min-h-16 max-w-7xl items-center gap-2 px-4 sm:gap-4 sm:px-6 lg:grid lg:grid-cols-[minmax(12rem,1fr)_minmax(0,42.5rem)_minmax(12rem,1fr)] lg:gap-5">
-      <a href="{{ marketplace }}{{ ""|locale_prefix }}/" data-site-home class="mr-auto inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md text-lg font-extrabold tracking-tight whitespace-nowrap text-(--ink) focus-visible:outline-2 focus-visible:outline-(--accent) md:mr-0 lg:text-xl">
+  <header class="site-header sticky top-0 z-30 border-b border-(--border) bg-white" data-site-header>
+    <div class="header-inner mx-auto flex min-h-16 max-w-7xl items-center gap-2 px-4 sm:gap-4 sm:px-6">
+      <a href="{{ marketplace }}{{ ""|locale_prefix }}/" data-site-home class="header-brand mr-auto inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md text-lg font-extrabold tracking-tight whitespace-nowrap text-(--ink) focus-visible:outline-2 focus-visible:outline-(--accent) md:mr-0 lg:text-xl">
         {% let mark = ""|brand_mark %}
         <span aria-hidden="true" class="brand-mark{% if mark.1 %} brand-tint{% endif %}">{% if mark.0.is_empty() %}{{ ""|planet|safe }}{% else %}<img src="{{ mark.0 }}" width="38" height="38" alt="">{% endif %}</span>
         <span class="brand-wordmark max-sm:sr-only" lang="ru">Мир OpenCart</span>
       </a>
+      <div class="header-nav-inline hidden min-w-0 lg:flex">{{ site_nav(marketplace, true) }}</div>
       <div data-header-search class="header-search-slot hidden min-w-0 flex-1 md:block">{{ finder::module_search(marketplace, "header-module-search", true) }}</div>
-      <details data-site-menu class="shrink-0 md:ms-auto lg:hidden">
+      <details data-site-menu class="shrink-0 md:ms-auto xl:hidden">
         <summary class="flex min-h-11 cursor-pointer list-none items-center rounded-md px-2 text-sm font-medium whitespace-nowrap text-(--ink-secondary) hover:text-(--accent) focus-visible:outline-2 focus-visible:outline-(--accent) [&::-webkit-details-marker]:hidden">{{ "Меню"|tr }}</summary>
         <div class="absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] space-y-3 overflow-y-auto border-y border-(--border) bg-white px-4 py-4 shadow-lg sm:px-6">
           <div class="md:hidden">{{ finder::module_search(marketplace, "menu-module-search", false) }}</div>
           {{ site_nav(marketplace, false) }}
         </div>
       </details>
-      <div class="flex shrink-0 items-center lg:ms-auto">
+      <div class="header-actions flex shrink-0 items-center gap-1">
+        {% if page.signed_in && !page.on_docs %}
+        <details class="notif-bell-wrap" data-notif-bell hx-get="/api/v1/notifications/panel" hx-trigger="toggle[this.open]" hx-target="#notif-bell-body" hx-swap="innerHTML">
+          <summary class="notif-bell-trigger" aria-label="{{ "Уведомления"|tr }}">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+            <span id="bell-unread-badge" class="live-counter-badge" data-live-counter="inbox" hidden>0</span>
+          </summary>
+          <div id="notif-bell-body" class="notif-bell-panel">
+            <div class="px-4 py-6 text-center text-xs text-(--muted)">{{ "Загрузка уведомлений…"|tr }}</div>
+          </div>
+        </details>
+        {% endif %}
         <a href="{{ marketplace }}{{ header_locale_prefix }}/cart" aria-label="{{ "Корзина"|tr }}" class="relative inline-grid size-11 shrink-0 place-items-center rounded-xl hover:bg-blue-50 hover:text-blue-700">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h3l3 13h11l3-9H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></svg>
           <span hidden data-cart-count class="absolute end-0 top-0 rounded-full bg-blue-700 px-1.5 text-xs font-bold text-white"></span>
@@ -108,6 +130,15 @@
                   {% if page.in_account() %}<span class="account-menu-current">{{ "Открыт"|tr }}</span>{% endif %}
                 </span>
                 <small>{{ "Покупки, файлы и заказы"|tr }}</small>
+              </a>
+              {% endif %}
+              {% if page.signed_in %}
+              <a class="account-menu-item" href="{{ "/account/notifications"|local_path }}">
+                <span class="account-menu-item-row">
+                  <strong>{{ "Уведомления и PWA"|tr }}</strong>
+                  <span class="live-counter-badge" data-live-counter="inbox" hidden>0</span>
+                </span>
+                <small>{{ "Web Push, колокольчик и приложение"|tr }}</small>
               </a>
               {% endif %}
               {% if page.is_seller %}
@@ -142,6 +173,7 @@
               <a href="{{ "/seller/messages"|local_path }}" hx-preload="mousedown">{{ "Диалоги"|tr }}<span class="live-counter-badge" data-live-counter="dm" hidden>0</span></a>
               <a href="{{ "/seller/notifications"|local_path }}" hx-preload="mousedown">{{ "Уведомления"|tr }}</a>
               <a href="{{ "/seller/videos"|local_path }}" hx-preload="mousedown">{{ "Видео"|tr }}</a>
+              <a href="{{ "/seller/subscriptions"|local_path }}" hx-preload="mousedown">{{ "Подписчики"|tr }}</a>
               <a href="{{ "/seller/payouts"|local_path }}" hx-preload="mousedown">{{ "Выплаты"|tr }}</a>
               <a href="{{ "/seller/agreements"|local_path }}" hx-preload="mousedown">{{ "Договор"|tr }}</a>
             </div>
@@ -168,12 +200,32 @@
         {% endblock %}
       </div>
     </div>
-    <div class="hidden border-t border-(--border) bg-(--surface-warm) lg:block">
-      {{ site_nav(marketplace, true) }}
-    </div>
   </header>
 
-  <main class="mx-auto max-w-7xl px-4 py-10 sm:px-6">
+  {% let ann_banners = ""|site_banners %}
+  {% if !ann_banners.is_empty() && !page.on_docs %}
+  <div class="site-ann-stack" role="region" aria-label="{{ "Объявления площадки"|tr }}">
+    {% for ann in ann_banners %}
+    <div class="site-ann-bar site-ann-{{ ann.severity }}" data-site-ann-bar data-ann-id="{{ ann.id }}">
+      <div class="site-ann-inner">
+        <div class="site-ann-text">
+          <strong>{{ ann.title }}</strong>
+          {% if !ann.body.is_empty() %}<span>{{ ann.body }}</span>{% endif %}
+        </div>
+        <div class="site-ann-actions">
+          {% if !ann.cta_href.is_empty() %}
+          <a href="{{ ann.cta_href }}" data-ann-click="{{ ann.id }}" class="site-ann-cta">{% if ann.cta_label.is_empty() %}{{ "Подробнее"|tr }}{% else %}{{ ann.cta_label }}{% endif %}</a>
+          {% endif %}
+          {% if ann.dismissible %}
+          <button type="button" data-ann-dismiss="{{ ann.id }}" class="site-ann-close" aria-label="{{ "Скрыть объявление"|tr }}">×</button>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <main class="mx-auto max-w-7xl px-4 py-8 sm:px-6">
     {% block breadcrumbs %}{% endblock %}
     {% if !page.original.is_empty() %}
     <p class="mb-5 text-sm text-(--muted)">{{ "На этом языке перевод ещё готовится."|tr }}
@@ -203,6 +255,9 @@
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/refund-policy" class="hover:text-(--accent)">{{ "Правила возврата ПО"|tr }}</a>
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/privacy" class="hover:text-(--accent)">{{ "Политика ПДн (152-ФЗ)"|tr }}</a>
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/contact-admin" class="font-medium text-(--ink-secondary) hover:text-(--accent)">{{ "Связь с администрацией"|tr }}</a>
+        {% if ""|pwa_install_enabled %}
+        <button type="button" data-pwa-install-trigger hidden class="mt-2 inline-flex min-h-9 items-center rounded-lg border border-(--border) bg-white px-3 text-xs font-semibold text-(--ink) hover:border-(--accent) hover:text-(--accent)">{{ "Установить приложение PWA"|tr }}</button>
+        {% endif %}
         <details class="site-languages">
           <summary class="cursor-pointer hover:text-(--accent)">{{ "Настройки аналитики"|tr }}</summary>
           <p class="my-2">{{ "С вашего разрешения Яндекс Метрика измеряет посещения и покупки. Запись действий используется на страницах каталога. Вы можете изменить выбор здесь в любое время."|tr }}</p>

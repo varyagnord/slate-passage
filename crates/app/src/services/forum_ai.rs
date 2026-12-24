@@ -279,52 +279,94 @@ pub async fn list_recent_runs(state: &AppState, limit: i64) -> Result<Vec<RunRow
     Ok(rows)
 }
 
-/// Перестраивает взвешенный граф похожих и решённых тем (`forum_topic_relations`) за один SQL-проход.
+/// Перестраивает взвешенный граф похожих и решённых тем (`forum_topic_relations`) за один индексный SQL-проход.
 pub async fn rebuild_topic_graph(state: &AppState) -> Result<i64, AppError> {
     let mut tx = state.db.begin().await?;
-    let inserted = sqlx::query(
-        "WITH scored AS (
-            SELECT a.id AS source_id,
-                   b.id AS related_id,
+    let inserted: i64 = sqlx::query_scalar(
+        "WITH active AS (
+            SELECT id, title, module_id, oc_build, category_id,
+                   plainto_tsquery('simple', title) AS tsq
+            FROM forum_topics
+            WHERE NOT hidden
+        ),
+        candidates AS (
+            -- Кандидаты по тому же модулю (idx_forum_topics_module)
+            SELECT a.id AS source_id, b.id AS related_id
+            FROM active a
+            JOIN forum_topics b ON b.module_id = a.module_id AND b.id <> a.id AND NOT b.hidden
+            WHERE a.module_id IS NOT NULL
+            UNION
+            -- Кандидаты по FTS-индексу (forum_topics_search GIN)
+            SELECT a.id AS source_id, fts.id AS related_id
+            FROM active a
+            CROSS JOIN LATERAL (
+                SELECT b.id
+                FROM forum_topics b
+                WHERE b.id <> a.id AND NOT b.hidden AND b.search_doc @@ a.tsq
+                ORDER BY b.has_solution DESC, b.votes_count DESC, b.last_post_at DESC
+                LIMIT 12
+            ) fts
+            UNION
+            -- Кандидаты по той же категории/сборке (idx_forum_topics_solved / forum_topics_feed)
+            SELECT a.id AS source_id, cat.id AS related_id
+            FROM active a
+            CROSS JOIN LATERAL (
+                SELECT b.id
+                FROM forum_topics b
+                WHERE b.category_id = a.category_id AND b.id <> a.id AND NOT b.hidden
+                  AND (b.has_solution OR (a.oc_build <> '' AND b.oc_build = a.oc_build))
+                ORDER BY b.has_solution DESC, b.last_post_at DESC
+                LIMIT 8
+            ) cat
+        ),
+        scored AS (
+            SELECT c.source_id,
+                   c.related_id,
                    (
                        CASE WHEN a.module_id IS NOT NULL AND a.module_id = b.module_id THEN 0.45 ELSE 0.0 END
                        + CASE WHEN a.oc_build <> '' AND a.oc_build = b.oc_build THEN 0.20 ELSE 0.0 END
                        + CASE WHEN a.category_id = b.category_id THEN 0.15 ELSE 0.0 END
                        + CASE WHEN b.has_solution THEN 0.25 ELSE 0.0 END
-                       + LEAST(0.60, COALESCE(ts_rank_cd(b.search_doc, plainto_tsquery('simple', a.title)), 0.0) * 1.8)
+                       + LEAST(0.60, COALESCE(ts_rank_cd(b.search_doc, a.tsq), 0.0) * 1.8)
                    )::real AS score,
                    CASE
                        WHEN a.module_id IS NOT NULL AND a.module_id = b.module_id THEN 'same_module'
                        WHEN a.oc_build <> '' AND a.oc_build = b.oc_build THEN 'same_build'
                        ELSE 'fts_similarity'
                    END AS reason
-            FROM forum_topics a
-            JOIN forum_topics b ON b.id <> a.id AND NOT b.hidden
-            WHERE NOT a.hidden
+            FROM candidates c
+            JOIN active a ON a.id = c.source_id
+            JOIN forum_topics b ON b.id = c.related_id AND NOT b.hidden
         ),
         ranked AS (
             SELECT source_id, related_id, score, reason,
                    row_number() OVER (PARTITION BY source_id ORDER BY score DESC, related_id DESC) AS rn
             FROM scored
             WHERE score >= 0.25
+        ),
+        top_edges AS (
+            SELECT source_id, related_id, score, reason
+            FROM ranked
+            WHERE rn <= 6
+        ),
+        upserted AS (
+            INSERT INTO forum_topic_relations (source_topic_id, related_topic_id, score, reason, updated_at)
+            SELECT source_id, related_id, score, reason, now()
+            FROM top_edges
+            ON CONFLICT (source_topic_id, related_topic_id)
+            DO UPDATE SET score = excluded.score, reason = excluded.reason, updated_at = now()
+            RETURNING source_topic_id, related_topic_id
+        ),
+        pruned AS (
+            DELETE FROM forum_topic_relations r
+            WHERE NOT EXISTS (
+                SELECT 1 FROM top_edges e
+                WHERE e.source_id = r.source_topic_id AND e.related_id = r.related_topic_id
+            )
         )
-        INSERT INTO forum_topic_relations (source_topic_id, related_topic_id, score, reason, updated_at)
-        SELECT source_id, related_id, score, reason, now()
-        FROM ranked
-        WHERE rn <= 6
-        ON CONFLICT (source_topic_id, related_topic_id)
-        DO UPDATE SET score = excluded.score, reason = excluded.reason, updated_at = now()",
+        SELECT count(*)::bigint FROM upserted",
     )
-    .execute(&mut *tx)
-    .await?
-    .rows_affected() as i64;
-
-    // Удаляем устаревшие связи для скрытых тем
-    sqlx::query(
-        "DELETE FROM forum_topic_relations r
-         WHERE EXISTS (SELECT 1 FROM forum_topics t WHERE (t.id = r.source_topic_id OR t.id = r.related_topic_id) AND t.hidden)",
-    )
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
 
     tx.commit().await?;

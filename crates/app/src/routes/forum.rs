@@ -669,11 +669,11 @@ pub async fn suggest(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     State(state): State<AppState>,
     Query(query): Query<SuggestQuery>,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
 
     let q = query.q.unwrap_or_default().trim().chars().take(120).collect::<String>();
     if q.chars().count() < 4 {
-        return Ok(Html(String::new()));
+        return Ok(Html(String::new()).into_response());
     }
     let module_slug = query.module.unwrap_or_default().trim().to_owned();
     let cache_key = format!(
@@ -689,7 +689,7 @@ pub async fn suggest(
     let rendered = state
         .cache
         .get_or_load_search(cache_key, move || async move {
-            let topic_rows: Vec<(String, String, String, bool, i32)> = sqlx::query_as(
+            let topics_fut = sqlx::query_as::<_, (String, String, String, bool, i32)>(
                 "SELECT c.slug, t.slug, coalesce(l.title,t.title), t.has_solution, t.replies_count
                  FROM forum_topics t
                  JOIN forum_categories c ON c.id = t.category_id
@@ -700,12 +700,11 @@ pub async fn suggest(
                  ORDER BY t.has_solution DESC, t.votes_count DESC, t.last_post_at DESC
                  LIMIT 3",
             )
-            .bind(&q).bind(&lang)
-            .fetch_all(&db)
-            .await
-            .unwrap_or_default();
+            .bind(&q)
+            .bind(&lang)
+            .fetch_all(&db);
 
-            let doc_rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            let docs_fut = sqlx::query_as::<_, (String, String, String, String)>(
                 "SELECT m.slug, d.slug, coalesce(l.title,d.title), m.title
                  FROM module_docs_pages d
                  JOIN modules m ON m.id = d.module_id
@@ -718,12 +717,15 @@ pub async fn suggest(
                  LIMIT 2",
             )
             .bind(&q)
-            .bind(&module_slug).bind(&lang)
-            .fetch_all(&db)
-            .await
-            .unwrap_or_default();
+            .bind(&module_slug)
+            .bind(&lang)
+            .fetch_all(&db);
 
-            let mut items = Vec::new();
+            let (topic_res, doc_res) = tokio::join!(topics_fut, docs_fut);
+            let topic_rows = topic_res.unwrap_or_default();
+            let doc_rows = doc_res.unwrap_or_default();
+
+            let mut items = Vec::with_capacity(topic_rows.len() + doc_rows.len());
             for (cat, slug, title, solved, replies) in topic_rows {
                 items.push(view::SuggestItem {
                     kind: "topic".to_owned(),
@@ -747,7 +749,7 @@ pub async fn suggest(
         })
         .await?;
 
-    Ok(Html(String::from_utf8_lossy(&rendered).into_owned()))
+    Ok(([(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")], rendered).into_response())
 }
 
 pub async fn compose(

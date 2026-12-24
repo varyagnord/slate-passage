@@ -113,6 +113,10 @@ impl Page {
             "agreements"
         } else if self.route == "/seller/videos" || self.route.starts_with("/seller/videos/") {
             "videos"
+        } else if self.route == "/seller/subscriptions" || self.route.starts_with("/seller/subscriptions/") {
+            "subscriptions"
+        } else if self.route == "/seller/transfer" || self.route.starts_with("/seller/transfer/") {
+            "transfer"
         } else if self.route == "/seller/modules" || self.route.starts_with("/seller/modules/") {
             "modules"
         } else {

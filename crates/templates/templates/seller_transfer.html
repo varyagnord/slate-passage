@@ -1,0 +1,289 @@
+{% extends "base.html" %}
+{% block title %}Перенос модулей — Мир OpenCart{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="{{ "/static/css/product-editor.css"|asset }}">{% endblock %}
+{% block content %}
+<section class="pe tr-page mx-auto max-w-6xl space-y-6">
+  {% include "workspace_nav.html" %}
+  <div class="tr-shell" data-batch hidden id="transfer" data-zip="{{ "/static/js/import-manifest.min.js"|asset }}">
+    <header class="tr-head">
+      <div class="min-w-0">
+        <a href="{{ "/seller/modules"|local_path }}" class="pe-back">← Мои модули</a>
+        <h1 class="tr-title">Перенос модулей</h1>
+        <p class="tr-subtitle">До 120 карточек за партию в приватные черновики</p>
+      </div>
+      <a class="tr-alt-link" href="{{ "/seller/modules/new"|local_path }}" hx-preload="mousedown">Создать вручную →</a>
+    </header>
+
+    <div class="tr-tabs" role="tablist" aria-label="Способ переноса">
+      <button type="button" class="tr-tab" role="tab" id="tr-tab-platform" aria-controls="tr-panel-platform" aria-selected="true" data-transfer-tab="platform">С площадки</button>
+      <button type="button" class="tr-tab" role="tab" id="tr-tab-files" aria-controls="tr-panel-files" aria-selected="false" tabindex="-1" data-transfer-tab="files">Файлы</button>
+      <button type="button" class="tr-tab" role="tab" id="tr-tab-browser" aria-controls="tr-panel-browser" aria-selected="false" tabindex="-1" data-transfer-tab="browser">Из браузера</button>
+      <button type="button" class="tr-tab" role="tab" id="tr-tab-vcs" aria-controls="tr-panel-vcs" aria-selected="false" tabindex="-1" data-transfer-tab="vcs">GitHub / GitLab</button>
+    </div>
+
+    <div class="tr-layout">
+      <div class="tr-main">
+        <!-- Tab 1: Marketplace URL / verified profile -->
+        <section id="tr-panel-platform" role="tabpanel" aria-labelledby="tr-tab-platform" data-transfer-panel="platform" class="tr-panel space-y-5">
+          <div class="tr-source-block" data-sources>
+            <div class="tr-market-row" role="group" aria-label="Площадка">
+              <button type="button" class="tr-market-btn" data-pick-platform="liveopencart" aria-pressed="true">LiveOpenCart</button>
+              <button type="button" class="tr-market-btn" data-pick-platform="prodelo" aria-pressed="false">ProDelo</button>
+              <button type="button" class="tr-market-btn" data-pick-platform="opencartforum" aria-pressed="false">OpenCartForum</button>
+              <button type="button" class="tr-market-btn" data-pick-platform="opencart" aria-pressed="false">OpenCart.com</button>
+            </div>
+            <div class="tr-url-row">
+              <label class="block flex-1 min-w-0 text-sm font-medium">
+                Ссылка на профиль автора
+                <input type="url" data-address class="field-input mt-1.5" placeholder="https://liveopencart.ru/&lt;имя_автора&gt;" maxlength="350" autocomplete="url">
+              </label>
+              <button type="button" class="primary-button tr-url-btn" data-claim>Проверить</button>
+            </div>
+            <p class="tr-hint" data-address-hint>Нужна страница со списком ваших модулей, не отдельная карточка.</p>
+            <p class="text-xs font-medium wrap-anywhere" data-claim-status role="status" aria-live="polite"></p>
+            <ul data-claims class="tr-claims"></ul>
+          </div>
+
+          <div class="tr-confirmed-row">
+            <label class="block flex-1 min-w-0 text-sm font-medium">
+              Подтверждённый профиль или локальные файлы
+              <select class="field-input mt-1.5" data-source>
+                <option value="">Мои файлы (.ocmod.zip, install.xml, .html, JSON, CSV)</option>
+              </select>
+            </label>
+            <label class="block text-sm font-medium tr-mode-select" data-live-mode-wrap hidden>
+              Режим
+              <select class="field-input mt-1.5" data-live-mode>
+                <option value="careful">Полный (до 120)</option>
+                <option value="quick">Быстрый (до 20)</option>
+              </select>
+            </label>
+            <div class="tr-live-actions">
+              <button class="primary-button" type="button" data-live hidden>Найти модули</button>
+              <button class="tr-text-btn" type="button" data-live-resume hidden>Продолжить</button>
+            </div>
+          </div>
+          <p class="tr-checkpoint-note" data-live-checkpoint-hint hidden role="status" aria-live="polite"></p>
+        </section>
+
+        <!-- Tab 2: Files dropzone -->
+        <section id="tr-panel-files" role="tabpanel" aria-labelledby="tr-tab-files" data-transfer-panel="files" class="tr-panel space-y-4" hidden>
+          <div class="tr-dropzone" data-dropzone>
+            <label class="block cursor-pointer space-y-1.5">
+              <span class="tr-drop-title">Перетащите файлы сюда или выберите на компьютере</span>
+              <span class="tr-hint block">Архивы .ocmod.zip (до 32 МБ), install.xml, .html, JSON или CSV · до 120 модулей</span>
+              <input class="field-input mt-3" type="file" multiple accept=".json,.csv,.zip,.xml,.html,.htm,application/json,text/csv,application/xml,text/xml,text/html">
+            </label>
+            <div class="tr-drop-links">
+              <button type="button" class="tr-text-btn" data-example>Пример JSON</button>
+              <span class="tr-sep" aria-hidden="true">·</span>
+              <button type="button" class="tr-text-btn" data-csv>Пример CSV</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Browser bookmarklet -->
+        <section id="tr-panel-browser" role="tabpanel" aria-labelledby="tr-tab-browser" data-transfer-panel="browser" class="tr-panel space-y-4" hidden data-browser-import>
+          <p class="tr-hint">Если площадка временно ограничивает доступ, соберите карточки прямо из открытой вкладки браузера.</p>
+          <div class="flex flex-wrap items-center gap-4">
+            <a class="tr-text-btn font-semibold" data-bookmarklet-link href="#" title="Перетащите эту ссылку на панель закладок браузера">Перенести в Мир OpenCart</a>
+            <button type="button" class="tr-text-btn" data-bookmarklet-copy>Скопировать код закладки</button>
+          </div>
+          <label class="block text-sm font-medium">
+            JSON из буфера
+            <textarea class="field-input mt-1.5 font-mono text-xs" data-browser-json rows="4" placeholder='[{"slug":"my-module","title":"…","summary":"…","content":"…","price":"1500"}]'></textarea>
+          </label>
+          <div class="flex flex-wrap items-center gap-3">
+            <button type="button" class="primary-button" data-browser-json-apply>Загрузить список</button>
+            <p class="text-xs font-medium" data-browser-status role="status" aria-live="polite"></p>
+          </div>
+        </section>
+
+        <!-- Tab 4: GitHub / GitLab sync -->
+        <section id="tr-panel-vcs" role="tabpanel" aria-labelledby="tr-tab-vcs" data-transfer-panel="vcs" class="tr-panel space-y-4" hidden data-vcs-sync>
+          <p class="tr-hint">Автообновление релизов <code>.ocmod.zip</code> и документации <code>README.md</code> / <code>docs/</code> при выходе нового тега.</p>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <label class="block text-sm font-medium">Провайдер<select class="field-input mt-1.5" data-vcs-provider><option value="github">GitHub Releases</option><option value="gitlab">GitLab Releases</option></select></label>
+            <label class="block text-sm font-medium">Репозиторий<input type="text" class="field-input mt-1.5 font-mono" data-vcs-repo placeholder="author/repo" maxlength="200"></label>
+            <label class="block text-sm font-medium">Шаблон архива<input type="text" class="field-input mt-1.5 font-mono" data-vcs-glob value="*.ocmod.zip" maxlength="120"></label>
+            <label class="block text-sm font-medium">Модуль<select class="field-input mt-1.5" data-vcs-module-pick><option value="">Выберите из истории или введите UUID</option></select></label>
+            <label class="block text-sm font-medium">UUID модуля<input type="text" class="field-input mt-1.5 font-mono" data-vcs-module placeholder="Подставится при выборе" maxlength="40"></label>
+            <label class="block text-sm font-medium">Папка с документацией<input type="text" class="field-input mt-1.5 font-mono" data-vcs-docs-path value="docs" placeholder="docs" maxlength="80"></label>
+          </div>
+          <label class="flex items-center gap-2.5 text-sm"><input type="checkbox" data-vcs-sync-docs checked><span>Импортировать <code>README.md</code> и <code>docs/</code> в инструкцию</span></label>
+          <label class="block text-sm font-medium">Токен приватного репозитория <span class="font-normal text-(--muted)">(необязательно)</span><input type="password" autocomplete="off" class="field-input mt-1.5 font-mono" data-vcs-token placeholder="ghp_… или glpat-…"></label>
+          <button type="button" class="primary-button" data-vcs-save>Подключить синхронизацию</button>
+          <p class="text-sm font-medium wrap-anywhere" data-vcs-status role="status" aria-live="polite"></p>
+          <div class="hidden tr-secret-note text-xs space-y-1 wrap-anywhere" data-vcs-secret-box></div>
+          <ul id="import-vcs-list" class="divide-y divide-(--border) text-sm" data-vcs-list></ul>
+        </section>
+
+        <!-- Shared settings: single clean hairline section, zero nested boxes -->
+        <div class="tr-settings">
+          <div class="tr-settings-head">
+            <label class="block text-sm font-medium max-w-sm">
+              Раздел по умолчанию
+              <select class="field-input mt-1.5" data-category>
+                <option value="">Выберите раздел</option>
+                {% for (id,name) in categories %}<option value="{{ id }}">{{ name }}</option>{% endfor %}
+              </select>
+            </label>
+          </div>
+
+          <div class="tr-options">
+            <label class="tr-option">
+              <input type="checkbox" data-import-media checked>
+              <span>
+                <strong>Обложки и скриншоты</strong>
+                <small>До 8 изображений в галерею карточки</small>
+              </span>
+            </label>
+            <label class="tr-option transition-opacity" data-branded-cover-wrap>
+              <input type="checkbox" data-import-branded-cover checked>
+              <span>
+                <strong>Обложка для каталога 1280×720</strong>
+                <small data-branded-cover-hint>Без обрезки и искажения оригиналов</small>
+              </span>
+            </label>
+            <label class="tr-option">
+              <input type="checkbox" data-import-extra checked>
+              <span>
+                <strong>История версий и FAQ</strong>
+                <small>Changelog и до 12 пар «вопрос — ответ»</small>
+              </span>
+            </label>
+            <label class="tr-option">
+              <input type="checkbox" data-import-enrich checked>
+              <span>
+                <strong>Таблица совместимости</strong>
+                <small>Соберём версии OpenCart и базовый FAQ</small>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Bulk review toolbar (shown when rows loaded) -->
+        <div class="tr-bulk-bar" data-bulk-toolbar hidden>
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <strong class="text-sm tabular-nums" data-selected-count>Выбрано: 0</strong>
+            <button type="button" class="tr-text-btn" data-select-all>Выбрать все</button>
+            <button type="button" class="tr-text-btn" data-deselect-all>Снять</button>
+            <button type="button" class="tr-text-btn" data-discount-10>−10% к ценам</button>
+            <button type="button" class="tr-text-btn" data-round-90>Округлить до 90 ₽</button>
+            <button type="button" class="tr-text-btn" data-reset-prices hidden>Сбросить цены</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 pt-2">
+            <div class="flex items-center gap-2" data-bulk-cat-wrap>
+              <select class="field-input py-1.5 text-xs" data-bulk-cat aria-label="Раздел для отмеченных модулей">
+                <option value="">Назначить раздел…</option>
+                {% for (id,name) in categories %}<option value="{{ id }}">{{ name }}</option>{% endfor %}
+              </select>
+              <button type="button" class="tr-text-btn shrink-0" data-bulk-cat-apply>Применить</button>
+            </div>
+            <div class="flex items-center gap-2 sm:ml-auto" data-filter-wrap hidden>
+              <input type="search" class="field-input py-1.5 text-xs sm:w-52" data-filter-rows placeholder="Поиск по названию…" aria-label="Фильтр по названию или slug">
+              <button type="button" class="tr-text-btn shrink-0" data-filter-clear hidden>Сбросить</button>
+            </div>
+          </div>
+          <p class="text-xs font-medium text-(--ink-secondary) pt-1" data-bulk-status role="status" aria-live="polite" hidden></p>
+        </div>
+
+        <!-- Progress tracker (shown when scanning / submitting) -->
+        <section class="import-tracker" data-import-tracker hidden aria-label="Ход переноса">
+          <div class="import-tracker-head">
+            <div class="min-w-0">
+              <strong class="import-tracker-title" data-tracker-headline>Подготовка</strong>
+              <p class="import-tracker-detail" data-tracker-detail></p>
+            </div>
+            <div class="import-tracker-right">
+              <span class="import-tracker-pct" data-tracker-pct>0%</span>
+              <button type="button" class="import-tracker-cancel" data-live-stop hidden>Остановить</button>
+              <button type="button" class="import-tracker-cancel" data-tracker-cancel hidden>Отменить</button>
+            </div>
+          </div>
+          <div class="import-tracker-track" role="progressbar" aria-label="Прогресс переноса" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-tracker-bar>
+            <div class="import-tracker-fill" data-tracker-fill></div>
+          </div>
+          <ol class="import-tracker-stages" aria-label="Этапы переноса">
+            <li data-tracker-stage="scanning">1. Сканирование</li>
+            <li data-tracker-stage="submitting">2. Отправка</li>
+            <li data-tracker-stage="processing">3. Черновики</li>
+            <li data-tracker-stage="done">4. Готово</li>
+          </ol>
+          <div class="import-tracker-metrics" data-tracker-metrics></div>
+        </section>
+
+        <p role="status" aria-live="polite" class="import-status-banner wrap-anywhere text-sm font-medium" data-import-status></p>
+
+        <ol data-rows-list class="tr-rows-list"></ol>
+
+        <!-- Clean non-overlapping action footer (position: static) -->
+        <div class="import-submit-bar">
+          <label class="tr-rights">
+            <input type="checkbox" data-rights>
+            <span>Подтверждаю право на перенос и публикацию этих модулей</span>
+          </label>
+          <div class="tr-submit-actions">
+            <button type="button" class="primary-button" data-start disabled>Создать черновики</button>
+            <button type="button" class="tr-text-btn" data-fix-slugs hidden>Исправить дубли slug</button>
+            <span class="tr-hint" data-start-hint></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quiet hairline right sidebar -->
+      <aside class="tr-aside">
+        <section class="tr-aside-block">
+          <h2 class="tr-aside-title">Как это работает</h2>
+          <ol class="tr-steps" data-steps>
+            <li><span class="tr-step-num">1</span><span>Укажите профиль или загрузите файлы</span></li>
+            <li><span class="tr-step-num">2</span><span>Проверьте названия, цены и разделы</span></li>
+            <li><span class="tr-step-num">3</span><span>Сохраните всё в черновики перед публикацией</span></li>
+          </ol>
+        </section>
+
+        <section class="tr-aside-block">
+          <h2 class="tr-aside-title">10+ модулей?</h2>
+          <p class="tr-hint">Отправьте ссылку на профиль — бесплатно перенесём карточки, обложки и документацию.</p>
+          <button type="button" class="tr-text-btn mt-2" data-open-concierge>Оставить заявку →</button>
+          <details class="tr-concierge" data-concierge>
+            <summary class="sr-only">Заявка на бесплатный перенос</summary>
+            <div class="space-y-3 pt-3">
+              <label class="block text-sm font-medium">Ссылка на профиль<input type="url" class="field-input mt-1" data-concierge-url placeholder="https://liveopencart.ru/…" maxlength="350"></label>
+              <label class="block text-sm font-medium">Количество модулей<input type="number" class="field-input mt-1 tabular-nums" data-concierge-count min="1" max="500" value="10"></label>
+              <div class="grid gap-1.5 text-sm">
+                <label class="flex items-center gap-2"><input type="checkbox" data-concierge-covers checked>Обложки и скриншоты</label>
+                <label class="flex items-center gap-2"><input type="checkbox" data-concierge-docs checked>Документация</label>
+                <label class="flex items-center gap-2"><input type="checkbox" data-concierge-faq checked>История версий и FAQ</label>
+              </div>
+              <label class="block text-sm font-medium">Комментарий<textarea class="field-input mt-1" data-concierge-notes rows="2" maxlength="1000" placeholder="Площадки или ссылка на docs"></textarea></label>
+              <button type="button" class="primary-button w-full" data-concierge-submit>Отправить заявку</button>
+              <p class="text-xs font-medium" data-concierge-status role="status" aria-live="polite"></p>
+              <ul id="import-concierge-list" class="space-y-2 text-xs" data-concierge-list></ul>
+            </div>
+          </details>
+        </section>
+
+        <section class="tr-aside-block">
+          <p class="tr-hint">Нужен один модуль с нуля?</p>
+          <a class="tr-text-btn mt-1 inline-flex" href="{{ "/seller/modules/new"|local_path }}" hx-preload="mousedown">Открыть редактор →</a>
+        </section>
+      </aside>
+    </div>
+
+    <section hidden data-history class="tr-history space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="tr-section-title">История переносов</h2>
+        <div class="import-history-filters" role="group" aria-label="Фильтр партий">
+          <button type="button" class="import-filter-btn" data-history-filter="all" aria-pressed="true" hx-get="/seller/imports/history-fragment?filter=all" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">Все</button>
+          <button type="button" class="import-filter-btn" data-history-filter="warnings" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=warnings" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">С предупреждениями</button>
+          <button type="button" class="import-filter-btn" data-history-filter="queued" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=queued" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">В очереди</button>
+          <button type="button" class="import-filter-btn" data-history-filter="saved" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=saved" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">Готовые</button>
+        </div>
+      </div>
+      <div id="import-history-fragment" class="space-y-3" data-history-batches></div>
+    </section>
+  </div>
+  <script src="{{ "/static/js/draft-import.js"|asset }}" defer></script>
+</section>
+{% endblock %}

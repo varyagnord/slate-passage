@@ -183,35 +183,61 @@ pub fn clean_editor_html(html: &str) -> String {
         .to_string()
 }
 
+async fn deliver_registered_media(
+    state: &AppState,
+    path: &str,
+    immutable_cache: bool,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::header;
+    let rel_name = path.strip_prefix("/media/images/").unwrap_or(path);
+    if let Some(resp) = crate::services::storage_hub::try_media_s3_delivery(state, rel_name, None).await {
+        return resp;
+    }
+    let mut response = next.run(request).await;
+    if !response.status().is_success() {
+        let snap = crate::services::storage_hub::load_snapshot(&state.db).await;
+        if snap.policy.enabled && snap.policy.serve_mode == "local_first_then_s3"
+            && let Some(s3_resp) = crate::services::storage_hub::serve_media_from_s3(state, rel_name).await
+        {
+            return s3_resp;
+        }
+    }
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    if immutable_cache && response.status().is_success() {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    }
+    response
+}
+
 pub async fn public_media(
     State(state): State<AppState>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    use axum::http::header;
-    let path = request.uri().path();
+    let path = request.uri().path().to_owned();
     if path.contains('%') || path.split('/').any(|part| part.starts_with('.')) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if let Some((id,width)) = media::catalog_preview_location(path) {
-        let registered:sqlx::Result<bool> = sqlx::query_scalar(
+    if let Some((id, width)) = media::catalog_preview_location(&path) {
+        let registered: sqlx::Result<bool> = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1
              AND CASE $2::int WHEN 480 THEN catalog_preview_480 WHEN 832 THEN catalog_preview_832 ELSE $2=ANY(filmstrip_widths) END)",
         ).bind(id).bind(width as i32).fetch_one(&state.db).await;
         return match registered {
-            Ok(true) => {
-                let mut response=next.run(request).await;
-                response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS,header::HeaderValue::from_static("nosniff"));
-                if response.status().is_success() {
-                    response.headers_mut().insert(header::CACHE_CONTROL,header::HeaderValue::from_static("public, max-age=31536000, immutable"));
-                }
-                response
-            }
+            Ok(true) => deliver_registered_media(&state, &path, true, request, next).await,
             Ok(false) => StatusCode::NOT_FOUND.into_response(),
             Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
     }
-    if let Some(id) = media::social_preview_location(path) {
+    if let Some(id) = media::social_preview_location(&path) {
         let registered: sqlx::Result<bool> = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1 AND social_preview_ready)",
         )
@@ -219,35 +245,18 @@ pub async fn public_media(
         .fetch_one(&state.db)
         .await;
         return match registered {
-            Ok(true) => {
-                let mut response = next.run(request).await;
-                response.headers_mut().insert(
-                    header::X_CONTENT_TYPE_OPTIONS,
-                    header::HeaderValue::from_static("nosniff"),
-                );
-                if response.status().is_success() {
-                    response.headers_mut().insert(
-                        header::CACHE_CONTROL,
-                        header::HeaderValue::from_static("public, max-age=31536000, immutable"),
-                    );
-                }
-                response
-            }
+            Ok(true) => deliver_registered_media(&state, &path, true, request, next).await,
             Ok(false) => StatusCode::NOT_FOUND.into_response(),
             Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
     }
-    let poster = media::poster_location(path);
-    if let Some((id, extension)) = media::image_location(path).or_else(|| poster.map(|id| (id, ""))) {
+    let poster = media::poster_location(&path);
+    if let Some((id, extension)) = media::image_location(&path).or_else(|| poster.map(|id| (id, ""))) {
         let registered: sqlx::Result<bool> = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1 AND (extension=$2 OR ($2='' AND poster_ready)))",
         ).bind(id).bind(extension).fetch_one(&state.db).await;
         return match registered {
-            Ok(true) => {
-                let mut response = next.run(request).await;
-                response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
-                response
-            }
+            Ok(true) => deliver_registered_media(&state, &path, false, request, next).await,
             Ok(false) => StatusCode::NOT_FOUND.into_response(),
             Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
@@ -297,9 +306,26 @@ pub async fn serve_seo_media(
         Ok(false) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
-    let file_path = state.config.media_dir.join("images").join(format!("{id}.{ext}"));
-    let Ok(bytes) = tokio::fs::read(&file_path).await else {
-        return StatusCode::NOT_FOUND.into_response();
+    let rel_name = format!("{id}.{ext}");
+    let seo_disp = format!("inline; filename=\"{seo_slug}.{ext}\"");
+    if let Some(resp) = crate::services::storage_hub::try_media_s3_delivery(&state, &rel_name, Some(&seo_disp)).await {
+        return resp;
+    }
+    let file_path = state.config.media_dir.join("images").join(&rel_name);
+    let bytes = match tokio::fs::read(&file_path).await {
+        Ok(b) => b,
+        Err(_) => {
+            let snap = crate::services::storage_hub::load_snapshot(&state.db).await;
+            if snap.policy.enabled && snap.policy.serve_mode == "local_first_then_s3"
+                && let Some(mut s3_resp) = crate::services::storage_hub::serve_media_from_s3(&state, &rel_name).await
+            {
+                if let Ok(disposition) = header::HeaderValue::from_str(&seo_disp) {
+                    s3_resp.headers_mut().insert(header::CONTENT_DISPOSITION, disposition);
+                }
+                return s3_resp;
+            }
+            return StatusCode::NOT_FOUND.into_response();
+        }
     };
     let content_type = match ext {
         "avif" => "image/avif",

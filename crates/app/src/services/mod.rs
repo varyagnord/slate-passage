@@ -61,6 +61,7 @@ pub mod messenger_buttons;
 pub mod editorial_ai;
 pub mod licensing_hub;
 pub mod subscriptions;
+pub mod subscription_billing;
 pub mod archive_watermark;
 
 /// Dedicated keys must never be derived from a public constant or another
@@ -81,3 +82,6 @@ pub mod nominal_providers;
 pub mod newsroom;
 pub mod import_enrichment;
 pub mod polite_http;
+pub mod storage_hub;
+pub mod web_push;
+pub mod notifications_hub;

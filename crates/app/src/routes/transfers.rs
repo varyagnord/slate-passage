@@ -523,7 +523,7 @@ pub(crate) async fn broadcast_import_snapshot(
             UserLiveEvent::ToastNotice {
                 kind: kind.to_owned(),
                 title,
-                href: "/seller/modules/new#transfer".to_owned(),
+                href: "/seller/transfer".to_owned(),
             },
         );
     }

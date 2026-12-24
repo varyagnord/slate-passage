@@ -65,6 +65,41 @@
       {% else if !is_free && downloads.is_empty() %}
       <p class="text-sm text-(--muted)">{{ "Оформление заказа сейчас недоступно."|tr }}</p>
       {% endif %}
+      {% if !subscription_plans.is_empty() %}
+      <section class="sub-storefront border-t border-(--border) pt-4 space-y-3" aria-label="{{ "Тарифы подписки и поддержки"|tr }}">
+        <div class="flex items-baseline justify-between gap-2">
+          <h2 class="text-sm font-bold text-(--ink)">{{ "Подписка и поддержка"|tr }}</h2>
+          <span class="text-[11px] font-medium text-(--muted)">{{ "Чек 54-ФЗ"|tr }}</span>
+        </div>
+        <div class="space-y-2.5">
+          {% for plan in subscription_plans %}
+          <article class="sub-plan-card{% if plan.recommended %} is-recommended{% endif %}">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <p class="font-semibold text-sm text-(--ink)">{{ plan.title }}</p>
+                <p class="text-xs text-(--muted)">{{ plan.model_label }}</p>
+              </div>
+              {% if plan.recommended %}<span class="sub-plan-badge">{{ "Популярный"|tr }}</span>{% endif %}
+            </div>
+            <div class="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <strong class="text-lg font-bold tabular-nums text-(--ink)">{{ plan.price }}</strong>
+              <span class="text-xs text-(--muted)">/ {{ plan.interval_short }}</span>
+              {% if plan.savings_pct > 0 %}<span class="text-xs font-semibold text-emerald-700">−{{ plan.savings_pct }}%</span>{% endif %}
+            </div>
+            {% if !plan.description.is_empty() %}<p class="mt-1.5 text-xs text-(--ink-secondary) leading-relaxed">{{ plan.description }}</p>{% endif %}
+            {% if !plan.service_scope.is_empty() %}<p class="mt-1.5 text-xs text-(--muted) leading-relaxed">{{ plan.service_scope }}</p>{% endif %}
+            <p class="mt-1.5 text-[11px] text-(--muted) tabular-nums">
+              {% if plan.trial_days > 0 %}{{ "Пробный период"|tr }} {{ plan.trial_days }} {{ "дн."|tr }} · {% endif %}
+              {% if plan.support_kopecks > 0 %}{{ "Поддержка"|tr }} {{ plan.support_price }}{% else %}{{ "Только права на ПО"|tr }}{% endif %}
+            </p>
+            <a href="/subscriptions/checkout/{{ plan.id }}" rel="nofollow" class="mt-2.5 flex min-h-10 items-center justify-center rounded-lg border border-(--accent) bg-white px-3 py-1.5 text-sm font-semibold text-(--accent) hover:bg-blue-50 transition-colors">
+              {{ "Оформить"|tr }} →
+            </a>
+          </article>
+          {% endfor %}
+        </div>
+      </section>
+      {% endif %}
       {% if !downloads.is_empty() %}
       <section id="downloads" class="space-y-2 border-t border-(--border) pt-3">
         <h2 class="font-semibold">{{ "Скачать файлы"|tr }}</h2>

@@ -42,6 +42,7 @@ pub enum UserLiveEvent {
         dm_unread: i64,
         forum_unread: i64,
         exchange_active: i64,
+        inbox_unread: i64,
     },
     ToastNotice {
         kind: String,
@@ -482,6 +483,11 @@ impl ChatHub {
         Self::len_map(&self.user_live)
     }
 
+    pub fn is_user_live_online(&self, user_id: Uuid) -> bool {
+        let map = self.user_live.read().unwrap_or_else(|e| e.into_inner());
+        map.get(&user_id).is_some_and(|room| room.receiver_count() > 0)
+    }
+
     // ---- Exchange Public Feed (/exchange/ws/feed) ----
 
     pub fn subscribe_exchange_feed(&self) -> broadcast::Receiver<ExchangeFeedEvent> {
@@ -793,6 +799,7 @@ mod tests {
                 dm_unread: 3,
                 forum_unread: 1,
                 exchange_active: 2,
+                inbox_unread: 0,
             },
         );
         assert_eq!(
@@ -801,6 +808,7 @@ mod tests {
                 dm_unread: 3,
                 forum_unread: 1,
                 exchange_active: 2,
+                inbox_unread: 0,
             }
         );
 

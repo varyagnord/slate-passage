@@ -1,5 +1,5 @@
 use super::{
-    auth::AdminSession,
+    auth::{AdminSession, require_same_origin},
     media::seller_id,
     payouts::{bad, strong, valid_date},
 };
@@ -109,6 +109,7 @@ pub async fn decide(
     Path(id): Path<Uuid>,
     Form(f): Form<Decision>,
 ) -> Result<Redirect, AppError> {
+    require_same_origin(&s, &headers)?;
     let seller = seller_id(&s, &headers).await?;
     if !matches!(f.decision.as_str(), "accepted" | "objected")
         || f.note.len() > 4000

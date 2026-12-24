@@ -38,11 +38,11 @@ async fn view(
             .fetch_optional(&state.db)
             .await?
             .ok_or(AppError::NotFound)?;
-    let config: Option<(String,bool,bool,bool,bool,bool,String,bool)> = sqlx::query_as(
-        "SELECT endpoint,enabled,send_amounts,send_domains,collect_domains,collect_test_domains,reply_template,
+    let config: Option<(String,bool,bool,bool,bool,bool,bool,String,bool)> = sqlx::query_as(
+        "SELECT endpoint,enabled,send_amounts,send_domains,collect_domains,collect_test_domains,send_subscription_events,reply_template,
                 secret_ciphertext IS NOT NULL FROM seller_module_integrations WHERE module_id=$1",
     ).bind(module).fetch_optional(&state.db).await?;
-    let (endpoint, enabled, amounts, domains, collect, test_domains, reply, has_secret) = config
+    let (endpoint, enabled, amounts, domains, collect, test_domains, subscription_events, reply, has_secret) = config
         .unwrap_or_else(|| {
             (
                 String::new(),
@@ -51,6 +51,7 @@ async fn view(
                 true,
                 false,
                 false,
+                true,
                 String::new(),
                 false,
             )
@@ -104,10 +105,12 @@ curl -fsS '{resource}/purchases/ITEM_ID/messages' \
         "test":true,"version":1,"data":hooks::sample(module,amounts,domains)
     })).map_err(anyhow::Error::from)?;
     let text = IntegrationText::for_lang(&lang);
-    let plans = sqlx::query_as::<_, (String,String,i64,String,bool,Vec<String>)>(
-        "SELECT p.title,p.code,p.price_kopecks/100,
+    let plans = sqlx::query_as::<_, (String,String,String,i64,String,bool,bool,String,i64,Vec<String>)>(
+        "SELECT p.id::text,p.title,p.code,p.price_kopecks/100,
          CASE p.interval_unit WHEN 'monthly' THEN 'месяц' WHEN 'quarterly' THEN 'квартал' WHEN 'yearly' THEN 'год' ELSE billing_months(p.interval_unit)::text||' мес.' END,
-         p.enabled,ARRAY(SELECT
+         p.enabled,p.recommended,p.description,
+         (SELECT count(*) FROM module_subscriptions s WHERE s.plan_id=p.id AND s.status IN ('active','trialing','past_due')),
+         ARRAY(SELECT
            CASE WHEN l->>'object'='9' THEN CASE WHEN p.billing_model='active_license'
                 THEN 'Право использования ПО' ELSE 'Права на обновления' END || ' · РИД, полный расчёт'
                 ELSE 'Поддержка · услуга, предоплата 100%' END
@@ -117,11 +120,14 @@ curl -fsS '{resource}/purchases/ITEM_ID/messages' \
          FROM module_subscription_plans p JOIN modules m ON m.id=p.module_id AND m.seller_id=p.seller_id
          LEFT JOIN module_subscription_plans b ON b.module_id=p.module_id AND b.service_code=p.service_code AND b.interval_unit='monthly' AND b.seller_id=p.seller_id WHERE p.module_id=$1 AND p.seller_id=$2 ORDER BY p.service_code,billing_months(p.interval_unit),p.id")
         .bind(module).bind(owner).fetch_all(&state.db).await?
-        .into_iter().map(|(title,code,amount,interval,enabled,lines)|miropencart_templates::PlanPreview{
-           title,code,amount,interval,enabled,lines
+        .into_iter().map(|(id,title,code,amount,interval,enabled,recommended,description,subscribers_count,lines)|miropencart_templates::PlanPreview{
+           id,title,code,amount,interval,enabled,recommended,description,subscribers_count,lines
         }).collect();
     Ok(visitor::no_store(HtmlTemplate(SellerIntegrationTemplate {
         plans,
+        sub_acquiring_ready: crate::services::subscription_billing::acquiring_ready(&state),
+        sub_kassir_ready: crate::services::subscription_billing::kassir_ready(&state),
+        sub_autopay_ready: crate::services::subscription_billing::load_policy(&state.db).await.autopay_allowed(),
         lang,
         module: module.to_string(),
         title,
@@ -135,6 +141,7 @@ curl -fsS '{resource}/purchases/ITEM_ID/messages' \
             domains,
             collect,
             test_domains,
+            subscription_events,
             reply,
             has_secret,
         },
@@ -170,6 +177,7 @@ pub(super) struct SettingsForm {
     domains: Option<String>,
     collect: Option<String>,
     test_domains: Option<String>,
+    subscription_events: Option<String>,
     #[serde(default)]
     reply: String,
     #[serde(default)]
@@ -261,15 +269,17 @@ pub(super) async fn change(
                 }
             }
             sqlx::query(
-                "INSERT INTO seller_module_integrations(module_id,endpoint,enabled,send_amounts,send_domains,collect_domains,collect_test_domains,reply_template,reply_lang)
-                 VALUES($1,$2,false,$4,$5,$6,$7,$8,$9)
+                "INSERT INTO seller_module_integrations(module_id,endpoint,enabled,send_amounts,send_domains,collect_domains,collect_test_domains,send_subscription_events,reply_template,reply_lang)
+                 VALUES($1,$2,false,$4,$5,$6,$7,$8,$9,$10)
                  ON CONFLICT(module_id) DO UPDATE SET endpoint=excluded.endpoint,enabled=$3,send_amounts=excluded.send_amounts,
                    send_domains=excluded.send_domains,collect_domains=excluded.collect_domains,collect_test_domains=excluded.collect_test_domains,
+                   send_subscription_events=excluded.send_subscription_events,
                    reply_template=excluded.reply_template,reply_lang=excluded.reply_lang,
                    endpoint_generation=CASE WHEN seller_module_integrations.endpoint<>excluded.endpoint
                      THEN uuidv7() ELSE seller_module_integrations.endpoint_generation END",
             ).bind(module).bind(url).bind(form.enabled.is_some()).bind(form.amounts.is_some()).bind(form.domains.is_some())
                 .bind(form.collect.is_some() || form.test_domains.is_some()).bind(form.test_domains.is_some())
+                .bind(form.subscription_events.is_some())
                 .bind(reply).bind(&lang).execute(&mut *tx).await?;
         }
         "rotate" => {

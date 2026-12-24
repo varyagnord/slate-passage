@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Счёт на подписку — {{ module_title }} · Мир OpenCart{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-2xl space-y-5"{% if status == "pending" || fiscal_status == "submitted" %} hx-get="/subscriptions/invoices/{{ invoice_id }}" hx-trigger="every 5s" hx-select="section" hx-swap="outerHTML"{% endif %}>
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <a class="admin-link text-sm" href="/account#subscriptions">← Мои подписки</a>
+    <span class="sub-status-badge sub-status-{{ status }}">{{ status_label }}</span>
+  </div>
+
+  <div class="surface space-y-4">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h1 class="text-2xl font-bold text-(--ink)">{{ plan_title }}</h1>
+        <p class="mt-1 text-sm text-(--muted)">{{ module_title }} · {{ kind_label }} · период {{ period_start }}–{{ period_end }}</p>
+      </div>
+      <strong class="text-2xl font-bold tabular-nums text-(--ink)">{{ amount }}</strong>
+    </div>
+
+    {% if is_test %}
+    <p class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">Тестовый счёт (без реального списания).</p>
+    {% endif %}
+    {% if !payment_hint.is_empty() %}
+    <p class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-950">{{ payment_hint }}</p>
+    {% endif %}
+    {% if !last_error.is_empty() %}
+    <p class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900">{{ last_error }}</p>
+    {% endif %}
+
+    {% if !lines.is_empty() %}
+    <div class="border-t border-(--border) pt-3">
+      <h2 class="text-sm font-semibold text-(--ink)">Позиции в чеке 54-ФЗ</h2>
+      <ul class="mt-2 divide-y divide-slate-100 text-sm">
+        {% for line in lines %}
+        <li class="flex flex-wrap items-center justify-between gap-2 py-2">
+          <div>
+            <p class="text-(--ink)">{{ line.label }}</p>
+            <p class="text-xs text-(--muted)">{{ line.role_label }}</p>
+          </div>
+          <span class="font-medium tabular-nums">{{ line.amount }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if payable %}
+    <div class="border-t border-(--border) pt-4 space-y-2">
+      <form method="post" action="/subscriptions/invoices/{{ invoice_id }}/pay">
+        <button type="submit" class="primary-button w-full"{% if !acquiring_ready %} disabled{% endif %}>Оплатить счёт · {{ amount }}</button>
+      </form>
+      {% if auto_renew_requested %}
+      <p class="text-xs text-(--muted)">При успешной оплате будет подключено автопродление (отключается в 1 клик в кабинете).</p>
+      {% else %}
+      <p class="text-xs text-(--muted)">Разовая оплата периода без автоматического списания.</p>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="surface space-y-2">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="text-base font-bold text-(--ink)">Фискальный чек 54-ФЗ</h2>
+      <span class="text-xs font-semibold text-(--ink-secondary)">{{ fiscal_status_label }}</span>
+    </div>
+    {% if !buyer_email.is_empty() %}
+    <p class="text-xs text-(--muted)">Email получателя: {{ buyer_email }}</p>
+    {% endif %}
+    {% if !fiscal_receipt_url.is_empty() %}
+    <div class="pt-1 space-y-1 text-sm">
+      <a class="admin-link font-semibold" href="{{ fiscal_receipt_url }}" target="_blank" rel="noopener noreferrer">Открыть электронный чек в ОФД ↗</a>
+      {% if !fiscal_number.is_empty() %}
+      <p class="font-mono text-xs text-(--muted)">ФН: {{ fiscal_number }} · ФД: {{ fiscal_document_number }} · ФП: {{ fiscal_sign }}</p>
+      {% endif %}
+    </div>
+    {% else if status == "paid" %}
+    <p class="text-xs text-(--muted)">Оплата подтверждена. Чек передан на фискализацию и появится здесь после ответа ОФД.</p>
+    {% else %}
+    <p class="text-xs text-(--muted)">Чек будет сформирован автоматически сразу после подтверждения оплаты.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

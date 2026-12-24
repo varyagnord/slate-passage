@@ -182,8 +182,31 @@ async fn load_layout(state: &AppState) -> Result<Settings, AppError> {
         .await
         .map_err(AppError::from)
     };
-    let (sections, catalog_translations, menu_translations) =
-        tokio::try_join!(nav_fut, catalog_tr_fut, menu_tr_fut)?;
+    let banners_fut = async {
+        sqlx::query_as::<_, (uuid::Uuid, String, String, String, String, String, String, String, bool)>(
+            "SELECT id, code, title, body, cta_label, cta_href, severity, audience, dismissible
+             FROM site_announcements
+             WHERE active = TRUE
+               AND channel_banner = TRUE
+               AND starts_at <= now()
+               AND (ends_at IS NULL OR ends_at > now())
+             ORDER BY priority ASC, created_at DESC
+             LIMIT 3",
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let push_flags_fut = async {
+        sqlx::query_as::<_, (bool, bool)>(
+            "SELECT pwa_install_prompt, web_push_enabled FROM site_push_settings WHERE id = 1",
+        )
+        .fetch_optional(&state.db)
+        .await
+        .map_err(AppError::from)
+    };
+    let (sections, catalog_translations, menu_translations, banners, push_flags) =
+        tokio::try_join!(nav_fut, catalog_tr_fut, menu_tr_fut, banners_fut, push_flags_fut)?;
     layout.catalog_sections = sections;
     if !layout.catalog_sections.is_empty() {
         for (lang, slug, label) in catalog_translations {
@@ -192,6 +215,26 @@ async fn load_layout(state: &AppState) -> Result<Settings, AppError> {
     }
     for (lang, id, label) in menu_translations {
         layout.menu_translations.entry(lang).or_default().insert(id, label);
+    }
+    layout.active_banners = banners
+        .into_iter()
+        .map(|(id, code, title, body, cta_label, cta_href, severity, audience, dismissible)| {
+            miropencart_templates::site::SiteAnnouncementBanner {
+                id: id.to_string(),
+                code,
+                title,
+                body,
+                cta_label,
+                cta_href,
+                severity,
+                audience,
+                dismissible,
+            }
+        })
+        .collect();
+    if let Some((pwa_on, push_on)) = push_flags {
+        layout.pwa_install_prompt = pwa_on;
+        layout.web_push_enabled = push_on;
     }
     Ok((revision, Arc::new(layout)))
 }

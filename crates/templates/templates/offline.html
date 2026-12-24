@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Нет подключения к сети — Мир OpenCart{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-xl rounded-2xl border border-(--border) bg-white p-8 text-center shadow-sm space-y-4">
+  <div class="mx-auto inline-flex size-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-700" aria-hidden="true">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2l20 20"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M10.71 5.058A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+  </div>
+  <h1 class="text-2xl font-bold text-(--ink)">Нет подключения к интернету</h1>
+  <p class="text-sm text-(--muted)">
+    Вы открыли установленное приложение «Мир OpenCart» в автономном режиме. Проверьте сеть и обновите страницу — ранее просмотренные карточки и документация останутся доступны из локального кэша.
+  </p>
+  <div class="flex flex-wrap justify-center gap-3 pt-2">
+    <a href="/" class="primary-button">Повторить загрузку</a>
+    <a href="/catalog" class="home-cta-secondary">К сохранённому каталогу</a>
+  </div>
+</section>
+{% endblock %}

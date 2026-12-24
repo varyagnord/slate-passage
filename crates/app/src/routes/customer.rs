@@ -660,10 +660,12 @@ pub async fn account(
             .map_err(AppError::from)
         },
         async {
-            sqlx::query_as::<_, (Uuid, String, String, String, String, i64, String, bool)>(
-                "SELECT s.id, m.title, p.title, p.billing_model, s.status, s.price_kopecks,
+            sqlx::query_as::<_, (Uuid, String, String, String, String, String, String, i64, String, bool, bool, String, String, bool, bool)>(
+                "SELECT s.id, m.title, m.slug, p.title, p.billing_model, p.interval_unit, s.status, s.price_kopecks,
                         to_char(s.current_period_end AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY'),
-                        NOT s.auto_renew
+                        NOT s.auto_renew, s.auto_renew, s.card_last4, s.last_charge_error,
+                        (s.status IN ('paused', 'canceled') AND s.current_period_end > now()) AS can_resume,
+                        (s.status <> 'pending_payment') AS can_renew
                  FROM module_subscriptions s
                  JOIN module_subscription_plans p ON p.id = s.plan_id
                  JOIN modules m ON m.id = s.module_id
@@ -690,6 +692,12 @@ pub async fn account(
         Some("domain_assigned") => "Домен привязан, лицензия активирована и вебхук отправлен автору.",
         Some("domain_transfer_submitted") => "Запрос на перенос домена обработан.",
         Some("subscription_updated") => "Статус подписки обновлён.",
+        Some("subscription_paused") => "Подписка поставлена на паузу. Автопродление остановлено, доступ сохраняется до конца оплаченного периода.",
+        Some("subscription_canceled") => "Автопродление отменено. Доступ сохраняется до конца оплаченного периода.",
+        Some("subscription_resumed") => "Подписка возобновлена. Для автоматических списаний подтвердите оплату при следующем продлении.",
+        Some("subscription_auto_off") => "Автопродление отключено. Текущий оплаченный период остаётся активным.",
+        Some("subscription_expired") => "Срок оплаченного периода истёк — нажмите «Продлить сейчас» для оплаты нового периода.",
+        Some("subscription_pay_unavailable") => "Оплата продления временно недоступна: эквайринг ещё не настроен.",
         _ => "",
     };
     let orders_more=purchases.len()>20;
@@ -726,28 +734,82 @@ pub async fn account(
             },
         )
         .collect();
+    let sub_ids: Vec<Uuid> = raw_subscriptions.iter().map(|r| r.0).collect();
+    let mut inv_by_sub: std::collections::HashMap<Uuid, Vec<miropencart_templates::AccountSubscriptionInvoiceView>> =
+        std::collections::HashMap::new();
+    if !sub_ids.is_empty() {
+        let inv_rows: Vec<(Uuid, Uuid, i32, String, String, i64, String, String, Option<String>)> =
+            sqlx::query_as(
+                "SELECT subscription_id, id, cycle_number, kind, status, amount_kopecks,
+                        to_char(period_start AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY') || '–' ||
+                        to_char((period_end - interval '1 microsecond') AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY'),
+                        fiscal_receipt_status, fiscal_receipt_url
+                 FROM subscription_invoices
+                 WHERE subscription_id = ANY($1)
+                 ORDER BY created_at DESC LIMIT 60",
+            )
+            .bind(&sub_ids)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+        for (sid, inv_id, cycle, kind, st, amt, p_label, f_st, f_url) in inv_rows {
+            let kind_label = match kind.as_str() {
+                "initial" => "Оформление",
+                "manual_renewal" => "Продление",
+                _ => "Автопродление",
+            };
+            let st_label = match st.as_str() {
+                "pending" => "Ожидает оплаты",
+                "paid" => "Оплачен",
+                "failed" => "Отклонён",
+                "refunded" => "Возвращён",
+                _ => "В обработке",
+            };
+            let entry = inv_by_sub.entry(sid).or_default();
+            if entry.len() < 5 {
+                entry.push(miropencart_templates::AccountSubscriptionInvoiceView {
+                    id: inv_id.to_string(),
+                    cycle,
+                    kind_label,
+                    status: st,
+                    status_label: st_label,
+                    amount: Kopecks(amt),
+                    period_label: p_label,
+                    fiscal_label: crate::services::subscription_billing::fiscal_status_label_ru(&f_st),
+                    receipt_url: f_url.unwrap_or_default(),
+                });
+            }
+        }
+    }
     let subscriptions = raw_subscriptions
         .into_iter()
         .map(
-            |(id, module_title, plan_title, billing_model, status, price_kopecks, period_end, cancel_at_period_end)| {
-                let status_label = match status.as_str() {
-                    "trialing" => "Пробный период",
-                    "active" => "Активна",
-                    "past_due" => "Ожидает оплаты (grace)",
-                    "paused" => "На паузе",
-                    "canceled" => "Отменена",
-                    _ => "Завершена",
-                };
+            |(id, module_title, module_slug, plan_title, billing_model, interval_unit, status, price_kopecks, period_end, cancel_at_period_end, auto_renew, card_last4, last_error, can_resume, can_renew)| {
+                let sb_label = crate::services::subscription_billing::status_label_ru(&status);
+                let model_label = crate::services::subscription_billing::model_label_ru(&billing_model);
+                let interval_label = crate::services::subscription_billing::interval_label_ru(&interval_unit);
+                let can_manage = matches!(status.as_str(), "trialing" | "active" | "past_due");
+                let invoices = inv_by_sub.remove(&id).unwrap_or_default();
                 AccountSubscriptionView {
                     id: id.to_string(),
                     module_title,
+                    module_slug,
                     plan_title,
                     billing_model,
+                    model_label,
+                    interval_label,
                     status,
-                    status_label,
+                    status_label: sb_label,
                     price_kopecks: Kopecks(price_kopecks),
                     period_end,
                     cancel_at_period_end,
+                    auto_renew,
+                    card_last4,
+                    last_error,
+                    can_resume,
+                    can_renew,
+                    can_manage,
+                    invoices,
                 }
             },
         )

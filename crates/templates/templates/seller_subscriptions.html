@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+{% block title %}Подписчики и тарифы — Кабинет автора{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-6xl space-y-5">
+  {% include "workspace_nav.html" %}
+
+  <div class="flex flex-wrap items-end justify-between gap-3">
+    <div>
+      <h1 class="text-3xl font-bold text-(--ink)">Подписки и подписчики</h1>
+      <p class="mt-1 text-sm text-(--muted)">Срок доступа, даты списаний, ошибки оплаты, домены лицензии и чеки 54-ФЗ.</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-3 text-sm">
+      <a class="admin-link" href="/seller/subscriptions/export.csv?status={{ filter }}{% if !query.is_empty() %}&q={{ query }}{% endif %}">Скачать CSV</a>
+      <a class="admin-link" href="/seller/modules">Настроить тарифы →</a>
+    </div>
+  </div>
+
+  {% if policy_mode == "off" %}
+  <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
+    Оформление новых подписок временно приостановлено администрацией площадки. Действующие подписки продолжают работать до оплаченной даты.
+  </div>
+  {% endif %}
+
+  <div class="flex flex-wrap gap-2 text-xs">
+    <span class="sub-ready-pill {% if sub_acquiring_ready %}sub-ready-on{% else %}sub-ready-off{% endif %}">Эквайринг: {% if sub_acquiring_ready %}подключён{% else %}ожидает ключи{% endif %}</span>
+    <span class="sub-ready-pill {% if sub_kassir_ready %}sub-ready-on{% else %}sub-ready-off{% endif %}">Касса 54-ФЗ: {% if sub_kassir_ready %}подключена{% else %}ожидает ключи{% endif %}</span>
+    <span class="sub-ready-pill {% if sub_autopay_ready %}sub-ready-on{% else %}sub-ready-off{% endif %}">Автосписания: {% if sub_autopay_ready %}включены{% else %}только ручное продление{% endif %}</span>
+  </div>
+
+  <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <div class="surface">
+      <p class="text-xs text-(--muted)">Активные</p>
+      <p class="mt-1 text-2xl font-bold tabular-nums text-(--ink)">{{ active_count }}</p>
+    </div>
+    <div class="surface">
+      <p class="text-xs text-(--muted)">Расчётный MRR</p>
+      <p class="mt-1 text-2xl font-bold tabular-nums text-(--ink)">{{ mrr_kopecks }}</p>
+    </div>
+    <div class="surface">
+      <p class="text-xs text-(--muted)">Автопродление</p>
+      <p class="mt-1 text-2xl font-bold tabular-nums text-(--ink)">{{ auto_renew_pct }}%</p>
+    </div>
+    <div class="surface">
+      <p class="text-xs text-(--muted)">Отток за 30 дн.</p>
+      <p class="mt-1 text-2xl font-bold tabular-nums text-(--ink)">{{ churn_30d_pct }}%</p>
+    </div>
+    <div class="surface">
+      <p class="text-xs text-(--muted)">Ждут оплаты / пауза / этапы</p>
+      <p class="mt-1 text-xl font-bold tabular-nums {% if past_due_count > 0 || pending_stages > 0 %}text-amber-700{% else %}text-(--ink){% endif %}">{{ past_due_count }} / {{ paused_count }} / {{ pending_stages }}</p>
+    </div>
+  </div>
+
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <nav class="flex flex-wrap gap-2" aria-label="Фильтр подписок">
+      <a class="sub-filter-tab{% if filter == "all" %} is-active{% endif %}" href="/seller/subscriptions{% if !query.is_empty() %}?q={{ query }}{% endif %}">Все</a>
+      <a class="sub-filter-tab{% if filter == "active" %} is-active{% endif %}" href="/seller/subscriptions?status=active{% if !query.is_empty() %}&q={{ query }}{% endif %}">Активные</a>
+      <a class="sub-filter-tab{% if filter == "past_due" %} is-active{% endif %}" href="/seller/subscriptions?status=past_due{% if !query.is_empty() %}&q={{ query }}{% endif %}">Ждут оплаты</a>
+      <a class="sub-filter-tab{% if filter == "paused" %} is-active{% endif %}" href="/seller/subscriptions?status=paused{% if !query.is_empty() %}&q={{ query }}{% endif %}">На паузе</a>
+      <a class="sub-filter-tab{% if filter == "canceled" %} is-active{% endif %}" href="/seller/subscriptions?status=canceled{% if !query.is_empty() %}&q={{ query }}{% endif %}">Отменённые</a>
+      <a class="sub-filter-tab{% if filter == "expired" %} is-active{% endif %}" href="/seller/subscriptions?status=expired{% if !query.is_empty() %}&q={{ query }}{% endif %}">Завершённые</a>
+    </nav>
+    <form method="get" action="/seller/subscriptions" class="flex items-center gap-2">
+      {% if filter != "all" %}<input type="hidden" name="status" value="{{ filter }}">{% endif %}
+      <input class="field-input py-1.5 text-sm" type="search" name="q" value="{{ query }}" placeholder="Поиск: модуль, тариф, email" maxlength="120">
+      <button type="submit" class="secondary-button py-1.5 text-sm">Найти</button>
+    </form>
+  </div>
+
+  {% if rows.is_empty() %}
+  <div class="surface py-8 text-center space-y-2">
+    <p class="font-semibold text-(--ink)">Подписчиков по выбранному фильтру пока нет.</p>
+    <p class="text-sm text-(--muted)">Включите тарифы на странице интеграций любого модуля — они сразу появятся на витрине.</p>
+  </div>
+  {% else %}
+  <div class="surface overflow-x-auto p-0">
+    <table class="w-full text-left text-sm">
+      <thead class="border-b border-(--border) bg-slate-50 text-xs text-(--muted)">
+        <tr>
+          <th class="px-4 py-3 font-semibold">Модуль / тариф</th>
+          <th class="px-4 py-3 font-semibold">Покупатель / домены</th>
+          <th class="px-4 py-3 font-semibold">Статус</th>
+          <th class="px-4 py-3 font-semibold">Тариф</th>
+          <th class="px-4 py-3 font-semibold">Оплачено до / списание</th>
+          <th class="px-4 py-3 font-semibold">Оплачено / чек</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100">
+        {% for row in rows %}
+        <tr class="align-top">
+          <td class="px-4 py-3">
+            <a class="font-semibold text-(--ink) hover:text-(--accent)" href="/seller/modules/{{ row.module_id }}/integrations#subscriptions">{{ row.module_title }}</a>
+            <p class="text-xs text-(--muted)">{{ row.plan_title }} · {{ row.model_label }}</p>
+            {% if !row.invoices.is_empty() %}
+            <details class="mt-2">
+              <summary class="cursor-pointer text-xs font-medium text-(--accent)">История счетов ({{ row.invoices.len() }})</summary>
+              <ul class="mt-2 space-y-1 border-l border-(--border) pl-2.5 text-xs">
+                {% for inv in row.invoices %}
+                <li class="flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                  <span class="font-medium text-(--ink)">#{{ inv.cycle }} {{ inv.kind_label }}</span>
+                  <span>{{ inv.amount }}</span>
+                  <span class="text-(--muted)">{{ inv.paid_at }}</span>
+                  <span class="text-(--muted)">{{ inv.status_label }}</span>
+                  <span class="text-(--muted)">{{ inv.fiscal_label }}</span>
+                  {% if !inv.fiscal_url.is_empty() %}<a class="text-(--accent) hover:underline" href="{{ inv.fiscal_url }}" target="_blank" rel="noopener noreferrer">Чек ОФД ↗</a>{% endif %}
+                </li>
+                {% endfor %}
+              </ul>
+            </details>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 text-xs">
+            <span class="font-mono text-(--ink-secondary)">{{ row.buyer_mask }}</span>
+            {% if !row.card_last4.is_empty() %}<span class="block text-(--muted) tabular-nums">карта •••• {{ row.card_last4 }}</span>{% endif %}
+            {% if !row.domains.is_empty() %}<span class="block mt-0.5 font-mono text-[11px] text-(--muted) break-all">{{ row.domains }}</span>{% endif %}
+          </td>
+          <td class="px-4 py-3">
+            <span class="sub-status-badge sub-status-{{ row.status }}">{{ row.status_label }}</span>
+            {% if !row.grace_until.is_empty() %}<span class="block mt-1 text-[11px] text-amber-700 tabular-nums">льготный до {{ row.grace_until }}</span>{% endif %}
+            {% if !row.last_error.is_empty() %}<span class="block mt-1 max-w-52 text-[11px] text-rose-700">{{ row.last_error }}</span>{% endif %}
+          </td>
+          <td class="px-4 py-3 tabular-nums whitespace-nowrap">
+            {{ row.price }} / {{ row.interval_short }}
+            {% if row.auto_renew %}<span class="block text-[11px] text-emerald-700">автопродление</span>{% endif %}
+          </td>
+          <td class="px-4 py-3 tabular-nums whitespace-nowrap text-xs">
+            <span class="font-medium text-(--ink)">{{ row.period_end }}</span>
+            {% if !row.next_charge_at.is_empty() %}<span class="block text-(--muted)">списание {{ row.next_charge_at }}</span>{% endif %}
+          </td>
+          <td class="px-4 py-3 tabular-nums whitespace-nowrap text-xs">
+            <span class="font-medium text-(--ink)">{{ row.total_paid }}</span>
+            <span class="block text-(--muted)">{{ row.fiscal_label }}</span>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if self.page > 1 || has_next %}
+  <div class="flex items-center justify-between text-sm">
+    {% if self.page > 1 %}
+    <a class="admin-link" href="/seller/subscriptions?status={{ filter }}&q={{ query }}&page={{ self.page - 1 }}">← Назад</a>
+    {% else %}<span></span>{% endif %}
+    <span class="text-xs text-(--muted) tabular-nums">Страница {{ self.page }}</span>
+    {% if has_next %}
+    <a class="admin-link" href="/seller/subscriptions?status={{ filter }}&q={{ query }}&page={{ self.page + 1 }}">Далее →</a>
+    {% else %}<span></span>{% endif %}
+  </div>
+  {% endif %}
+  {% endif %}
+
+  {% if !modules_links.is_empty() %}
+  <div class="surface space-y-3">
+    <h2 class="text-base font-bold text-(--ink)">Быстрый переход к тарифам модулей</h2>
+    <ul class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-sm">
+      {% for (mid, mtitle, pcount) in modules_links %}
+      <li>
+        <a class="flex items-center justify-between gap-2 rounded-lg border border-(--border) px-3.5 py-2.5 hover:border-(--accent)" href="/seller/modules/{{ mid }}/integrations#subscriptions">
+          <span class="truncate font-medium text-(--ink)">{{ mtitle }}</span>
+          <span class="shrink-0 text-xs text-(--muted) tabular-nums">{% if *pcount > 0 %}{{ pcount }} тар.{% else %}настроить →{% endif %}</span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

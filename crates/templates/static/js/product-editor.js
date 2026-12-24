@@ -1,4 +1,8 @@
 (() => {
+  if (location.hash === '#transfer' && /\/seller\/modules\/new\/?$/.test(location.pathname)) {
+    location.replace(location.pathname.replace(/\/modules\/new\/?$/, '/transfer'));
+    return;
+  }
   const root = document.querySelector('.pe');
   if (!root || root.dataset.ready) return;
   const get = selector => root.querySelector(selector);

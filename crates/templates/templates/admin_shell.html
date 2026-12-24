@@ -34,9 +34,29 @@
     </nav>
     <div class="staff-top-actions">
       <button class="admin-link staff-quick-button" type="button" commandfor="staff-quick" command="show-modal"><span class="staff-search-long">Быстрый переход</span><span class="staff-search-short">Поиск</span> <kbd>Ctrl K</kbd></button>
-      {% if staff_owner %}<details class="relative" id="owner-bell" hidden>
-        <summary aria-label="Уведомления владельца" class="admin-link cursor-pointer"><span class="staff-search-long">Уведомления</span><span class="staff-search-short">События</span> <span data-count></span></summary>
-        <section class="staff-top-popover surface" aria-label="Уведомления"><strong>Уведомления</strong><ul data-items></ul><button class="admin-link" type="button" data-sound>Включить звук</button></section>
+      {% if staff_owner %}<details class="relative" id="owner-bell">
+        <summary aria-label="Уведомления владельца" class="owner-bell-trigger admin-link cursor-pointer" data-base-label="Уведомления владельца">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+          <span class="staff-search-long">Уведомления</span><span class="staff-search-short">События</span>
+          <span class="owner-bell-badge" data-count hidden>0</span>
+        </summary>
+        <section class="staff-top-popover owner-popover" aria-label="Уведомления владельца">
+          <header class="owner-popover-head">
+            <strong>Уведомления</strong>
+            <button class="owner-popover-action" type="button" data-read-all hidden>Прочитать все</button>
+          </header>
+          <ul class="owner-popover-list" data-items>
+            <li class="owner-popover-empty">Загрузка уведомлений…</li>
+          </ul>
+          <footer class="owner-popover-foot">
+            <button class="owner-sound-btn" type="button" data-sound aria-pressed="false" title="Звук уведомлений (по умолчанию выключен)">
+              <svg data-sound-icon-off width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></svg>
+              <svg data-sound-icon-on hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              <span data-sound-label>Звук выкл</span>
+            </button>
+            <a class="owner-popover-link" href="/admin/notifications">Каналы →</a>
+          </footer>
+        </section>
       </details>{% endif %}
       <a class="admin-link staff-site-link" href="/">Открыть сайт ↗</a>
       <details class="relative staff-account">
@@ -57,7 +77,7 @@
     <nav aria-label="Управление площадкой">
       {% for group in staff_nav_groups %}
       <section class="staff-nav-group"><h2>{{ group.label }}</h2>
-        {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth") %}<a class="staff-nav-link" href="{{ link.path }}" hx-preload="mousedown"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
+        {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth" && link.path != "/admin/storage") %}<a class="staff-nav-link" href="{{ link.path }}" hx-preload="mousedown"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
       </section>
       {% endfor %}
     </nav>
@@ -65,7 +85,7 @@
   <dialog id="staff-menu" class="staff-drawer" aria-labelledby="staff-menu-heading">
     <div class="staff-dialog-head"><h2 id="staff-menu-heading">Разделы админки</h2><form method="dialog"><button class="admin-link" autofocus>Закрыть</button></form></div>
     {% for group in staff_nav_groups %}<section class="staff-nav-group"><h3>{{ group.label }}</h3>
-      {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth") %}<a class="staff-nav-link" href="{{ link.path }}" hx-preload="mousedown"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
+      {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth" && link.path != "/admin/storage") %}<a class="staff-nav-link" href="{{ link.path }}" hx-preload="mousedown"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
     </section>{% endfor %}
     <a class="admin-link" href="/">Открыть сайт ↗</a>
   </dialog>
@@ -74,7 +94,7 @@
     <label class="sr-only" for="staff-search">Название раздела</label>
     <input id="staff-search" class="field-input" type="search" placeholder="Например, выплаты" autofocus>
     <div class="staff-quick-links">
-      {% for group in staff_nav_groups %}{% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth") %}<a class="staff-nav-link" data-group="{{ group.label }}" href="{{ link.path }}" hx-preload="mousedown">{{ link.label }}</a>{% endif %}{% endfor %}{% endfor %}
+      {% for group in staff_nav_groups %}{% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth" && link.path != "/admin/storage") %}<a class="staff-nav-link" data-group="{{ group.label }}" href="{{ link.path }}" hx-preload="mousedown">{{ link.label }}</a>{% endif %}{% endfor %}{% endfor %}
     </div>
     <p id="staff-search-empty" hidden role="status">Такого раздела нет.</p>
   </dialog>

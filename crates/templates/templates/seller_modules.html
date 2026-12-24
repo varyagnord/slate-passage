@@ -6,7 +6,7 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h1 class="text-3xl font-bold">Мои модули</h1>
     <div class="flex flex-wrap gap-2.5">
-      {% if prefix == "/seller/modules" %}<a class="admin-link" href="{{ prefix }}/new#transfer">Перенести с других площадок</a>{% endif %}
+      {% if prefix == "/seller/modules" %}<a class="admin-link" href="{{ "/seller/transfer"|local_path }}">Перенести с других площадок</a>{% endif %}
       <a class="primary-button" href="{{ prefix }}/new">Новый модуль</a>
     </div>
   </div>
@@ -19,7 +19,7 @@
       {% if prefix == "/seller/modules" %}
       <p class="text-sm text-(--muted)">Уже продаёте на LiveOpenCart, ProDelo, OpenCartForum или OpenCart.com? Перенесите до 120 карточек за одну партию в приватные черновики — с ценами, совместимостью, обложками в AVIF и FAQ.</p>
       <div class="flex flex-wrap gap-2.5 pt-1">
-        <a class="primary-button" href="{{ prefix }}/new#transfer">Перенести каталог модулей</a>
+        <a class="primary-button" href="{{ "/seller/transfer"|local_path }}">Перенести каталог модулей</a>
         <a class="admin-link" href="{{ prefix }}/new">Создать первый модуль вручную</a>
       </div>
       {% else %}

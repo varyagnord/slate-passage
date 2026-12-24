@@ -1522,6 +1522,7 @@ async fn serve_live_ws(
             dm_unread: counters.dm_unread,
             forum_unread: counters.forum_unread,
             exchange_active: counters.exchange_active,
+            inbox_unread: counters.inbox_unread,
         };
         if let Ok(text) = serde_json::to_string(&initial)
             && socket.send(WsMessage::Text(text.into())).await.is_err()
@@ -1549,6 +1550,7 @@ async fn serve_live_ws(
                                     dm_unread: c.dm_unread,
                                     forum_unread: c.forum_unread,
                                     exchange_active: c.exchange_active,
+                                    inbox_unread: c.inbox_unread,
                                 }).ok()
                             })
                     }

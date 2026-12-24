@@ -1,0 +1,210 @@
+{% extends "base.html" %}
+{% block title %}Центр уведомлений, Web Push и приложение PWA — Мир OpenCart{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-5xl space-y-6">
+  <header class="flex flex-wrap items-start justify-between gap-4 border-b border-(--border) pb-4">
+    <div>
+      <a href="/account" class="text-xs font-semibold text-(--accent) hover:underline">← В личный кабинет</a>
+      <h1 class="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-(--ink)">Уведомления и приложение PWA</h1>
+      <p class="mt-1.5 text-sm text-(--muted)">
+        Настройте Web Push в браузере или телефоне, выберите нужные категории событий и установите «Мир OpenCart» на рабочий стол.
+      </p>
+    </div>
+    {% if is_seller %}
+    <a href="/seller/notifications" class="home-cta-secondary">Каналы автора (TG / MAX) →</a>
+    {% endif %}
+  </header>
+
+  {% if !notice.is_empty() %}
+  <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900" role="status">
+    {% if notice == "prefs_saved" %}Настройки уведомлений и тихих часов сохранены.
+    {% else if notice == "device_revoked" %}Устройство отключено от Web Push уведомлений.
+    {% else if notice == "read_all" %}Все уведомления отмечены прочитанными.
+    {% else %}{{ notice }}
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <div class="grid gap-5 lg:grid-cols-2">
+    <!-- Web Push Card -->
+    <article class="rounded-2xl border border-(--border) bg-white p-5 space-y-4">
+      <div class="flex items-start justify-between gap-3 border-b border-(--border) pb-3">
+        <div>
+          <h2 class="text-lg font-bold text-(--ink)">Web Push на это устройство</h2>
+          <p class="mt-0.5 text-xs text-(--muted)">Мгновенные системные уведомления без установки мессенджеров.</p>
+        </div>
+        <span data-push-status-pill class="sub-status-badge {% if !push_enabled_globally || !push_keys_ready %}sub-status-paused{% else %}sub-status-active{% endif %}">
+          {% if !push_enabled_globally %}Отключено админом{% else if !push_keys_ready %}Ключи не настроены{% else %}Готово к работе{% endif %}
+        </span>
+      </div>
+
+      <p class="text-xs text-(--muted)" data-push-browser-state>
+        Проверяем статус разрешений браузера…
+      </p>
+
+      <div class="flex flex-wrap gap-2.5">
+        <button type="button" data-push-enable-btn class="primary-button" {% if !push_enabled_globally || !push_keys_ready %}disabled{% endif %}>
+          Включить Web Push на устройстве
+        </button>
+        <button type="button" data-push-test-btn class="home-cta-secondary" {% if !push_enabled_globally || !push_keys_ready %}disabled{% endif %}>
+          Отправить тестовый Push
+        </button>
+      </div>
+
+      <div data-push-test-result class="text-xs text-(--muted) empty:hidden" role="status"></div>
+
+      {% if !devices.is_empty() %}
+      <div class="pt-2 border-t border-(--border) space-y-2">
+        <h3 class="text-xs font-bold uppercase tracking-wide text-(--muted)">Подключённые устройства ({{ devices.len() }})</h3>
+        <ul class="divide-y divide-(--border) text-xs">
+          {% for d in devices %}
+          <li class="py-2 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <strong class="text-(--ink)">{{ d.device_label }}</strong>
+              <span class="ml-1.5 text-(--muted)">({{ d.platform }})</span>
+              <p class="text-[11px] text-(--muted)">Подключено: {{ d.created_at }}{% if !d.last_success.is_empty() %} · последний Push: {{ d.last_success }}{% endif %}</p>
+            </div>
+            <form method="post" action="/account/notifications/devices/{{ d.id }}/revoke">
+              <button type="submit" class="rounded-lg border border-(--border) px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-red-300 hover:text-red-700">Отключить</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+    </article>
+
+    <!-- PWA Install Card -->
+    <article class="rounded-2xl border border-(--border) bg-white p-5 space-y-4">
+      <div class="border-b border-(--border) pb-3">
+        <h2 class="text-lg font-bold text-(--ink)">Приложение Мир OpenCart (PWA)</h2>
+        <p class="mt-0.5 text-xs text-(--muted)">Запуск в отдельном окне без адресной строки, оффлайн-кэш каталога и бейдж непрочитанных на иконке.</p>
+      </div>
+
+      <div data-pwa-desktop-box class="space-y-3">
+        <button type="button" data-pwa-install-trigger hidden class="primary-button">
+          Установить приложение на устройство
+        </button>
+        <p data-pwa-installed-msg hidden class="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900">
+          Приложение «Мир OpenCart» уже установлено и работает в режиме PWA.
+        </p>
+        <p data-pwa-fallback-msg class="text-xs text-(--muted)">
+          В Chrome, Edge, Яндекс Браузере и Android кнопка «Установить» в адресной строке или выше добавит ярлык за один клик.
+        </p>
+      </div>
+
+      <div data-pwa-ios-guide hidden class="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs text-slate-800 space-y-1.5">
+        <strong class="block text-sm text-(--ink)">Установка и Push на iPhone / iPad (iOS Safari)</strong>
+        <p>Apple разрешает Web Push только из установленного веб-приложения:</p>
+        <ol class="list-decimal pl-4 space-y-1">
+          <li>Нажмите иконку <strong>«Поделиться»</strong> в нижней панели Safari.</li>
+          <li>Выберите пункт <strong>«На экран „Домой“»</strong> и подтвердите.</li>
+          <li>Откройте установленную иконку «Мир OC» и нажмите «Включить Web Push» выше.</li>
+        </ol>
+      </div>
+    </article>
+  </div>
+
+  <!-- Preferences Form -->
+  <form method="post" action="/account/notifications/prefs" class="rounded-2xl border border-(--border) bg-white p-5 space-y-4">
+    <h2 class="text-lg font-bold text-(--ink)">Категории и тихие часы</h2>
+    <div class="grid gap-3 sm:grid-cols-2">
+      {% if self.available("orders_billing") %}<label class="flex items-start gap-3 rounded-xl border border-(--border) p-3 text-sm cursor-pointer">
+        <input type="checkbox" name="notify_orders_billing" value="1" {% if prefs.notify_orders_billing %}checked{% endif %} class="mt-1">
+        <span><strong class="block text-(--ink)">Заказы, чеки 54-ФЗ и подписки</strong><small class="text-xs text-(--muted)">Оплата, напоминания о продлении, повторные напоминания.</small></span>
+      </label>{% endif %}
+      {% if self.available("module_updates") %}<label class="flex items-start gap-3 rounded-xl border border-(--border) p-3 text-sm cursor-pointer">
+        <input type="checkbox" name="notify_module_updates" value="1" {% if prefs.notify_module_updates %}checked{% endif %} class="mt-1">
+        <span><strong class="block text-(--ink)">Обновления купленных модулей</strong><small class="text-xs text-(--muted)">Мгновенный сигнал при выходе нового релиза.</small></span>
+      </label>{% endif %}
+      {% if self.available("messages") %}<label class="flex items-start gap-3 rounded-xl border border-(--border) p-3 text-sm cursor-pointer">
+        <input type="checkbox" name="notify_messages" value="1" {% if prefs.notify_messages %}checked{% endif %} class="mt-1">
+        <span><strong class="block text-(--ink)">Личные сообщения и поддержка</strong><small class="text-xs text-(--muted)">Ответы авторов, покупателей и администрации.</small></span>
+      </label>{% endif %}
+      {% if self.available("announcements") %}<label class="flex items-start gap-3 rounded-xl border border-(--border) p-3 text-sm cursor-pointer">
+        <input type="checkbox" name="notify_announcements" value="1" {% if prefs.notify_announcements %}checked{% endif %} class="mt-1">
+        <span><strong class="block text-(--ink)">Важные объявления площадки</strong><small class="text-xs text-(--muted)">Релизы, техработы, изменения оферты и акции.</small></span>
+      </label>{% endif %}
+      {% if is_seller %}
+      {% if self.available("sales") %}<label class="flex items-start gap-3 rounded-xl border border-(--border) p-3 text-sm cursor-pointer">
+        <input type="checkbox" name="notify_sales" value="1" {% if prefs.notify_sales %}checked{% endif %} class="mt-1">
+        <span><strong class="block text-(--ink)">Продажи, отзывы и выплаты автора</strong><small class="text-xs text-(--muted)">Заказы модулей, новые отзывы и статус выплат.</small></span>
+      </label>{% endif %}
+      {% endif %}
+    </div>
+
+    <div class="grid gap-3 sm:grid-cols-4 pt-2 border-t border-(--border)">
+      <label class="flex items-center gap-2 text-sm font-medium sm:col-span-2">
+        <input type="checkbox" name="quiet_hours_enabled" value="1" {% if prefs.quiet_hours_enabled %}checked{% endif %}>
+        <span>Не тревожить новостными пушами в тихие часы</span>
+      </label>
+      <label class="block text-xs font-semibold text-(--muted)">Начало (час, 0–23)
+        <input class="field-input mt-1 w-full" type="number" min="0" max="23" name="quiet_start_hour" value="{{ prefs.quiet_start_hour }}">
+      </label>
+      <label class="block text-xs font-semibold text-(--muted)">Окончание (час, 0–23)
+        <input class="field-input mt-1 w-full" type="number" min="0" max="23" name="quiet_end_hour" value="{{ prefs.quiet_end_hour }}">
+      </label>
+    </div>
+    <input type="hidden" name="timezone_offset_min" value="{{ prefs.timezone_offset_min }}" data-tz-offset-input>
+
+    <div>
+      <button type="submit" class="primary-button">Сохранить предпочтения</button>
+    </div>
+  </form>
+
+  <!-- Full Inbox History -->
+  <section class="rounded-2xl border border-(--border) bg-white p-5 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-(--border) pb-3">
+      <h2 class="text-lg font-bold text-(--ink)">История уведомлений (<span id="notif-history-unread">{{ unread_count }}</span> непрочитано)</h2>
+      {% if unread_count > 0 %}
+      <form method="post" action="/account/notifications/read-all">
+        <button type="submit" class="home-cta-secondary">Отметить всё прочитанным</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if items.is_empty() %}
+    <p class="py-6 text-center text-sm text-(--muted)">История уведомлений пуста.</p>
+    {% else %}
+    <ul class="divide-y divide-(--border)">
+      {% for item in items %}
+      <li id="notif-item-{{ item.id }}" class="py-3 flex flex-wrap items-start justify-between gap-3 {% if item.is_unread %}bg-blue-50/30 -mx-3 px-3 rounded-lg{% endif %}">
+        <div class="min-w-0 flex-1 space-y-0.5">
+          <div class="flex items-center gap-2 text-xs text-(--muted)">
+            <span class="font-semibold">{{ item.category_label }}</span>
+            <span>·</span>
+            <time>{{ item.created_at }}</time>
+            {% if item.is_unread %}<span class="sub-status-badge sub-status-trialing">Новое</span>{% endif %}
+          </div>
+          {% if item.href.is_empty() %}
+          <strong class="block text-sm text-(--ink)">{{ item.title }}</strong>
+          {% else %}
+          <a href="{{ item.href }}" class="block text-sm font-bold text-(--ink) hover:text-(--accent)">{{ item.title }}</a>
+          {% endif %}
+          {% if !item.body.is_empty() %}<p class="text-sm text-(--muted)">{{ item.body }}</p>{% endif %}
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          {% if item.is_unread %}
+          <button type="button"
+                  hx-post="/api/v1/notifications/{{ item.id }}/read"
+                  hx-target="#notif-item-{{ item.id }}"
+                  hx-swap="outerHTML"
+                  class="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-(--accent) hover:bg-blue-50">
+            Прочитано
+          </button>
+          {% endif %}
+          <button type="button"
+                  hx-post="/api/v1/notifications/{{ item.id }}/dismiss"
+                  hx-target="#notif-item-{{ item.id }}"
+                  hx-swap="outerHTML"
+                  aria-label="Скрыть уведомление"
+                  class="rounded-lg border border-(--border) px-2 py-1 text-xs text-(--muted) hover:bg-slate-50 hover:text-(--ink)">
+            ×
+          </button>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+</section>
+{% endblock %}

@@ -1292,7 +1292,67 @@ pub async fn module_detail(
     });
     let clean_description = ammonia::clean(&description);
     let (description_html, toc_items) = crate::services::docs_markup::prepare_headings(&clean_description, "product-");
+    let subscription_plans: Vec<miropencart_templates::ModuleSubscriptionPlanView> = {
+        use crate::services::subscription_billing as sb;
+        let sub_policy = sb::load_policy(&state.db).await;
+        if !sub_policy.storefront_enabled() {
+            Vec::new()
+        } else {
+        let rows: Vec<(Uuid, String, String, String, String, i64, i64, String, String, i16, i16, bool)> =
+            sqlx::query_as(
+                "SELECT id, code, title, billing_model, interval_unit, price_kopecks,
+                        coalesce(support_kopecks, 0), coalesce(service_scope, ''),
+                        description, trial_days, grace_days, recommended
+                 FROM module_subscription_plans
+                 WHERE module_id = $1 AND enabled = TRUE AND trial_days=0
+                 ORDER BY recommended DESC, billing_model, price_kopecks ASC
+                 LIMIT 12",
+            )
+            .bind(id)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+        // Find base monthly price per billing_model to compute transparent savings %
+        let monthly_base: std::collections::HashMap<String, i64> = rows
+            .iter()
+            .filter(|r| r.4 == "monthly")
+            .map(|r| (r.3.clone(), r.5))
+            .collect();
+        rows.into_iter()
+            .map(|(pid, code, title, model, unit, price_k, support_k, scope, desc, trial_d, grace_d, rec)| {
+                let months = sb::interval_months(&unit) as i64;
+                let monthly_eq = if months > 0 { price_k / months } else { price_k };
+                let savings_pct = monthly_base
+                    .get(&model)
+                    .filter(|&&m1| m1 > 0 && months > 1 && m1 * months > price_k)
+                    .map(|&m1| ((m1 * months - price_k) * 100) / (m1 * months))
+                    .unwrap_or(0);
+                miropencart_templates::ModuleSubscriptionPlanView {
+                    id: pid.to_string(),
+                    code,
+                    title,
+                    model_label: sb::model_label_ru(&model),
+                    billing_model: model,
+                    interval_label: sb::interval_label_ru(&unit),
+                    interval_short: sb::interval_short_ru(&unit),
+                    price: Kopecks(price_k),
+                    monthly_price: Kopecks(monthly_eq),
+                    support_kopecks: support_k,
+                    rights_price: Kopecks((price_k - support_k).max(0)),
+                    support_price: Kopecks(support_k),
+                    service_scope: scope,
+                    description: desc,
+                    trial_days: trial_d,
+                    grace_days: grace_d,
+                    recommended: rec,
+                    savings_pct,
+                }
+            })
+            .collect()
+        }
+    };
     let template = HtmlTemplate(ModuleDetailTemplate {
+        subscription_plans,
         specs:module.specs.0.clone(),
         default_pane,
         relations,
@@ -1614,18 +1674,24 @@ pub async fn author_profile(
     }))
 }
 
-pub async fn switch_language(Path(code): Path<String>) -> impl IntoResponse {
+pub async fn switch_language(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    super::auth::require_same_origin(&state, &headers)?;
     let safe_lang = if is_supported(&code) {
         code
     } else {
         "ru".to_string()
     };
-    let mut headers = HeaderMap::new();
-    let cookie = format!("lang={safe_lang}; Path=/; Max-Age=31536000; SameSite=Lax");
+    let mut resp_headers = HeaderMap::new();
+    let secure = if state.config.primary_origin.scheme() == "https" { "; Secure" } else { "" };
+    let cookie = format!("lang={safe_lang}; Path=/; Max-Age=31536000; SameSite=Lax{secure}");
     if let Ok(val) = cookie.parse() {
-        headers.insert(header::SET_COOKIE, val);
+        resp_headers.insert(header::SET_COOKIE, val);
     }
-    (StatusCode::OK, headers, "OK")
+    Ok((StatusCode::OK, resp_headers, "OK"))
 }
 
 #[derive(sqlx::FromRow)]

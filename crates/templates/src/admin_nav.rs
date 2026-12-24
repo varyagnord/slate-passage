@@ -47,6 +47,7 @@ pub const GROUPS: &[Group] = &[
         links: &[
             link("Сообщения", "/admin/messages"),
             link("Уведомления (TG / MAX)", "/admin/notifications"),
+            link("Объявления и Push/PWA", "/admin/announcements"),
             link("ИИ-редакция и MAX-кнопки", "/admin/editorial"),
             link("План продвижения", "/admin/autopublish/plan"),
             link("Автопубликация и Дзен", "/admin/autopublish"),
@@ -66,6 +67,7 @@ pub const GROUPS: &[Group] = &[
             link("Бренд и тема", "/admin/brand"),
             link("Способы входа", "/admin/auth"),
             link("Модели ИИ", "/admin/ai"),
+            link("Хранилища S3 и бэкапы", "/admin/storage"),
             link("Безопасность", "/admin/security"),
         ],
     },

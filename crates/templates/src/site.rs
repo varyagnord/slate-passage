@@ -80,12 +80,31 @@ impl CardVideoMode {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct SiteAnnouncementBanner {
+    pub id: String,
+    pub code: String,
+    pub title: String,
+    pub body: String,
+    pub cta_label: String,
+    pub cta_href: String,
+    pub severity: String,
+    pub audience: String,
+    pub dismissible: bool,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SiteLayout {
     #[serde(skip)]
     pub brand: crate::brand::Brand,
     #[serde(skip)]
     pub brand_revision: i64,
+    #[serde(skip)]
+    pub active_banners: Vec<SiteAnnouncementBanner>,
+    #[serde(skip)]
+    pub pwa_install_prompt: bool,
+    #[serde(skip)]
+    pub web_push_enabled: bool,
     #[serde(skip)]
     pub calendar_day: String,
     #[serde(skip)]
@@ -114,6 +133,7 @@ impl Default for SiteLayout {
         };
         Self {
             brand: Default::default(), brand_revision: 0, calendar_day: String::new(),
+            active_banners: Vec::new(), pwa_install_prompt: true, web_push_enabled: true,
             card_previews: true,
             card_video: Default::default(),
             catalog_sections: Vec::new(),

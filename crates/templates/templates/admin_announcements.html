@@ -1,0 +1,259 @@
+{% extends "admin_shell.html" %}
+{% block title %}Объявления площадки, PWA и Web Push — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="mx-auto max-w-6xl space-y-6">
+  <header class="flex flex-wrap items-start justify-between gap-4 border-b border-(--border) pb-4">
+    <div>
+      <h1 class="text-3xl font-bold tracking-tight text-(--ink)">Объявления, PWA и Web Push</h1>
+      <p class="mt-2 text-sm text-(--muted)">
+        Управляйте глобальным баннером на сайте, рассылками в колокольчик/Web Push/TG/MAX, лимитами анти-спама и ключами VAPID.
+      </p>
+    </div>
+    <a href="/account/notifications" class="home-cta-secondary">Личный центр уведомлений →</a>
+  </header>
+
+  {% if !notice.is_empty() %}
+  <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900" role="status">
+    {% if notice == "created" %}Объявление создано и применено согласно выбранным каналам.
+    {% else if notice == "toggled" %}Статус объявления переключён, кэш баннеров сброшен мгновенно.
+    {% else if notice == "broadcasted" %}Повторная рассылка поставлена в очередь доставки.
+    {% else if notice == "deleted" %}Объявление удалено.
+    {% else if notice == "push_saved" %}Настройки PWA и Web Push обновлены.
+    {% else if notice == "vapid_rotated" %}Пара ключей VAPID (ECDSA P-256) успешно перевыпущена.
+    {% else %}{{ notice }}
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if !error.is_empty() %}
+  <div class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-900" role="alert">{{ error }}</div>
+  {% endif %}
+
+  <!-- Stats Grid -->
+  <dl class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 tabular-nums">
+    <div class="rounded-xl border border-(--border) bg-white p-4">
+      <dt class="text-xs text-(--muted)">Подписок Web Push</dt>
+      <dd class="mt-1 text-2xl font-bold text-(--ink)">{{ stats.active_devices }}</dd>
+      <p class="mt-1 text-[11px] text-(--muted)">Desktop: {{ stats.desktop_devices }} · Android: {{ stats.android_devices }} · iOS PWA: {{ stats.ios_pwa_devices }}</p>
+    </div>
+    <div class="rounded-xl border border-(--border) bg-white p-4">
+      <dt class="text-xs text-(--muted)">Доставлено за 24 ч</dt>
+      <dd class="mt-1 text-2xl font-bold text-emerald-700">{{ stats.sent_24h }}</dd>
+      <p class="mt-1 text-[11px] text-(--muted)">RFC 8291 aes128gcm</p>
+    </div>
+    <div class="rounded-xl border border-(--border) bg-white p-4">
+      <dt class="text-xs text-(--muted)">В очереди сейчас</dt>
+      <dd class="mt-1 text-2xl font-bold text-(--ink)">{{ stats.queued_now }}</dd>
+      <p class="mt-1 text-[11px] text-(--muted)">Тихие часы: {{ default_quiet_start }}:00–{{ default_quiet_end }}:00</p>
+    </div>
+    <div class="rounded-xl border border-(--border) bg-white p-4">
+      <dt class="text-xs text-(--muted)">Ошибок за 24 ч</dt>
+      <dd class="mt-1 text-2xl font-bold {% if stats.failed_24h > 0 %}text-red-700{% else %}text-(--ink){% endif %}">{{ stats.failed_24h }}</dd>
+      <p class="mt-1 text-[11px] text-(--muted)">Лимит: {{ daily_broadcast_limit }} промо/день</p>
+    </div>
+  </dl>
+
+  <!-- Create Announcement Form -->
+  <form method="post" action="/admin/announcements/create" class="rounded-2xl border border-(--border) bg-white p-5 space-y-4">
+    <h2 class="text-lg font-bold text-(--ink)">Создать важное объявление</h2>
+    <div class="grid gap-4 sm:grid-cols-2">
+      <label class="block text-sm font-semibold">Заголовок
+        <input class="field-input mt-1 w-full" type="text" name="title" required maxlength="140" placeholder="Например: Обновление кассы 54-ФЗ и ускорение S3">
+      </label>
+      <label class="block text-sm font-semibold">Код события (латиница/дефисы, опционально)
+        <input class="field-input mt-1 w-full" type="text" name="code" maxlength="64" placeholder="release-2026-12">
+      </label>
+    </div>
+    <label class="block text-sm font-semibold">Текст объявления
+      <textarea class="field-input mt-1 w-full" name="body" rows="2" required maxlength="500" placeholder="Кратко и по делу: что изменилось и что нужно сделать пользователю."></textarea>
+    </label>
+    <div class="grid gap-4 sm:grid-cols-4">
+      <label class="block text-sm font-semibold">Текст кнопки (опц.)
+        <input class="field-input mt-1 w-full" type="text" name="cta_label" maxlength="40" placeholder="Подробнее">
+      </label>
+      <label class="block text-sm font-semibold">Ссылка (/... или https://)
+        <input class="field-input mt-1 w-full" type="text" name="cta_href" maxlength="256" placeholder="/news/...">
+      </label>
+      <label class="block text-sm font-semibold">Важность
+        <select class="field-input mt-1 w-full" name="severity">
+          <option value="info">Информация (синий)</option>
+          <option value="warning">Предупреждение (янтарный)</option>
+          <option value="critical">Критично (красный)</option>
+        </select>
+      </label>
+      <label class="block text-sm font-semibold">Аудитория
+        <select class="field-input mt-1 w-full" name="audience">
+          <option value="all">Вся площадка</option>
+          <option value="buyers">Только покупатели</option>
+          <option value="sellers">Только авторы модулей</option>
+          <option value="subscribers">Подписчики</option>
+        </select>
+      </label>
+    </div>
+    <div class="grid gap-3 sm:grid-cols-3 pt-1">
+      <label class="flex items-center gap-2 text-sm font-medium">
+        <input type="checkbox" name="channel_banner" value="1" checked>
+        <span>Верхний баннер на сайте</span>
+      </label>
+      <label class="flex items-center gap-2 text-sm font-medium">
+        <input type="checkbox" name="channel_inbox" value="1" checked>
+        <span>Колокольчик (Inbox)</span>
+      </label>
+      <label class="flex items-center gap-2 text-sm font-medium">
+        <input type="checkbox" name="channel_push" value="1">
+        <span>Разослать Web Push</span>
+      </label>
+      <label class="flex items-center gap-2 text-sm font-medium">
+        <input type="checkbox" name="channel_messenger" value="1">
+        <span>Продублировать авторам в TG / MAX</span>
+      </label>
+      <label class="flex items-center gap-2 text-sm font-medium">
+        <input type="checkbox" name="respect_quiet_hours" value="1" checked>
+        <span>Уважать тихие часы и лимит/день</span>
+      </label>
+      <label class="flex items-center gap-2 text-sm font-medium">
+        <input type="checkbox" name="active" value="1" checked>
+        <span>Опубликовать сразу</span>
+      </label>
+    </div>
+    <div class="grid gap-4 sm:grid-cols-3">
+      <label class="block text-xs font-semibold text-(--muted)">Срок действия (часов, 0 = бессрочно)
+        <input class="field-input mt-1 w-full" type="number" min="0" max="8760" name="ttl_hours" value="168">
+      </label>
+      <label class="block text-xs font-semibold text-(--muted)">Приоритет (меньше = выше)
+        <input class="field-input mt-1 w-full" type="number" min="1" max="999" name="priority" value="100">
+      </label>
+      <div class="flex items-end">
+        <label class="flex items-center gap-2 text-sm font-medium pb-2">
+          <input type="checkbox" name="dismissible" value="1" checked>
+          <span>Разрешить скрывать баннер крестиком</span>
+        </label>
+      </div>
+    </div>
+    <div>
+      <button type="submit" class="primary-button">Сохранить и запустить</button>
+    </div>
+  </form>
+
+  <!-- Announcements List -->
+  <section class="rounded-2xl border border-(--border) bg-white p-5 space-y-4">
+    <h2 class="text-lg font-bold text-(--ink)">Лента объявлений ({{ announcements.len() }})</h2>
+    {% if announcements.is_empty() %}
+    <p class="py-4 text-sm text-(--muted)">Объявлений ещё не создавалось.</p>
+    {% else %}
+    <div class="divide-y divide-(--border)">
+      {% for ann in announcements %}
+      <article class="py-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div class="min-w-0 space-y-1">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="sub-status-badge {% if ann.active %}sub-status-active{% else %}sub-status-paused{% endif %}">{% if ann.active %}Активно{% else %}Пауза{% endif %}</span>
+            <span class="font-semibold text-(--ink)">{{ ann.audience_label }}</span>
+            <span class="text-(--muted)">· {{ ann.channels_label }}</span>
+            <span class="text-(--muted)">· Клики: {{ ann.clicks_count }} · Скрытий: {{ ann.dismissals_count }}</span>
+          </div>
+          <h3 class="text-base font-bold text-(--ink)">{{ ann.title }}</h3>
+          <p class="text-sm text-(--muted)">{{ ann.body }}</p>
+          <p class="text-xs text-(--muted)">Старт: {{ ann.starts_at }}{% if !ann.ends_at.is_empty() %} · До: {{ ann.ends_at }}{% endif %}{% if !ann.push_sent_at.is_empty() %} · Web Push запущен: {{ ann.push_sent_at }}{% endif %}</p>
+        </div>
+        <div class="flex flex-wrap gap-2 shrink-0">
+          <form method="post" action="/admin/announcements/{{ ann.id }}/toggle">
+            <button type="submit" class="home-cta-secondary">{% if ann.active %}На паузу{% else %}Активировать{% endif %}</button>
+          </form>
+          <form method="post" action="/admin/announcements/{{ ann.id }}/broadcast">
+            <button type="submit" class="home-cta-secondary">Дослать Push</button>
+          </form>
+          <form method="post" action="/admin/announcements/{{ ann.id }}/delete">
+            <button type="submit" class="rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50">Удалить</button>
+          </form>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- PWA & Web Push Levers -->
+  <section id="pwa-push" class="rounded-2xl border border-(--border) bg-white p-5 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-(--border) pb-3">
+      <div>
+        <h2 class="text-lg font-bold text-(--ink)">Рычаги PWA и Web Push</h2>
+        <p class="text-xs text-(--muted)">Управление автоустановкой PWA, VAPID-ключами (ECDSA P-256) и анти-спам лимитами.</p>
+      </div>
+      <span class="sub-status-badge {% if vapid_ready %}sub-status-active{% else %}sub-status-past_due{% endif %}">
+        {% if vapid_ready %}VAPID активен{% else %}Требуются VAPID-ключи{% endif %}
+      </span>
+    </div>
+
+    {% if is_owner && web_push_enabled && vapid_ready %}
+    <script defer src="{{ "/static/js/pwa-push.js"|asset }}"></script>
+    <div data-owner-push class="flex flex-wrap items-center gap-3">
+      <button type="button" class="primary-button" data-push-enable-btn>Подключить мой браузер</button>
+      {% if !self.disabled("owner_system") %}<button type="button" class="admin-link" data-push-test-btn>Проверить доставку</button>{% endif %}
+      <span data-push-browser-state class="text-sm"></span>
+      <span data-push-test-result role="status" class="text-sm"></span>
+    </div>
+    {% endif %}
+    <form method="post" action="/admin/announcements/push-settings" class="space-y-4">
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="flex items-center gap-2 rounded-xl border border-(--border) p-3 text-sm font-medium">
+          <input type="checkbox" name="web_push_enabled" value="1" {% if web_push_enabled %}checked{% endif %}>
+          <span>Глобальный рубильник Web Push на площадке</span>
+        </label>
+        <label class="flex items-center gap-2 rounded-xl border border-(--border) p-3 text-sm font-medium">
+          <input type="checkbox" name="pwa_install_prompt" value="1" {% if pwa_install_prompt %}checked{% endif %}>
+          <span>Показывать кнопку установки PWA (Android / Desktop / iOS-гайд)</span>
+        </label>
+      </div>
+      <div class="grid gap-4 sm:grid-cols-4">
+        <label class="block text-sm font-semibold sm:col-span-2">VAPID Subject (mailto: или https://)
+          <input class="field-input mt-1 w-full" type="text" name="vapid_subject" value="{{ vapid_subject }}" required>
+        </label>
+        <label class="block text-sm font-semibold">Лимит промо-пушей/сутки
+          <input class="field-input mt-1 w-full" type="number" min="1" max="20" name="daily_broadcast_limit" value="{{ daily_broadcast_limit }}">
+        </label>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="block text-xs font-semibold text-(--muted)">Тихие с (ч)
+            <input class="field-input mt-1 w-full" type="number" min="0" max="23" name="default_quiet_start" value="{{ default_quiet_start }}">
+          </label>
+          <label class="block text-xs font-semibold text-(--muted)">До (ч)
+            <input class="field-input mt-1 w-full" type="number" min="0" max="23" name="default_quiet_end" value="{{ default_quiet_end }}">
+          </label>
+        </div>
+      </div>
+<fieldset class="space-y-3"><legend class="font-semibold">Какие уведомления доступны</legend><p class="text-sm">Снятая галочка отключает Push и скрывает настройку в кабинете. Системные события управляются площадкой.</p><div class="grid gap-4 md:grid-cols-3"><fieldset class="space-y-2"><legend class="font-semibold">Покупатели</legend>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="buyer_orders_billing" value="1" {% if !self.disabled("buyer_orders_billing") %}checked{% endif %}>Заказы и подписки</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="buyer_module_updates" value="1" {% if !self.disabled("buyer_module_updates") %}checked{% endif %}>Обновления модулей</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="buyer_messages" value="1" {% if !self.disabled("buyer_messages") %}checked{% endif %}>Сообщения</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="buyer_announcements" value="1" {% if !self.disabled("buyer_announcements") %}checked{% endif %}>Объявления</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="buyer_system" value="1" {% if !self.disabled("buyer_system") %}checked{% endif %}>Системные события</label>
+</fieldset><fieldset class="space-y-2"><legend class="font-semibold">Авторы</legend>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="seller_orders_billing" value="1" {% if !self.disabled("seller_orders_billing") %}checked{% endif %}>Заказы и подписки</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="seller_module_updates" value="1" {% if !self.disabled("seller_module_updates") %}checked{% endif %}>Обновления модулей</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="seller_messages" value="1" {% if !self.disabled("seller_messages") %}checked{% endif %}>Сообщения</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="seller_announcements" value="1" {% if !self.disabled("seller_announcements") %}checked{% endif %}>Объявления</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="seller_sales" value="1" {% if !self.disabled("seller_sales") %}checked{% endif %}>Продажи</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="seller_system" value="1" {% if !self.disabled("seller_system") %}checked{% endif %}>Системные события</label>
+</fieldset><fieldset class="space-y-2"><legend class="font-semibold">Владелец</legend>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="owner_orders_billing" value="1" {% if !self.disabled("owner_orders_billing") %}checked{% endif %}>Заказы и подписки</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="owner_module_updates" value="1" {% if !self.disabled("owner_module_updates") %}checked{% endif %}>Обновления модулей</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="owner_messages" value="1" {% if !self.disabled("owner_messages") %}checked{% endif %}>Сообщения</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="owner_announcements" value="1" {% if !self.disabled("owner_announcements") %}checked{% endif %}>Объявления</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="owner_sales" value="1" {% if !self.disabled("owner_sales") %}checked{% endif %}>Продажи</label>
+<label class="flex items-center gap-2 py-1"><input type="checkbox" name="owner_system" value="1" {% if !self.disabled("owner_system") %}checked{% endif %}>Системные события</label>
+</fieldset></div></fieldset>
+      {% if !vapid_public_key.is_empty() %}
+      <p class="text-xs font-mono text-(--muted) break-all">Публичный ключ VAPID: {{ vapid_public_key }}</p>
+      {% endif %}
+      {% if is_owner %}
+      <button type="submit" class="primary-button">Сохранить рычаги PWA / Push</button>
+      {% endif %}
+    </form>
+
+    {% if is_owner && !env_override_active %}
+    <form method="post" action="/admin/announcements/vapid/rotate" class="pt-2 border-t border-(--border) flex flex-wrap items-center justify-between gap-3">
+      <p class="text-xs text-(--muted)">Автогенерация / ротация пары ключей P-256 (шифруется AES-256-GCM через AUTH_SETTINGS_KEY).</p>
+      <button type="submit" class="home-cta-secondary">{% if vapid_ready %}Перевыпустить ключи VAPID{% else %}Сгенерировать VAPID-ключи{% endif %}</button>
+    </form>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

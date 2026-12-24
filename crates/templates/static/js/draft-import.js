@@ -78,6 +78,38 @@
     busy = false,
     timer,
     tick = 0;
+  const isBoxOpen = () => box.tagName !== 'DETAILS' || box.open;
+  const tabBtns = [...box.querySelectorAll('[data-transfer-tab]')];
+  const tabPanels = [...box.querySelectorAll('[data-transfer-panel]')];
+  const activateTab = (name, focusTab = false) => {
+    if (!tabBtns.length) return;
+    const target = tabBtns.some((b) => b.dataset.transferTab === name) ? name : tabBtns[0].dataset.transferTab;
+    for (const b of tabBtns) {
+      const on = b.dataset.transferTab === target;
+      b.setAttribute('aria-selected', String(on));
+      b.tabIndex = on ? 0 : -1;
+      if (on && focusTab) b.focus();
+    }
+    for (const p of tabPanels) {
+      p.hidden = p.dataset.transferPanel !== target;
+    }
+    if (target === 'vcs' && typeof refreshVcs === 'function') refreshVcs();
+  };
+  for (let idx = 0; idx < tabBtns.length; idx += 1) {
+    const tb = tabBtns[idx];
+    tb.addEventListener('click', () => activateTab(tb.dataset.transferTab));
+    tb.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight' && ev.key !== 'Home' && ev.key !== 'End') return;
+      ev.preventDefault();
+      const nextIdx =
+        ev.key === 'Home'
+          ? 0
+          : ev.key === 'End'
+            ? tabBtns.length - 1
+            : (idx + (ev.key === 'ArrowRight' ? 1 : -1) + tabBtns.length) % tabBtns.length;
+      activateTab(tabBtns[nextIdx].dataset.transferTab, true);
+    });
+  }
   box.hidden = false;
 
   const setToneMsg = (node, msg, tone = '') => {
@@ -406,7 +438,7 @@
           const actions = el('div', '', 'flex flex-wrap items-center gap-2 shrink-0');
           if (vcsBox && vcsModule) {
             const ghBtn = btn('GitHub', () => {
-              vcsBox.open = true;
+              if (tabBtns.length) activateTab('vcs'); else if (vcsBox.tagName === 'DETAILS') vcsBox.open = true;
               vcsModule.value = r.module;
               if (vcsModulePick) vcsModulePick.value = r.module;
               vcsBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -486,7 +518,7 @@
     if (historyMorphTimer !== null) return;
     historyMorphTimer = window.setTimeout(() => {
       historyMorphTimer = null;
-      if (!box.open || document.hidden) return;
+      if (!isBoxOpen() || document.hidden) return;
       if (!refreshHistoryFragment()) refresh();
     }, 650);
   };
@@ -520,7 +552,8 @@
     const ghBtn = ev.target?.closest?.('[data-vcs-connect-module]');
     if (ghBtn && vcsBox && vcsModule) {
       ev.preventDefault();
-      vcsBox.open = true;
+      if (tabBtns.length) activateTab('vcs');
+      else if (vcsBox.tagName === 'DETAILS') vcsBox.open = true;
       vcsModule.value = ghBtn.dataset.vcsConnectModule || '';
       if (vcsModulePick) vcsModulePick.value = vcsModule.value;
       vcsBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1041,13 +1074,14 @@
       if (key === 'files') {
         source.value = '';
         showLive();
-        dropzone?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (tabBtns.length) activateTab('files');
+        else dropzone?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         file?.focus();
         return;
       }
       const guide = PLATFORM_GUIDE[key];
       if (!guide) return;
-      if (sourcesDetails) sourcesDetails.open = true;
+      if (sourcesDetails) { if (sourcesDetails.tagName === 'DETAILS') sourcesDetails.open = true; else activateTab('platform'); }
       if (addressInput) {
         addressInput.placeholder = guide.placeholder;
         addressInput.focus();
@@ -2825,7 +2859,7 @@
             },
           }),
         );
-        if (box.open && !document.hidden && !window.__miroLiveWsOpen) timer = setTimeout(refresh, 2500);
+        if (isBoxOpen() && !document.hidden && !window.__miroLiveWsOpen) timer = setTimeout(refresh, 2500);
       } else {
         document.dispatchEvent(new CustomEvent('miro:import-progress', { detail: null }));
         if (hadActiveQueue && groups[0]) {
@@ -3346,7 +3380,7 @@
 
   document.addEventListener('miro:import-ws', (ev) => {
     const p = ev?.detail;
-    if (!p || !box.open) return;
+    if (!p || !isBoxOpen()) return;
     clearTimeout(timer);
     if (Number(p.queued || 0) > 0) {
       hadActiveQueue = true;
@@ -3403,7 +3437,7 @@
     const warningsCount = Number(p.warnings || 0);
     const mediaImported = Number(p.media_imported || 0);
     const isCancelled = cancelledCount > 0 && savedCount === 0;
-    if (box.open) {
+    if (isBoxOpen()) {
       updateTracker({
         stage: isCancelled ? 'cancelled' : 'done',
         percent: 100,
@@ -3436,21 +3470,21 @@
     const open = Boolean(ev?.detail?.open);
     if (open) {
       clearTimeout(timer);
-    } else if (box.open && !document.hidden && hadActiveQueue) {
+    } else if (isBoxOpen() && !document.hidden && hadActiveQueue) {
       clearTimeout(timer);
       timer = setTimeout(refresh, 2500);
     }
   });
 
   document.addEventListener('miro:import-refresh', () => {
-    if (box.open) refresh();
+    if (isBoxOpen()) refresh();
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) clearTimeout(timer);
-    else if (box.open) refresh();
+    else if (isBoxOpen()) refresh();
   });
   box.ontoggle = () => {
-    if (box.open) refresh();
+    if (isBoxOpen()) refresh();
     else {
       clearTimeout(timer);
       if (scanAbort) {
@@ -3462,7 +3496,10 @@
   window.addEventListener('hashchange', () => {
     if (location.hash === '#transfer') box.open = true;
   });
-  if (location.hash === '#transfer') {
+  if (box.tagName !== 'DETAILS') {
+    refresh();
+    refreshConcierge();
+  } else if (location.hash === '#transfer') {
     box.open = true;
     box.scrollIntoView();
   }

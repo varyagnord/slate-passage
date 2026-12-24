@@ -6,6 +6,7 @@ pub mod autopublish;
 pub mod editorial_ai;
 pub mod exchange;
 pub mod promotion;
+pub mod pwa_push;
 pub mod video_gateway;
 use askama::{FastWritable, Template, Values};
 use std::fmt;
@@ -291,6 +292,18 @@ pub mod filters {
             _ => "Условия автора",
         }))
     }
+    #[askama::filter_fn]
+    pub fn site_banners(_: &str, values: &dyn Values) -> askama::Result<Vec<super::site::SiteAnnouncementBanner>> {
+        Ok(layout(values).active_banners)
+    }
+    #[askama::filter_fn]
+    pub fn pwa_install_enabled(_: &str, values: &dyn Values) -> askama::Result<bool> {
+        Ok(layout(values).pwa_install_prompt)
+    }
+    #[askama::filter_fn]
+    pub fn web_push_enabled(_: &str, values: &dyn Values) -> askama::Result<bool> {
+        Ok(layout(values).web_push_enabled)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -473,9 +486,31 @@ pub struct ReviewView {
     pub reviewed_version: Option<String>,
 }
 
+pub struct ModuleSubscriptionPlanView {
+    pub id: String,
+    pub code: String,
+    pub title: String,
+    pub billing_model: String,
+    pub model_label: &'static str,
+    pub interval_label: String,
+    pub interval_short: String,
+    pub price: Kopecks,
+    pub monthly_price: Kopecks,
+    pub support_kopecks: i64,
+    pub rights_price: Kopecks,
+    pub support_price: Kopecks,
+    pub service_scope: String,
+    pub description: String,
+    pub trial_days: i16,
+    pub grace_days: i16,
+    pub recommended: bool,
+    pub savings_pct: i64,
+}
+
 #[derive(Template)]
 #[template(path = "module_detail.html")]
 pub struct ModuleDetailTemplate {
+    pub subscription_plans: Vec<ModuleSubscriptionPlanView>,
     pub specs:Vec<(String,String)>,
     pub photo:String,
     pub search_title: String,
@@ -1065,16 +1100,38 @@ pub struct AccountLicenseView {
     pub max_domain_changes: i16,
 }
 
+pub struct AccountSubscriptionInvoiceView {
+    pub id: String,
+    pub cycle: i32,
+    pub kind_label: &'static str,
+    pub status: String,
+    pub status_label: &'static str,
+    pub amount: Kopecks,
+    pub period_label: String,
+    pub fiscal_label: &'static str,
+    pub receipt_url: String,
+}
+
 pub struct AccountSubscriptionView {
     pub id: String,
     pub module_title: String,
+    pub module_slug: String,
     pub plan_title: String,
     pub billing_model: String,
+    pub model_label: &'static str,
+    pub interval_label: String,
     pub status: String,
     pub status_label: &'static str,
     pub price_kopecks: Kopecks,
     pub period_end: String,
     pub cancel_at_period_end: bool,
+    pub auto_renew: bool,
+    pub card_last4: String,
+    pub last_error: String,
+    pub can_resume: bool,
+    pub can_renew: bool,
+    pub can_manage: bool,
+    pub invoices: Vec<AccountSubscriptionInvoiceView>,
 }
 
 pub struct DomainPair {
@@ -1335,6 +1392,14 @@ pub struct SellerModulesTemplate {
     pub prefix: &'static str,
 }
 
+#[derive(Template)]
+#[template(path = "seller_transfer.html")]
+pub struct SellerTransferTemplate {
+    pub lang: String,
+    pub categories: Vec<(String, String)>,
+    pub prefix: &'static str,
+}
+
 #[derive(Default)]
 pub struct SellerProduct {
     pub search_title: String,
@@ -1490,6 +1555,7 @@ pub struct IntegrationConfig {
     pub domains: bool,
     pub collect: bool,
     pub test_domains: bool,
+    pub subscription_events: bool,
     pub reply: String,
     pub has_secret: bool,
 }
@@ -1518,11 +1584,15 @@ pub struct IntegrationToken {
 }
 
 pub struct PlanPreview {
+    pub id: String,
     pub title: String,
     pub code: String,
     pub amount: i64,
     pub interval: String,
     pub enabled: bool,
+    pub recommended: bool,
+    pub description: String,
+    pub subscribers_count: i64,
     pub lines: Vec<String>,
 }
 
@@ -1530,6 +1600,9 @@ pub struct PlanPreview {
 #[template(path = "seller_integrations.html")]
 pub struct SellerIntegrationTemplate {
     pub plans: Vec<PlanPreview>,
+    pub sub_acquiring_ready: bool,
+    pub sub_kassir_ready: bool,
+    pub sub_autopay_ready: bool,
     pub lang: String,
     pub prefix: String,
     pub module: String,
@@ -1967,4 +2040,312 @@ pub struct PressDesk{
 pub struct VkDesk{
  pub lang:String,pub peer:i64,pub connected:bool,pub can_write:bool,pub nonce:i32,
  pub rows:Vec<(i64,String,String)>,pub next:u32,pub previous:u32,pub offset:u32
+}
+
+
+#[derive(Template)]
+#[template(path = "subscription_checkout.html")]
+pub struct SubscriptionCheckoutTemplate {
+    pub licenses:Vec<(String,String)>,
+    pub lang: String,
+    pub plan_id: String,
+    pub module_slug: String,
+    pub module_title: String,
+    pub author_name: String,
+    pub plan_title: String,
+    pub billing_model: String,
+    pub model_label: &'static str,
+    pub interval_label: String,
+    pub interval_short: String,
+    pub price: Kopecks,
+    pub rights_price: Kopecks,
+    pub support_price: Kopecks,
+    pub support_schedule_label: &'static str,
+    pub service_scope: String,
+    pub description: String,
+    pub trial_days: i16,
+    pub grace_days: i16,
+    pub buyer_email: String,
+    pub acquiring_ready: bool,
+    pub autopay_ready: bool,
+    pub is_test: bool,
+    pub error: String,
+}
+
+pub struct SubReceiptLineView {
+    pub label: String,
+    pub role_label: &'static str,
+    pub amount: Kopecks,
+}
+
+#[derive(Template)]
+#[template(path = "subscription_invoice.html")]
+pub struct SubscriptionInvoiceTemplate {
+    pub lang: String,
+    pub invoice_id: String,
+    pub subscription_id: String,
+    pub module_slug: String,
+    pub module_title: String,
+    pub plan_title: String,
+    pub kind_label: &'static str,
+    pub status: String,
+    pub status_label: &'static str,
+    pub amount: Kopecks,
+    pub period_start: String,
+    pub period_end: String,
+    pub buyer_email: String,
+    pub auto_renew_requested: bool,
+    pub is_test: bool,
+    pub payable: bool,
+    pub acquiring_ready: bool,
+    pub payment_hint: String,
+    pub last_error: String,
+    pub fiscal_status: String,
+    pub fiscal_status_label: &'static str,
+    pub fiscal_receipt_url: String,
+    pub fiscal_number: String,
+    pub fiscal_document_number: String,
+    pub fiscal_sign: String,
+    pub lines: Vec<SubReceiptLineView>,
+}
+
+pub struct SellerSubInvoiceRow {
+    pub id: String,
+    pub cycle: i32,
+    pub kind_label: &'static str,
+    pub status: String,
+    pub status_label: &'static str,
+    pub amount: Kopecks,
+    pub paid_at: String,
+    pub fiscal_label: &'static str,
+    pub fiscal_url: String,
+}
+
+pub struct SellerSubscriberRow {
+    pub id: String,
+    pub module_id: String,
+    pub module_title: String,
+    pub plan_title: String,
+    pub model_label: &'static str,
+    pub interval_short: String,
+    pub buyer_mask: String,
+    pub status: String,
+    pub status_label: &'static str,
+    pub price: Kopecks,
+    pub period_end: String,
+    pub next_charge_at: String,
+    pub grace_until: String,
+    pub last_error: String,
+    pub card_last4: String,
+    pub domains: String,
+    pub auto_renew: bool,
+    pub total_paid: Kopecks,
+    pub fiscal_label: &'static str,
+    pub invoices: Vec<SellerSubInvoiceRow>,
+}
+
+#[derive(Template)]
+#[template(path = "seller_subscriptions.html")]
+pub struct SellerSubscriptionsTemplate {
+    pub lang: String,
+    pub filter: String,
+    pub query: String,
+    pub page: i64,
+    pub has_next: bool,
+    pub active_count: i64,
+    pub past_due_count: i64,
+    pub paused_count: i64,
+    pub pending_stages: i64,
+    pub mrr_kopecks: Kopecks,
+    pub auto_renew_pct: i64,
+    pub churn_30d_pct: i64,
+    pub policy_mode: String,
+    pub sub_acquiring_ready: bool,
+    pub sub_kassir_ready: bool,
+    pub sub_autopay_ready: bool,
+    pub rows: Vec<SellerSubscriberRow>,
+    pub modules_links: Vec<(String, String, i64)>,
+}
+
+pub struct AdminFiscalJobRow {
+    pub invoice_id: String,
+    pub kind: String,
+    pub installment: i32,
+    pub state: String,
+    pub state_label: &'static str,
+    pub module_title: String,
+    pub plan_title: String,
+    pub buyer_email: String,
+    pub amount: Kopecks,
+    pub fiscal_source: String,
+    pub fiscal_url: String,
+    pub provider_document_id: String,
+    pub last_error: String,
+    pub created_at: String,
+}
+
+pub struct AdminDispatchRow {
+    pub invoice_id: String,
+    pub request_id: String,
+    pub state: String,
+    pub module_title: String,
+    pub amount: Kopecks,
+    pub bank_reference: String,
+    pub started_at: String,
+}
+
+pub struct AdminSubscriptionRow {
+    pub id: String,
+    pub module_title: String,
+    pub plan_title: String,
+    pub model_label: &'static str,
+    pub seller_name: String,
+    pub buyer_email: String,
+    pub status: String,
+    pub status_label: &'static str,
+    pub price: Kopecks,
+    pub interval_short: String,
+    pub auto_renew: bool,
+    pub period_end: String,
+    pub next_charge_at: String,
+    pub grace_until: String,
+    pub total_paid: Kopecks,
+    pub fiscal_label: &'static str,
+    pub last_error: String,
+}
+
+pub struct AdminPolicyLogRow {
+    pub revision: i64,
+    pub mode_label: &'static str,
+    pub remind_before_days: i16,
+    pub changed_at: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin_subscriptions.html")]
+pub struct AdminSubscriptionsTemplate {
+    pub reminders:String,pub retry_days:String,
+    pub lang: String,
+    pub acquiring_ready: bool,
+    pub kassir_ready: bool,
+    pub autopay_ready: bool,
+    pub autopay_env_enabled: bool,
+    pub policy_revision: i64,
+    pub policy_mode: String,
+    pub policy_label: &'static str,
+    pub remind_before_days: i16,
+    pub policy_edit: bool,
+    pub policy_log: Vec<AdminPolicyLogRow>,
+    pub notice: String,
+    pub filter_status: String,
+    pub filter_model: String,
+    pub query: String,
+    pub page: i64,
+    pub has_next: bool,
+    pub active_subs: i64,
+    pub past_due_subs: i64,
+    pub paused_subs: i64,
+    pub mrr_kopecks: Kopecks,
+    pub auto_renew_pct: i64,
+    pub churn_30d_pct: i64,
+    pub pending_jobs: i64,
+    pub reconcile_jobs: i64,
+    pub issued_jobs: i64,
+    pub reconcile_dispatches: i64,
+    pub subscriptions: Vec<AdminSubscriptionRow>,
+    pub jobs: Vec<AdminFiscalJobRow>,
+    pub dispatches: Vec<AdminDispatchRow>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdminStorageTargetRow {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
+    pub provider: String,
+    pub provider_label: String,
+    pub endpoint_url: String,
+    pub region: String,
+    pub bucket: String,
+    pub key_prefix: String,
+    pub path_style: bool,
+    pub access_key_id: String,
+    pub has_secret: bool,
+    pub public_base_url: String,
+    pub enabled: bool,
+    pub role_write: bool,
+    pub role_backup: bool,
+    pub use_for_releases: bool,
+    pub use_for_media: bool,
+    pub priority: i32,
+    pub is_primary: bool,
+    pub test_state: String,
+    pub tested_at: String,
+    pub latency_label: String,
+    pub test_error: String,
+    pub synced_count: i64,
+    pub pending_count: i64,
+    pub failed_count: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdminStorageBackupRunRow {
+    pub id: String,
+    pub trigger_label: String,
+    pub status: String,
+    pub status_label: String,
+    pub targets_count: i32,
+    pub total_objects: i32,
+    pub uploaded_objects: i32,
+    pub skipped_objects: i32,
+    pub failed_objects: i32,
+    pub size_mb: String,
+    pub manifest_key: String,
+    pub summary: String,
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdminStorageAuditRow {
+    pub action_label: String,
+    pub target_title: String,
+    pub details: String,
+    pub created_at: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin_storage.html")]
+pub struct AdminStorageTemplate {
+    pub lang: String,
+    pub notice: String,
+    pub error_msg: String,
+    pub encryption_ready: bool,
+    pub allow_private_endpoints: bool,
+    pub policy_revision: i64,
+    pub policy_enabled: bool,
+    pub write_mode: String,
+    pub write_mode_label: String,
+    pub serve_mode: String,
+    pub serve_mode_label: String,
+    pub primary_target_id: String,
+    pub primary_serve_title: String,
+    pub active_write_summary: String,
+    pub backup_mode: String,
+    pub backup_mode_label: String,
+    pub active_backup_summary: String,
+    pub backup_releases: bool,
+    pub backup_media: bool,
+    pub backup_db_manifest: bool,
+    pub backup_retention_days: i32,
+    pub backup_interval_hours: i32,
+    pub local_cache_evict_after_sync: bool,
+    pub last_backup_at: String,
+    pub release_files_count: i64,
+    pub media_files_count: i64,
+    pub pending_replicas: i64,
+    pub synced_replicas: i64,
+    pub failed_replicas: i64,
+    pub targets: Vec<AdminStorageTargetRow>,
+    pub backup_runs: Vec<AdminStorageBackupRunRow>,
+    pub audit_log: Vec<AdminStorageAuditRow>,
 }

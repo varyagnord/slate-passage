@@ -32,6 +32,7 @@
     {% if !licenses.is_empty() || !domain_pairs.is_empty() %}<a href="#licenses">{{ "Лицензии"|tr }}</a>{% endif %}
     {% if !subscriptions.is_empty() %}<a href="#subscriptions">{{ "Подписки"|tr }}</a>{% endif %}
     <a href="#settings">{{ "Настройки"|tr }}</a>
+    <a href="{{ ""|locale_prefix }}/account/notifications">{{ "Уведомления и PWA"|tr }}</a>
   </nav>
   <section id="library"><h2 class="text-xl font-bold">{{ "Мои модули"|tr }}</h2>
   <ul class="mt-4 space-y-3">{% for item in library %}
@@ -122,23 +123,69 @@
   </section>
   {% endif %}
   {% if !subscriptions.is_empty() %}
-  <section class="surface space-y-3" id="subscriptions">
-    <h2 class="text-lg font-bold">{{ "Мои подписки на модули"|tr }}</h2>
-    <ul class="divide-y divide-slate-200">
+  <section class="surface space-y-4" id="subscriptions">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="text-lg font-bold">{{ "Мои подписки на модули"|tr }}</h2>
+      <span class="text-xs text-(--muted)">{{ "Управление, продление и чеки 54-ФЗ"|tr }}</span>
+    </div>
+    <ul class="space-y-3 text-sm">
       {% for sub in subscriptions %}
-      <li class="py-3 flex flex-wrap items-center justify-between gap-3">
-        <div class="space-y-0.5">
-          <p class="font-semibold">{{ sub.module_title }} · <span class="font-normal text-slate-600">{{ sub.plan_title }}</span></p>
-          <p class="text-xs text-slate-600">
-            {{ sub.status_label|tr }} · {{ sub.price_kopecks }} · {{ "оплачено до"|tr }} {{ sub.period_end }}
-            {% if sub.cancel_at_period_end %} · <strong>{{ "автопродление отключено"|tr }}</strong>{% endif %}
-          </p>
+      <li class="rounded-xl border border-(--border) bg-white p-4 space-y-3">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="space-y-1 min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <a class="font-semibold text-(--ink) hover:text-(--accent)" href="/module/{{ sub.module_slug }}">{{ sub.module_title }}</a>
+              <span class="sub-status-badge sub-status-{{ sub.status }}">{{ sub.status_label|tr }}</span>
+            </div>
+            <p class="text-xs text-(--ink-secondary)">{{ sub.plan_title }} · {{ sub.model_label }} · {{ sub.price_kopecks }} / {{ sub.interval_label }}</p>
+            <p class="text-xs text-(--muted)">
+              {% if sub.status == "pending_payment" %}{{ "Счёт ждёт оплаты"|tr }}{% else %}{{ "Оплачено до"|tr }} <strong class="text-(--ink)">{{ sub.period_end }}</strong>{% endif %}
+              {% if sub.auto_renew %} · {{ "автопродление включено"|tr }}{% if !sub.card_last4.is_empty() %} (•••• {{ sub.card_last4 }}){% endif %}{% else if sub.status != "pending_payment" %} · {{ "автопродление выключено"|tr }}{% endif %}
+            </p>
+            {% if !sub.last_error.is_empty() %}
+            <p class="rounded-md bg-rose-50 px-2.5 py-1.5 text-xs text-rose-800">{{ sub.last_error }}</p>
+            {% endif %}
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            {% if sub.can_renew %}
+            <form method="post" action="/account/subscriptions/{{ sub.id }}/renew">
+              <button type="submit" class="inline-flex min-h-9 items-center rounded-lg border border-(--accent) bg-blue-50 px-3 py-1.5 text-xs font-semibold text-(--accent) hover:bg-blue-100">{{ "Продлить сейчас"|tr }}</button>
+            </form>
+            {% endif %}
+            {% if sub.can_resume %}
+            <form method="post" action="/account/subscriptions/{{ sub.id }}/state">
+              <button type="submit" name="action" value="resume" class="inline-flex min-h-9 items-center rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100">{{ "Возобновить"|tr }}</button>
+            </form>
+            {% endif %}
+            {% if sub.can_manage %}
+            <form method="post" action="/account/subscriptions/{{ sub.id }}/state" class="flex flex-wrap items-center gap-2">
+              {% if sub.auto_renew %}
+              <button type="submit" name="action" value="disable_auto_renew" class="admin-link text-xs">{{ "Выкл. автопродление"|tr }}</button>
+              {% endif %}
+              <button type="submit" name="action" value="pause" class="admin-link text-xs">{{ "Пауза"|tr }}</button>
+              <button type="submit" name="action" value="cancel" class="admin-link text-xs text-rose-700">{{ "Отменить"|tr }}</button>
+            </form>
+            {% endif %}
+          </div>
         </div>
-        {% if sub.status == "active" || sub.status == "trialing" || sub.status == "past_due" %}
-        <form method="post" action="/account/subscriptions/{{ sub.id }}/state" class="flex flex-wrap gap-2">
-          <button type="submit" name="action" value="pause" class="admin-link text-xs">{{ "Пауза"|tr }}</button>
-          <button type="submit" name="action" value="cancel" class="admin-link text-xs text-rose-700">{{ "Отменить автопродление"|tr }}</button>
-        </form>
+        {% if !sub.invoices.is_empty() %}
+        <details class="border-t border-slate-100 pt-2.5">
+          <summary class="cursor-pointer text-xs font-medium text-(--ink-secondary) hover:text-(--accent)">{{ "Счета и чеки 54-ФЗ"|tr }} ({{ sub.invoices.len() }})</summary>
+          <ul class="mt-2 divide-y divide-slate-100 text-xs">
+            {% for inv in sub.invoices %}
+            <li class="flex flex-wrap items-center justify-between gap-2 py-2">
+              <div>
+                <a class="font-medium text-(--accent) hover:underline" href="/subscriptions/invoices/{{ inv.id }}">{{ inv.kind_label }} · {{ inv.period_label }}</a>
+                <span class="ml-1.5 text-(--muted)">{{ inv.status_label }} · {{ inv.fiscal_label }}</span>
+              </div>
+              <div class="flex items-center gap-3 tabular-nums">
+                <strong>{{ inv.amount }}</strong>
+                {% if !inv.receipt_url.is_empty() %}<a class="admin-link" href="{{ inv.receipt_url }}" target="_blank" rel="noopener noreferrer">{{ "Чек ↗"|tr }}</a>{% else if inv.status == "pending" %}<a class="font-semibold text-(--accent) hover:underline" href="/subscriptions/invoices/{{ inv.id }}">{{ "Оплатить →"|tr }}</a>{% endif %}
+              </div>
+            </li>
+            {% endfor %}
+          </ul>
+        </details>
         {% endif %}
       </li>
       {% endfor %}

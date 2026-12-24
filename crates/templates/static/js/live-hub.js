@@ -88,17 +88,23 @@
     const dm = Number(payload.dm_unread || 0);
     const forum = Number(payload.forum_unread || 0);
     const exchange = Number(payload.exchange_active || 0);
+    const inbox = Number(payload.inbox_unread || 0);
     const map = {
       dm,
       forum,
       exchange,
-      total: dm + forum + exchange,
+      inbox,
+      total: dm + forum + exchange + inbox,
     };
     for (const [key, count] of Object.entries(map)) {
       for (const el of document.querySelectorAll(`[data-live-counter="${key}"]`)) {
         el.textContent = count > 99 ? '99+' : String(count);
         el.hidden = count <= 0;
       }
+    }
+    if (typeof navigator !== 'undefined' && navigator.setAppBadge && navigator.clearAppBadge) {
+      if (map.total > 0) navigator.setAppBadge(map.total).catch(() => {});
+      else navigator.clearAppBadge().catch(() => {});
     }
   }
 
@@ -176,6 +182,12 @@
       if (!frame || typeof frame.type !== 'string') return;
       if (frame.type === 'unread_sync') {
         updateCounters(frame);
+        if (document.querySelector('[data-notif-bell][open]') && document.getElementById('notif-bell-body') && typeof window.htmx?.ajax === 'function') {
+          window.htmx.ajax('GET', '/api/v1/notifications/panel', {
+            target: '#notif-bell-body',
+            swap: 'innerHTML',
+          });
+        }
       } else if (frame.type === 'toast_notice') {
         showToast(frame.title || 'Новое событие', frame.kind || 'info', frame.href || '');
       } else if (frame.type === 'inbox_bump') {
@@ -329,7 +341,7 @@
         showToast(
           'Фоновый импорт модулей завершён — черновики готовы к проверке.',
           'success',
-          '/seller/modules/new#transfer',
+          '/seller/transfer',
         );
       }
       return;

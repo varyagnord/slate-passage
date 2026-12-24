@@ -337,8 +337,31 @@ pub(super) async fn upload(
         let response =
             json!({"release_id":release,"file_id":file,"version":version,"revision":latest.revision});
         save_result(&mut tx, &token, "release", key, &hash, &response).await?;
+        let rel_meta: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT m.slug, m.title, r.release_status
+             FROM modules m JOIN module_releases r ON r.module_id = m.id
+             WHERE m.id = $1 AND r.id = $2",
+        )
+        .bind(module)
+        .bind(release)
+        .fetch_optional(&mut *tx)
+        .await?;
         tx.commit().await?;
+        crate::services::storage_hub::wake_worker();
         state.cache.bump_catalog();
+        if let Some((slug, title, rel_status)) = rel_meta
+            && rel_status == "approved"
+        {
+            let st = state.clone();
+            let seller_id = token.seller_id;
+            let ver = version.clone();
+            tokio::spawn(async move {
+                crate::services::notifications_hub::notify_module_release(
+                    st, module, seller_id, slug, title, release, ver,
+                )
+                .await;
+            });
+        }
         return Ok(respond(StatusCode::CREATED, response));
     }
     let (release, file) =
@@ -347,8 +370,31 @@ pub(super) async fn upload(
     let response =
         json!({"release_id":release,"file_id":file,"version":version,"revision":latest.revision});
     save_result(&mut tx, &token, "release", key, &hash, &response).await?;
+    let rel_meta: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT m.slug, m.title, r.release_status
+         FROM modules m JOIN module_releases r ON r.module_id = m.id
+         WHERE m.id = $1 AND r.id = $2",
+    )
+    .bind(module)
+    .bind(release)
+    .fetch_optional(&mut *tx)
+    .await?;
     tx.commit().await?;
+    crate::services::storage_hub::wake_worker();
     state.cache.bump_catalog();
+    if let Some((slug, title, rel_status)) = rel_meta
+        && rel_status == "approved"
+    {
+        let st = state.clone();
+        let seller_id = token.seller_id;
+        let ver = version.clone();
+        tokio::spawn(async move {
+            crate::services::notifications_hub::notify_module_release(
+                st, module, seller_id, slug, title, release, ver,
+            )
+            .await;
+        });
+    }
     Ok(respond(StatusCode::CREATED, response))
 }
 

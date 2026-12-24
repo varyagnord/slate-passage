@@ -405,7 +405,7 @@ async fn deliver(delivery: &Delivery) -> Attempt {
     };
     let body = json!({
         "id":delivery.id, "type":delivery.event_type, "occurred_at":delivery.occurred, "version":1,
-        "test":delivery.item_id.is_none(), "data":delivery.payload
+        "test":delivery.event_type == "webhook.test", "data":delivery.payload
     })
     .to_string();
     let time = std::time::SystemTime::now()

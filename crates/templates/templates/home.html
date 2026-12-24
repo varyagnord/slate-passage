@@ -39,40 +39,48 @@
 {% for block in "home"|site_blocks %}
 {% if block.id == "hero" %}
 <section id="home-hero" data-home-hero class="growth-hero">
-  <div class="growth-hero-inner">
-    <h1>{{ "Что нужно вашему магазину?"|tr }}</h1>
-    <p class="growth-hero-lead">{{ "Модули и инструкции для OpenCart и ocStore"|tr }}</p>
-    <div class="task-search">
-      <label for="hero-build-select" class="sr-only">{{ "Версия OpenCart или ocStore"|tr }}</label>
-      <select id="hero-build-select" name="build" form="task-form" class="task-build-select">
-        <option value="">{{ "Все версии"|tr }}</option>
-        <option value="ocstore30">ocStore 3.0</option>
-        <option value="oc41">OpenCart 4.1</option>
-        <option value="oc40">OpenCart 4.0</option>
-        <option value="oc30">OpenCart 3.0</option>
-        <option value="ocstore23">ocStore 2.3</option>
-        <option value="oc23">OpenCart 2.3</option>
-      </select>
-      {{ tasks::module_search(marketplace, "task-query", false) }}
-      <button class="primary-button" type="submit" form="task-form">{{ "Найти"|tr }}</button>
+  <div class="growth-hero-grid">
+    <div class="growth-hero-inner">
+      <h1>{{ "Что нужно вашему магазину?"|tr }}</h1>
+      <p class="growth-hero-lead">{{ "Проверенные модули и инструкции для OpenCart и ocStore"|tr }}</p>
+      <div class="task-search">
+        <label for="hero-build-select" class="sr-only">{{ "Версия OpenCart или ocStore"|tr }}</label>
+        <select id="hero-build-select" name="build" form="task-form" class="task-build-select">
+          <option value="">{{ "Все версии"|tr }}</option>
+          <option value="ocstore30">ocStore 3.0</option>
+          <option value="oc41">OpenCart 4.1</option>
+          <option value="oc40">OpenCart 4.0</option>
+          <option value="oc30">OpenCart 3.0</option>
+          <option value="ocstore23">ocStore 2.3</option>
+          <option value="oc23">OpenCart 2.3</option>
+        </select>
+        {{ tasks::module_search(marketplace, "task-query", false) }}
+        <button class="primary-button" type="submit" form="task-form">{{ "Найти"|tr }}</button>
+      </div>
+      {% let hero_sections = ""|catalog_navigation %}
+      {% if !hero_sections.is_empty() %}
+      <nav class="tasks" aria-label="{{ "Категории каталога"|tr }}">
+        {% for (slug, title) in hero_sections.iter().take(6) %}
+        <a href="{{ ""|locale_prefix }}/catalog/{{ slug }}" hx-preload="mousedown">{{ title }}</a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+      {% if "exchange"|page_enabled %}
+      <p class="hero-exchange-note">{{ "Нужна индивидуальная доработка?"|tr }} <a href="{{ ""|locale_prefix }}/exchange" hx-preload="mousedown">{{ "Заказать доработку на Бирже →"|tr }}</a></p>
+      {% endif %}
     </div>
-    {% let hero_sections = ""|catalog_navigation %}
-    {% if !hero_sections.is_empty() %}
-    <nav class="tasks" aria-label="{{ "Категории"|tr }}">
-      {% for (slug, title) in hero_sections.iter().take(6) %}
-      <a href="{{ ""|locale_prefix }}/catalog/{{ slug }}" hx-preload="mousedown">{{ title }}</a>
-      {% endfor %}
-    </nav>
-    {% endif %}
-    <ul class="hero-trust" aria-label="{{ "Мир OpenCart"|tr }}">
-      <li>{{ "Проверка архивов OCMOD"|tr }}</li>
-      <li>{{ "Документация"|tr }}</li>
-      <li>{{ "Кассовые чеки"|tr }}</li>
-      <li>{{ "Написать продавцу"|tr }}</li>
-    </ul>
-    {% if "exchange"|page_enabled %}
-    <p class="hero-exchange-note">{{ "Какую задачу нужно решить?"|tr }} <a href="{{ ""|locale_prefix }}/exchange" hx-preload="mousedown">{{ "Заказать доработку на Бирже →"|tr }}</a></p>
-    {% endif %}
+    <aside class="hero-aside" aria-label="{{ "Гарантии площадки"|tr }}">
+      <h2 class="hero-aside-title">{{ "Площадка с проверкой"|tr }}</h2>
+      <ul class="hero-trust-list">
+        <li>{{ "Автоматическая проверка архивов OCMOD"|tr }}</li>
+        <li>{{ "Инструкция доступна до покупки"|tr }}</li>
+        <li>{{ "Чеки 54-ФЗ и счета для ИП/ООО"|tr }}</li>
+        <li>{{ "Прямая поддержка от авторов"|tr }}</li>
+      </ul>
+      <div class="hero-aside-links">
+        <a href="{{ ""|locale_prefix }}/authors/apply" hx-preload="mousedown">{{ "Разместить или перенести модули →"|tr }}</a>
+      </div>
+    </aside>
   </div>
 </section>
 {% else if block.id == "chat" %}
@@ -80,7 +88,7 @@
 <section aria-labelledby="home-forum-heading" class="home-forum-strip">
   <div class="mb-5 flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
     <h2 id="home-forum-heading" class="text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Обсуждения на форуме"|tr }}</h2>
-    <a href="{{ ""|locale_prefix }}/forum" hx-preload="mousedown" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Форум"|tr }}</a>
+    <a href="{{ ""|locale_prefix }}/forum" hx-preload="mousedown" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Форум и поддержка →"|tr }}</a>
   </div>
   <ul class="home-forum-grid">
     {% for topic in forum_topics %}
@@ -90,7 +98,11 @@
         {% if topic.has_solution %}<span class="home-forum-solved">{{ "Решено"|tr }}</span>{% endif %}
       </div>
       <a href="{{ ""|locale_prefix }}/forum/{{ topic.category_slug }}/{{ topic.slug }}" hx-preload="mousedown" class="home-forum-title">{{ topic.title }}</a>
-      <p class="home-forum-replies">{{ "Ответы"|tr }} {{ topic.replies_count }}</p>
+      {% if topic.replies_count > 0 %}
+      <p class="home-forum-replies">{{ "Ответов:"|tr }} {{ topic.replies_count }}</p>
+      {% else %}
+      <p class="home-forum-replies home-forum-replies--new">{{ "Новая тема · Обсудить →"|tr }}</p>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>
@@ -98,9 +110,10 @@
 {% endif %}
 {% if chat_enabled %}
 <details class="home-chat-dock" data-chat-dock>
-  <summary class="home-chat-toggle">
+  <summary class="home-chat-toggle" data-chat-toggle data-base-label="{{ "Чат сообщества"|tr }}" data-unread-label="{{ "Чат сообщества, непрочитанных: {n}"|tr }}">
     <span class="home-chat-dot" aria-hidden="true"></span>
     <span>{{ "Чат сообщества"|tr }}</span>
+    <span class="home-chat-badge" data-chat-unread-badge hidden aria-hidden="true">0</span>
   </summary>
   <div class="home-chat-popover">
     {% include "chat_widget.html" %}
@@ -109,11 +122,11 @@
 {% endif %}
 {% else if block.id == "featured" && !featured_modules.is_empty() %}
 <section aria-labelledby="featured-heading">
-  <div class="mb-5 flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
+  <div class="mb-4 flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
     <h2 id="featured-heading" class="text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Рекомендуемые модули"|tr }}</h2>
     <a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Все модули →"|tr }}</a>
   </div>
-  {% if !hub_links.is_empty() %}<nav class="growth-hubs" aria-label="{{ "Популярные подборки"|tr }}">{% for hub in hub_links %}<a href="{{ hub.href }}" hx-preload="mousedown" aria-label="{{ hub.label }}">{% if hub.href.ends_with("/opencart-4") %}OpenCart 4{% else if hub.href.ends_with("/opencart-3") %}OpenCart 3{% else if hub.href.ends_with("/opencart-2-3") %}OpenCart 2.3{% else if hub.href.ends_with("/ocstore-3") %}ocStore 3{% else if hub.href.ends_with("/free") %}{{ "Бесплатные"|tr }}{% else %}{{ hub.label }}{% endif %}</a>{% endfor %}</nav>{% endif %}
+  {% if !hub_links.is_empty() %}<nav class="growth-hubs" aria-label="{{ "Популярные подборки"|tr }}"><a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="growth-hub-tab" aria-current="true">{{ "Все"|tr }}</a>{% for hub in hub_links %}<a href="{{ hub.href }}" hx-preload="mousedown" class="growth-hub-tab" aria-label="{{ hub.label }}">{% if hub.href.ends_with("/opencart-4") %}OpenCart 4{% else if hub.href.ends_with("/opencart-3") %}OpenCart 3{% else if hub.href.ends_with("/opencart-2-3") %}OpenCart 2.3{% else if hub.href.ends_with("/ocstore-3") %}ocStore 3{% else if hub.href.ends_with("/free") %}{{ "Бесплатные"|tr }}{% else %}{{ hub.label }}{% endif %}</a>{% endfor %}</nav>{% endif %}
   {{ cards::module_cards(featured_modules, false, false, first_images == "featured") }}
 </section>
 {% else if block.id == "newest" %}
@@ -121,7 +134,7 @@
 <section aria-labelledby="newest-heading">
   <div class="mb-5 flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
     <h2 id="newest-heading" class="text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Новинки каталога"|tr }}</h2>
-    <a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Новинки каталога"|tr }}</a>
+    <a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Все новинки →"|tr }}</a>
   </div>
   {{ cards::module_cards(newest_modules, true, false, first_images == "newest") }}
 </section>

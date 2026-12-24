@@ -124,7 +124,10 @@ pub(super) async fn entitled(
     .await
 }
 
-async fn storage_metadata(state: &AppState, file: &ReleaseFile) -> Option<std::path::PathBuf> {
+async fn storage_metadata(
+    state: &AppState,
+    file: &ReleaseFile,
+) -> Option<crate::services::storage_hub::ReleaseFetch> {
     if file.size <= 0
         || !valid_filename(&file.filename)
         || file.checksum.len() != 64
@@ -132,9 +135,7 @@ async fn storage_metadata(state: &AppState, file: &ReleaseFile) -> Option<std::p
     {
         return None;
     }
-    let path = crate::services::release_scanner::release_path(&state.config.release_dir, &file.storage_key).await.ok()?;
-    let meta = fs::symlink_metadata(&path).await.ok()?;
-    (meta.is_file() && meta.len() == file.size as u64).then_some(path)
+    crate::services::storage_hub::release_available(state, &file.storage_key, file.size).await
 }
 
 pub(super) async fn verify_current_release(state:&AppState,id:Uuid)->Result<bool,AppError>{
@@ -144,17 +145,26 @@ pub(super) async fn verify_current_release(state:&AppState,id:Uuid)->Result<bool
     let files:Vec<ReleaseFile>=sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(id).fetch_all(&state.db).await?;
     if files.is_empty(){return Ok(false);}
     for file in files {
-        let Some(path)=storage_metadata(state,&file).await else {return Ok(false)};
-        let mut archive=fs::File::open(path).await.map_err(anyhow::Error::from)?;
-        let mut hasher=Sha256::new();
-        let mut block=vec![0;65536];
-        loop {
-            let count=archive.read(&mut block).await.map_err(anyhow::Error::from)?;
-            if count==0 {break;}
-            hasher.update(&block[..count]);
+        let Some(fetch)=storage_metadata(state,&file).await else {return Ok(false)};
+        match fetch {
+            crate::services::storage_hub::ReleaseFetch::Local(path) => {
+                let mut archive=fs::File::open(path).await.map_err(anyhow::Error::from)?;
+                let mut hasher=Sha256::new();
+                let mut block=vec![0;65536];
+                loop {
+                    let count=archive.read(&mut block).await.map_err(anyhow::Error::from)?;
+                    if count==0 {break;}
+                    hasher.update(&block[..count]);
+                }
+                let checksum: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+                if !checksum.eq_ignore_ascii_case(&file.checksum){return Ok(false);}
+            }
+            crate::services::storage_hub::ReleaseFetch::S3Target(_, _) => {
+                if crate::services::storage_hub::read_release_bytes(state, &file.storage_key, file.size, &file.checksum).await.is_none() {
+                    return Ok(false);
+                }
+            }
         }
-        let checksum: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if !checksum.eq_ignore_ascii_case(&file.checksum){return Ok(false);}
     }
     Ok(true)
 }
@@ -201,7 +211,18 @@ pub async fn download(
     };
     let (entitlement, file) = tokio::try_join!(entitlement_fut, file_fut)?;
     let missing=||AppError::Classified(StatusCode::NOT_FOUND,"Ресурс не найден","release_missing");
-    let path=storage_metadata(&state,&file).await.ok_or_else(missing)?;
+    let fetch=storage_metadata(&state,&file).await.ok_or_else(missing)?;
+    let safe_filename: String = file
+        .filename
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/' | ';'))
+        .take(180)
+        .collect();
+    let safe_filename = if safe_filename.is_empty() {
+        "module-release.zip"
+    } else {
+        safe_filename.as_str()
+    };
     let mut content_len = file.size;
     let body = if method == axum::http::Method::HEAD {
         Body::empty()
@@ -209,7 +230,9 @@ pub async fn download(
         static LIMIT:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(2);
         let permit=LIMIT.acquire().await.map_err(anyhow::Error::from)?;
         if file.size > MAX_UPLOAD as i64 {return Err(missing())}
-        let raw_bytes = fs::read(&path).await.map_err(|_| missing())?;
+        let raw_bytes = crate::services::storage_hub::read_release_bytes(&state, &file.storage_key, file.size, &file.checksum)
+            .await
+            .ok_or_else(missing)?;
         let (final_bytes, meta) = tokio::task::spawn_blocking(move || {
             let _permit=permit;
             crate::services::archive_watermark::watermark_zip_bytes(&raw_bytes, module)
@@ -262,11 +285,32 @@ pub async fn download(
         tx.commit().await?;
         Body::from(final_bytes)
     } else {
-        let mut opened = fs::File::open(path).await.map_err(|_|missing())?;
-        let mut first = vec![0;65536];
-        let count = opened.read(&mut first).await.map_err(|_|missing())?;
-        if count == 0 {return Err(missing());}
-        first.truncate(count);
+        let redirect_url = crate::services::storage_hub::release_redirect_url(&state, &file.storage_key, safe_filename).await;
+        enum ReadyStream {
+            Redirect(String),
+            Local(fs::File, Vec<u8>),
+            Remote(Body),
+        }
+        let prepared = if let Some(url) = redirect_url {
+            ReadyStream::Redirect(url)
+        } else {
+            match fetch {
+                crate::services::storage_hub::ReleaseFetch::Local(path) => {
+                    let mut opened = fs::File::open(path).await.map_err(|_|missing())?;
+                    let mut first = vec![0;65536];
+                    let count = opened.read(&mut first).await.map_err(|_|missing())?;
+                    if count == 0 {return Err(missing());}
+                    first.truncate(count);
+                    ReadyStream::Local(opened, first)
+                }
+                crate::services::storage_hub::ReleaseFetch::S3Target(target, obj_key) => {
+                    let s3_resp = crate::services::storage_hub::s3_get_stream(&target, &obj_key)
+                        .await
+                        .map_err(|_| missing())?;
+                    ReadyStream::Remote(s3_resp.into_body())
+                }
+            }
+        };
         let mut tx = state.db.begin().await?;
         let mut include = commercial;
         if let Some(item) = entitlement {
@@ -290,26 +334,23 @@ pub async fn download(
         if free && include && let Ok(Some(visitor)) = super::promotion::visitor(&state,&headers).await {
             let _ = crate::services::promotion::measurement::free_issue(&state,visitor,module,issue_id).await;
         }
-        use futures_util::StreamExt;
-        let head = futures_util::stream::once(async move {Ok::<_,io::Error>(Bytes::from(first))});
-        let tail = futures_util::stream::try_unfold(opened, |mut file| async move {
-            let mut bytes=vec![0;65536];
-            let n=file.read(&mut bytes).await?;
-            bytes.truncate(n);
-            Ok::<_,io::Error>((n!=0).then_some((Bytes::from(bytes),file)))
-        });
-        Body::from_stream(head.chain(tail))
-    };
-    let safe_filename: String = file
-        .filename
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/' | ';'))
-        .take(180)
-        .collect();
-    let safe_filename = if safe_filename.is_empty() {
-        "module-release.zip"
-    } else {
-        safe_filename.as_str()
+        match prepared {
+            ReadyStream::Redirect(url) => {
+                return Ok(visitor::no_store(axum::response::Redirect::temporary(&url)));
+            }
+            ReadyStream::Local(opened, first) => {
+                use futures_util::StreamExt;
+                let head = futures_util::stream::once(async move {Ok::<_,io::Error>(Bytes::from(first))});
+                let tail = futures_util::stream::try_unfold(opened, |mut file| async move {
+                    let mut bytes=vec![0;65536];
+                    let n=file.read(&mut bytes).await?;
+                    bytes.truncate(n);
+                    Ok::<_,io::Error>((n!=0).then_some((Bytes::from(bytes),file)))
+                });
+                Body::from_stream(head.chain(tail))
+            }
+            ReadyStream::Remote(remote_body) => remote_body,
+        }
     };
     Ok(visitor::no_store((
         [
@@ -339,29 +380,39 @@ pub async fn admin_download(
         .fetch_optional(&state.db)
         .await?
         .ok_or(AppError::NotFound)?;
-    let path = storage_metadata(state, &file)
+    let fetch = storage_metadata(state, &file)
         .await
         .ok_or(AppError::NotFound)?;
-    let mut opened = fs::File::open(&path)
-        .await
-        .map_err(|_| AppError::NotFound)?;
-    let mut first = [0u8; 4];
-    opened
-        .read_exact(&mut first)
-        .await
-        .map_err(|_| AppError::NotFound)?;
-    if &first != b"PK\x03\x04" {
-        return Err(AppError::NotFound);
-    }
-    use futures_util::StreamExt;
-    let head = futures_util::stream::once(async move { Ok::<_, io::Error>(Bytes::from(first.to_vec())) });
-    let tail = futures_util::stream::try_unfold(opened, |mut file| async move {
-        let mut bytes = vec![0; 65536];
-        let n = file.read(&mut bytes).await?;
-        bytes.truncate(n);
-        Ok::<_, io::Error>((n != 0).then_some((Bytes::from(bytes), file)))
-    });
-    let body = Body::from_stream(head.chain(tail));
+    let body = match fetch {
+        crate::services::storage_hub::ReleaseFetch::Local(path) => {
+            let mut opened = fs::File::open(&path)
+                .await
+                .map_err(|_| AppError::NotFound)?;
+            let mut first = [0u8; 4];
+            opened
+                .read_exact(&mut first)
+                .await
+                .map_err(|_| AppError::NotFound)?;
+            if &first != b"PK\x03\x04" {
+                return Err(AppError::NotFound);
+            }
+            use futures_util::StreamExt;
+            let head = futures_util::stream::once(async move { Ok::<_, io::Error>(Bytes::from(first.to_vec())) });
+            let tail = futures_util::stream::try_unfold(opened, |mut file| async move {
+                let mut bytes = vec![0; 65536];
+                let n = file.read(&mut bytes).await?;
+                bytes.truncate(n);
+                Ok::<_, io::Error>((n != 0).then_some((Bytes::from(bytes), file)))
+            });
+            Body::from_stream(head.chain(tail))
+        }
+        crate::services::storage_hub::ReleaseFetch::S3Target(target, obj_key) => {
+            crate::services::storage_hub::s3_get_stream(&target, &obj_key)
+                .await
+                .map_err(|_| AppError::NotFound)?
+                .into_body()
+        }
+    };
     Ok(visitor::no_store((
         [
             (header::CONTENT_TYPE, "application/zip".into()),
@@ -410,7 +461,7 @@ pub async fn upload(
     let audit_version = archive.version.clone();
     let audit_filename = archive.filename.clone();
     let mut tx = state.db.begin().await?;
-    store_archive_scoped(&state, &mut tx, module, owner_filter, archive).await?;
+    let (release_id, _) = store_archive_scoped(&state, &mut tx, module, owner_filter, archive).await?;
     if is_admin {
         super::admin_modules::record_audit(
             &mut tx,
@@ -426,8 +477,30 @@ pub async fn upload(
         .await?;
     }
     // A commit error may still have committed. Keep the private object for recovery.
+    let release_meta: Option<(String, String, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT m.slug, m.title, m.seller_id, r.release_status
+         FROM modules m JOIN module_releases r ON r.module_id = m.id
+         WHERE m.id = $1 AND r.id = $2",
+    )
+    .bind(module)
+    .bind(release_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     tx.commit().await?;
+    crate::services::storage_hub::wake_worker();
     state.cache.bump_catalog();
+    if let Some((slug, title, Some(seller_id), rel_status)) = release_meta
+        && rel_status == "approved"
+    {
+        let st = state.clone();
+        let ver = audit_version.clone();
+        tokio::spawn(async move {
+            crate::services::notifications_hub::notify_module_release(
+                st, module, seller_id, slug, title, release_id, ver,
+            )
+            .await;
+        });
+    }
     Ok((
         StatusCode::SEE_OTHER,
         [(header::LOCATION, format!("{prefix}/{module}#releases"))],
@@ -587,5 +660,6 @@ async fn store_archive_scoped(
         let _ = fs::remove_file(pending).await;
         return Err(anyhow::Error::from(err).into());
     }
+    crate::services::storage_hub::enqueue_release_in_tx(tx, id, &key, size, &hash).await?;
     Ok((release,id))
 }

@@ -36,7 +36,14 @@ final class Webhook
         $event = json_decode($body, true, 32, JSON_THROW_ON_ERROR);
         if (!is_array($event) || ($event['id'] ?? null) !== $id || ($event['version'] ?? null) !== 1
             || !is_bool($event['test'] ?? null) || !is_array($event['data'] ?? null)
-            || !in_array($event['type'] ?? null, ['order.paid', 'order.refunded', 'webhook.test'], true)) {
+            || !in_array($event['type'] ?? null, [
+                'order.paid', 'order.refunded', 'webhook.test',
+                'subscription.activated', 'subscription.renewed',
+                'subscription.paused', 'subscription.resumed',
+                'subscription.canceled', 'subscription.auto_renew_disabled',
+                'subscription.payment_failed', 'subscription.expired',
+                'subscription.refunded',
+            ], true)) {
             throw new \RuntimeException('Invalid event');
         }
         return $event;

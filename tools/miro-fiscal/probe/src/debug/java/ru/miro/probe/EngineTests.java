@@ -7,6 +7,7 @@ final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
     long fd=117;
     int type=5,fail=0;
     int rec;
+    int payment,subject,methodCode;
     boolean opened,busy,review,broken;
     String pending;
     final Set<String> seen=new HashSet<>();
@@ -14,6 +15,9 @@ final class EngineTests implements ReceiptEngine.Port,ReceiptEngine.Store {
     static void check(boolean ok){if(!ok)throw new AssertionError();}
     public void invoke(String method,Object... args) throws Exception {
         calls.add(method);
+        if(method.equals("PrintRecItemPay"))payment=(int)args[0];
+        if(method.equals("SetTagAttribute") && (int)args[0]==1212)subject=Integer.parseInt(args[1].toString());
+        if(method.equals("SetTagAttribute") && (int)args[0]==1214)methodCode=Integer.parseInt(args[1].toString());
         if(method.equals("OpenRec")){busy=true;rec=(int)args[0];}
         if(method.equals("CloseRec")){busy=false;fd++;type=rec>=21?31:3;}
         if(fail==calls.size())throw new java.io.IOException();

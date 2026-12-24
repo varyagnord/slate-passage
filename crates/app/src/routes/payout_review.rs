@@ -19,7 +19,9 @@ pub async fn notices(
     let (total,rows):(i64,serde_json::Value)=sqlx::query_as("SELECT
         (SELECT count(*) FROM payout_owner_notices WHERE read_at IS NULL),
         coalesce(jsonb_agg(to_jsonb(n) ORDER BY n.id DESC),'[]') FROM
-        (SELECT id,title,target,read_at IS NULL AS unread FROM payout_owner_notices ORDER BY id DESC LIMIT 50) n")
+        (SELECT id,title,target,read_at IS NULL AS unread,
+                to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') AS created_at
+         FROM payout_owner_notices ORDER BY id DESC LIMIT 50) n")
         .fetch_one(&s.db).await?;
     Ok(super::visitor::no_store(Json(
         serde_json::json!({"unread":total,"items":rows}),
@@ -33,6 +35,16 @@ pub async fn read(
     owner(a)?;
     sqlx::query("UPDATE payout_owner_notices SET read_at=now() WHERE id=$1 AND read_at IS NULL")
         .bind(id)
+        .execute(&s.db)
+        .await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+pub async fn read_all(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+) -> Result<axum::http::StatusCode, AppError> {
+    owner(a)?;
+    sqlx::query("UPDATE payout_owner_notices SET read_at=now() WHERE read_at IS NULL")
         .execute(&s.db)
         .await?;
     Ok(axum::http::StatusCode::NO_CONTENT)

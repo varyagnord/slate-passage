@@ -974,8 +974,11 @@ pub async fn load_user_unread_counters(
     state
         .cache
         .get_or_load_user_counters(user_id, move || async move {
-            let row: (i64, i64, i64) = sqlx::query_as(
-                "SELECT dm_unread, forum_unread, exchange_active FROM user_unread_counters($1)",
+            let row = sqlx::query_as::<_, (i64, i64, i64, i64)>(
+                "SELECT c.dm_unread, c.forum_unread, c.exchange_active,
+                        (SELECT count(*) FROM user_notifications
+                         WHERE user_id = $1 AND read_at IS NULL AND dismissed_at IS NULL)
+                 FROM user_unread_counters($1) c",
             )
             .bind(user_id)
             .fetch_one(&db)
@@ -984,6 +987,7 @@ pub async fn load_user_unread_counters(
                 dm_unread: row.0,
                 forum_unread: row.1,
                 exchange_active: row.2,
+                inbox_unread: row.3,
             })
         })
         .await
@@ -992,6 +996,9 @@ pub async fn load_user_unread_counters(
 /// Invalidates cached counters for `user_id`, loads fresh counts, and emits `UserLiveEvent::UnreadSync`.
 pub async fn push_user_unread_counters(state: &AppState, user_id: Uuid) {
     state.cache.invalidate_user_counters(user_id).await;
+    if !state.chat_hub.is_user_live_online(user_id) {
+        return;
+    }
     if let Ok(counters) = load_user_unread_counters(state, user_id).await {
         state.chat_hub.publish_user_live(
             user_id,
@@ -999,6 +1006,7 @@ pub async fn push_user_unread_counters(state: &AppState, user_id: Uuid) {
                 dm_unread: counters.dm_unread,
                 forum_unread: counters.forum_unread,
                 exchange_active: counters.exchange_active,
+                inbox_unread: counters.inbox_unread,
             },
         );
     }
@@ -1053,6 +1061,16 @@ pub async fn notify_dm_realtime(
         .take(140)
         .collect();
 
+    let recipient_ids: Vec<Uuid> = recipients.iter().map(|(id, _)| *id).collect();
+    let muted_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM dm_mutes WHERE conversation_id = $1 AND user_id = ANY($2)",
+    )
+    .bind(conversation_id)
+    .bind(&recipient_ids)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_else(|_| recipient_ids.clone());
+
     for (recipient_id, href) in recipients {
         push_user_unread_counters(state, recipient_id).await;
         state.chat_hub.publish_user_live(
@@ -1065,18 +1083,22 @@ pub async fn notify_dm_realtime(
                 unread: true,
             },
         );
-        if sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT 1 FROM dm_mutes WHERE conversation_id=$1 AND user_id=$2)")
-            .bind(conversation_id).bind(recipient_id).fetch_one(&state.db).await.unwrap_or(true){
+        if muted_ids.contains(&recipient_id) {
             continue;
         }
-        state.chat_hub.publish_user_live(
+        crate::services::notifications_hub::dispatch_user(
+            state,
             recipient_id,
-            UserLiveEvent::ToastNotice {
-                kind: "dm".to_owned(),
-                title: format!("Новое сообщение от {sender_name}: «{module_title}»"),
-                href,
-            },
-        );
+            crate::services::notifications_hub::NotifyCategory::Messages,
+            "info",
+            &format!("Новое сообщение от {sender_name}: «{module_title}»"),
+            &excerpt,
+            &href,
+            None,
+            "high",
+            &format!("dm-{conversation_id}"),
+        )
+        .await;
     }
 }
 

@@ -6,7 +6,7 @@ use axum::{
 };
 use miropencart_templates::{
     Kopecks, PriceRuleView, SellerModuleLink, SellerModulesTemplate, SellerProduct,
-    SellerProductTemplate,
+    SellerProductTemplate, SellerTransferTemplate,
 };
 use serde::Deserialize;
 use sqlx::{Postgres, Transaction, types::Json};
@@ -120,6 +120,22 @@ pub async fn new(
             promotions: Vec::new(),
             coupons: Vec::new(),
             preview: None,
+        },
+    )))
+}
+
+pub async fn transfer_page(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, AppError> {
+    let _seller = super::media::seller_id(&state, &headers).await?;
+    let categories = categories(&state).await?;
+    Ok(super::visitor::no_store(HtmlTemplate(
+        SellerTransferTemplate {
+            lang,
+            categories,
+            prefix: "/seller/modules",
         },
     )))
 }

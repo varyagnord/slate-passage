@@ -1236,13 +1236,12 @@ pub async fn scan_release_by_id(
                 Instant::now(),
             )
         } else {
-            let contents = async {
-                use tokio::io::AsyncReadExt;
-                let path = release_path(&state.config.release_dir, &storage_key).await?;
-                let mut bytes = Vec::new();
-                tokio::fs::File::open(path).await?.take(MAX_ZIP_BYTES as u64 + 1).read_to_end(&mut bytes).await?;
-                Ok::<_,std::io::Error>(bytes)
-            }.await;
+            let contents = crate::services::storage_hub::read_release_for_scanner(
+                state,
+                &storage_key,
+                MAX_ZIP_BYTES,
+            )
+            .await;
             match contents {
                 Ok(bytes) => tokio::task::spawn_blocking(move || scan_zip_bytes(&bytes))
                     .await
