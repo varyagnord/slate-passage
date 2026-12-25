@@ -21,7 +21,7 @@ pub async fn show(
         return Err(AppError::Forbidden);
     }
     let rows = sqlx::query_as::<_,(Uuid,String,String,i64,String,String,String,String,String)>(
- "SELECT j.id, j.order_id::text,j.kind,j.amount,coalesce(j.proof->>'fd','—'),
+ "SELECT j.id, CASE WHEN j.fee_order IS NOT NULL THEN 'Комиссия · '||j.fee_order::text ELSE coalesce(j.order_id::text,'Подписка · '||j.subscription_job::text) END,j.kind,j.amount,coalesce(j.proof->>'fd','—'),
  CASE c.result WHEN 'matched' THEN 'ОФД · ФП, сумма и операция совпали' WHEN 'different' THEN 'Расхождение с ОФД' WHEN 'absent' THEN 'В выгрузке ОФД пока нет' ELSE CASE WHEN j.proof IS NULL THEN 'Нет подтверждения кассы'
  WHEN j.ofd_at IS NULL THEN 'Ожидает отправки в ОФД' ELSE 'Касса подтвердила отправку' END END,
  coalesce(r.id::text,''),coalesce(CASE r.problem WHEN 'wrong' THEN 'Ошибка в реквизитах' WHEN 'missing' THEN 'Чек отсутствует' ELSE 'Повторный чек' END || ' · ' || r.reason,''),CASE WHEN r.reviewed_at IS NOT NULL THEN 'Проверено владельцем'
@@ -61,7 +61,7 @@ pub async fn save(
     };
     let job:Uuid=sqlx::query_scalar("SELECT j.id FROM mspos_jobs j WHERE j.id=CASE WHEN $2='draft' THEN $1 ELSE (SELECT job FROM fiscal_review WHERE id=$1) END FOR UPDATE")
  .bind(f.id).bind(&f.action).fetch_optional(&mut *tx).await?.ok_or_else(err)?;
-    let snapshot:serde_json::Value=sqlx::query_scalar("SELECT jsonb_build_object('order',order_id,'kind',kind,'amount',amount,'proof',proof,'items',body->'Items','ofd',ofd_at AT TIME ZONE 'UTC') FROM mspos_jobs WHERE id=$1").bind(job).fetch_one(&mut *tx).await?;
+    let snapshot:serde_json::Value=sqlx::query_scalar("SELECT jsonb_build_object('order',coalesce(order_id,fee_order),'agreement',fee_contract,'kind',kind,'amount',amount,'proof',proof,'items',body->'Items','ofd',ofd_at AT TIME ZONE 'UTC') FROM mspos_jobs WHERE id=$1").bind(job).fetch_one(&mut *tx).await?;
     let result=match f.action.as_str(){
  "draft" if (12..=500).contains(&f.reason.trim().chars().count()) && matches!(f.problem.as_str(),"missing"|"wrong"|"duplicate") =>
  sqlx::query("INSERT INTO fiscal_review(job,owner_id,reason,problem,snapshot) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")

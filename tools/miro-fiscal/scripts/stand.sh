@@ -13,6 +13,9 @@ mkdir -p "$tmp/probe/build/preview"
 cp probe/build/preview/preview.json "$tmp/probe/build/preview/"
 cp "$sdk"/I*.aidl "$tmp/probe/src/main/aidl/com/multisoft/drivers/fiscalcore/"
 cp stand/*.java "$tmp/probe/src/debug/java/ru/miro/probe/"
+if [[ ${OFFSET_DB_TEST:-0} == 1 ]]; then
+    python3 scripts/test-offset.py > "$tmp/probe/build/preview/offset.json"
+fi
 cd "$tmp"
 sed -i '/EngineTests.run/a\            DriverTests.run(getContext());' probe/src/debug/java/ru/miro/probe/PreviewTests.java
 if [[ ${WIRE_TEST:-0} == 1 ]]; then

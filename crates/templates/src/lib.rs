@@ -1877,6 +1877,7 @@ pub struct AdminInboxBlock { pub threads: Vec<ThreadSummary>, pub unread: bool }
 #[derive(Template)]
 #[template(path = "admin_npd_register.html")]
 pub struct AdminNpdRegister {
+    pub offsets: Vec<(String,String,i64,String)>,
     pub pilot: Option<(String,String,String)>,
     pub modules: Vec<(String,String)>,
     pub summaries: Vec<(String,i16,String,i64,i64,i64,i64,i64,i64)>,
@@ -1889,6 +1890,7 @@ pub struct AdminNpdRegister {
 #[derive(Template)]
 #[template(path = "author_npd_register.html")]
 pub struct AuthorNpdRegister {
+    pub offsets: Vec<(String,String,i64,String)>,
     pub lang: String,
     pub summaries: Vec<(String,i16,String,i64,i64,i64,i64,i64,i64)>,
     pub events: Vec<(String,String,i16,String,String,String,i64,String,String)>,

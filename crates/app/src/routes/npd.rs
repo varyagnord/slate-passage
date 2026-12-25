@@ -233,6 +233,11 @@ pub(super) async fn payment(
            ON CONFLICT DO NOTHING")
            .bind(id).bind(stamp).bind(reference).execute(&mut **tx).await?;
     }
+    // Only at collection, in the same transaction as the buyer job and grant.
+    if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM npd_orders WHERE order_id=$1)")
+        .bind(id).fetch_one(&mut **tx).await? {
+        sqlx::query("SELECT queue_sale_fee($1)").bind(id).execute(&mut **tx).await?;
+    }
     queue_check(tx, id, "sale", "Income", None).await
 }
 
@@ -867,6 +872,7 @@ pub async fn admin(
     .fetch_all(&s.db)
     .await?;
     Ok(super::visitor::no_store(HtmlTemplate(AdminNpdRegister {
+        offsets: offsets(&s,None).await?,
         pilot,
         modules,
         summaries,
@@ -897,6 +903,7 @@ pub async fn author(
         WHERE v.seller_id=$1 AND sp.tax_regime='npd' AND NOT EXISTS(SELECT FROM npd_lines n WHERE n.item_id=v.item_id)")
         .bind(seller).fetch_one(&s.db).await?;
     Ok(super::visitor::no_store(HtmlTemplate(AuthorNpdRegister {
+        offsets: offsets(&s,Some(seller)).await?,
         lang,
         summaries,
         events,
@@ -991,4 +998,24 @@ pub async fn export(
         ],
         csv,
     )))
+}
+
+async fn offsets(s:&AppState,seller:Option<Uuid>)->Result<Vec<(String,String,i64,String)>,AppError>{
+    Ok(sqlx::query_as("SELECT e.reference::text,
+        coalesce(to_char(greatest(e.event_at,o.paid_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),'Нет даты'),e.amount,
+        CASE WHEN EXISTS(SELECT FROM marketplace_refund_operations r WHERE r.order_id=e.reference)
+          THEN 'Возврат · нужна сверка'
+          WHEN j.id IS NULL THEN 'Нужна сверка основания'
+          WHEN j.emailed IS NOT NULL THEN 'Чек отправлен'
+          WHEN j.ofd_at IS NOT NULL AND j.delivery='ofd' THEN 'Передан ОФД'
+          WHEN j.ofd_at IS NOT NULL AND j.email_reserved < now()-interval '5 minutes' THEN 'Проверить отправку'
+          WHEN j.ofd_at IS NOT NULL THEN 'Ожидает отправки'
+          WHEN j.proof IS NOT NULL THEN 'Ожидает ОФД'
+          WHEN j.created_at<=now()-interval '10 minutes' THEN 'Нужна сверка кассы'
+          WHEN j.claimed_at IS NOT NULL THEN 'На кассе'
+          ELSE 'В очереди' END
+        FROM npd_settlement_events e JOIN orders o ON o.id=e.reference
+        LEFT JOIN mspos_jobs j ON j.fee_order=e.reference AND j.fee_contract=e.agreement_id
+        WHERE e.event='fee' AND ($1::uuid IS NULL OR e.seller_id=$1)
+        ORDER BY o.paid_at DESC LIMIT 100").bind(seller).fetch_all(&s.db).await?)
 }

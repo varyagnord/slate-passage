@@ -3,6 +3,7 @@
 {% block admin_content %}
 <div class="space-y-5">
   <h1 class="text-3xl font-bold">Реестр НПД</h1>
+  {% include "npd_offsets.html" %}
   <p>Продажи самозанятых по карте проходят через общую MSPOS-K. Доступ регулируется в разделе <a class="admin-link" href="/admin/payments#sales">Эквайринг и чеки</a>.</p>
   <div class="surface space-y-2"><h2 class="text-xl font-bold">Как проверить продажу</h2>
   <p>После подтверждения ОФД сверьте сумму в «Мой налог». Подтвердите результат в разделе «Банк и ФНС». Поступление эквайринга сверяется один раз в <a class="admin-link" href="/admin/treasury">Казначействе</a>.</p></div>

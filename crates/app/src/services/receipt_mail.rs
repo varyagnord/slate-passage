@@ -37,7 +37,9 @@ impl Notice {
                 !field.is_empty() && field.len() <= 16 && field.bytes().all(|v| v.is_ascii_digit())
             );
         }
-        let heading = if self.kind == "Income" {
+        let heading = if self.label.starts_with("Агентское вознаграждение по заказу ") {
+            "Чек на зачёт агентского вознаграждения"
+        } else if self.kind == "Income" {
             "Чек об оплате"
         } else {
             "Чек возврата"
@@ -111,7 +113,7 @@ async fn one(s: &AppState) -> anyhow::Result<()> {
     SELECT id FROM mspos_jobs WHERE delivery='site' AND ofd_at IS NOT NULL AND emailed IS NULL AND email_reserved IS NULL
     ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
     UPDATE mspos_jobs j SET email_reserved=now() FROM candidate c WHERE j.id=c.id
-    RETURNING j.id,coalesce(j.order_id,(SELECT invoice_id FROM subscription_receipt_jobs WHERE request_id=j.subscription_job)) AS order_id,j.body->>'email' AS email, j.kind,j.amount,j.proof->>'fn' AS storage,
+    RETURNING j.id,coalesce(j.order_id,j.fee_order,(SELECT invoice_id FROM subscription_receipt_jobs WHERE request_id=j.subscription_job)) AS order_id,j.body->>'email' AS email, j.kind,j.amount,j.proof->>'fn' AS storage,
     j.proof->>'fd' AS fd,j.proof->>'fp' AS fp,j.proof->>'registration' AS registration,
     j.proof->>'timestamp' AS stamp,j.body#>>'{Items,0,label}' AS label").fetch_optional(&s.db).await?;
     let Some(n) = notice else { return Ok(()) };

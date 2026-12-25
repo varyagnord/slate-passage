@@ -1,0 +1,17 @@
+<section class="surface space-y-3">
+  <h2 class="text-xl font-bold">Чеки на комиссию</h2>
+  <p>Для самозанятых без ИП при одновременной оплате и выдаче лицензии по договору 2.3. Покупатель получает чек на покупку, автор — на зачёт комиссии. Повторно платить не нужно.</p>
+  {% if offsets.is_empty() %}
+  <p>Пока нет комиссий к сверке.</p>
+  {% else %}
+  <div class="overflow-x-auto">
+    <table class="w-full text-left">
+      <thead><tr><th>Заказ</th><th>Расчёт, МСК</th><th class="text-right">Комиссия</th><th>Статус</th></tr></thead>
+      <tbody>{% for (order,stamp,amount,status) in offsets %}
+      <tr><td class="py-3 font-mono text-sm">{{ order }}</td><td>{{ stamp }}</td><td class="text-right tabular-nums">{{ crate::npd_money(amount) }}</td><td class="pl-4">{{ status }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  <p>Показаны последние 100 операций. При возврате сверьте изменение комиссии с исходным чеком.</p>
+  {% endif %}
+</section>
