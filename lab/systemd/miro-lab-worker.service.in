@@ -1,0 +1,20 @@
+[Unit]
+Description=Miro OpenCart isolated lab coordinator
+After=network-online.target
+
+[Service]
+WorkingDirectory=@ROOT@
+EnvironmentFile=@ROOT@/target/redqa/worker.env
+Environment=RELEASE_DIR=@ROOT@/target/redqa/releases
+Environment=LAB_SSH_HOST=red
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=@ROOT@/target/lab/venv/bin/python -u lab/worker.py
+Restart=always
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=768M
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

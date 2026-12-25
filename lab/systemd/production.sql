@@ -1,0 +1,11 @@
+GRANT SELECT(id,slug,seller_id,edit_revision,status) ON modules TO lab_worker;
+GRANT SELECT(id,module_id,version,release_status) ON module_releases TO lab_worker;
+GRANT SELECT(release_id,storage_key,sha256_hex,label) ON module_release_files TO lab_worker;
+GRANT SELECT(id,module_id,seller_id,revision,state,background,claim,attempts,lease_until,created_at,previous_version,manifest) ON release_candidates TO lab_worker;
+GRANT SELECT(candidate_id,variant,content,sha) ON release_inputs TO lab_worker;
+GRANT SELECT ON effective_release_rule,lab_heartbeat,lab_results TO lab_worker;
+GRANT SELECT(mode,id) ON lab_default_history TO lab_worker;
+GRANT INSERT ON lab_screens,lab_results,lab_heartbeat TO lab_worker;
+GRANT UPDATE ON lab_heartbeat TO lab_worker;
+GRANT UPDATE(content) ON release_inputs TO lab_worker;
+GRANT UPDATE(state,background,claim,attempts,lease_until,report,approved_at,automatic_rule) ON release_candidates TO lab_worker;

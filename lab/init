@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+for m in /*.ko; do insmod "$m"; done
+mkdir -p /base /ram
+mount -t tmpfs -o size=1050M tmpfs /ram
+mkdir -p /ram/u /ram/w
+mount -t squashfs -o ro /dev/vda /base || poweroff -f
+mount -t overlay overlay -o lowerdir=/base,upperdir=/ram/u,workdir=/ram/w /new || poweroff -f
+for m in dev proc sys; do mount --move /$m /new/$m; done
+cd /new
+mkdir -p run/job
+mount -t squashfs -o ro /new/dev/vdb run/job || poweroff -f
+exec switch_root /new /bin/bash /run/job/start.sh

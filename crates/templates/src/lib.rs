@@ -2360,3 +2360,37 @@ pub struct AdminStorageTemplate {
 #[derive(Template)]
 #[template(path="favorites.html")]
 pub struct Favorites { pub lang:String }
+
+#[derive(Template)]
+#[template(path="release_policy.html")]
+pub struct ReleasePolicy {
+ pub default_mode:String,
+ pub heartbeat:String,
+ pub counts:(i64,i64,i64),pub history:Vec<(String,String,String,String)>,
+ pub lang:String, pub q:String,
+ pub choices:Vec<(String,String,String,String,String)>,
+ pub rules:Vec<(String,String,String,bool,bool,bool,String,String,String,String)>,
+ pub findings:Vec<(String,String,String,String,String,String,bool,String,bool,String)>,
+}
+
+pub struct LabReview {
+    pub id:String,
+    pub module_id:String,
+    pub title:String,
+    pub version:String,
+    pub previous:String,
+    pub phase:String,
+    pub status:String,
+    pub runs:Vec<String>,
+    pub screens:Vec<String>,
+    pub draft:String,
+    pub pages:Vec<(String,String,String)>,
+    pub updated:String,
+    pub summary:String,
+}
+#[derive(Template)]
+#[template(path="seller_lab.html")]
+pub struct SellerLabTemplate {
+    pub lang:String,
+    pub reviews:Vec<LabReview>,
+}

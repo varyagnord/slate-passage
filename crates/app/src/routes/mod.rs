@@ -30,6 +30,8 @@ pub mod ai;
 pub mod text_routes;
 pub mod auth;
 mod admin_access;
+mod release_lab;
+mod release_policy;
 pub mod blog;
 mod blog_art;
 mod editorial;
@@ -345,6 +347,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/security", get(auth::security))
         .route("/admin/security/email",post(staff_email::request).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/security/email/confirm",post(staff_email::confirm).layer(DefaultBodyLimit::max(2048)))
+        .route("/admin/security/releases", get(release_policy::desk).post(release_policy::decide).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/security/verify", post(admin_access::verify))
         .route("/admin/security/administrators", get(admin_access::list).post(admin_access::create).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/security/administrators/{id}", post(admin_access::change).layer(DefaultBodyLimit::max(4096)))
@@ -387,6 +390,15 @@ pub fn main_router(state: AppState) -> Router {
         .route("/api/v1/search/suggestions", get(search::suggest_all))
         .route("/api/v1/seller/modules/{id}", get(seller_api::get).patch(seller_api::patch)
             .layer(DefaultBodyLimit::max(262_144)))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}/candidates",post(seller_api::bundle::candidate).layer(DefaultBodyLimit::max(2 * downloads::MAX_UPLOAD + 600_000)))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}/candidates/{candidate}",get(seller_api::bundle::status))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}/candidates/{candidate}/{action}",post(seller_api::bundle::action))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}/image", post(seller_api::bundle::screenshot)
+            .layer(DefaultBodyLimit::max(8 * 1024 * 1024)))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}/preview", post(seller_api::bundle::preview)
+            .layer(DefaultBodyLimit::max(524288)))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}", get(seller_api::bundle::inspect).post(seller_api::bundle::publish)
+            .layer(DefaultBodyLimit::max(2 * downloads::MAX_UPLOAD + 600_000)))
         .route("/api/v1/seller/modules/{id}/releases", post(seller_api::upload)
             .layer(DefaultBodyLimit::max(downloads::MAX_UPLOAD + 280_000)))
         .route("/api/v1/seller/modules/{id}/purchases/{item}/messages", post(seller_api::message)
@@ -597,6 +609,9 @@ pub fn main_router(state: AppState) -> Router {
         .route("/seller/agreements/{id}/code", post(esignature::email_proof).layer(DefaultBodyLimit::max(2048)))
         .route("/seller/agreements/{id}/confirm", post(esignature::confirm_email_proof).layer(DefaultBodyLimit::max(2048)))
 
+        .route("/seller/lab",get(release_lab::desk))
+        .route("/seller/lab/{id}/screen/{name}",get(release_lab::screen))
+        .route("/seller/lab/{id}/decision",post(release_lab::decide).layer(DefaultBodyLimit::max(256)))
         .route("/seller/modules", get(activity::overview))
         .route("/seller/modules/{id}/statistics",get(activity::module))
         .route("/seller/messages", get(messages::seller_inbox))

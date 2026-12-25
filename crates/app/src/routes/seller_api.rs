@@ -1,3 +1,5 @@
+#[path = "seller_bundle.rs"]
+pub(super) mod bundle;
 use axum::{
     Json,
     body::Bytes,
@@ -22,6 +24,7 @@ use crate::{
     state::AppState,
 };
 
+#[derive(Debug)]
 pub(super) struct ApiError(StatusCode, &'static str);
 
 impl IntoResponse for ApiError {

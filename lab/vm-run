@@ -1,0 +1,21 @@
+#!/bin/bash
+# Called over SSH. Environment and all guest disks are fixed, input arrives on stdin.
+set -euo pipefail
+umask 077
+cd /var/lib/miro-lab
+exec 8>lock
+flock -w 2 8 || { echo busy >&2; exit 75; }
+test "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -gt 6500000 || exit 75
+test "$(df -Pk .|awk 'END {print $4}')" -gt 10485760 || exit 75
+d=$(mktemp -d /run/miro-run.XXXXXXXX)
+trap 'find "$d" -depth -delete' EXIT
+head -c 100663297 > "$d/job"
+test "$(stat -c%s "$d/job")" -le 100663296
+touch "$d/result"
+chown root:mirolab "$d" "$d/job"
+chmod 750 "$d"
+chmod 440 "$d/job"
+chown mirolab "$d/result"
+systemd-run --quiet --collect --wait --pipe --unit="miro-lab-guest"  -p User=mirolab -p SupplementaryGroups=kvm -p MemoryMax=3800M -p MemorySwapMax=0  -p CPUQuota=185% -p Nice=10 -p NoNewPrivileges=yes -p PrivateNetwork=yes -p PrivateTmp=yes  -p ProtectSystem=strict -p ProtectHome=yes -p ReadWritePaths="$d/result" -p RestrictAddressFamilies=AF_UNIX  -p RuntimeMaxSec=210 -p LimitFSIZE=33554432 -p DevicePolicy=closed -p DeviceAllow='/dev/kvm rw'  /usr/bin/qemu-system-x86_64 -name miro-lab -machine q35,accel=kvm -cpu host -m 3072 -smp 2  -no-reboot -nodefaults -display none -monitor none -nic none -serial stdio  -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny  -kernel "$PWD/linux" -initrd "$PWD/boot.gz" -append 'console=ttyS0 panic=1 quiet loglevel=3'  -drive "file=$PWD/os.sqfs,format=raw,if=virtio,readonly=on"  -drive "file=$d/job,format=raw,if=virtio,readonly=on"  -drive "file=$PWD/cms.sqfs,format=raw,if=virtio,readonly=on" -device virtio-serial-pci -chardev "file,id=out,path=$d/result" -device virtserialport,chardev=out,name=evidence </dev/null >&2
+test -s "$d/result"
+cat "$d/result"

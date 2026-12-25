@@ -1,0 +1,7 @@
+[Unit]
+After=miropencart.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/miro-lab/lab/systemd/cache.py
+UMask=0077
+TimeoutStartSec=45

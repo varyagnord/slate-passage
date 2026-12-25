@@ -1,0 +1,13 @@
+[Unit]
+Description=Miro OpenCart private KVM runner
+
+[Socket]
+ListenStream=/run/miro-lab.sock
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+Backlog=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

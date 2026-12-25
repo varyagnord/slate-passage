@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::state::AppState;
+use sha2::{Digest, Sha256};
 
 pub const SCANNER_VERSION: &str = "ocmod-sec-v2";
 
@@ -91,9 +92,38 @@ pub struct ScanReport {
     pub ocmod_summary: OcmodSummary,
     pub findings: Vec<ScanFinding>,
     pub duration_ms: i32,
+    #[serde(skip)]
+    review_files: Vec<String>,
 }
 
+fn sha_string(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 impl ScanReport {
+    pub(crate) fn review_key(&self) -> Option<(String, String)> {
+        if self.status != "blocked"
+            || self.review_files.is_empty()
+            || self.findings.len() >= MAX_FINDINGS
+            || self.findings.iter().any(|f| {
+                (f.severity == FindingSeverity::Critical && f.code != "php_os_command_exec")
+                    || matches!(
+                        f.code.as_str(),
+                        "oversized_code_file" | "scanner_task_failed"
+                    )
+            })
+        {
+            return None;
+        }
+        let mut files = self.review_files.clone();
+        files.sort();
+        let data =
+            serde_json::to_vec(&(&self.scanner_version, "php_os_command_exec", &files)).ok()?;
+        Some((sha_string(&data), files.join("\n")))
+    }
+
     pub fn primary_block_reason(&self) -> String {
         if let Some(first) = self
             .findings
@@ -711,6 +741,7 @@ fn scan_install_json(
 /// Pure, deterministic in-memory ZIP/OCMOD security scan.
 pub fn scan_zip_bytes(bytes: &[u8]) -> ScanReport {
     let started = Instant::now();
+    let mut review_files = Vec::new();
     let mut findings: Vec<ScanFinding> = Vec::new();
     let mut ocmod_summary = OcmodSummary::default();
 
@@ -992,14 +1023,27 @@ pub fn scan_zip_bytes(bytes: &[u8]) -> ScanReport {
                             file: sanitize_snippet(&entry.name),
                             line: None,
                             title: "Слишком большой исходный файл (> 2 МБ)".to_owned(),
-                            detail: "Просканированы первые 2 МБ файла; требуется ручная проверка.".to_owned(),
+                            detail: "Просканированы первые 2 МБ файла; требуется ручная проверка."
+                                .to_owned(),
                             snippet: String::new(),
                         },
                     );
                 }
                 let text = String::from_utf8_lossy(&content_bytes);
                 if is_php {
+                    let start = findings.len();
                     scan_php_source(&entry.name, &text, &mut findings);
+                    if !truncated
+                        && findings[start..]
+                            .iter()
+                            .any(|f| f.code == "php_os_command_exec")
+                    {
+                        review_files.push(format!(
+                            "{}  {}",
+                            entry.name,
+                            sha_string(&content_bytes)
+                        ));
+                    }
                 } else if is_ocmod_xml {
                     scan_ocmod_xml(&entry.name, &text, &mut ocmod_summary, &mut findings);
                 } else if is_xml {
@@ -1064,7 +1108,7 @@ pub fn scan_zip_bytes(bytes: &[u8]) -> ScanReport {
         "unknown"
     };
 
-    finalize_report(
+    let mut report = finalize_report(
         findings,
         ocmod_summary,
         package_format,
@@ -1073,7 +1117,9 @@ pub fn scan_zip_bytes(bytes: &[u8]) -> ScanReport {
         xml_file_count,
         i64::try_from(total_uncompressed).unwrap_or(i64::MAX),
         started,
-    )
+    );
+    report.review_files = review_files;
+    report
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1119,6 +1165,7 @@ fn finalize_report(
         info_count,
         ocmod_summary,
         findings,
+        review_files: Vec::new(),
         duration_ms,
     }
 }
@@ -1211,6 +1258,8 @@ pub async fn scan_release_by_id(
         files.into_iter().map(|(fid, k)| (Some(fid), k)).collect()
     };
 
+    let mut exceptions = Vec::new();
+    let mut blocked = false;
     let mut worst_report: Option<ScanReport> = None;
     let mut worst_file_id: Option<Uuid> = None;
 
@@ -1285,6 +1334,13 @@ pub async fn scan_release_by_id(
             }
         };
 
+        if report.status == "blocked" {
+            if let Some(key) = report.review_key() {
+                exceptions.push(key);
+            } else {
+                blocked = true;
+            }
+        }
         let is_worse = match &worst_report {
             None => true,
             Some(prev) => severity_rank(&report.status) > severity_rank(&prev.status),
@@ -1300,10 +1356,33 @@ pub async fn scan_release_by_id(
     };
 
     let auto_quarantine_cfg = auto_quarantine_enabled(state).await;
-    let should_auto_quarantine =
-        report.status == "blocked" && auto_quarantine_cfg && current_release_status == "approved";
-
     let mut tx = state.db.begin().await?;
+    let mut approvals = Vec::new();
+    for (fingerprint, files) in exceptions {
+        match review_permission(
+            &mut tx,
+            module_id,
+            seller_id,
+            &version,
+            &fingerprint,
+            &files,
+        )
+        .await?
+        {
+            Some(pair) => approvals.push(pair),
+            None => blocked = true,
+        }
+    }
+    let exempt = !blocked && !approvals.is_empty() && report.status == "blocked";
+    if exempt {
+        for (rule, review) in approvals {
+            record_use(&mut tx, release_id, rule, review).await?;
+        }
+    }
+    let should_auto_quarantine = report.status == "blocked"
+        && !exempt
+        && auto_quarantine_cfg
+        && current_release_status == "approved";
     let ocmod_json = serde_json::to_value(&report.ocmod_summary).unwrap_or_else(|_| json!({}));
     let findings_json = serde_json::to_value(&report.findings).unwrap_or_else(|_| json!([]));
 
@@ -1418,7 +1497,11 @@ pub async fn scan_release_by_id(
              WHERE id = $1",
         )
         .bind(release_id)
-        .bind(&report.status)
+        .bind(if exempt {
+            "warning"
+        } else {
+            report.status.as_str()
+        })
         .bind(&findings_json)
         .execute(&mut *tx)
         .await?;
@@ -1667,6 +1750,29 @@ class ControllerExtensionModuleTurboCache extends Controller {
     }
 
     #[test]
+    fn review_requires_same_file_bytes_path_and_no_other_critical_risk() {
+        let key = |path: &str, code: &[u8]| {
+            scan_zip_bytes(&build_test_zip(&[(path, code, true, None)])).review_key()
+        };
+        let php = b"<?php shell_exec($command);";
+        let known = key("upload/a.php", php);
+        assert!(known.is_some());
+        assert_ne!(
+            known,
+            key("upload/a.php", b"<?php shell_exec($command); // changed")
+        );
+        assert_ne!(known, key("upload/b.php", php));
+        assert!(key("upload/a.php", b"<?php echo 1;").is_none());
+        assert!(
+            key(
+                "upload/a.php",
+                b"<?php shell_exec($command); eval(base64_decode($_POST['cmd']));"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn blocks_obfuscated_php_webshell_and_shell_exec_with_line_numbers() {
         let bad_php = b"<?php\n// clean comment\n$x = eval(base64_decode($_POST['cmd']));\nshell_exec('id');\n";
         let zip = build_test_zip(&[("upload/catalog/controller/evil.php", bad_php, true, None)]);
@@ -1732,4 +1838,31 @@ class ControllerExtensionModuleTurboCache extends Controller {
         assert_eq!(report.status, "blocked");
         assert!(report.findings.iter().any(|f| f.code == "zip_malformed"));
     }
+}
+
+pub(crate) async fn review_permission(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    module: Uuid,
+    seller: Uuid,
+    version: &str,
+    key: &str,
+    files: &str,
+) -> sqlx::Result<Option<(Uuid, Uuid)>> {
+    sqlx::query("INSERT INTO release_observations(module_id,seller_id,version,fingerprint,files) VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT(seller_id,module_id,fingerprint) DO UPDATE SET seen_at=now(),version=excluded.version")
+        .bind(module).bind(seller).bind(version).bind(key).bind(files).execute(&mut **tx).await?;
+    sqlx::query_as("SELECT a.rule_id,a.review_id FROM allowed_release_reviews a JOIN release_rules r ON r.id=a.rule_id JOIN release_reviews v ON v.id=a.review_id
+      WHERE a.module_id=$1 AND a.seller_id=$2 AND a.fingerprint=$3 AND r.revoked_at IS NULL AND v.revoked_at IS NULL FOR SHARE OF r,v")
+        .bind(module).bind(seller).bind(key).fetch_optional(&mut **tx).await
+}
+
+pub(crate) async fn record_use(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    release: Uuid,
+    rule: Uuid,
+    review: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO release_rule_usage(release_id,rule_id,review_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+        .bind(release).bind(rule).bind(review).execute(&mut **tx).await?;
+    Ok(())
 }

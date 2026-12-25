@@ -1,0 +1,29 @@
+[Unit]
+Description=Miro OpenCart lab coordinator
+After=miropencart.service network-online.target
+[Service]
+User=mirolabctl
+EnvironmentFile=/etc/miropencart/lab-worker.env
+Environment=LAB_SSH_HOST=red LAB_PINS=/opt/miro-lab/target/pins.json LAB_HASH_CACHE=1 RELEASE_DIR=/var/cache/miro-baselines
+WorkingDirectory=/opt/miro-lab
+ExecStart=/usr/bin/python3 -I /opt/miro-lab/lab/worker.py
+Restart=always
+RestartSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+UMask=0077
+LimitCORE=0
+MemoryMax=768M
+TasksMax=48
+CPUQuota=100%
+[Install]
+WantedBy=multi-user.target

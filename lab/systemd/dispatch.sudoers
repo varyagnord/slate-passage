@@ -1,0 +1,1 @@
+mirodispatch ALL=(root) NOPASSWD: /usr/local/sbin/miro-lab-submit "", /usr/bin/sha256sum /var/lib/miro-lab/linux /var/lib/miro-lab/boot.gz /var/lib/miro-lab/os.sqfs /var/lib/miro-lab/cms.sqfs /usr/local/sbin/miro-lab-run

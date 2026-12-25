@@ -1,0 +1,20 @@
+#!/usr/bin/python3 -I
+"""Fixed local transport for the existing SSH runner. Never accepts a command or path."""
+import socket
+import sys
+import shutil
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(330)
+    s.connect("/run/miro-lab.sock")
+    try:
+        while chunk := sys.stdin.buffer.read(65536):
+            s.sendall(chunk)
+        s.shutdown(socket.SHUT_WR)
+        with s.makefile('rb') as reply:
+            first = reply.read(1)
+            if not first:
+                sys.exit(75)
+            sys.stdout.buffer.write(first)
+            shutil.copyfileobj(reply, sys.stdout.buffer)
+    except (TimeoutError, ConnectionError):
+        sys.exit(75)

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+hashes='/var/lib/miro-lab/linux /var/lib/miro-lab/boot.gz /var/lib/miro-lab/os.sqfs /var/lib/miro-lab/cms.sqfs /usr/local/sbin/miro-lab-run'
+case "${SSH_ORIGINAL_COMMAND:-}" in
+  'systemctl is-active --quiet miro-lab.socket') exec /usr/bin/systemctl is-active --quiet miro-lab.socket ;;
+  "sudo -n sha256sum $hashes") exec /usr/bin/sudo -n /usr/bin/sha256sum $hashes ;;
+  'sudo -n /usr/local/sbin/miro-lab-submit') exec /usr/bin/sudo -n /usr/local/sbin/miro-lab-submit ;;
+  *) exit 64 ;;
+esac

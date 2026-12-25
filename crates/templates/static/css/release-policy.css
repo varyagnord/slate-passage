@@ -1,0 +1,17 @@
+.release-policy {max-width: 62rem; margin-inline:auto; overflow-wrap:anywhere; line-height:1.55}
+.release-policy .surface {padding:clamp(16px,2.4vw,28px);border:1px solid #dce3ee;border-radius:18px;background:var(--surface,#fff)}
+.release-policy .rp-summary {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-radius:16px;background:#102e4c;color:#ecf6ff;padding:18px 4px}
+.rp-summary div {text-align:center;font-size:clamp(12px,1.3vw,15px)}
+.rp-summary div+div {border-inline-start:1px solid #496178}
+.rp-summary strong {display:block;font-size:26px;font-variant-numeric:tabular-nums}
+.release-policy .rp-mode {color:#075b50;font-weight:600}
+.release-policy summary {min-height:48px}
+.release-policy summary:hover {color:#1745bd}
+.release-policy details[open] {background:#f4f8fc;padding:0 16px;border-radius:12px}
+.release-policy .field-input {width:100%;margin-top:5px;min-height:44px;background:white}
+.release-policy pre {overflow-wrap:anywhere;white-space:pre-wrap;background:#f4f8fc;padding:12px;border-radius:10px}
+.release-policy button {min-height:44px}
+.release-policy :focus-visible {outline:3px solid #4566e5;outline-offset:3px}
+.release-policy .rp-check {display:flex;align-items:flex-start;gap:12px;padding:12px;background:white;border-radius:10px;cursor:pointer}
+.release-policy .rp-check input {width:20px;height:20px;flex-shrink:0;margin:2px 0 0;accent-color:#1d4ed8}
+@media (max-width:480px){.release-policy details select.field-input{font-size:15px}}
