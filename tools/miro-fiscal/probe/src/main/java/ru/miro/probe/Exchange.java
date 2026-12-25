@@ -8,6 +8,7 @@ import org.json.*;
 
 /** One authenticated device. Use only from a worker. No redirects, no request logging. */
 final class Exchange {
+    private boolean feeReady;
     private final URL endpoint;
     javax.net.ssl.SSLSocketFactory sockets;
     private final String secret;
@@ -33,6 +34,8 @@ final class Exchange {
             conn.setRequestProperty("Authorization","Bearer "+secret);
             conn.setRequestProperty("Content-Type","application/json");
             conn.setRequestProperty("X-Miro-Subscriptions","1");
+            conn.setRequestProperty("X-Miro-Npd-Offset","2");
+            if(feeReady)conn.setRequestProperty("X-Miro-Npd-Fee","1");
             conn.setDoOutput(true);
             byte[] data=body.toString().getBytes(StandardCharsets.UTF_8);
             conn.setFixedLengthStreamingMode(data.length);
@@ -49,9 +52,11 @@ final class Exchange {
         }finally{conn.disconnect();}
     }
     boolean heartbeat(String fn,String rn,boolean open,int queue,boolean owned,boolean ready,boolean uncertain,int zone)throws Exception{
-        return Boolean.TRUE.equals(post(new JSONObject().put("action","heartbeat").put("catalog",true).put("agent_sdk",true).put("registration",rn)
+        JSONObject reply=post(new JSONObject().put("action","heartbeat").put("catalog",true).put("agent_sdk",true).put("registration",rn)
             .put("storage",fn).put("shift_open",open).put("ofd_queue",queue).put("zone",zone)
-            .put("register_reserved",owned).put("ready",ready).put("unresolved",uncertain)).get("ready"));
+            .put("register_reserved",owned).put("ready",ready).put("unresolved",uncertain));
+        feeReady=Boolean.TRUE.equals(reply.opt("npd_offset_v2"));
+        return Boolean.TRUE.equals(reply.get("ready"));
     }
     private static void require(boolean valid){if(!valid)throw new IllegalArgumentException();}
     JSONObject pull()throws Exception{
@@ -60,6 +65,7 @@ final class Exchange {
         return (JSONObject)task;
     }
     static ReceiptEngine.Job decode(JSONObject data)throws Exception{
+        if(FeeOffset.SOURCE.equals(data.get("source")))return FeeOffset.decode(data);
         JSONObject r=data.getJSONObject("receipt");
         int count=r.getJSONArray("Items").length();
         boolean subscription=r.getJSONObject("amounts").has("advancePayment");

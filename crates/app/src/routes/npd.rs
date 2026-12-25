@@ -1075,6 +1075,7 @@ pub async fn admin(
         postings,
         kkt: kkt_ready(),
         acquiring: acquiring(&s).is_some(),
+        offset_from: offset_start().unwrap_or_default(),
         npd_agent_fee_kkt_mode: fiscal_cfg.npd_agent_fee_kkt_mode,
         fee_receipts,
     })))
@@ -1280,7 +1281,7 @@ pub(crate) fn build_agent_fee_receipt_payload(
                     "amount": sum,
                     "vat": direct_vat_code,
                     "method": 4,
-                    "object": 4,
+                    "object": 11,
                     "unitCode": 0
                 }],
                 "isBso": false,
@@ -1380,15 +1381,49 @@ struct AcceptedNpdReportRow {
     net_kopecks: i64,
 }
 
+// Never infer the settlement date from report acceptance without a contractual cutover.
+// Limit the automatic path to reports published under that policy, even on restart.
+pub(super) fn offset_start() -> Option<String> {
+    if std::env::var("MIRO_NPD_FEE_POLICY").as_deref() != Ok("confirmed_report_offset_v2") {
+        return None;
+    }
+    let raw = std::env::var("MIRO_NPD_FEE_FROM").ok()?;
+    time::OffsetDateTime::parse(&raw, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .filter(|date| date.year() >= 2026 && *date <= time::OffsetDateTime::now_utc())
+        .map(|_| raw)
+}
+
+fn mspos_offset_supported(body: &Value) -> bool {
+    let r = &body["CustomerReceipt"];
+    let item = &r["Items"][0];
+    r["calculationPlace"] == "miropencart.ru" && r["taxationSystem"] == 1
+        && r["russiaTimeZone"] == 2 && r["isInternetPayment"] == true
+        && item["object"] == 11 && item["method"] == 4 && item.get("vat") == Some(&Value::Null)
+        && r["customerInfo"].as_str().is_some_and(|s| !s.trim().is_empty())
+        && r["email"].as_str().is_some_and(|email| {
+            email.len() <= 64 && email.split_once('@').is_some_and(|(local, host)| {
+                !local.is_empty() && local.bytes().all(|c| c.is_ascii_alphanumeric() || b"._%+-".contains(&c))
+                    && host.bytes().all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))
+                    && host.rsplit_once('.').is_some_and(|(domain, tld)| {
+                        !domain.is_empty() && tld.len() >= 2 && tld.bytes().all(|c| c.is_ascii_alphabetic())
+                    })
+            })
+        })
+}
+
 async fn resolve_agent_fee_route(
     tx: &mut Tx<'_>,
     amount_kopecks: i64,
 ) -> Result<(&'static str, &'static str), AppError> {
+    if offset_start().is_none() {
+        return Ok(("manual", "manual"));
+    }
     if kkt_ready() {
         return Ok(("cloudkassir", "queued"));
     }
     let mspos_active: bool = sqlx::query_scalar(
-        "SELECT coalesce(mode = 'mspos', false) FROM mspos_control LIMIT 1",
+        "SELECT coalesce(mode = 'mspos' AND npd_fee_sdk AND alive_until > now(), false) FROM mspos_control LIMIT 1",
     )
     .fetch_optional(&mut **tx)
     .await?
@@ -1405,7 +1440,10 @@ pub(super) async fn enqueue_agent_fee_receipt_for_version(
     calculation_place: Option<&str>,
 ) -> Result<(), AppError> {
     let fiscal_cfg = crate::services::elba::load_fiscal_config(&mut **tx).await?;
-    if fiscal_cfg.npd_agent_fee_kkt_mode == "manual_off" {
+    let Some(start) = offset_start() else {
+        return Ok(());
+    };
+    if fiscal_cfg.npd_agent_fee_kkt_mode != "provision_income" {
         return Ok(());
     }
     let Some(row) = sqlx::query_as::<_, AcceptedNpdReportRow>(
@@ -1426,7 +1464,7 @@ pub(super) async fn enqueue_agent_fee_receipt_for_version(
          JOIN seller_profiles sp ON sp.user_id = r.seller_id
          JOIN users u ON u.id = r.seller_id
          JOIN payout_report_items ri ON ri.report_version = r.id
-         WHERE r.id = $1
+         WHERE r.id = $1 AND r.published_at >= $2::text::timestamptz
            AND r.state = 'accepted'
            AND sp.tax_regime = 'npd'
            AND sp.legal_type = 'self_employed_npd'
@@ -1434,6 +1472,7 @@ pub(super) async fn enqueue_agent_fee_receipt_for_version(
          GROUP BY r.id, r.report_id, r.seller_id, sp.legal_type, sp.inn, u.email, sp.legal_name, u.display_name, r.report_month, r.revision",
     )
     .bind(report_version)
+    .bind(&start)
     .fetch_optional(&mut **tx)
     .await?
     else {
@@ -1484,7 +1523,11 @@ pub(super) async fn enqueue_agent_fee_receipt_for_version(
         )
     } else {
         let (route, state) = resolve_agent_fee_route(tx, draft.amount_kopecks).await?;
-        (route, state, None)
+        if route == "mspos" && !mspos_offset_supported(&draft.body) {
+            ("manual", "manual", Some("Проверьте фискальный профиль, сумму и адрес автора до выдачи задания MSPOS."))
+        } else {
+            (route, state, None)
+        }
     };
     let inserted = sqlx::query(
         "INSERT INTO npd_agent_fee_receipts(
@@ -1537,7 +1580,10 @@ pub(super) async fn enqueue_agent_fee_receipt_for_version(
 
 async fn enqueue_missing_agent_fee_receipts(s: &AppState) -> Result<(), AppError> {
     let fiscal_cfg = crate::services::elba::load_fiscal_config(&s.db).await?;
-    if fiscal_cfg.npd_agent_fee_kkt_mode == "manual_off" {
+    let Some(start) = offset_start() else {
+        return Ok(());
+    };
+    if fiscal_cfg.npd_agent_fee_kkt_mode != "provision_income" {
         return Ok(());
     }
     // Check ANY existing receipt for report_version (never re-issue on future policy change).
@@ -1545,7 +1591,7 @@ async fn enqueue_missing_agent_fee_receipts(s: &AppState) -> Result<(), AppError
         "SELECT r.id
          FROM current_payout_reports r
          JOIN seller_profiles sp ON sp.user_id = r.seller_id
-         WHERE r.state = 'accepted'
+         WHERE r.state = 'accepted' AND r.published_at >= $1::text::timestamptz
            AND sp.tax_regime = 'npd'
            AND sp.legal_type = 'self_employed_npd'
            AND sp.inn ~ '^[0-9]{12}$'
@@ -1556,6 +1602,7 @@ async fn enqueue_missing_agent_fee_receipts(s: &AppState) -> Result<(), AppError
          ORDER BY r.published_at ASC
          LIMIT 16",
     )
+    .bind(&start)
     .fetch_all(&s.db)
     .await?;
     for version in versions {
@@ -1588,11 +1635,17 @@ async fn process_agent_fee_receipts(s: &AppState) -> Result<(), AppError> {
     )
     .execute(&s.db)
     .await?;
+    let Some(start) = offset_start() else {
+        return Ok(());
+    };
     for _ in 0..8 {
         let job: Option<(Uuid, Value)> = sqlx::query_as(
             "WITH next AS (
                 SELECT id FROM npd_agent_fee_receipts
                 WHERE fiscal_route = 'cloudkassir'
+                  AND receipt_mode = 'provision_income' AND body #>> '{CustomerReceipt,Items,0,object}' = '11'
+                  AND report_version IN (SELECT id FROM current_payout_reports WHERE state='accepted' AND published_at >= $1::text::timestamptz)
+                  AND EXISTS (SELECT FROM platform_fiscal_config WHERE npd_agent_fee_kkt_mode='provision_income')
                   AND state IN ('queued', 'sending')
                   AND next_attempt <= now()
                   AND (first_attempt IS NULL OR first_attempt > now() - interval '44 minutes')
@@ -1608,6 +1661,7 @@ async fn process_agent_fee_receipts(s: &AppState) -> Result<(), AppError> {
              WHERE r.id = next.id
              RETURNING r.id, r.body",
         )
+        .bind(&start)
         .fetch_optional(&s.db)
         .await?;
         let Some((id, body)) = job else { break };
@@ -1725,17 +1779,24 @@ pub async fn retry_fee_receipt(
     super::auth::require_same_origin(&s, &headers)?;
     let mut tx = s.db.begin().await?;
     strong(&mut tx, a).await?;
+    let Some(start) = offset_start() else {
+        return Err(bad("Автоотправка отключена до согласования даты взаимозачёта."));
+    };
     // Strictly allow automated dispatch ONLY for unsent manual rows (first_attempt IS NULL)
     // to prevent duplicate KKT receipts after an ambiguous timeout on CloudKassir/MSPOS.
     let Some((kkt_kind, amount_kopecks, body)) = sqlx::query_as::<_, (String, i64, Value)>(
         "SELECT kkt_kind, amount_kopecks, body
          FROM npd_agent_fee_receipts
-         WHERE id = $1
+         WHERE id = $1 AND receipt_mode = 'provision_income'
+           AND body #>> '{CustomerReceipt,Items,0,object}' = '11'
+           AND report_version IN (SELECT id FROM current_payout_reports WHERE state='accepted' AND published_at >= $2::text::timestamptz)
+           AND EXISTS (SELECT FROM platform_fiscal_config WHERE npd_agent_fee_kkt_mode='provision_income')
            AND state = 'manual'
            AND first_attempt IS NULL
          FOR UPDATE",
     )
     .bind(id)
+    .bind(&start)
     .fetch_optional(&mut *tx)
     .await?
     else {
@@ -1744,6 +1805,9 @@ pub async fn retry_fee_receipt(
         ));
     };
     let (route, next_state) = resolve_agent_fee_route(&mut tx, amount_kopecks).await?;
+    if route == "mspos" && !mspos_offset_supported(&body) {
+        return Err(bad("Профиль чека не поддерживается MSPOS. Сверьте реквизиты вручную."));
+    }
     if route == "manual" {
         return Err(bad(
             "Подключите агентскую кассу CloudKassir или активируйте MSPOS-K (до 2 400 000 ₽), либо подтвердите чек вручную.",
@@ -1814,7 +1878,8 @@ pub async fn confirm_fee_receipt(
              manual_evidence = $3,
              last_error = NULL
          WHERE id = $1
-           AND state <> 'confirmed'",
+           AND state IN ('manual','review')
+           AND NOT EXISTS (SELECT FROM mspos_jobs WHERE npd_fee_receipt_id=$1 AND claimed_at IS NOT NULL)",
     )
     .bind(id)
     .bind(a.user_id)
@@ -1823,7 +1888,7 @@ pub async fn confirm_fee_receipt(
     .await?
     .rows_affected();
     if updated != 1 {
-        return Err(bad("Чек не найден или уже подтверждён."));
+        return Err(bad("Ручное подтверждение доступно только после сверки, пока касса не взяла задание в работу."));
     }
     sqlx::query(
         "DELETE FROM mspos_jobs
@@ -1896,6 +1961,13 @@ mod tests {
             "provision_income",
         )
         .expect("self_employed_npd must get Check #2");
+        assert!(super::mspos_offset_supported(&draft.body));
+        let mut wrong = draft.body.clone();
+        wrong["CustomerReceipt"]["Items"][0]["object"] = 4.into();
+        assert!(!super::mspos_offset_supported(&wrong));
+        wrong = draft.body.clone();
+        wrong["CustomerReceipt"]["email"] = "invalid".into();
+        assert!(!super::mspos_offset_supported(&wrong));
         assert_eq!(draft.receipt_mode, "provision_income");
         assert_eq!(draft.kkt_kind, "Income");
         assert_eq!(draft.payment_kind, "provision");
@@ -1910,7 +1982,7 @@ mod tests {
         assert!(receipt["amounts"].get("electronic").is_none());
         let item = &receipt["Items"][0];
         assert_eq!(item["method"], 4);
-        assert_eq!(item["object"], 4);
+        assert_eq!(item["object"], 11);
         assert_eq!(item["unitCode"], 0);
         assert!(item.get("AgentSign").is_none());
         assert!(item.get("PurveyorData").is_none());

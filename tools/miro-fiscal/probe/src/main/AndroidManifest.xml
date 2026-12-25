@@ -10,7 +10,7 @@
         <service android:name=".TerminalService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Dedicated fiscal register queue and shift supervision"/>
         </service>
-        <receiver android:name=".Boot" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
+        <receiver android:name=".Boot" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter></receiver>
         <receiver android:name=".Pairing" android:exported="true" android:permission="android.permission.DUMP"/>
         <activity android:name=".Dashboard" android:exported="true" android:launchMode="singleTop">
             <intent-filter>

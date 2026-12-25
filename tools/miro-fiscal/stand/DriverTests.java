@@ -49,7 +49,7 @@ final class DriverTests extends IFiscalCore.Default {
     public void SetTaxationUsing(int v,IExceptionCallback cb){check(v==2);}
     public void ForcePrintForm(boolean v,IExceptionCallback cb){check(!v);prints++;}
     public void OpenRec(int v,IExceptionCallback cb){check(day==1 && v==(document==(agent?120:119)?3:1));emails=lines=method=0;type=0;}
-    boolean agent;
+    boolean agent,fee,paid;
     public void SetSTLVTagAttribute(int tag,int[] tags,String[] values,IExceptionCallback cb){
         check(agent && lines==0 && tag==1224 && tags.length==2 && tags[0]==1171 && tags[1]==1225
             && values.length==2 && values[0].equals("+70000000000") && values[1].equals("ООО Тест"));
@@ -59,7 +59,7 @@ final class DriverTests extends IFiscalCore.Default {
         check(type==0);
         if(t==1125)check(v.equals("1"));
         else if(t==1187)check(v.equals("miropencart.ru"));
-        else if(t==1212)check(v.equals("9"));
+        else if(t==1212)check(v.equals(fee?"11":"9"));
         else if(t==1214)check(v.equals("4"));
         else if(agent && t==1222)check(v.equals("64"));
         else if(agent && t==1226)check(v.equals("7707083893"));
@@ -67,11 +67,15 @@ final class DriverTests extends IFiscalCore.Default {
         method++;
     }
     public void PrintRecItem(String qty,String price,String label,String sku,IExceptionCallback cb){
-        check(qty.equals("1") && price.equals("10.00") && label.contains("Schema.org"));lines++;
+        check(qty.equals("1") && price.equals(fee?"150.07":"10.00") && label.contains(fee?"Агентское вознаграждение":"Schema.org"));lines++;
     }
-    public void SendClientAddress(String email,IExceptionCallback cb){check(email.equals("test@example.invalid"));emails++;}
-    public String GetRecTotal(IExceptionCallback cb){return "10.00";}
-    public void CloseRec(IExceptionCallback cb){check(type==0 && emails==1 && prints==1 && lines==1 && method==(agent?7:4));prints=0;type=3;document++;}
+    public void SendClientAddress(String email,IExceptionCallback cb){check(email.equals(fee?"author@example.org":"test@example.invalid"));emails++;}
+    public String GetRecTotal(IExceptionCallback cb){return fee?"150.07":"10.00";}
+    public void PrintRecItemPay(int kind,String amount,String text,IExceptionCallback cb){
+        check(kind==(fee?4:1) && amount.equals(GetRecTotal(cb)) && !paid);
+        paid=true;
+    }
+    public void CloseRec(IExceptionCallback cb){check(type==0 && emails==1 && prints==1 && lines==1 && method==(agent?7:4));check(paid);paid=false;prints=0;type=3;document++;}
     static void run(android.content.Context ctx)throws Exception{
         TimeZone before=TimeZone.getDefault();
         TimeZone.setDefault(TimeZone.getTimeZone("Europe/Moscow"));
@@ -136,6 +140,23 @@ final class DriverTests extends IFiscalCore.Default {
             check(!handoff.resume(driver,j,fn,200000));
             check(!handoff.resume(driver,j,fn,250000));
             check(new ShiftLease(j).owns(fn,124,false));
+            DriverTests offset=new DriverTests();
+            offset.fee=true;
+            offset.day=1;
+            Driver bridge=new Driver(offset,"Тестовый кассир","000000000000",fn,offset.GetRegNum(null));
+            org.json.JSONObject task=NpdOffsetTests.sample();
+            if(java.util.Arrays.asList(ctx.getAssets().list("")).contains("offset.json")){
+                try(java.io.BufferedReader in=new java.io.BufferedReader(new java.io.InputStreamReader(
+                        ctx.getAssets().open("offset.json"),"UTF-8"))){
+                    task=new org.json.JSONObject(in.readLine());
+                    check(!task.getString("id").equals(NpdOffsetTests.sample().getString("id")));
+                    android.util.Log.i("OffsetStand","Synthetic PostgreSQL task loaded");
+                }
+            }
+            ReceiptEngine.Job feeJob=Exchange.decode(task);
+            check(ReceiptEngine.tick(bridge,j,true,0,feeJob,false)==ACCEPT);
+            check(offset.document==118 && j.proof(feeJob.operation)[0]==118);
+            check(ReceiptEngine.tick(bridge,j,true,0,feeJob,false)==REVIEW && offset.document==118);
         }finally{TimeZone.setDefault(before);ctx.deleteDatabase(db);}
     }
 }

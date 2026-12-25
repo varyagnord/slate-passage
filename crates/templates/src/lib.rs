@@ -1915,6 +1915,7 @@ pub struct AdminNpdRegister {
     pub kkt: bool,
     pub acquiring: bool,
     pub npd_agent_fee_kkt_mode: String,
+    pub offset_from: String,
     pub fee_receipts: Vec<AdminNpdFeeReceiptRow>,
 }
 

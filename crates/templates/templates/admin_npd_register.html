@@ -84,7 +84,12 @@
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="space-y-1">
         <h2 class="text-xl font-bold">Чеки ККТ по расчётам с самозанятыми без ИП (54-ФЗ)</h2>
-        <p class="text-sm text-(--muted)">При взаимозачёте агентской комиссии с физлицом без статуса ИП (<code>self_employed_npd</code>) площадка пробивает чек ККТ после принятия отчёта агента: либо чек № 2 «Приход» на комиссию с формой оплаты «иное встречное предоставление» (тег 1217, без агентских тегов 1222/1224/1226), либо чек «Расход» (тег 1054) на сумму выплаты по письму ФНС от 29.10.2024 № ЗГ-2-20/15925@. Для ИП на НПД и ООО эта очередь не создаётся.</p>
+        {% if offset_from.is_empty() %}
+        <p role="status" class="font-medium">Автоотправка отключена на сервере. Сверяйте расчёты вручную.</p>
+        {% else %}
+        <p>Режим «Приход» доступен для отчётов, опубликованных с {{ offset_from }}. Проверьте подключение кассы и доставку через ОФД.</p>
+        {% endif %}
+        <p class="text-sm text-(--muted)">Используйте приход на комиссию, только если по договору взаимозачёт происходит при принятии отчёта. Если расчёт происходит при выплате, проверьте фактический перевод автору. Принятие отчёта само по себе перевод не подтверждает.</p>
       </div>
     </div>
     <div id="npd-fee-policy-status" aria-live="polite" class="empty:hidden"></div>
@@ -98,12 +103,12 @@
           class="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
       <label class="block text-sm">Режим фискализации расчётов с самозанятыми без ИП
         <select name="mode" class="field-input mt-1">
-          <option value="provision_income" {% if npd_agent_fee_kkt_mode == "provision_income" %}selected{% endif %}>Чек № 2 «Приход» на комиссию · встречное предоставление (тег 1217)</option>
-          <option value="expense_payout" {% if npd_agent_fee_kkt_mode == "expense_payout" %}selected{% endif %}>Чек «Расход» (тег 1054) на выплату автору · письмо ФНС 29.10.2024 № ЗГ-2-20/15925@</option>
-          <option value="manual_off" {% if npd_agent_fee_kkt_mode == "manual_off" %}selected{% endif %}>Отключено (ручной контроль)</option>
+          <option value="provision_income" {% if npd_agent_fee_kkt_mode == "provision_income" %}selected{% endif %}>Приход на комиссию · зачёт</option>
+          <option value="expense_payout" {% if npd_agent_fee_kkt_mode == "expense_payout" %}selected{% endif %}>Расход · ручная сверка выплаты</option>
+          <option value="manual_off" {% if npd_agent_fee_kkt_mode == "manual_off" %}selected{% endif %}>Ручной учёт без автоотправки</option>
         </select>
       </label>
-      <button class="btn-primary">Сохранить режим</button>
+      <button class="btn-primary min-h-11">Сохранить режим</button>
     </form>
     {% if !fee_receipts.is_empty() %}
     <div class="staff-table-scroll" tabindex="0" role="region" aria-label="Чеки ККТ на агентское вознаграждение">
@@ -125,7 +130,7 @@
             <td class="text-right tabular-nums"><strong>{{ crate::npd_money(&r.amount_kopecks) }}</strong></td>
             <td>
               {% match r.state.as_str() %}
-                {% when "confirmed" %}Подтверждён ОФД
+                {% when "confirmed" %}{% if r.manual_evidence.is_empty() %}Подтверждён ОФД{% else %}Подтверждён вручную{% endif %}
                 {% when "queued" %}В очереди кассы
                 {% when "sending" %}Отправляется в кассу
                 {% when "accepted" %}Принят кассой
@@ -138,8 +143,8 @@
               {% if !r.last_error.is_empty() %}<br><span class="text-xs text-amber-900">{{ r.last_error }}</span>{% endif %}
             </td>
             <td class="space-y-2">
-              {% if r.state != "confirmed" %}
-              {% if r.state == "manual" %}
+              {% if r.state == "manual" || r.state == "review" %}
+              {% if r.state == "manual" && !offset_from.is_empty() && npd_agent_fee_kkt_mode == "provision_income" && r.receipt_mode == "provision_income" %}
               <form method="post" action="/admin/payouts/npd-register/fee-receipts/{{ r.id }}/retry">
                 <button class="admin-link">Отправить в кассу</button>
               </form>

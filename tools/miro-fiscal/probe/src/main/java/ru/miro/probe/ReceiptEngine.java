@@ -48,7 +48,11 @@ final class ReceiptEngine {
         }
         Line(long amount,String title,Supplier supplier,int subject,int method,boolean subscription){
             this.subject=subject; this.method=method;
-            if(subscription){
+            if(subject==11){
+                if(subscription || supplier!=null || method!=4 || amount<=0 || amount>240000000 ||
+                   !title.matches("Агентское вознаграждение по отчёту агента за 20[0-9]{2}-(0[1-9]|1[0-2]) [(]v[1-9][0-9]{0,8}[)]"))
+                    throw new IllegalArgumentException();
+            }else if(subscription){
                 if(amount<=0 || amount>100000000 || title.length()>128 || !title.matches("[^\\p{Cntrl}]+") ||
                    !(subject==9 && method==4 && (title.startsWith("Право использования ПО ") || title.startsWith("Права на обновления ПО "))
                     || subject==4 && (method==1 || method==4) && title.startsWith("Техническая поддержка ")))
@@ -82,7 +86,7 @@ final class ReceiptEngine {
         final Correction correction;
         final java.util.List<Line> lines;
         final String operation,email;
-        final boolean refund;
+        final boolean refund,commission;
         final long amount;
         Job(String source,String id,boolean refund,long amount,String title,String email){
             this(source,id,refund,amount,title,email,null);
@@ -95,12 +99,18 @@ final class ReceiptEngine {
         }
         Job(String source,String id,boolean refund,long amount,String email,Line[] items,Correction correction){
             this.correction=correction;
-            if(!"mspos".equals(source) || !id.matches("[a-zA-Z0-9_:-]{1,96}") ||
-                items.length<1 || items.length>12 || amount<=0 || amount>100000000 ||
+            commission=FeeOffset.SOURCE.equals(source);
+            if(commission && (refund || correction!=null || items.length!=1 ||
+                !id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")))throw new IllegalArgumentException();
+            if((!commission && !"mspos".equals(source)) || !id.matches("[a-zA-Z0-9_:-]{1,96}") ||
+                items.length<1 || items.length>12 || amount<=0 || amount>(commission?240000000:100000000) ||
                 email.length()>64 || !CONTACT.matcher(email).matches()) throw new IllegalArgumentException();
             lines=java.util.Collections.unmodifiableList(java.util.Arrays.asList(items.clone()));
             long sum=0;
-            for(Line line:lines)sum+=line.amount;
+            for(Line line:lines){
+                if((line.subject==11)!=commission)throw new IllegalArgumentException();
+                sum+=line.amount;
+            }
             if(sum!=amount)throw new IllegalArgumentException();
             this.operation=id;
             this.refund=refund;
@@ -151,7 +161,9 @@ final class ReceiptEngine {
         if(new BigDecimal(driver.total()).compareTo(new BigDecimal(rub))!=0)
             return Shift.Action.REVIEW;
         boolean offset=job.lines.size()==1 && job.lines.get(0).subject==4 && job.lines.get(0).method==4;
-        driver.invoke("PrintRecItemPay",offset?3:1,rub,offset?"ЗАЧЁТ АВАНСА":"БЕЗНАЛИЧНЫМИ");
+        // FiscalCore PayType.Tare = 4 (FFD 1217), Voucher = 3 (FFD 1215).
+        if(job.commission)driver.invoke("PrintRecItemPay",4,rub,"ВСТРЕЧНОЕ ПРЕДОСТАВЛЕНИЕ");
+        else driver.invoke("PrintRecItemPay",offset?3:1,rub,offset?"ЗАЧЁТ АВАНСА":"БЕЗНАЛИЧНЫМИ");
         driver.invoke("CloseRec");
         if(!driver.idle() || driver.last()!=last+1 || driver.documentType()!=(correction==null?3:0x1f))
             return Shift.Action.REVIEW;

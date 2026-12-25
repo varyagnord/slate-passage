@@ -238,7 +238,10 @@ pub async fn exchange(
     }
     let terminal = &s.config.cloudpayments_public_id;
     let subscription_sdk=headers.get("x-miro-subscriptions").is_some_and(|v|v=="1");
-    let npd_fee_sdk=headers.get("x-miro-npd-fee").is_some_and(|v|v=="1");
+    let start = super::npd::offset_start();
+    let offset_v2 = start.is_some() && std::env::var("MSPOS_MAIL").as_deref() == Ok("ofd")
+        && headers.get("x-miro-npd-offset").is_some_and(|v| v == "2");
+    let npd_fee_sdk=offset_v2 && headers.get("x-miro-npd-fee").is_some_and(|v|v=="1");
     let mut tx = s.db.begin().await?;
     let result = match req {
         Device::Heartbeat {
@@ -266,7 +269,7 @@ pub async fn exchange(
             sqlx::query("UPDATE mspos_control SET npd_fee_sdk=$8,subscription_sdk=$7,agent_sdk=$6,catalog=$5,last_contact=now(),shift_open=$1,ofd_queue=$2,terminal=$3,
                 alive_until=CASE WHEN $4 AND NOT EXISTS(SELECT FROM mspos_jobs WHERE claimed_at IS NOT NULL AND proof IS NULL) THEN now()+interval '60 seconds' END")
                 .bind(shift_open).bind(ofd_queue).bind(terminal).bind(ready).bind(catalog).bind(agent_sdk).bind(subscription_sdk).bind(npd_fee_sdk).execute(&mut *tx).await?;
-            json!({"ready":ready})
+            json!({"ready":ready,"npd_offset_v2":offset_v2})
         }
         Device::Pull => {
             if !configured(&s) {
@@ -288,14 +291,25 @@ pub async fn exchange(
                      AND (SELECT subscription_sdk FROM mspos_control)
                      AND (sj.kind='income' OR EXISTS(SELECT FROM subscription_receipt_jobs sale WHERE sale.invoice_id=sj.invoice_id AND sale.kind='income' AND sale.state='issued'))) OR
                     (nr.id IS NOT NULL AND nr.fiscal_route='mspos' AND nr.state='queued'
-                     AND (SELECT npd_fee_sdk FROM mspos_control)))
+                     AND $2 AND (SELECT npd_fee_sdk FROM mspos_control)
+                     AND nr.receipt_mode='provision_income' AND nr.payment_kind='provision'
+                     AND j.kind='Income' AND nr.kkt_kind=j.kind AND nr.amount_kopecks=j.amount
+                     AND nr.fee_kopecks=j.amount AND j.body=nr.body->'CustomerReceipt'
+                     AND j.body #>> '{Items,0,object}'='11' AND j.body->>'calculationPlace'='miropencart.ru'
+                     AND j.body->>'taxationSystem'='1' AND j.body #> '{Items,0,vat}'='null'::jsonb
+                     AND EXISTS (SELECT FROM platform_fiscal_config WHERE npd_agent_fee_kkt_mode='provision_income')
+                     AND EXISTS (SELECT FROM current_payout_reports r JOIN seller_profiles sp ON sp.user_id=r.seller_id
+                        WHERE r.id=nr.report_version AND r.seller_id=nr.seller_id AND r.state='accepted'
+                        AND r.published_at >= $3::text::timestamptz AND sp.legal_type='self_employed_npd'
+                        AND sp.tax_regime='npd' AND sp.inn=nr.seller_inn)))
                  AND NOT EXISTS(SELECT FROM mspos_jobs WHERE claimed_at IS NOT NULL AND proof IS NULL)
                  AND (j.subscription_job IS NOT NULL OR j.npd_fee_receipt_id IS NOT NULL OR j.kind='Income' OR EXISTS(SELECT FROM mspos_jobs sale WHERE sale.order_id=j.order_id
                     AND sale.kind='Income' AND sale.proof IS NOT NULL))
                  ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j)
                  UPDATE mspos_jobs SET claimed_at=now(),terminal=$1 FROM next WHERE mspos_jobs.id=next.id
-                 RETURNING jsonb_build_object('id',mspos_jobs.id,'kind',kind,'amount',amount,'receipt',body,'source','mspos')")
-                .bind(terminal).fetch_optional(&mut *tx).await?;
+                 RETURNING jsonb_build_object('id',mspos_jobs.id,'kind',kind,'amount',amount,'receipt',body,'source',
+                     CASE WHEN mspos_jobs.npd_fee_receipt_id IS NULL THEN 'mspos' ELSE 'mspos-npd-offset-v2' END)")
+                .bind(terminal).bind(npd_fee_sdk).bind(&start).fetch_optional(&mut *tx).await?;
             if task.is_some() {
                 sqlx::query("UPDATE mspos_control SET alive_until=NULL")
                     .execute(&mut *tx)

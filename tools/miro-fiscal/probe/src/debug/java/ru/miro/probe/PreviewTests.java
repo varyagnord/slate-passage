@@ -25,6 +25,7 @@ public final class PreviewTests extends Instrumentation {
                 throw new AssertionError("Invalid cashier validation");
             EngineTests.run(getContext());
             SubscriptionTests.run();
+            NpdOffsetTests.run();
             new Preview(new JSONObject(raw));
             Object[][] changes={{0,"route","mspos"},{0,"openOrder",true},{0,"issuer",""},
                 {0,"direct",false},{0,"buyerReady",false},{0,"tax",2},{0,"amount",999},
