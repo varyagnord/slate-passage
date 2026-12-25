@@ -170,14 +170,23 @@ def baseline():
                 f"DELETE FROM oc_setting WHERE `key`='config_ftp_{k}'; INSERT INTO oc_setting SET store_id=0,code='config',`key`='config_ftp_{k}',value='{v}',serialized=0"
             )
     os.environ["PHP_CLI_SERVER_WORKERS"] = "4"
-    sp.Popen(
+    server = sp.Popen(
         php + ["-S", "127.0.0.1:8080", "-t", "/shop"],
         stdout=open("/tmp/web", "w"),
         stderr=sp.STDOUT,
     )
-    time.sleep(0.35)
     auth = {}
-    login = request(url("common/login"))
+    deadline = time.monotonic() + 12
+    while True:
+        if server.poll() is not None:
+            raise RuntimeError("PHP exited before login")
+        try:
+            login = request(url("common/login"))
+            break
+        except requests.ConnectionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
     if oc == "4":
         auth["login_token"] = re.search("login_token=([a-zA-Z0-9]+)", login.text)[1]
     r = request(

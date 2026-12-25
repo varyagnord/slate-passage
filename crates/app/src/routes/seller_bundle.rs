@@ -119,7 +119,8 @@ pub(crate) async fn inspect(
         .bind(module)
         .fetch_one(&mut *tx)
         .await?;
-    let approvals:Vec<String>=sqlx::query_scalar("SELECT encode(request_hash,'hex') FROM release_candidates WHERE module_id=$1 AND seller_id=$2 AND version=$3 AND revision=$4 AND state='approved'")
+    let approvals:Vec<String>=sqlx::query_scalar("SELECT encode(request_hash,'hex') FROM release_candidates WHERE module_id=$1 AND seller_id=$2 AND version=$3 AND revision=$4 AND state='approved'
+        AND id IN (SELECT id FROM cleared_release_candidates)")
         .bind(module).bind(t.seller_id).bind(&version).bind(c.revision).fetch_all(&mut *tx).await?;
     let published:Option<Uuid>=sqlx::query_scalar("SELECT id FROM release_candidates WHERE module_id=$1 AND seller_id=$2 AND version=$3 AND state='published'")
         .bind(module).bind(t.seller_id).bind(&version).fetch_optional(&mut *tx).await?;
@@ -327,17 +328,22 @@ async fn submit(
     if archives.len() != 2 || archives[0].filename == archives[1].filename || b.version != version {
         return Err(invalid());
     }
-    let archives = tokio::task::spawn_blocking(move || {
+    let (archives, exceptions) = tokio::task::spawn_blocking(move || {
+        let mut exceptions = Vec::new();
         for archive in &archives {
             let report = crate::services::release_scanner::scan_zip_bytes(&archive.bytes);
             if !matches!(report.status.as_str(), "warning" | "clean") || report.critical_count > 0 {
-                return Err(ApiError(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "archive_blocked",
-                ));
+                if let Some(key) = report.review_key() {
+                    exceptions.push(key);
+                } else {
+                    return Err(ApiError(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "archive_blocked",
+                    ));
+                }
             }
         }
-        Ok(archives)
+        Ok::<_, ApiError>((archives, exceptions))
     })
     .await
     .map_err(|_| invalid())??;
@@ -357,6 +363,34 @@ async fn submit(
     if c.slug != b.slug || c.status != "published" || next <= number(&c.current_version)? {
         return Err(conflict());
     }
+    let mut permissions = Vec::new();
+    let mut required_reviews = Vec::new();
+    let mut denied = false;
+    for (fingerprint, files) in exceptions {
+        match crate::services::release_scanner::review_permission(
+            &mut tx,
+            module,
+            t.seller_id,
+            &version,
+            &fingerprint,
+            &files,
+        )
+        .await?
+        {
+            Some(pair) => {
+                permissions.push(pair);
+                required_reviews.push(fingerprint);
+            }
+            None => denied = true,
+        }
+    }
+    if denied {
+        tx.commit().await?;
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "archive_review_required",
+        ));
+    }
     let rendered = validate(&mut tx, &t, &b, true).await?;
     let protected = matches!(c.slug.as_str(), "strizh" | "strizh-lite");
     if prepare {
@@ -364,11 +398,11 @@ async fn submit(
             return Err(invalid());
         }
         let (id,phase):(Uuid,String)=sqlx::query_as(
-        "INSERT INTO release_candidates(module_id,seller_id,version,previous_version,revision,request_hash,manifest)
-         VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(module_id,version,request_hash,revision)
-         DO UPDATE SET revision=EXCLUDED.revision RETURNING id,state")
+        "INSERT INTO release_candidates(module_id,seller_id,version,previous_version,revision,request_hash,manifest,required_reviews)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(module_id,version,request_hash,revision)
+         DO UPDATE SET required_reviews=EXCLUDED.required_reviews RETURNING id,state")
           .bind(module).bind(t.seller_id).bind(&version).bind(&c.current_version).bind(c.revision)
-          .bind(hash.as_slice()).bind(json!(&b)).fetch_one(&mut *tx).await?;
+          .bind(hash.as_slice()).bind(json!(&b)).bind(&required_reviews).fetch_one(&mut *tx).await?;
         for archive in &archives {
             let variant = if archive.label == "OpenCart 4.x" {
                 "oc4"
@@ -385,7 +419,8 @@ async fn submit(
         ));
     }
     let candidate: Option<Uuid> = if protected {
-        let id:Uuid=sqlx::query_scalar("SELECT id FROM release_candidates WHERE module_id=$1 AND seller_id=$2 AND version=$3 AND revision=$4 AND request_hash=$5 AND state='approved' AND previous_version=$6 FOR UPDATE")
+        let id:Uuid=sqlx::query_scalar("SELECT id FROM release_candidates WHERE module_id=$1 AND seller_id=$2 AND version=$3 AND revision=$4 AND request_hash=$5 AND state='approved' AND previous_version=$6
+        AND id IN (SELECT id FROM cleared_release_candidates) FOR UPDATE")
             .bind(module).bind(t.seller_id).bind(&version).bind(c.revision).bind(hash.as_slice()).bind(&c.current_version)
             .fetch_optional(&mut *tx).await?.ok_or(ApiError(StatusCode::CONFLICT,"lab_approval_required"))?;
         sqlx::query("SELECT set_config('miro.candidate',$1,true)")
@@ -432,6 +467,9 @@ async fn submit(
         .await?;
         if !ok {
             return Err(ApiError(StatusCode::CONFLICT, "moderation_required"));
+        }
+        for &(rule, review) in &permissions {
+            crate::services::release_scanner::record_use(&mut tx, release, rule, review).await?;
         }
         ids.push(file);
     }

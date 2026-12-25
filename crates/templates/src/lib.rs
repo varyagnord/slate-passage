@@ -2433,3 +2433,13 @@ pub struct AdminStorageTemplate {
 #[derive(Template)]
 #[template(path="favorites.html")]
 pub struct Favorites { pub lang:String }
+
+#[derive(Template)]
+#[template(path="release_policy.html")]
+pub struct ReleasePolicy {
+ pub counts:(i64,i64,i64),pub history:Vec<(String,String,String,String)>,
+ pub lang:String, pub q:String,
+ pub choices:Vec<(String,String,String,String,String)>,
+ pub rules:Vec<(String,String,String,bool,bool,bool,String,String,String)>,
+ pub findings:Vec<(String,String,String,String,String,String,bool,String,bool,String)>,
+}

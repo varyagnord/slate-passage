@@ -1,0 +1,63 @@
+{% extends "admin_shell.html" %}
+{% block title %}Правила публикации · Мир OpenCart{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="{{ "/static/css/release-policy.css"|asset }}">{% endblock %}
+{% block admin_content %}
+<div class="space-y-5 release-policy">
+<a href="/admin/security" class="admin-link">← Безопасность</a>
+<h1 class="text-3xl font-bold tracking-tight">Правила публикации</h1>
+<p>Сканер работает всегда. Для Стрижа и Lite на RED проверяем установку и обновление на трёх версиях OpenCart. По умолчанию результат подтверждает автор.</p>
+<div class="rp-summary"><div><strong>{{ counts.0 }}</strong>В работе</div><div><strong>{{ counts.1 }}</strong>В очереди</div><div><strong>{{ counts.2 }}</strong>На паузе</div></div>
+<section class="surface space-y-4">
+<h2 class="text-lg font-bold">Действующие правила · {{ rules.len() }}</h2>
+<p class="text-sm">Правило модуля важнее правила автора. После отмены или истечения срока снова действует общее правило. Время московское.</p>
+{% for r in rules %}
+<div class="border-t py-4 space-y-2">
+<strong>{{ r.1 }} {{ r.8 }}</strong> · {{ r.2 }} · до {{ r.6 }}
+<p class="rp-mode">{% if r.4 %}Лаборатория на паузе{% else if r.3 %}Автоодобрение после 6 проверок{% else %}Подтверждение автором{% endif %} · {% if r.5 %}Разрешены проверенные файлы{% else %}Без исключений{% endif %}</p>
+<p class="text-sm">{{ r.7 }}</p>
+<form method="post"><input type="hidden" name="id" value="{{ r.0 }}"><button class="admin-link py-3" name="action" value="revoke">Отменить правило</button></form>
+</div>
+{% endfor %}
+</section>
+<section class="surface space-y-4">
+<h2 class="text-lg font-bold">Настроить правило</h2>
+<form method="get" class="flex flex-wrap gap-2"><label class="grow">Модуль или логин автора<input name="q" class="field-input" value="{{ q }}" placeholder="Например, Стриж"></label><button class="primary-button self-end">Найти</button></form>
+<p class="text-sm">Первые 40 совпадений. Выберите модуль, чтобы настроить его или все модули автора.</p>
+{% for m in choices %}
+<details class="border-t"><summary class="cursor-pointer py-3"><strong>{{ m.2 }}</strong> · {{ m.4 }} · {{ m.3 }}</summary>
+<form method="post" class="grid max-w-xl gap-4 py-4">
+<input type="hidden" name="id" value="{{ m.0 }}"><input type="hidden" name="seller" value="{{ m.1 }}">
+<label>Область действия<select class="field-input" name="scope"><option value="module">Только этот модуль</option><option value="author">Все модули автора</option></select></label>
+<label>Стенды RED · Стриж и Lite<select name="lab" class="field-input"><option value="review">Подтверждает автор</option><option value="auto">Автоодобрение после 6 тестов</option><option value="pause">Пауза проверок и выпуска</option></select></label>
+<label class="rp-check"><input type="checkbox" name="reviewed" value="yes"><span>Разрешить проверенные вручную файлы с вызовом системной команды</span></label>
+<p class="text-sm">Разрешение каждого файла оформляется отдельно ниже. Новый код или другой критический риск остановит выпуск. Для остальных модулей действует только настройка сканера.</p>
+<label>Срок<select name="days" class="field-input"><option value="7">7 дней</option><option value="30">30 дней</option><option value="90">90 дней</option></select></label>
+<label>Основание<input name="reason" class="field-input" required minlength="5" maxlength="320"></label>
+<p class="text-sm">Сохранение заменит предыдущее правило для выбранной области.</p><button name="action" value="save" class="primary-button">Сохранить правило</button>
+</form></details>
+{% endfor %}
+{% if choices.is_empty() %}<p>Совпадений нет. Попробуйте часть названия или логина.</p>{% endif %}
+</section>
+<section class="surface space-y-4">
+<h2 class="text-lg font-bold">Срабатывания сканера</h2>
+<p>Проверяйте исходный файл и его SHA-256. Разрешение действует 30 дней только для того же модуля, автора и неизменённых файлов.</p>
+{% if findings.is_empty() %}<p>Нет срабатываний, для которых доступно исключение.</p>{% endif %}
+{% for f in findings %}
+<div class="border-t py-4 space-y-3">
+<strong>{{ f.1 }} · {{ f.3 }}</strong> · {{ f.2 }} · Выполнение системных команд
+<pre class="whitespace-pre-wrap break-all text-sm">{{ f.4 }}</pre>
+<form method="post" class="grid max-w-xl gap-3">
+<input type="hidden" name="id" value="{{ f.5 }}">
+{% if f.6 %}<p>Проверено до {{ f.7 }}. {{ f.9 }}{% if !f.8 %} Правило отключено.{% endif %}</p><button class="admin-link py-3" name="action" value="withdraw">Отозвать разрешение</button>
+{% else if f.8 %}<label>Что проверено в исходном коде<input name="reason" class="field-input" required minlength="5" maxlength="320"></label>
+<button class="primary-button" name="action" value="review">Разрешить эти файлы на 30 дней</button>
+{% else %}<p>Сначала включите проверенные файлы в правиле модуля или автора.</p>{% endif %}
+</form></div>
+{% endfor %}
+</section>
+{% if !history.is_empty() %}
+<section class="surface"><h2 class="text-lg font-bold">Применённые исключения</h2>
+{% for h in history %}<div class="border-t py-4"><strong>{{ h.0 }} · {{ h.1 }}</strong> · {{ h.2 }}<p>{{ h.3 }}</p></div>{% endfor %}
+</section>
+{% endif %}</div>
+{% endblock %}

@@ -1,4 +1,4 @@
-"""Private queue runner. Use a dedicated DB role. No database URL, credential or mutable disk goes to BLUE."""
+"""Private queue runner. Use a dedicated DB role. No database URL, credential or mutable disk goes to the lab host."""
 
 import argparse
 import hashlib
@@ -20,6 +20,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 from release_docs_draft import scan  # noqa: E402
 
+HOST = os.environ.get("LAB_SSH_HOST", "red")
+if HOST not in {"red", "blue"}:
+    raise ValueError("Invalid lab host")
 Image.MAX_IMAGE_PIXELS = 8000000
 FILES = ("start.sh", "check.py", "screens.py")
 
@@ -84,7 +87,7 @@ def invoke(oc, slug, new, old=None, fail=False):
             ssh += ["-S", os.environ["LAB_SSH_SOCKET"]]
         with (d / "in").open("rb") as f, (d / "out").open("wb") as out:
             subprocess.run(
-                [*ssh, "blue", "sudo", "-n", "/usr/local/sbin/miro-lab-run"],
+                [*ssh, HOST, "sudo", "-n", "/usr/local/sbin/miro-lab-run"],
                 stdin=f,
                 stdout=out,
                 stderr=subprocess.DEVNULL,
@@ -168,7 +171,7 @@ def claim_job(con):
         "UPDATE release_candidates SET state='failed',claim=NULL WHERE state='running' AND lease_until<now() AND attempts>=5"
     )
     return con.execute("""WITH picked AS (SELECT c.id FROM release_candidates c JOIN modules m ON m.id=c.module_id AND m.seller_id=c.seller_id
-      WHERE m.slug IN ('strizh','strizh-lite') AND c.attempts<5 AND (c.state='queued' OR (c.state='running' AND c.lease_until<now()))
+      WHERE m.slug IN ('strizh','strizh-lite') AND NOT EXISTS(SELECT FROM effective_release_rule r WHERE r.module_id=m.id AND r.paused) AND c.attempts<5 AND (c.state='queued' OR (c.state='running' AND c.lease_until<now()))
       ORDER BY c.created_at LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
       UPDATE release_candidates c SET state='running',attempts=attempts+1,claim=uuidv7(),lease_until=now()+interval '10 minutes'
       FROM picked p,modules m WHERE p.id=c.id AND m.id=c.module_id RETURNING c.id,c.claim,m.slug,c.module_id,c.previous_version,c.manifest""").fetchone()
@@ -181,7 +184,7 @@ def once(con):
     cid, claim, slug, mid, prev, manifest = job
     results = []
     screens = {}
-    summary = {"variants": {}, "runs": []}
+    summary = {"host": HOST, "variants": {}, "runs": []}
     try:
         blobs = {
             var: bytes(blob)
@@ -200,7 +203,7 @@ def once(con):
         actual = subprocess.check_output(
             [
                 *ssh,
-                "blue",
+                HOST,
                 "sudo",
                 "-n",
                 "sha256sum",
@@ -212,7 +215,7 @@ def once(con):
         ensure(
             [row.split()[0].decode() for row in actual.splitlines()]
             == [digest_files([p]) for p in paths],
-            "BLUE image mismatch",
+            "Lab image mismatch",
         )
         img = digest_files(paths)
         runner = digest_files([HERE / name for name in FILES])
@@ -283,7 +286,23 @@ def once(con):
                 con.execute(
                     "INSERT INTO lab_screens VALUES (%s,%s,%s)", (cid, name, png)
                 )
+            con.execute(
+                """UPDATE release_candidates c SET state='approved',approved_at=now(),automatic_rule=r.id
+                FROM effective_release_rule r JOIN modules m ON m.id=r.module_id
+                WHERE c.id=%s AND c.module_id=m.id AND c.seller_id=r.seller_id AND m.edit_revision=c.revision
+                AND c.state='review' AND r.automatic AND NOT r.paused""",
+                (cid,),
+            )
     except Exception as exc:
+        if isinstance(exc, subprocess.CalledProcessError) and exc.returncode in (
+            75,
+            255,
+        ):
+            con.execute(
+                "UPDATE release_candidates SET state='queued',claim=NULL,lease_until=NULL,attempts=attempts-1 WHERE id=%s AND claim=%s AND state='running'",
+                (cid, claim),
+            )
+            raise
         summary["error"] = type(exc).__name__
         con.execute(
             "UPDATE release_candidates SET state='failed',claim=NULL,report=%s WHERE id=%s AND claim=%s",

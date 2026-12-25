@@ -28,7 +28,10 @@ pub async fn desk(
 ) -> Result<Response, AppError> {
     let seller = owner(&state, &headers).await?;
     let rows:Vec<(Uuid,Uuid,String,String,String,String,String,Value,Value,Vec<String>,Value)>=sqlx::query_as(
- "SELECT c.id,c.module_id,m.title,c.previous_version,c.version,c.state,to_char(c.created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),c.report,c.manifest,
+ "SELECT c.id,c.module_id,m.title,c.previous_version,c.version,CASE
+ WHEN c.state IN ('queued','approved') AND EXISTS(SELECT FROM effective_release_rule r WHERE r.module_id=m.id AND r.paused) THEN 'paused'
+ WHEN c.state='approved' AND c.automatic_rule IS NOT NULL AND NOT EXISTS(SELECT FROM effective_release_rule r WHERE r.module_id=m.id AND r.id=c.automatic_rule AND r.automatic) THEN 'review'
+ ELSE c.state END,to_char(c.created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),c.report,c.manifest,
  ARRAY(SELECT s.name FROM lab_screens s WHERE s.candidate_id=c.id ORDER BY s.name),
  coalesce(c.before_docs,(SELECT jsonb_object_agg(d.slug,jsonb_build_object('source',d.content_json)) FROM module_docs_pages d
  WHERE d.module_id=c.module_id AND EXISTS(SELECT FROM jsonb_array_elements(c.manifest->'pages') pg WHERE pg->>'slug'=d.slug)),'{}')
@@ -40,6 +43,7 @@ pub async fn desk(
     {
         let status = match phase.as_str() {
             "queued" => "В очереди",
+            "paused" => "Проверки приостановлены владельцем",
             "running" => "Идёт проверка",
             "failed" => "Проверка не пройдена",
             "review" => "Нужно одобрение",
@@ -137,11 +141,15 @@ pub async fn decide(
         "retry" => ("failed", "queued"),
         _ => return Err(AppError::NotFound),
     };
-    let res=sqlx::query("UPDATE release_candidates c SET state=$4,approved_at=CASE WHEN $4='approved' THEN now() END FROM modules m WHERE c.id=$1 AND m.id=c.module_id AND c.seller_id=$2 AND m.seller_id=$2 AND m.edit_revision=c.revision AND c.state=$3 AND ($4='approved' OR c.attempts<5)").bind(id).bind(seller).bind(from).bind(to).execute(&state.db).await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE release_candidates c SET state='review',automatic_rule=NULL,approved_at=NULL WHERE c.id=$1 AND c.seller_id=$2 AND state='approved' AND automatic_rule IS NOT NULL
+      AND NOT EXISTS(SELECT FROM effective_release_rule r WHERE r.module_id=c.module_id AND (r.paused OR r.id=c.automatic_rule))").bind(id).bind(seller).execute(&mut *tx).await?;
+    let res=sqlx::query("UPDATE release_candidates c SET state=$4,approved_at=CASE WHEN $4='approved' THEN now() END FROM modules m WHERE c.id=$1 AND m.id=c.module_id AND c.seller_id=$2 AND m.seller_id=$2 AND m.edit_revision=c.revision AND c.state=$3 AND ($4='approved' OR c.attempts<5)").bind(id).bind(seller).bind(from).bind(to).execute(&mut *tx).await?;
     if res.rows_affected() != 1 {
         return Err(AppError::BadRequest(
             "Версия изменилась или исчерпаны попытки. Загрузите пакет повторно.".into(),
         ));
     }
+    tx.commit().await?;
     Ok(Redirect::to("/seller/lab").into_response())
 }

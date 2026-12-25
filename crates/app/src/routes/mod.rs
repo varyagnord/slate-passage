@@ -30,6 +30,7 @@ pub mod ai;
 pub mod text_routes;
 pub mod auth;
 mod admin_access;
+mod release_policy;
 pub mod blog;
 mod blog_art;
 pub(crate) mod ecosystem;
@@ -383,6 +384,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/security/email",post(staff_email::request).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/security/email/confirm",post(staff_email::confirm).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/security/verify", post(admin_access::verify))
+        .route("/admin/security/releases", get(release_policy::desk).post(release_policy::decide).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/security/administrators", get(admin_access::list).post(admin_access::create).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/security/administrators/{id}", post(admin_access::change).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/security/add-key", post(auth::add_key))
