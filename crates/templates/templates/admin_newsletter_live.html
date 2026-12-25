@@ -1,0 +1,202 @@
+<div id="nl-live-region" class="space-y-5">
+  {% if !flash.is_empty() %}
+  <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900" role="status">
+    {% if flash == "saved" %}Настройки рассылки и расписания сохранены.
+    {% else if flash == "composed" %}Черновик выпуска собран из свежих статей блога и новостей площадки.
+    {% else if flash == "tested" %}Тестовое письмо отправлено на вашу почту администратора.
+    {% else if flash == "sending" %}Выпуск поставлен в очередь отправки. Прогресс обновляется в реальном времени.
+    {% else if flash == "cancelled" %}Выпуск отменён.
+    {% else %}{{ flash }}
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <!-- KPI Cards (Moka L1 cached) -->
+  <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Сводка рассылки">
+    <div class="rounded-xl border border-(--border) bg-white p-4">
+      <p class="text-xs text-(--muted)">Активных подписчиков</p>
+      <p class="mt-1 text-2xl font-bold tabular-nums text-(--ink)">{{ stats.active_total }}</p>
+      <p class="mt-1 text-xs text-emerald-700 tabular-nums">+{{ stats.new_7d }} за 7 дней · ждут Double Opt-In: {{ stats.pending_confirm }}</p>
+    </div>
+    <div class="rounded-xl border border-(--border) bg-white p-4">
+      <p class="text-xs text-(--muted)">По темам (активные)</p>
+      <p class="mt-1 text-lg font-bold tabular-nums text-(--ink)">Блог: {{ stats.active_digest }} · Новости: {{ stats.active_news }}</p>
+      <p class="mt-1 text-xs text-(--muted) tabular-nums">Спрос и Биржа: {{ stats.active_demand }}</p>
+    </div>
+    <div class="rounded-xl border border-(--border) bg-white p-4">
+      <p class="text-xs text-(--muted)">Отправлено / UTM-визиты (30д)</p>
+      <p class="mt-1 text-2xl font-bold tabular-nums text-(--ink)">{{ stats.sent_30d }} <span class="text-sm font-semibold text-(--accent)">/ {{ stats.utm_visits_30d }}</span></p>
+      <p class="mt-1 text-xs text-(--muted)">Переходы в каталог и блог с utm_source=miro_newsletter</p>
+    </div>
+    <div class="rounded-xl border border-(--border) bg-white p-4">
+      <p class="text-xs text-(--muted)">Гигиена базы</p>
+      <p class="mt-1 text-lg font-bold tabular-nums text-(--ink)">Отписки: {{ stats.unsubscribed_total }} · Пауза 90д: {{ stats.paused_total }}</p>
+      <p class="mt-1 text-xs text-(--muted) tabular-nums">Ошибки / жалобы: {{ stats.bounced_total }}</p>
+    </div>
+  </section>
+
+  <!-- Recent Issues with Live SSE Progress & One-Click Preview/Test/Send -->
+  <section class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-(--border) pb-3">
+      <div>
+        <h2 class="text-lg font-bold text-(--ink)">Выпуски рассылки ({{ issues.len() }})</h2>
+        <p class="text-xs text-(--muted)">Каждый выпуск поддерживает RFC 8058 (отписка в 1 клик) и графовые рекомендации модулей под версию CMS подписчика.</p>
+      </div>
+      {% if stats.active_sending_issues > 0 %}
+      <span class="rounded-full bg-blue-50 border border-blue-200 px-3 py-1 text-xs font-semibold text-blue-800">Идёт рассылка ({{ stats.active_sending_issues }}) · Live SSE</span>
+      {% endif %}
+    </div>
+
+    {% if issues.is_empty() %}
+    <p class="py-6 text-center text-sm text-(--muted)">Выпусков пока нет. Нажмите «Собрать дайджест за 7 дней» справа или сверху, чтобы подготовить первый черновик.</p>
+    {% else %}
+    <div class="space-y-3">
+      {% for issue in issues %}
+      <article class="rounded-xl border border-(--border) p-4 space-y-3">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0 flex-1 space-y-1">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-(--muted)">
+              <span class="font-semibold text-(--accent)">{{ issue.kind_label }}</span>
+              <span>·</span>
+              <span class="font-semibold {% if issue.status == "sent" %}text-emerald-700{% else if issue.status == "sending" %}text-blue-700{% else if issue.status == "cancelled" %}text-slate-500{% else %}text-amber-700{% endif %}">{{ issue.status_label }}</span>
+              <span>·</span>
+              <time class="tabular-nums">{{ issue.created_at }}</time>
+              <span>·</span>
+              <span class="tabular-nums">Материалов: {{ issue.items_count }}</span>
+            </div>
+            <h3 class="text-base font-bold text-(--ink)">{{ issue.subject }}</h3>
+            {% if !issue.preheader.is_empty() %}
+            <p class="text-xs text-(--muted)">{{ issue.preheader }}</p>
+            {% endif %}
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <form method="post" action="/admin/newsletter/issues/{{ issue.id }}/test"
+                  hx-post="/admin/newsletter/issues/{{ issue.id }}/test"
+                  hx-target="#nl-live-region"
+                  hx-swap="outerMorph"
+                  hx-disabled-elt="find button">
+              <button type="submit" class="btn text-xs">Тест себе</button>
+            </form>
+            {% if issue.status == "draft" || issue.status == "scheduled" %}
+            <form method="post" action="/admin/newsletter/issues/{{ issue.id }}/send"
+                  hx-post="/admin/newsletter/issues/{{ issue.id }}/send"
+                  hx-target="#nl-live-region"
+                  hx-swap="outerMorph"
+                  hx-disabled-elt="find button">
+              <button type="submit" class="primary-button text-xs">Отправить подписчикам</button>
+            </form>
+            {% endif %}
+            {% if issue.status == "draft" || issue.status == "scheduled" || issue.status == "sending" %}
+            <form method="post" action="/admin/newsletter/issues/{{ issue.id }}/cancel"
+                  hx-post="/admin/newsletter/issues/{{ issue.id }}/cancel"
+                  hx-target="#nl-live-region"
+                  hx-swap="outerMorph"
+                  hx-disabled-elt="find button">
+              <button type="submit" class="btn text-xs text-red-700">Отменить</button>
+            </form>
+            {% endif %}
+          </div>
+        </div>
+
+        {% if issue.target_count > 0 || issue.status == "sending" || issue.status == "sent" %}
+        <div class="space-y-1">
+          <div class="flex items-center justify-between text-xs text-(--muted) tabular-nums">
+            <span>Доставлено: <strong class="text-(--ink)">{{ issue.sent_count }}</strong> из {{ issue.target_count }}{% if issue.failed_count > 0 %} · Ошибок: {{ issue.failed_count }}{% endif %}{% if issue.skipped_count > 0 %} · Пропущено: {{ issue.skipped_count }}{% endif %}</span>
+            <span>{{ issue.progress_pct }}%</span>
+          </div>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+            <div class="h-full rounded-full bg-[#1D4ED8] transition-all" style="width: {{ issue.progress_pct }}%"></div>
+          </div>
+        </div>
+        {% endif %}
+
+        {% if !issue.preview_items.is_empty() %}
+        <details class="text-xs text-(--muted)">
+          <summary class="cursor-pointer font-medium text-(--ink) hover:text-(--accent)">Предпросмотр материалов выпуска ({{ issue.preview_items.len() }})</summary>
+          <ul class="mt-2 space-y-1.5 border-l-2 border-slate-200 pl-3">
+            {% for it in issue.preview_items %}
+            <li>
+              <span class="font-semibold text-(--accent)">[{{ it.kind_label }}]</span>
+              <a href="{{ it.path }}" target="_blank" rel="noopener noreferrer" class="font-medium text-(--ink) hover:underline">{{ it.title }}</a>
+              <span class="text-(--muted)">({{ it.date }})</span>
+            </li>
+            {% endfor %}
+          </ul>
+        </details>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- Placement Conversion Breakdown -->
+  {% if !surfaces.is_empty() %}
+  <section class="rounded-xl border border-(--border) bg-white p-5 space-y-3">
+    <h2 class="text-base font-bold text-(--ink)">Откуда приходят подписчики (точки подсадки)</h2>
+    <div class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+      {% for sf in surfaces %}
+      <div class="rounded-lg border border-(--border) bg-(--surface-warm) px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+        <span class="font-medium text-(--ink) truncate">{{ sf.label }}</span>
+        <span class="tabular-nums text-(--muted)"><strong class="text-emerald-700">{{ sf.active }}</strong> / {{ sf.total }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  <!-- Recent Subscribers -->
+  <section class="rounded-xl border border-(--border) bg-white p-5 space-y-3">
+    <h2 class="text-base font-bold text-(--ink)">Последние подписчики ({{ subscribers.len() }})</h2>
+    {% if subscribers.is_empty() %}
+    <p class="py-4 text-sm text-(--muted)">Подписчиков пока нет — формы подсадки уже активны в блоге, новостях, ЛК и футере.</p>
+    {% else %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs">
+        <thead>
+          <tr class="border-b border-(--border) text-(--muted)">
+            <th class="py-2 pr-3 font-semibold">E-mail</th>
+            <th class="py-2 pr-3 font-semibold">Статус</th>
+            <th class="py-2 pr-3 font-semibold">Темы и частота</th>
+            <th class="py-2 pr-3 font-semibold">Точка входа</th>
+            <th class="py-2 pr-3 font-semibold">Последнее письмо</th>
+            <th class="py-2 font-semibold text-right">Действие</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-(--border)">
+          {% for sub in subscribers %}
+          <tr>
+            <td class="py-2.5 pr-3 font-mono text-(--ink)">
+              {{ sub.email }}
+              {% if sub.has_account %}<span class="ml-1 rounded bg-blue-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-blue-700">ЛК</span>{% endif %}
+            </td>
+            <td class="py-2.5 pr-3 font-semibold">{{ sub.status_label }}</td>
+            <td class="py-2.5 pr-3 text-(--muted)">{{ sub.topics_label }} · {{ sub.cadence_label }}</td>
+            <td class="py-2.5 pr-3 text-(--muted)">{{ sub.source_surface }}</td>
+            <td class="py-2.5 pr-3 tabular-nums text-(--muted)">{{ sub.last_sent_at }}</td>
+            <td class="py-2.5 text-right">
+              {% if sub.status != "complained" %}
+              <form method="post" action="/admin/newsletter/subscribers/{{ sub.id }}/status"
+                    hx-post="/admin/newsletter/subscribers/{{ sub.id }}/status"
+                    hx-target="#nl-live-region"
+                    hx-swap="outerMorph"
+                    class="inline">
+                {% if sub.status == "active" %}
+                <input type="hidden" name="status" value="paused">
+                <button type="submit" class="text-xs font-medium text-amber-700 hover:underline">Пауза</button>
+                {% else %}
+                <input type="hidden" name="status" value="active">
+                <button type="submit" class="text-xs font-medium text-emerald-700 hover:underline">Активировать</button>
+                {% endif %}
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+</div>

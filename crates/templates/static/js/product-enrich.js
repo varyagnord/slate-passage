@@ -5,6 +5,7 @@ const box = document.querySelector('[data-enrich-box]');
 if (box) {
   const form = box.closest('form');
   const trigger = box.querySelector('[data-enrich-run]');
+  const seoTrigger = box.querySelector('[data-seo-rewrite-run]');
   const useAiToggle = box.querySelector('[data-enrich-ai]');
   const statusEl = box.querySelector('[data-enrich-status]');
   const resultEl = box.querySelector('[data-enrich-result]');
@@ -252,4 +253,173 @@ if (box) {
       trigger.disabled = false;
     }
   });
+
+  let previousSeoSnapshot = null;
+
+  const renderSeoRewrite = (data) => {
+    resultEl.replaceChildren();
+    resultEl.hidden = false;
+
+    const approved = data.status === 'approved';
+    const unavailable = data.status === 'unavailable';
+    const badgeText = unavailable
+      ? 'ИИ временно недоступен'
+      : approved
+        ? `Одобрено ИИ-проверкой · ${data.ai_audit_score}/100 · Уникальность ~${data.uniqueness_pct}%`
+        : `Требуется проверка автора · ИИ-аудит ${data.ai_audit_score}/100 · Уникальность ~${data.uniqueness_pct}%`;
+
+    const badge = el(
+      'p',
+      badgeText,
+      approved
+        ? 'text-xs font-semibold text-emerald-800'
+        : unavailable
+          ? 'text-xs font-semibold text-slate-600'
+          : 'text-xs font-semibold text-amber-800',
+    );
+    resultEl.append(badge);
+
+    if (data.ai_audit_verdict) {
+      resultEl.append(el('p', data.ai_audit_verdict, 'text-xs text-(--muted)'));
+    }
+
+    const allIssues = [
+      ...(Array.isArray(data.critical_issues) ? data.critical_issues : []),
+      ...(Array.isArray(data.fact_warnings) ? data.fact_warnings : []),
+      ...(Array.isArray(data.ai_audit_issues) ? data.ai_audit_issues : []),
+    ];
+    if (allIssues.length) {
+      const warnBox = el(
+        'div',
+        '',
+        'rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1',
+      );
+      warnBox.append(el('strong', 'Замечания двойной проверки (сверьте перед сохранением):'));
+      const ul = el('ul', '', 'list-disc pl-4 space-y-0.5');
+      for (const item of allIssues) ul.append(el('li', String(item)));
+      warnBox.append(ul);
+      resultEl.append(warnBox);
+    }
+
+    if (!unavailable && (data.suggested_summary || data.suggested_html)) {
+      const card = el('div', '', 'rounded-lg border border-(--border) bg-white p-3 space-y-2.5 text-sm');
+      if (data.seo_title_hint) {
+        card.append(el('p', `SEO-подсказка заголовка: ${data.seo_title_hint}`, 'text-xs text-(--muted)'));
+      }
+      if (data.suggested_summary) {
+        card.append(el('p', 'Обновлённое краткое описание:', 'font-semibold text-xs text-(--muted)'));
+        card.append(el('p', data.suggested_summary, 'text-sm'));
+      }
+      if (data.suggested_html) {
+        const plainPreview = String(data.suggested_html)
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 700);
+        card.append(el('p', 'Фрагмент переписанного описания (код, медиа и таблицы сохранены):', 'font-semibold text-xs text-(--muted)'));
+        card.append(el('p', plainPreview + (plainPreview.length >= 700 ? '…' : ''), 'text-xs text-slate-700 leading-relaxed'));
+      }
+      if (data.changes_summary) {
+        card.append(el('p', `Что улучшено: ${data.changes_summary}`, 'text-xs text-(--muted)'));
+      }
+
+      const actions = el('div', '', 'flex flex-wrap items-center gap-2 pt-1');
+      const applyBtn = el('button', 'Применить текст в карточку', 'primary-button');
+      applyBtn.type = 'button';
+      const revertBtn = el('button', 'Вернуть исходный текст', 'admin-link');
+      revertBtn.type = 'button';
+      revertBtn.hidden = !previousSeoSnapshot;
+
+      applyBtn.onclick = () => {
+        const sumField = form.querySelector('[name="summary"]');
+        const descField = form.querySelector('#product-html');
+        if (!previousSeoSnapshot) {
+          previousSeoSnapshot = {
+            summary: sumField?.value || '',
+            content: descField?.value || '',
+          };
+        }
+        if (sumField && data.suggested_summary) {
+          sumField.value = data.suggested_summary;
+          sumField.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (descField && data.suggested_html) {
+          descField.value = data.suggested_html;
+          descField.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        statusEl.textContent = 'SEO-текст подставлен в поля карточки. Проверьте результат и нажмите «Сохранить».';
+        statusEl.dataset.tone = 'success';
+        applyBtn.textContent = 'Применено в черновик ✓';
+        revertBtn.hidden = false;
+      };
+
+      revertBtn.onclick = () => {
+        if (!previousSeoSnapshot) return;
+        const sumField = form.querySelector('[name="summary"]');
+        const descField = form.querySelector('#product-html');
+        if (sumField) {
+          sumField.value = previousSeoSnapshot.summary;
+          sumField.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (descField) {
+          descField.value = previousSeoSnapshot.content;
+          descField.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        statusEl.textContent = 'Исходный текст возвращён в форму.';
+        statusEl.dataset.tone = 'info';
+        applyBtn.textContent = 'Применить текст в карточку';
+        revertBtn.hidden = true;
+      };
+
+      actions.append(applyBtn, revertBtn);
+      card.append(actions);
+      resultEl.append(card);
+    }
+  };
+
+  seoTrigger?.addEventListener('click', async () => {
+    const title = form.querySelector('[name="title"]')?.value?.trim() || '';
+    const summary = form.querySelector('[name="summary"]')?.value?.trim() || '';
+    const content = form.querySelector('#product-html')?.value || '';
+    if (title.length < 2) {
+      statusEl.textContent = 'Сначала укажите название модуля.';
+      return;
+    }
+    if (content.trim().length < 40 && summary.length < 25) {
+      statusEl.textContent = 'Добавьте описание модуля, чтобы ИИ смог аккуратно его переработать.';
+      return;
+    }
+    const { builds, php } = getCheckedSpecs();
+    seoTrigger.disabled = true;
+    if (trigger) trigger.disabled = true;
+    statusEl.textContent = 'Проход 1/2: переписываем текст для SEO и проверяем факты через ИИ…';
+    try {
+      const res = await fetch('/seller/imports/seo-rewrite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          summary,
+          content,
+          builds,
+          php,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        statusEl.textContent = data?.error || data?.message || 'Не удалось выполнить SEO-уникализацию.';
+        return;
+      }
+      renderSeoRewrite(data);
+      statusEl.textContent = data.status === 'approved'
+        ? 'Двойная проверка пройдена — сравните вариант и нажмите «Применить».'
+        : 'Готово — проверьте замечания перед применением.';
+    } catch {
+      statusEl.textContent = 'Ошибка соединения при запуске SEO-уникализации.';
+    } finally {
+      seoTrigger.disabled = false;
+      if (trigger) trigger.disabled = false;
+    }
+  });
+
 }

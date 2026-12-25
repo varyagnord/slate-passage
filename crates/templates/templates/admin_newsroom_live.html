@@ -1,0 +1,109 @@
+<div id="nr-live-region" data-newsroom-live data-newsroom-active="{% if stats.has_active %}1{% else %}0{% endif %}">
+  <section class="nr-summary-bar" aria-label="Сводка редакции">
+    <div class="nr-summary-row">
+      <div class="nr-summary-item">
+        <span class="nr-summary-label">Автопилот</span>
+        <strong class="nr-summary-val">{% if c.daily %}Включён · {{ c.hour }}:00 МСК{% else %}На паузе{% endif %}</strong>
+      </div>
+      <div class="nr-summary-item">
+        <span class="nr-summary-label">Дайджест недели</span>
+        <strong class="nr-summary-val">{% if c.digest_weekly %}{{ stats.weekday_label }} · {{ c.hour }}:00 МСК{% else %}Вручную{% endif %}</strong>
+      </div>
+      <div class="nr-summary-item">
+        <span class="nr-summary-label">За 7 дней</span>
+        <span class="nr-summary-metrics tabular-nums">
+          <strong class="nr-metric-ok">{{ stats.drafts_7d }}</strong> черновиков
+          <span aria-hidden="true">·</span>
+          <span>{{ stats.skips_7d }}</span> пропусков
+          <span aria-hidden="true">·</span>
+          <span class="{% if stats.errors_7d > 0 %}nr-metric-err{% endif %}">{{ stats.errors_7d }}</span> ошибок
+        </span>
+      </div>
+    </div>
+    {% if stats.has_active %}
+    <p class="nr-live-note" role="status"><span class="nr-live-dot" aria-hidden="true"></span> Задание выполняется — журнал обновится мгновенно по SSE без перезагрузки.</p>
+    {% endif %}
+  </section>
+
+  <section class="nr-runs-section" aria-labelledby="nr-runs-heading">
+    <div class="nr-runs-head">
+      <h2 id="nr-runs-heading" class="text-lg font-bold">Последние запуски</h2>
+      <div class="nr-runs-tools">
+        <div class="nr-filter-tabs" role="group" aria-label="Фильтр запусков">
+          <button type="button" class="nr-filter-btn is-active" data-run-filter="all">Все</button>
+          <button type="button" class="nr-filter-btn" data-run-filter="ready">Черновики</button>
+          <button type="button" class="nr-filter-btn" data-run-filter="skip">Пропуски</button>
+          <button type="button" class="nr-filter-btn" data-run-filter="error">Ошибки</button>
+        </div>
+        <a href="/admin/newsroom" hx-get="/admin/newsroom" hx-target="#nr-live-region" hx-select="#nr-live-region" hx-swap="outerMorph transition:true" class="admin-link">Обновить</a>
+      </div>
+    </div>
+
+    {% if rows.is_empty() %}
+    <div class="nr-empty">
+      <p>Запусков пока нет. Нажмите «Проверить ленты» или «Создать черновик сейчас» — здесь появятся выбранные первоисточники и результат отбора.</p>
+    </div>
+    {% else %}
+    <div class="nr-run-list" data-run-list>
+      {% for row in rows %}
+      {% if loop.index == 5 %}<details class="nr-earlier-runs"><summary>Предыдущие запуски ({{ rows.len() - 4 }})</summary><div class="nr-earlier-body">{% endif %}
+      <article class="nr-run-card nr-kind-{{ row.status_kind }}" data-run-card data-run-kind="{{ row.status_kind }}">
+        <header class="nr-run-top">
+          <div class="nr-run-meta">
+            <span class="nr-status nr-status-{{ row.status_kind }}">{{ row.status }}</span>
+            <span aria-hidden="true" class="nr-sep">·</span>
+            <time class="tabular-nums">{{ row.time }} МСК</time>
+            {% if !row.stats_line.is_empty() %}
+            <span aria-hidden="true" class="nr-sep">·</span>
+            <span class="tabular-nums">{{ row.stats_line }}</span>
+            {% endif %}
+          </div>
+          {% if !row.draft.is_empty() %}
+          <a class="admin-link nr-draft-link" href="/admin/blog?draft={{ row.draft }}">Открыть черновик →</a>
+          {% endif %}
+        </header>
+
+        {% if !row.summary.is_empty() %}
+        <p class="nr-run-summary">{{ row.summary }}</p>
+        {% endif %}
+
+        {% if !row.selected_sources.is_empty() %}
+        <div class="nr-selected-block">
+          <p class="nr-selected-title">Выбранные первоисточники ({{ row.selected_sources.len() }})</p>
+          <ul class="nr-selected-list">
+            {% for s in row.selected_sources %}
+            <li class="nr-selected-item">
+              <div class="nr-source-line">
+                <a class="nr-source-link" target="_blank" rel="noopener noreferrer" href="{{ s.url }}">{{ s.title }}</a>
+                {% if !s.meta.is_empty() %}<span class="nr-source-meta">{{ s.meta }}</span>{% endif %}
+              </div>
+              {% if !s.quote.is_empty() %}
+              <blockquote class="nr-quote" dir="auto">{{ s.quote }}</blockquote>
+              {% endif %}
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+
+        {% if !row.other_sources.is_empty() %}
+        <details class="nr-other-sources">
+          <summary>{% if row.selected_sources.is_empty() %}Просмотренные источники ({{ row.other_sources.len() }}){% else %}Ещё {{ row.other_sources.len() }} просмотренных источников{% endif %}</summary>
+          <ul class="nr-other-list">
+            {% for s in row.other_sources %}
+            <li>
+              <a class="nr-other-link" target="_blank" rel="noopener noreferrer" href="{{ s.url }}">{{ s.title }}</a>
+              {% if !s.meta.is_empty() %}<span class="nr-source-meta">{{ s.meta }}</span>{% endif %}
+            </li>
+            {% endfor %}
+          </ul>
+        </details>
+        {% endif %}
+      </article>
+      {% if loop.last && loop.index >= 5 %}</div></details>{% endif %}
+      {% endfor %}
+      <p class="nr-empty-filter" data-run-filter-empty hidden>По выбранному фильтру запусков нет.</p>
+    </div>
+    {% endif %}
+  </section>
+</div>

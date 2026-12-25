@@ -1336,6 +1336,22 @@ pub async fn scan_release_by_id(
     .execute(&mut *tx)
     .await?;
 
+    let ocmod_check_status = if report.critical_count > 0 {
+        "error"
+    } else if report.warning_count > 0 {
+        "warn"
+    } else {
+        "ok"
+    };
+    let has_php8_blocker = report
+        .findings
+        .iter()
+        .any(|f| matches!(f.code.as_str(), "php_create_function" | "php_preg_replace_e"));
+    let php_compat: Vec<&str> = if has_php8_blocker {
+        vec!["7.4"]
+    } else {
+        vec!["7.4", "8.1", "8.2", "8.3"]
+    };
     let mut invalidated = false;
     if should_auto_quarantine {
         let block_reason = report.primary_block_reason();
@@ -1344,6 +1360,8 @@ pub async fn scan_release_by_id(
              SET security_scan_status = $2,
                  security_scanned_at = now(),
                  security_scan_notes = $5,
+                 ocmod_check_status = $6,
+                 php_compat = $7,
                  release_status = 'quarantined',
                  quarantine_reason = $3,
                  reviewed_by = COALESCE($4, reviewed_by),
@@ -1355,6 +1373,8 @@ pub async fn scan_release_by_id(
         .bind(&block_reason)
         .bind(triggered_by)
         .bind(&findings_json)
+        .bind(ocmod_check_status)
+        .bind(&php_compat)
         .execute(&mut *tx)
         .await?;
 
@@ -1414,12 +1434,16 @@ pub async fn scan_release_by_id(
             "UPDATE module_releases
              SET security_scan_status = $2,
                  security_scanned_at = now(),
-                 security_scan_notes = $3
+                 security_scan_notes = $3,
+                 ocmod_check_status = $4,
+                 php_compat = $5
              WHERE id = $1",
         )
         .bind(release_id)
         .bind(&report.status)
         .bind(&findings_json)
+        .bind(ocmod_check_status)
+        .bind(&php_compat)
         .execute(&mut *tx)
         .await?;
 

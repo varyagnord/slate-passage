@@ -1,0 +1,67 @@
+{% extends "admin_shell.html" %}
+{% block title %}Промокоды и комплекты — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="desk space-y-6">
+  <div class="desk-heading">
+    <h1 class="text-2xl font-bold tracking-tight">Промокоды площадки и комплекты модулей</h1>
+    <a href="/bundles" target="_blank" rel="noopener" class="btn whitespace-nowrap">Витрина /bundles</a>
+  </div>
+  <section class="rounded-xl border border-(--line) bg-white p-5">
+    <h2 class="text-base font-semibold mb-3">Новый промокод площадки</h2>
+    <form method="post" action="/admin/promos" class="grid gap-3 sm:grid-cols-4 items-end">
+      <label class="text-xs space-y-1"><span>Код</span><input class="field-input w-full font-mono" name="code" required placeholder="OPENCART10"></label>
+      <label class="text-xs space-y-1"><span>Область</span><select class="field-input w-full" name="scope_kind"><option value="all">Вся витрина</option><option value="category">Категория</option><option value="module">Модуль</option></select></label>
+      <label class="text-xs space-y-1"><span>Скидка, %</span><input class="field-input w-full tabular-nums" type="number" name="discount_percent" min="1" max="70" value="10" required></label>
+      <label class="text-xs space-y-1"><span>Лимит активаций</span><input class="field-input w-full tabular-nums" type="number" name="max_uses" min="1"></label>
+      <label class="text-xs space-y-1"><span>Категория</span><select class="field-input w-full" name="category_id"><option value="">—</option>{% for c in categories %}<option value="{{ c.id }}">{{ c.label }}</option>{% endfor %}</select></label>
+      <label class="text-xs space-y-1"><span>Модуль</span><select class="field-input w-full" name="module_id"><option value="">—</option>{% for m in modules %}<option value="{{ m.id }}">{{ m.label }}</option>{% endfor %}</select></label>
+      <label class="text-xs space-y-1"><span>Срок (дней)</span><input class="field-input w-full tabular-nums" type="number" name="days_valid" value="60"></label>
+      <button type="submit" class="primary-button whitespace-nowrap">Создать промокод</button>
+    </form>
+  </section>
+  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="bg-slate-50 text-left text-xs text-(--muted)"><tr><th class="p-3">Код</th><th class="p-3">Область</th><th class="p-3 text-right">Скидка</th><th class="p-3 text-right">Активаций</th><th class="p-3">До</th></tr></thead>
+      <tbody class="divide-y divide-(--line)">
+        {% if promos.is_empty() %}<tr><td colspan="5" class="p-4 text-(--muted)">Промокодов пока нет.</td></tr>{% endif %}
+        {% for p in promos %}<tr class="hover:bg-slate-50/60 transition-colors"><td class="p-3 font-mono font-semibold">{{ p.code }}</td><td class="p-3">{{ p.scope_label }}</td><td class="p-3 text-right tabular-nums">−{{ p.discount_percent }}%</td><td class="p-3 text-right tabular-nums">{{ p.used_count }} / {{ p.max_uses_label }}</td><td class="p-3 text-xs tabular-nums">{{ p.expires_at }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </section>
+  <section class="rounded-xl border border-(--line) bg-white p-5 space-y-4">
+    <h2 class="text-base font-semibold">Комплекты модулей (бандлы)</h2>
+    <form method="post" action="/admin/bundles" class="grid gap-3 sm:grid-cols-4 items-end">
+      <label class="text-xs space-y-1"><span>Slug</span><input class="field-input w-full font-mono" name="slug" required placeholder="seo-pro-pack"></label>
+      <label class="text-xs space-y-1"><span>Название</span><input class="field-input w-full" name="title" required placeholder="SEO-пакет для OpenCart"></label>
+      <label class="text-xs space-y-1"><span>Скидка, %</span><input class="field-input w-full tabular-nums" type="number" name="discount_percent" min="5" max="50" value="15" required></label>
+      <button type="submit" class="btn whitespace-nowrap">Добавить комплект</button>
+    </form>
+    <div id="bundles-list" class="pt-4 border-t border-(--line) divide-y divide-(--line)">
+      {% for b in bundles %}
+      <div class="py-4 first:pt-0 space-y-2">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <div class="font-semibold">{{ b.title }} <span class="text-xs text-emerald-700 tabular-nums">· −{{ b.discount_percent }}%</span></div>
+          <span class="text-xs text-(--muted) tabular-nums">{{ b.final_total_rub }}</span>
+        </div>
+        {% if !b.items.is_empty() %}
+        <ul class="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          {% for it in b.items %}
+          <li class="inline-flex items-center gap-1.5">
+            <span>{{ it.title }}</span>
+            <form method="post" action="/admin/bundles/{{ b.id }}/items/{{ it.module_id }}/remove" hx-post="/admin/bundles/{{ b.id }}/items/{{ it.module_id }}/remove" hx-target="#bundles-list" hx-select="#bundles-list" hx-swap="outerMorph" class="inline">
+              <button type="submit" class="text-red-700 hover:underline" aria-label="Удалить {{ it.title }}">×</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        <form method="post" action="/admin/bundles/{{ b.id }}/items" hx-post="/admin/bundles/{{ b.id }}/items" hx-target="#bundles-list" hx-select="#bundles-list" hx-swap="outerMorph" hx-disabled-elt="find button" class="flex flex-wrap gap-2 items-center">
+          <select class="field-input text-xs" name="module_id" required>{% for m in modules %}<option value="{{ m.id }}">{{ m.label }}</option>{% endfor %}</select>
+          <button type="submit" class="btn text-xs whitespace-nowrap">Добавить модуль</button>
+        </form>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+{% endblock %}

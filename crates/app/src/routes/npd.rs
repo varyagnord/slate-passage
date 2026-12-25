@@ -11,8 +11,8 @@ use axum::{
     Form, Json,
     body::Bytes,
     extract::{Extension, Path, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Redirect, Response},
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::{Html, IntoResponse, Redirect, Response},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -305,14 +305,119 @@ pub async fn receipt(
     }
     let mut tx = s.db.begin().await?;
     // The payment and refund paths also lock orders first.
-    let (order, buyer): (Uuid, Uuid) = sqlx::query_as(
+    let order_job: Option<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT o.id,o.buyer_id FROM orders o
         JOIN npd_receipt_jobs j ON j.order_id=o.id WHERE j.id=$1 FOR UPDATE OF o",
     )
     .bind(task)
     .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(AppError::NotFound)?;
+    .await?;
+    let Some((order, buyer)) = order_job else {
+        let Some((
+            seller_id,
+            fiscal_route,
+            kkt_kind,
+            expected_amount,
+            first_attempt,
+            state,
+            prev_provider_id,
+            prev_fn,
+            prev_fd,
+            prev_fp,
+        )) = sqlx::query_as::<
+            _,
+            (
+                Uuid,
+                String,
+                String,
+                i64,
+                bool,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ),
+        >(
+            "SELECT seller_id, fiscal_route, kkt_kind, amount_kopecks,
+                    first_attempt IS NOT NULL, state,
+                    provider_receipt_id, fiscal_number, document_number, fiscal_sign
+             FROM npd_agent_fee_receipts
+             WHERE id = $1
+             FOR UPDATE",
+        )
+        .bind(task)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Err(AppError::NotFound);
+        };
+        let issuer_inn = crate::services::elba::load_fiscal_config(&mut *tx)
+            .await?
+            .issuer_inn;
+        if fiscal_route != "cloudkassir"
+            || notice.inn.as_deref() != Some(issuer_inn.as_str())
+            || !first_attempt
+            || amount != expected_amount
+            || kkt_kind != notice.kind
+            || notice.account_id.is_some_and(|id| id != seller_id)
+        {
+            return Ok(StatusCode::CONFLICT.into_response());
+        }
+        if state == "confirmed" {
+            let exact = prev_provider_id.as_deref() == Some(notice.id.as_str())
+                && prev_fn.as_deref() == Some(notice.fiscal_number.as_str())
+                && prev_fd.as_deref() == Some(notice.document_number.as_str())
+                && prev_fp.as_deref() == Some(notice.fiscal_sign.as_str());
+            return Ok(if exact {
+                Json(json!({"code":0})).into_response()
+            } else {
+                StatusCode::CONFLICT.into_response()
+            });
+        }
+        let duplicate_provider_id: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1
+                FROM npd_agent_fee_receipts
+                WHERE provider_receipt_id = $1
+                  AND id <> $2
+            )",
+        )
+        .bind(&notice.id)
+        .bind(task)
+        .fetch_one(&mut *tx)
+        .await?;
+        if duplicate_provider_id {
+            return Ok(StatusCode::CONFLICT.into_response());
+        }
+        let updated = sqlx::query(
+            "UPDATE npd_agent_fee_receipts
+             SET state = 'confirmed',
+                 confirmed_at = now(),
+                 provider_receipt_id = $2,
+                 fiscal_number = $3,
+                 document_number = $4,
+                 fiscal_sign = $5,
+                 receipt_url = $6,
+                 last_error = NULL
+             WHERE id = $1
+               AND state <> 'confirmed'",
+        )
+        .bind(task)
+        .bind(&notice.id)
+        .bind(&notice.fiscal_number)
+        .bind(&notice.document_number)
+        .bind(&notice.fiscal_sign)
+        .bind(&notice.url)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if updated != 1 {
+            return Ok(StatusCode::CONFLICT.into_response());
+        }
+        tx.commit().await?;
+        return Ok(Json(json!({"code":0})).into_response());
+    };
     let (operation,kind,expected,first,previous):(String,String,i64,bool,Option<String>)=
         sqlx::query_as("SELECT operation,kind,amount,first_attempt IS NOT NULL,receipt_id FROM npd_receipt_jobs WHERE id=$1 FOR UPDATE")
         .bind(task).fetch_one(&mut *tx).await?;
@@ -423,6 +528,12 @@ pub async fn worker(s: AppState) {
         ticker.tick().await;
         if let Err(error) = process_checks(&s).await {
             tracing::warn!(%error,"Error processing NPD receipt queue");
+        }
+        if let Err(error) = enqueue_missing_agent_fee_receipts(&s).await {
+            tracing::warn!(%error,"Error queueing NPD agent-fee KKT receipts");
+        }
+        if let Err(error) = process_agent_fee_receipts(&s).await {
+            tracing::warn!(%error,"Error dispatching NPD agent-fee KKT receipts");
         }
         if draft_ticks==0 && let Err(error)=sqlx::query("INSERT INTO npd_month_drafts(seller_id,period)
             SELECT DISTINCT seller_id,period FROM npd_tax_positions
@@ -798,11 +909,12 @@ pub async fn fns(
     Ok(Redirect::to(HOME))
 }
 
-type Summary = (String, i16, String, i64, i64, i64, i64, i64, i64);
+type Summary = (String, i16, String, String, i64, i64, i64, i64, i64, i64);
 type Event = (
     String,
     String,
     i16,
+    String,
     String,
     String,
     String,
@@ -811,7 +923,7 @@ type Event = (
     String,
 );
 async fn summaries(s: &AppState, seller: Option<Uuid>) -> Result<Vec<Summary>, AppError> {
-    Ok(sqlx::query_as("SELECT period::text,rate,coalesce(buyer_inn,''),sum(line_total_kopecks)::bigint,sum(refunded)::bigint,
+    Ok(sqlx::query_as("SELECT period::text,rate,coalesce(buyer_inn,''),coalesce(max(nullif(btrim(buyer_name),'')),''),sum(line_total_kopecks)::bigint,sum(refunded)::bigint,
         sum(line_total_kopecks-refunded)::bigint,sum(fee_after_refund)::bigint,sum(remaining)::bigint,
         count(*) FILTER(WHERE needs_attention) FROM (
         SELECT p.*,v.fee_after_refund,v.remaining,EXISTS(SELECT FROM npd_tax_events e WHERE e.item_id=p.item_id
@@ -827,14 +939,95 @@ async fn events(
     period: Option<&str>,
     limit: Option<i64>,
 ) -> Result<Vec<Event>, AppError> {
-    Ok(sqlx::query_as("SELECT e.order_id::text,coalesce(e.period::text,''),e.rate,coalesce(e.buyer_inn,''),
+    Ok(sqlx::query_as("SELECT e.order_id::text,coalesce(e.period::text,''),e.rate,coalesce(e.buyer_inn,''),btrim(coalesce(p.buyer_name,'')),
         e.operation,coalesce(to_char(e.movement_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD HH24:MI:SS'),''),
         e.amount,e.status,coalesce((SELECT i.instruction_id::text FROM payout_allocations i
                   JOIN payout_instruction_status a ON a.id=i.instruction_id AND a.state='executed'
-                  JOIN npd_tax_positions p ON p.item_id=i.item_id WHERE p.item_id=e.item_id ORDER BY i.instruction_id DESC LIMIT 1),'')
-        FROM npd_tax_events e WHERE ($1::uuid IS NULL OR e.seller_id=$1) AND ($2::text IS NULL OR e.period=$2::text::date)
+                  JOIN npd_tax_positions p2 ON p2.item_id=i.item_id WHERE p2.item_id=e.item_id ORDER BY i.instruction_id DESC LIMIT 1),'')
+        FROM npd_tax_events e JOIN npd_tax_positions p ON p.item_id=e.item_id
+        WHERE ($1::uuid IS NULL OR e.seller_id=$1) AND ($2::text IS NULL OR e.period=$2::text::date)
         ORDER BY e.period DESC NULLS FIRST,e.order_id,e.operation NOT LIKE 'sale%',e.movement_at NULLS LAST,e.operation LIMIT $3")
         .bind(seller).bind(period).bind(limit).fetch_all(&s.db).await?)
+}
+
+#[derive(sqlx::FromRow)]
+struct FeeReceiptDbRow {
+    id: Uuid,
+    seller_name: String,
+    seller_inn: String,
+    report_month: String,
+    report_revision: i32,
+    receipt_mode: String,
+    kkt_kind: String,
+    fiscal_route: String,
+    gross_kopecks: i64,
+    fee_kopecks: i64,
+    net_kopecks: i64,
+    amount_kopecks: i64,
+    state: String,
+    fiscal_number: String,
+    document_number: String,
+    fiscal_sign: String,
+    receipt_url: String,
+    manual_evidence: String,
+    last_error: String,
+}
+
+async fn load_fee_receipts(
+    s: &AppState,
+) -> Result<Vec<miropencart_templates::AdminNpdFeeReceiptRow>, AppError> {
+    let rows: Vec<FeeReceiptDbRow> = sqlx::query_as(
+        "SELECT r.id,
+                coalesce(nullif(btrim(sp.legal_name), ''), u.display_name) AS seller_name,
+                r.seller_inn,
+                to_char(r.report_month, 'YYYY-MM') AS report_month,
+                r.report_revision,
+                r.receipt_mode,
+                r.kkt_kind,
+                r.fiscal_route,
+                r.gross_kopecks,
+                r.fee_kopecks,
+                r.net_kopecks,
+                r.amount_kopecks,
+                r.state,
+                coalesce(r.fiscal_number, '') AS fiscal_number,
+                coalesce(r.document_number, '') AS document_number,
+                coalesce(r.fiscal_sign, '') AS fiscal_sign,
+                coalesce(r.receipt_url, '') AS receipt_url,
+                coalesce(r.manual_evidence, '') AS manual_evidence,
+                coalesce(r.last_error, '') AS last_error
+         FROM npd_agent_fee_receipts r
+         JOIN users u ON u.id = r.seller_id
+         LEFT JOIN seller_profiles sp ON sp.user_id = r.seller_id
+         ORDER BY r.created_at DESC
+         LIMIT 100",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| miropencart_templates::AdminNpdFeeReceiptRow {
+            id: r.id.to_string(),
+            seller_name: r.seller_name,
+            seller_inn: r.seller_inn,
+            report_month: r.report_month,
+            report_revision: r.report_revision,
+            receipt_mode: r.receipt_mode,
+            kkt_kind: r.kkt_kind,
+            fiscal_route: r.fiscal_route,
+            gross_kopecks: r.gross_kopecks,
+            fee_kopecks: r.fee_kopecks,
+            net_kopecks: r.net_kopecks,
+            amount_kopecks: r.amount_kopecks,
+            state: r.state,
+            fiscal_number: r.fiscal_number,
+            document_number: r.document_number,
+            fiscal_sign: r.fiscal_sign,
+            receipt_url: r.receipt_url,
+            manual_evidence: r.manual_evidence,
+            last_error: r.last_error,
+        })
+        .collect())
 }
 
 pub async fn admin(
@@ -853,8 +1046,16 @@ pub async fn admin(
         WHERE p.tax_regime='npd' AND p.verified_at IS NOT NULL AND m.status='published' AND m.checkout_ready
           AND NOT m.is_demo AND NOT m.is_free AND m.price_kopecks>0 AND m.protection_type='none' AND m.activation_sku IS NULL
         ORDER BY m.title").fetch_all(&s.db).await?;
-    let (summaries, events) =
-        tokio::try_join!(summaries(&s, None), events(&s, None, None, Some(200)))?;
+    let (summaries, events, fee_receipts, fiscal_cfg) = tokio::try_join!(
+        summaries(&s, None),
+        events(&s, None, None, Some(200)),
+        load_fee_receipts(&s),
+        async {
+            crate::services::elba::load_fiscal_config(&s.db)
+                .await
+                .map_err(AppError::from)
+        },
+    )?;
     let postings = sqlx::query_as(
         "SELECT m.id::text,m.bank,m.direction,m.amount,
         to_char(m.booked_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD'),coalesce(m.document::text,'')
@@ -874,6 +1075,8 @@ pub async fn admin(
         postings,
         kkt: kkt_ready(),
         acquiring: acquiring(&s).is_some(),
+        npd_agent_fee_kkt_mode: fiscal_cfg.npd_agent_fee_kkt_mode,
+        fee_receipts,
     })))
 }
 
@@ -911,6 +1114,7 @@ struct ExportLine {
     period: String,
     rate: i16,
     inn: String,
+    buyer_name: String,
     operation: String,
     stamp: String,
     amount: i64,
@@ -920,6 +1124,30 @@ struct ExportLine {
     acquiring_fee: Option<i64>,
     author_net: Option<i64>,
     sent: i64,
+}
+
+/// RFC 4180 CSV escaping with spreadsheet formula-injection neutralization
+/// for untrusted counterparty text (buyer organization names).
+pub(crate) fn csv_safe_cell(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
+        .collect();
+    let trimmed_start = cleaned.trim_start_matches(|c: char| c.is_whitespace() && c != '\t');
+    let neutralized = if trimmed_start
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t'))
+    {
+        format!("'{cleaned}")
+    } else {
+        cleaned
+    };
+    if neutralized.contains([',', '"', ';', '\t']) || neutralized.starts_with('\'') {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
+    } else {
+        neutralized
+    }
 }
 
 pub async fn export(
@@ -936,7 +1164,7 @@ pub async fn export(
         .execute(&mut *tx)
         .await?;
     let rows: Vec<ExportLine>=sqlx::query_as("SELECT e.order_id::text,e.period::text,e.rate,
-        coalesce(e.buyer_inn,'') AS inn,e.operation,
+        coalesce(e.buyer_inn,'') AS inn,btrim(coalesce(p.buyer_name,'')) AS buyer_name,e.operation,
         coalesce(to_char(e.movement_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD HH24:MI:SS'),'') AS stamp,
         e.amount,e.status,p.line_total_kopecks-p.refunded AS basis,v.fee_after_refund AS fee,
         coalesce(x.acquiring_fee,(SELECT l.acquiring FROM cp_lines l WHERE l.sale=e.order_id AND l.gross=p.line_total_kopecks)) AS acquiring_fee,v.remaining AS author_net,coalesce(t.sent,0) AS sent
@@ -948,22 +1176,22 @@ pub async fn export(
         .bind(seller).bind(&date).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     let mut csv = String::from(
-        "\u{feff}Заказ,Налоговый месяц,Ставка,ИНН покупателя,Операция,Дата МСК,Сумма ₽,Статус ФНС,База после возвратов,Комиссия площадки,Комиссия эквайера,Начислено автору,Выплачено автору\r\n",
+        "\u{feff}Заказ,Налоговый месяц,Ставка,ИНН покупателя,Наименование покупателя,Операция,Дата МСК,Сумма ₽,Статус ФНС,База после возвратов,Комиссия площадки,Комиссия эквайера,Начислено автору,Выплачено автору\r\n",
     );
     for r in rows {
-        // The text cells contain UUIDs, numeric IDs, dates and controlled enums.
         let money = super::cloud_checkout::decimal;
         let _ = write!(
             csv,
-            "{},{},{},{},{},{},{},{}",
-            r.order_id,
-            r.period,
+            "{},{},{},{},{},{},{},{},{}",
+            csv_safe_cell(&r.order_id),
+            csv_safe_cell(&r.period),
             r.rate,
-            r.inn,
-            r.operation,
-            r.stamp,
+            csv_safe_cell(&r.inn),
+            csv_safe_cell(&r.buyer_name),
+            csv_safe_cell(&r.operation),
+            csv_safe_cell(&r.stamp),
             money(r.amount),
-            r.status
+            csv_safe_cell(&r.status)
         );
         if r.operation == "sale" || r.operation.starts_with("sale:") {
             let optional = |v: Option<i64>| v.map(|n| money(n).to_string()).unwrap_or_default();
@@ -991,4 +1219,765 @@ pub async fn export(
         ],
         csv,
     )))
+}
+
+// =========================================================================
+// 54-FZ KKT Agent-Fee Settlement Receipts for self_employed_npd (no IP)
+// =========================================================================
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AgentFeeReceiptDraft {
+    pub receipt_mode: &'static str,
+    pub kkt_kind: &'static str,
+    pub payment_kind: &'static str,
+    pub amount_kopecks: i64,
+    pub body: Value,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_agent_fee_receipt_payload(
+    task_id: Uuid,
+    seller_id: Uuid,
+    seller_legal_type: &str,
+    seller_email: &str,
+    seller_name: &str,
+    report_month: &str,
+    report_revision: i32,
+    fee_kopecks: i64,
+    net_kopecks: i64,
+    kkt_taxation_system: i16,
+    direct_vat_code: Option<i32>,
+    issuer_inn: &str,
+    calculation_place: Option<&str>,
+    mode: &str,
+) -> Option<AgentFeeReceiptDraft> {
+    // CRITICAL 54-FZ INVARIANT: Only self-employed individuals WITHOUT IP status
+    // require a KKT settlement receipt on commission offset / payout.
+    // IP-on-NPD ("ip") and legal entities ("ooo") settle B2B without KKT.
+    if seller_legal_type != "self_employed_npd" {
+        return None;
+    }
+    let money = super::cloud_checkout::decimal;
+    match mode {
+        "provision_income" => {
+            if fee_kopecks <= 0 {
+                return None;
+            }
+            let sum = money(fee_kopecks);
+            let label: String = format!(
+                "Агентское вознаграждение по отчёту агента за {report_month} (v{report_revision})"
+            )
+            .chars()
+            .take(128)
+            .collect();
+            // Own platform revenue — strictly NO AgentSign (1222) or PurveyorData (1224/1226).
+            // Payment form: tag 1217 "provision" (иное встречное предоставление / взаимозачёт).
+            let customer_receipt = json!({
+                "Items": [{
+                    "label": label,
+                    "price": sum,
+                    "quantity": 1,
+                    "amount": sum,
+                    "vat": direct_vat_code,
+                    "method": 4,
+                    "object": 4,
+                    "unitCode": 0
+                }],
+                "isBso": false,
+                "taxationSystem": kkt_taxation_system,
+                "calculationPlace": calculation_place,
+                "isInternetPayment": true,
+                "russiaTimeZone": 2,
+                "email": seller_email,
+                "customerInfo": seller_name,
+                "amounts": {
+                    "provision": sum
+                }
+            });
+            let body = json!({
+                "Inn": issuer_inn,
+                "Type": "Income",
+                "InvoiceId": task_id,
+                "AccountId": seller_id,
+                "CustomerReceipt": customer_receipt
+            });
+            Some(AgentFeeReceiptDraft {
+                receipt_mode: "provision_income",
+                kkt_kind: "Income",
+                payment_kind: "provision",
+                amount_kopecks: fee_kopecks,
+                body,
+            })
+        }
+        "expense_payout" => {
+            // Alternative per FNS letter 29.10.2024 No. ZG-2-20/15925@:
+            // single "Expense" receipt (tag 1054) for net payout to the self-employed individual.
+            if net_kopecks <= 0 {
+                return None;
+            }
+            let sum = money(net_kopecks);
+            let label: String = format!(
+                "Выплата выручки принципалу по отчёту агента за {report_month} (v{report_revision})"
+            )
+            .chars()
+            .take(128)
+            .collect();
+            let customer_receipt = json!({
+                "Items": [{
+                    "label": label,
+                    "price": sum,
+                    "quantity": 1,
+                    "amount": sum,
+                    "vat": Value::Null,
+                    "method": 4,
+                    "object": 4,
+                    "unitCode": 0
+                }],
+                "isBso": false,
+                "taxationSystem": kkt_taxation_system,
+                "calculationPlace": calculation_place,
+                "isInternetPayment": true,
+                "russiaTimeZone": 2,
+                "email": seller_email,
+                "customerInfo": seller_name,
+                "amounts": {
+                    "electronic": sum
+                }
+            });
+            let body = json!({
+                "Inn": issuer_inn,
+                "Type": "Expense",
+                "InvoiceId": task_id,
+                "AccountId": seller_id,
+                "CustomerReceipt": customer_receipt
+            });
+            Some(AgentFeeReceiptDraft {
+                receipt_mode: "expense_payout",
+                kkt_kind: "Expense",
+                payment_kind: "electronic",
+                amount_kopecks: net_kopecks,
+                body,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct AcceptedNpdReportRow {
+    report_version: Uuid,
+    report_id: Uuid,
+    seller_id: Uuid,
+    seller_legal_type: String,
+    seller_inn: String,
+    seller_email: String,
+    seller_name: String,
+    report_month: String,
+    report_month_text: String,
+    report_revision: i32,
+    gross_kopecks: i64,
+    fee_kopecks: i64,
+    net_kopecks: i64,
+}
+
+async fn resolve_agent_fee_route(
+    tx: &mut Tx<'_>,
+    amount_kopecks: i64,
+) -> Result<(&'static str, &'static str), AppError> {
+    if kkt_ready() {
+        return Ok(("cloudkassir", "queued"));
+    }
+    let mspos_active: bool = sqlx::query_scalar(
+        "SELECT coalesce(mode = 'mspos', false) FROM mspos_control LIMIT 1",
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or(false);
+    if mspos_active && (1..=240_000_000).contains(&amount_kopecks) {
+        return Ok(("mspos", "queued"));
+    }
+    Ok(("manual", "manual"))
+}
+
+pub(super) async fn enqueue_agent_fee_receipt_for_version(
+    tx: &mut Tx<'_>,
+    report_version: Uuid,
+    calculation_place: Option<&str>,
+) -> Result<(), AppError> {
+    let fiscal_cfg = crate::services::elba::load_fiscal_config(&mut **tx).await?;
+    if fiscal_cfg.npd_agent_fee_kkt_mode == "manual_off" {
+        return Ok(());
+    }
+    let Some(row) = sqlx::query_as::<_, AcceptedNpdReportRow>(
+        "SELECT r.id AS report_version,
+                r.report_id,
+                r.seller_id,
+                sp.legal_type AS seller_legal_type,
+                sp.inn AS seller_inn,
+                u.email AS seller_email,
+                coalesce(nullif(btrim(sp.legal_name), ''), u.display_name) AS seller_name,
+                r.report_month::text AS report_month,
+                to_char(r.report_month, 'YYYY-MM') AS report_month_text,
+                r.revision AS report_revision,
+                coalesce(sum(ri.gross - ri.refunded), 0)::bigint AS gross_kopecks,
+                coalesce(sum(ri.fee), 0)::bigint AS fee_kopecks,
+                coalesce(sum(ri.amount), 0)::bigint AS net_kopecks
+         FROM current_payout_reports r
+         JOIN seller_profiles sp ON sp.user_id = r.seller_id
+         JOIN users u ON u.id = r.seller_id
+         JOIN payout_report_items ri ON ri.report_version = r.id
+         WHERE r.id = $1
+           AND r.state = 'accepted'
+           AND sp.tax_regime = 'npd'
+           AND sp.legal_type = 'self_employed_npd'
+           AND sp.inn ~ '^[0-9]{12}$'
+         GROUP BY r.id, r.report_id, r.seller_id, sp.legal_type, sp.inn, u.email, sp.legal_name, u.display_name, r.report_month, r.revision",
+    )
+    .bind(report_version)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(());
+    };
+    if row.gross_kopecks <= 0 {
+        return Ok(());
+    }
+    let task_id = Uuid::now_v7();
+    let Some(draft) = build_agent_fee_receipt_payload(
+        task_id,
+        row.seller_id,
+        &row.seller_legal_type,
+        &row.seller_email,
+        &row.seller_name,
+        &row.report_month_text,
+        row.report_revision,
+        row.fee_kopecks,
+        row.net_kopecks,
+        fiscal_cfg.kkt_taxation_system,
+        fiscal_cfg.direct_vat_code,
+        &fiscal_cfg.issuer_inn,
+        calculation_place,
+        &fiscal_cfg.npd_agent_fee_kkt_mode,
+    ) else {
+        return Ok(());
+    };
+    // Guard against double fiscalization when a revised report version (v2+) is accepted
+    // after an earlier revision of the same monthly report already produced a KKT receipt.
+    let prior_revision_receipt: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1
+            FROM npd_agent_fee_receipts prev
+            JOIN payout_report_versions pv ON pv.id = prev.report_version
+            WHERE pv.report_id = $1
+              AND prev.report_version <> $2
+         )",
+    )
+    .bind(row.report_id)
+    .bind(row.report_version)
+    .fetch_one(&mut **tx)
+    .await?;
+    let (fiscal_route, initial_state, initial_error) = if prior_revision_receipt {
+        (
+            "manual",
+            "review",
+            Some("По предыдущей ревизии этого отчёта уже оформлен чек ККТ — сверьте корректировку или возврат и подтвердите вручную."),
+        )
+    } else {
+        let (route, state) = resolve_agent_fee_route(tx, draft.amount_kopecks).await?;
+        (route, state, None)
+    };
+    let inserted = sqlx::query(
+        "INSERT INTO npd_agent_fee_receipts(
+            id, report_version, seller_id, seller_legal_type, seller_inn,
+            report_month, report_revision, receipt_mode, kkt_kind, payment_kind,
+            fiscal_route, gross_kopecks, fee_kopecks, net_kopecks, amount_kopecks,
+            state, body, last_error
+         )
+         VALUES($1,$2,$3,$4,$5,$6::text::date,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+         ON CONFLICT (report_version) DO NOTHING",
+    )
+    .bind(task_id)
+    .bind(row.report_version)
+    .bind(row.seller_id)
+    .bind(&row.seller_legal_type)
+    .bind(&row.seller_inn)
+    .bind(&row.report_month)
+    .bind(row.report_revision)
+    .bind(draft.receipt_mode)
+    .bind(draft.kkt_kind)
+    .bind(draft.payment_kind)
+    .bind(fiscal_route)
+    .bind(row.gross_kopecks)
+    .bind(row.fee_kopecks)
+    .bind(row.net_kopecks)
+    .bind(draft.amount_kopecks)
+    .bind(initial_state)
+    .bind(&draft.body)
+    .bind(initial_error)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if inserted == 1 && fiscal_route == "mspos" {
+        let op = format!("npd_fee:{task_id}");
+        sqlx::query(
+            "INSERT INTO mspos_jobs(npd_fee_receipt_id, operation, kind, amount, body)
+             VALUES($1, $2, $3, $4, $5)
+             ON CONFLICT (npd_fee_receipt_id) DO NOTHING",
+        )
+        .bind(task_id)
+        .bind(op)
+        .bind(draft.kkt_kind)
+        .bind(draft.amount_kopecks)
+        .bind(&draft.body["CustomerReceipt"])
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn enqueue_missing_agent_fee_receipts(s: &AppState) -> Result<(), AppError> {
+    let fiscal_cfg = crate::services::elba::load_fiscal_config(&s.db).await?;
+    if fiscal_cfg.npd_agent_fee_kkt_mode == "manual_off" {
+        return Ok(());
+    }
+    // Check ANY existing receipt for report_version (never re-issue on future policy change).
+    let versions: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT r.id
+         FROM current_payout_reports r
+         JOIN seller_profiles sp ON sp.user_id = r.seller_id
+         WHERE r.state = 'accepted'
+           AND sp.tax_regime = 'npd'
+           AND sp.legal_type = 'self_employed_npd'
+           AND sp.inn ~ '^[0-9]{12}$'
+           AND NOT EXISTS (
+               SELECT 1 FROM npd_agent_fee_receipts f
+               WHERE f.report_version = r.id
+           )
+         ORDER BY r.published_at ASC
+         LIMIT 16",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    for version in versions {
+        let mut tx = s.db.begin().await?;
+        enqueue_agent_fee_receipt_for_version(
+            &mut tx,
+            version,
+            s.config.primary_origin.host_str(),
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+async fn process_agent_fee_receipts(s: &AppState) -> Result<(), AppError> {
+    let (Some(public), Some(secret)) = (
+        ready_secret("NPD_KKT_PUBLIC_ID"),
+        ready_secret("NPD_KKT_API_SECRET"),
+    ) else {
+        return Ok(());
+    };
+    sqlx::query(
+        "UPDATE npd_agent_fee_receipts
+         SET state = 'review',
+             last_error = coalesce(last_error, 'Истекло окно ожидания ответа ОФД (45 мин).')
+         WHERE fiscal_route = 'cloudkassir'
+           AND state IN ('sending', 'accepted')
+           AND first_attempt < now() - interval '45 minutes'",
+    )
+    .execute(&s.db)
+    .await?;
+    for _ in 0..8 {
+        let job: Option<(Uuid, Value)> = sqlx::query_as(
+            "WITH next AS (
+                SELECT id FROM npd_agent_fee_receipts
+                WHERE fiscal_route = 'cloudkassir'
+                  AND state IN ('queued', 'sending')
+                  AND next_attempt <= now()
+                  AND (first_attempt IS NULL OR first_attempt > now() - interval '44 minutes')
+                ORDER BY next_attempt, id
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+             )
+             UPDATE npd_agent_fee_receipts r
+             SET state = 'sending',
+                 first_attempt = coalesce(first_attempt, now()),
+                 next_attempt = now() + interval '2 minutes'
+             FROM next
+             WHERE r.id = next.id
+             RETURNING r.id, r.body",
+        )
+        .fetch_optional(&s.db)
+        .await?;
+        let Some((id, body)) = job else { break };
+        let response = async {
+            s.http
+                .post("https://api.cloudpayments.ru/kkt/receipt")
+                .basic_auth(&public, Some(&secret))
+                .header("X-Request-ID", id.to_string())
+                .timeout(std::time::Duration::from_secs(12))
+                .json(&body)
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await
+        }
+        .await;
+        match response {
+            Ok(data) if data["Success"] == true => {
+                sqlx::query(
+                    "UPDATE npd_agent_fee_receipts
+                     SET state = 'accepted', last_error = NULL
+                     WHERE id = $1 AND state = 'sending'",
+                )
+                .bind(id)
+                .execute(&s.db)
+                .await?;
+            }
+            Ok(data) if data["Success"] == false => {
+                let msg = data["Message"]
+                    .as_str()
+                    .unwrap_or("Касса отклонила чек агентского вознаграждения.");
+                sqlx::query(
+                    "UPDATE npd_agent_fee_receipts
+                     SET state = 'review', last_error = left($2, 400)
+                     WHERE id = $1 AND state = 'sending'",
+                )
+                .bind(id)
+                .bind(msg)
+                .execute(&s.db)
+                .await?;
+            }
+            _ => continue,
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct FeePolicyForm {
+    mode: String,
+}
+
+pub async fn update_fee_policy(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(f): Form<FeePolicyForm>,
+) -> Result<Response, AppError> {
+    super::auth::require_same_origin(&s, &headers)?;
+    let mode = match f.mode.trim() {
+        "provision_income" => "provision_income",
+        "expense_payout" => "expense_payout",
+        "manual_off" => "manual_off",
+        _ => {
+            return Err(bad(
+                "Выберите допустимый режим чека ККТ для расчётов с самозанятыми без ИП.",
+            ));
+        }
+    };
+    let mut tx = s.db.begin().await?;
+    strong(&mut tx, a).await?;
+    sqlx::query(
+        "UPDATE platform_fiscal_config
+         SET npd_agent_fee_kkt_mode = $1,
+             updated_by = $2,
+             updated_at = now()
+         WHERE singleton",
+    )
+    .bind(mode)
+    .bind(a.user_id)
+    .execute(&mut *tx)
+    .await?;
+    super::payouts::audit(
+        &mut tx,
+        a.user_id,
+        "npd_agent_fee_kkt_mode",
+        json!({"mode": mode}),
+    )
+    .await?;
+    tx.commit().await?;
+    if headers.get("hx-request").is_some() {
+        let mut resp = Html(
+            "<p role=\"status\" class=\"rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-900\">Режим фискализации расчётов с самозанятыми без ИП сохранён.</p>",
+        )
+        .into_response();
+        resp.headers_mut()
+            .insert("vary", HeaderValue::from_static("HX-Request"));
+        if let Ok(val) = HeaderValue::from_str(
+            r#"{"adminToast":{"tone":"ok","message":"\u0420\u0435\u0436\u0438\u043c \u0447\u0435\u043a\u0430 \u041a\u041a\u0422 \u0434\u043b\u044f \u041d\u041f\u0414 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d"}}"#,
+        ) {
+            resp.headers_mut().insert("hx-trigger", val);
+        }
+        return Ok(resp);
+    }
+    Ok(Redirect::to("/admin/payouts/npd-register#npd-agent-fee-kkt").into_response())
+}
+
+pub async fn retry_fee_receipt(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Redirect, AppError> {
+    super::auth::require_same_origin(&s, &headers)?;
+    let mut tx = s.db.begin().await?;
+    strong(&mut tx, a).await?;
+    // Strictly allow automated dispatch ONLY for unsent manual rows (first_attempt IS NULL)
+    // to prevent duplicate KKT receipts after an ambiguous timeout on CloudKassir/MSPOS.
+    let Some((kkt_kind, amount_kopecks, body)) = sqlx::query_as::<_, (String, i64, Value)>(
+        "SELECT kkt_kind, amount_kopecks, body
+         FROM npd_agent_fee_receipts
+         WHERE id = $1
+           AND state = 'manual'
+           AND first_attempt IS NULL
+         FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Err(bad(
+            "Повторная отправка доступна только для неотправленных чеков. Для чеков на проверке сверьте ОФД и подтвердите вручную.",
+        ));
+    };
+    let (route, next_state) = resolve_agent_fee_route(&mut tx, amount_kopecks).await?;
+    if route == "manual" {
+        return Err(bad(
+            "Подключите агентскую кассу CloudKassir или активируйте MSPOS-K (до 2 400 000 ₽), либо подтвердите чек вручную.",
+        ));
+    }
+    sqlx::query(
+        "UPDATE npd_agent_fee_receipts
+         SET fiscal_route = $2,
+             state = $3,
+             next_attempt = now(),
+             last_error = NULL
+         WHERE id = $1
+           AND state = 'manual'
+           AND first_attempt IS NULL",
+    )
+    .bind(id)
+    .bind(route)
+    .bind(next_state)
+    .execute(&mut *tx)
+    .await?;
+    if route == "mspos" {
+        let op = format!("npd_fee:{id}");
+        sqlx::query(
+            "INSERT INTO mspos_jobs(npd_fee_receipt_id, operation, kind, amount, body)
+             VALUES($1, $2, $3, $4, $5)
+             ON CONFLICT (npd_fee_receipt_id) DO NOTHING",
+        )
+        .bind(id)
+        .bind(op)
+        .bind(&kkt_kind)
+        .bind(amount_kopecks)
+        .bind(&body["CustomerReceipt"])
+        .execute(&mut *tx)
+        .await?;
+    }
+    super::payouts::audit(
+        &mut tx,
+        a.user_id,
+        "npd_agent_fee_receipt_dispatch",
+        json!({"receipt_id": id, "route": route}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/payouts/npd-register#npd-agent-fee-kkt"))
+}
+
+#[derive(Deserialize)]
+pub struct ManualFeeReceiptConfirm {
+    evidence: String,
+}
+
+pub async fn confirm_fee_receipt(
+    State(s): State<AppState>,
+    Extension(a): Extension<AdminSession>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(f): Form<ManualFeeReceiptConfirm>,
+) -> Result<Redirect, AppError> {
+    super::auth::require_same_origin(&s, &headers)?;
+    let evidence = trusted_ref(&f.evidence)?;
+    let mut tx = s.db.begin().await?;
+    strong(&mut tx, a).await?;
+    let updated = sqlx::query(
+        "UPDATE npd_agent_fee_receipts
+         SET state = 'confirmed',
+             confirmed_at = now(),
+             confirmed_by = $2,
+             manual_evidence = $3,
+             last_error = NULL
+         WHERE id = $1
+           AND state <> 'confirmed'",
+    )
+    .bind(id)
+    .bind(a.user_id)
+    .bind(evidence)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        return Err(bad("Чек не найден или уже подтверждён."));
+    }
+    sqlx::query(
+        "DELETE FROM mspos_jobs
+         WHERE npd_fee_receipt_id = $1
+           AND claimed_at IS NULL",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    super::payouts::audit(
+        &mut tx,
+        a.user_id,
+        "npd_agent_fee_receipt_manual_confirm",
+        json!({"receipt_id": id, "evidence": evidence}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/payouts/npd-register#npd-agent-fee-kkt"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_agent_fee_receipt_payload, csv_safe_cell};
+    use uuid::Uuid;
+
+    #[test]
+    fn agent_fee_receipt_only_applies_to_self_employed_without_ip() {
+        let task = Uuid::nil();
+        let seller = Uuid::nil();
+        for excluded in ["ip", "ooo", "individual_free_only"] {
+            assert!(
+                build_agent_fee_receipt_payload(
+                    task,
+                    seller,
+                    excluded,
+                    "author@example.ru",
+                    "Иванов И.И.",
+                    "2026-11",
+                    1,
+                    15_000,
+                    85_000,
+                    1,
+                    None,
+                    "7700000000",
+                    Some("miropencart.ru"),
+                    "provision_income",
+                )
+                .is_none(),
+                "legal_type={excluded} must never receive a KKT agent-fee receipt"
+            );
+        }
+    }
+
+    #[test]
+    fn provision_income_receipt_uses_tag_1217_without_agent_tags() {
+        let draft = build_agent_fee_receipt_payload(
+            Uuid::nil(),
+            Uuid::nil(),
+            "self_employed_npd",
+            "author@example.ru",
+            "Петров П.П.",
+            "2026-11",
+            2,
+            15_000,
+            85_000,
+            1,
+            None,
+            "7700000000",
+            Some("miropencart.ru"),
+            "provision_income",
+        )
+        .expect("self_employed_npd must get Check #2");
+        assert_eq!(draft.receipt_mode, "provision_income");
+        assert_eq!(draft.kkt_kind, "Income");
+        assert_eq!(draft.payment_kind, "provision");
+        assert_eq!(draft.amount_kopecks, 15_000);
+        assert_eq!(draft.body["Type"], "Income");
+        let receipt = &draft.body["CustomerReceipt"];
+        assert_eq!(receipt["isBso"], false);
+        assert_eq!(receipt["isInternetPayment"], true);
+        assert_eq!(receipt["calculationPlace"], "miropencart.ru");
+        assert_eq!(receipt["russiaTimeZone"], 2);
+        assert_eq!(receipt["amounts"]["provision"], 150.0);
+        assert!(receipt["amounts"].get("electronic").is_none());
+        let item = &receipt["Items"][0];
+        assert_eq!(item["method"], 4);
+        assert_eq!(item["object"], 4);
+        assert_eq!(item["unitCode"], 0);
+        assert!(item.get("AgentSign").is_none());
+        assert!(item.get("PurveyorData").is_none());
+    }
+
+    #[test]
+    fn expense_payout_receipt_follows_fns_2024_letter() {
+        let draft = build_agent_fee_receipt_payload(
+            Uuid::nil(),
+            Uuid::nil(),
+            "self_employed_npd",
+            "author@example.ru",
+            "Петров П.П.",
+            "2026-11",
+            1,
+            15_000,
+            85_000,
+            1,
+            None,
+            "7700000000",
+            Some("miropencart.ru"),
+            "expense_payout",
+        )
+        .expect("expense_payout must build Expense receipt");
+        assert_eq!(draft.receipt_mode, "expense_payout");
+        assert_eq!(draft.kkt_kind, "Expense");
+        assert_eq!(draft.payment_kind, "electronic");
+        assert_eq!(draft.amount_kopecks, 85_000);
+        assert_eq!(draft.body["Type"], "Expense");
+        assert_eq!(draft.body["CustomerReceipt"]["amounts"]["electronic"], 850.0);
+        assert!(draft.body["CustomerReceipt"]["Items"][0].get("AgentSign").is_none());
+    }
+
+    #[test]
+    fn manual_off_disables_automatic_receipt_creation() {
+        assert!(
+            build_agent_fee_receipt_payload(
+                Uuid::nil(),
+                Uuid::nil(),
+                "self_employed_npd",
+                "author@example.ru",
+                "Петров П.П.",
+                "2026-11",
+                1,
+                15_000,
+                85_000,
+                1,
+                None,
+                "7700000000",
+                Some("miropencart.ru"),
+                "manual_off",
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn csv_safe_cell_neutralizes_spreadsheet_formulas_and_quotes() {
+        assert_eq!(
+            csv_safe_cell("=HYPERLINK(\"http://evil\",\"x\")"),
+            "\"'=HYPERLINK(\"\"http://evil\"\",\"\"x\"\")\""
+        );
+        assert_eq!(csv_safe_cell("+1+1"), "\"'+1+1\"");
+        assert_eq!(csv_safe_cell("-2+3"), "\"'-2+3\"");
+        assert_eq!(csv_safe_cell("@SUM(A1)"), "\"'@SUM(A1)\"");
+        assert_eq!(csv_safe_cell("ООО \"Ромашка\", 1"), "\"ООО \"\"Ромашка\"\", 1\"");
+        assert_eq!(csv_safe_cell("\u{00A0}=1+1"), "\"\'\u{00A0}=1+1\"");
+        assert_eq!(csv_safe_cell("ИП Иванов"), "ИП Иванов");
+    }
 }

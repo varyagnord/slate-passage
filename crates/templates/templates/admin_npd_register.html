@@ -80,6 +80,88 @@
     </details>
     {% endif %}
   </section>
+  <section id="npd-agent-fee-kkt" class="surface space-y-4">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="space-y-1">
+        <h2 class="text-xl font-bold">Чеки ККТ по расчётам с самозанятыми без ИП (54-ФЗ)</h2>
+        <p class="text-sm text-(--muted)">При взаимозачёте агентской комиссии с физлицом без статуса ИП (<code>self_employed_npd</code>) площадка пробивает чек ККТ после принятия отчёта агента: либо чек № 2 «Приход» на комиссию с формой оплаты «иное встречное предоставление» (тег 1217, без агентских тегов 1222/1224/1226), либо чек «Расход» (тег 1054) на сумму выплаты по письму ФНС от 29.10.2024 № ЗГ-2-20/15925@. Для ИП на НПД и ООО эта очередь не создаётся.</p>
+      </div>
+    </div>
+    <div id="npd-fee-policy-status" aria-live="polite" class="empty:hidden"></div>
+    <form method="post" action="/admin/payouts/npd-register/fee-policy"
+          hx-post="/admin/payouts/npd-register/fee-policy"
+          hx-target="#npd-fee-policy-status"
+          hx-swap="innerHTML"
+          hx-disable="find button"
+          hx-status:4xx="target:#npd-fee-policy-status swap:innerHTML"
+          hx-status:5xx="target:#npd-fee-policy-status swap:innerHTML"
+          class="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
+      <label class="block text-sm">Режим фискализации расчётов с самозанятыми без ИП
+        <select name="mode" class="field-input mt-1">
+          <option value="provision_income" {% if npd_agent_fee_kkt_mode == "provision_income" %}selected{% endif %}>Чек № 2 «Приход» на комиссию · встречное предоставление (тег 1217)</option>
+          <option value="expense_payout" {% if npd_agent_fee_kkt_mode == "expense_payout" %}selected{% endif %}>Чек «Расход» (тег 1054) на выплату автору · письмо ФНС 29.10.2024 № ЗГ-2-20/15925@</option>
+          <option value="manual_off" {% if npd_agent_fee_kkt_mode == "manual_off" %}selected{% endif %}>Отключено (ручной контроль)</option>
+        </select>
+      </label>
+      <button class="btn-primary">Сохранить режим</button>
+    </form>
+    {% if !fee_receipts.is_empty() %}
+    <div class="staff-table-scroll" tabindex="0" role="region" aria-label="Чеки ККТ на агентское вознаграждение">
+      <table class="table w-full">
+        <thead>
+          <tr>
+            <th scope="col">Отчёт и автор</th>
+            <th scope="col">Схема и маршрут</th>
+            <th scope="col" class="text-right">Сумма чека</th>
+            <th scope="col">Статус ФНС / ОФД</th>
+            <th scope="col">Действие</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in fee_receipts %}
+          <tr>
+            <td><strong>{{ r.report_month }} · v{{ r.report_revision }}</strong><br>{{ r.seller_name }} · ИНН {{ r.seller_inn }}<br><span class="text-xs text-(--muted)">Продажи {{ crate::npd_money(&r.gross_kopecks) }} · комиссия {{ crate::npd_money(&r.fee_kopecks) }} · автору {{ crate::npd_money(&r.net_kopecks) }}</span></td>
+            <td>{% if r.receipt_mode == "provision_income" %}Приход · встречное предоставление (1217){% else %}Расход · выплата принципалу (1054){% endif %}<br><span class="text-xs text-(--muted)">Канал: {% if r.fiscal_route == "cloudkassir" %}CloudKassir{% else if r.fiscal_route == "mspos" %}MSPOS-K{% else %}Вручную{% endif %}</span></td>
+            <td class="text-right tabular-nums"><strong>{{ crate::npd_money(&r.amount_kopecks) }}</strong></td>
+            <td>
+              {% match r.state.as_str() %}
+                {% when "confirmed" %}Подтверждён ОФД
+                {% when "queued" %}В очереди кассы
+                {% when "sending" %}Отправляется в кассу
+                {% when "accepted" %}Принят кассой
+                {% when "manual" %}Ожидает кассу или ручной пробивки
+                {% else %}Требуется проверка
+              {% endmatch %}
+              {% if !r.fiscal_number.is_empty() %}<br><span class="text-xs text-(--muted)">ФН {{ r.fiscal_number }} · ФД {{ r.document_number }} · ФП {{ r.fiscal_sign }}</span>{% endif %}
+              {% if !r.receipt_url.is_empty() %}<br><a class="admin-link text-xs" href="{{ r.receipt_url }}" rel="noopener noreferrer">Открыть чек ОФД</a>{% endif %}
+              {% if !r.manual_evidence.is_empty() %}<br><span class="text-xs text-(--muted)">Подтверждение: {{ r.manual_evidence }}</span>{% endif %}
+              {% if !r.last_error.is_empty() %}<br><span class="text-xs text-amber-900">{{ r.last_error }}</span>{% endif %}
+            </td>
+            <td class="space-y-2">
+              {% if r.state != "confirmed" %}
+              {% if r.state == "manual" %}
+              <form method="post" action="/admin/payouts/npd-register/fee-receipts/{{ r.id }}/retry">
+                <button class="admin-link">Отправить в кассу</button>
+              </form>
+              {% endif %}
+              <details>
+                <summary class="cursor-pointer text-xs">Подтвердить вручную</summary>
+                <form method="post" action="/admin/payouts/npd-register/fee-receipts/{{ r.id }}/confirm" class="mt-2 space-y-2">
+                  <input class="field-input" name="evidence" minlength="4" maxlength="160" placeholder="Номер чека ФД/ФП или ссылка ОФД" required>
+                  <button class="admin-link">Зафиксировать</button>
+                </form>
+              </details>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="text-sm text-(--muted)">Очередь чеков ККТ по отчётам самозанятых без ИП пока пуста. Запись создаётся автоматически в момент принятия отчёта агента.</p>
+    {% endif %}
+  </section>
   <section class="surface space-y-3"><h2 class="text-xl font-bold">Итоги по месяцам</h2>{% include "npd_summaries.html" %}</section>
   <section class="surface space-y-3"><h2 class="text-xl font-bold">Операции</h2>{% include "npd_events.html" %}</section>
 </div>

@@ -14,6 +14,37 @@
     {% if !cover.is_empty() %}<img src="{{ cover }}" alt="" width="1440" height="810" fetchpriority="high" class="w-full aspect-video rounded-2xl object-cover mb-8">{% endif %}
     <div class="prose article-prose max-w-none text-base leading-relaxed sm:text-lg text-slate-800" hx-ignore>{{ content|safe }}</div>
   </article>
+  <!-- Contextual Newsletter Subscription Card (HTMX 4 inline + 1-click upgrade for logged-in users) -->
+  <section aria-labelledby="blog-newsletter-cta" class="surface border border-blue-200 bg-blue-50/50 space-y-3">
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <div>
+        <p class="text-xs font-bold uppercase tracking-wide text-(--accent)">1 письмо в пятницу · без спама</p>
+        <h2 id="blog-newsletter-cta" class="mt-0.5 text-xl font-bold text-(--ink)">Главное по OpenCart, 54-ФЗ и e-commerce — на вашу почту</h2>
+      </div>
+      <div class="flex items-center gap-3 text-xs font-medium">
+        <a href="https://t.me/miropencart" target="_blank" rel="noopener noreferrer" class="text-(--accent) hover:underline">Telegram ↗</a>
+        <a href="/news/rss.xml" class="text-(--muted) hover:text-(--accent) hover:underline">RSS</a>
+      </div>
+    </div>
+    <p class="text-sm text-(--ink-secondary)">Свежие практические статьи блога, новости площадки и 1–2 проверенных модуля под вашу версию OpenCart/ocStore. Отписка именно от новостей — в 1 клик в письме или в ЛК.</p>
+    <div hx-get="/newsletter/me-bar?surface=blog_article" hx-trigger="load" hx-swap="outerHTML">
+      <form method="post" action="/newsletter/subscribe"
+            hx-post="/newsletter/subscribe"
+            hx-swap="outerHTML"
+            class="flex flex-wrap items-center gap-2.5">
+        <input type="hidden" name="source_surface" value="blog_article">
+        <input type="hidden" name="topic_digest_blog" value="1">
+        <input type="hidden" name="topic_site_news" value="1">
+        <input type="text" name="website" value="" tabindex="-1" autocomplete="off" aria-hidden="true" class="hidden">
+        <label class="sr-only" for="nl-blog-article-email">Ваш e-mail</label>
+        <input id="nl-blog-article-email" type="email" name="email" required placeholder="name@shop.ru"
+               class="field-input flex-1 min-w-[220px] bg-white">
+        <button type="submit" class="primary-button">Подписаться на дайджест</button>
+      </form>
+      <p class="mt-2 text-[11px] text-(--muted)">Нажимая «Подписаться», вы даёте согласие на получение новостной рассылки (Double Opt-In, 152-ФЗ / 38-ФЗ). Сервисные письма отписка не затрагивает.</p>
+    </div>
+  </section>
+
   {% if !related_modules.is_empty() %}
   <section aria-labelledby="blog-related-modules" class="surface">
     <h2 id="blog-related-modules" class="text-xl font-bold text-(--ink)">{{ "Связанные модули"|tr }}</h2>
@@ -29,6 +60,35 @@
     </ul>
   </section>
   {% endif %}
+  <section aria-labelledby="blog-ecom-actions" class="surface border border-(--border) bg-(--surface-warm)">
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 id="blog-ecom-actions" class="text-xl font-bold text-(--ink)">{{ "Практические инструменты для вашего магазина"|tr }}</h2>
+      <a class="text-xs font-medium text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/news/rss.xml">RSS {{ "новостей и дайджестов"|tr }} →</a>
+    </div>
+    <p class="mt-1 text-sm text-(--ink-secondary)">{{ "Перейдите от новости к внедрению: готовые решения для OpenCart и ocStore, проверенные специалисты и еженедельные обзоры рынка e-commerce."|tr }}</p>
+    <div class="mt-4 grid gap-3 sm:grid-cols-3">
+      <a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="block rounded-xl border border-(--border) bg-white p-4 transition hover:border-(--accent)">
+        <p class="text-sm font-bold text-(--ink)">{{ "Каталог модулей"|tr }}</p>
+        <p class="mt-1 text-xs leading-relaxed text-(--ink-secondary)">{{ "Оплата, доставка, 54-ФЗ, маркировка, SEO и ускорение OpenCart и ocStore."|tr }}</p>
+      </a>
+      <a href="{{ ""|locale_prefix }}/exchange" hx-preload="mousedown" class="block rounded-xl border border-(--border) bg-white p-4 transition hover:border-(--accent)">
+        <p class="text-sm font-bold text-(--ink)">{{ "Биржа задач"|tr }}</p>
+        <p class="mt-1 text-xs leading-relaxed text-(--ink-secondary)">{{ "Настройка интеграций и доработки магазина под ключ с защитой оплаты."|tr }}</p>
+      </a>
+      <a href="{{ ""|locale_prefix }}/seller/transfer" hx-preload="mousedown" class="block rounded-xl border border-(--border) bg-white p-4 transition hover:border-(--accent)">
+        <p class="text-sm font-bold text-(--ink)">{{ "Перенос модулей авторам"|tr }}</p>
+        <p class="mt-1 text-xs leading-relaxed text-(--ink-secondary)">{{ "Быстрый импорт карточек, ИИ-адаптация под SEO и льготные условия."|tr }}</p>
+      </a>
+    </div>
+    <div class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-(--border) pt-3 text-xs text-(--muted)">
+      <span>{{ "Следите за обновлениями OpenCart и российского e-commerce:"|tr }}</span>
+      <div class="flex flex-wrap gap-3 font-medium">
+        <a class="text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/news">{{ "Лента новостей"|tr }}</a>
+        <a class="text-(--accent) hover:underline" href="/news/dzen.xml">{{ "Дзен RSS"|tr }}</a>
+        <a class="text-(--accent) hover:underline" href="/news/rss.xml">RSS</a>
+      </div>
+    </div>
+  </section>
   {% if !next.is_empty() %}
   <section class="border-t border-(--border) pt-6" aria-labelledby="read-next">
     <h2 id="read-next" class="text-xl font-bold">{{ "Читайте также"|tr }}</h2>

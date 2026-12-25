@@ -21,7 +21,7 @@ pub async fn show(
         return Err(AppError::Forbidden);
     }
     let rows = sqlx::query_as::<_,(Uuid,String,String,i64,String,String,String,String,String)>(
- "SELECT j.id, j.order_id::text,j.kind,j.amount,coalesce(j.proof->>'fd','—'),
+ "SELECT j.id, coalesce(j.order_id::text,j.subscription_job::text,j.npd_fee_receipt_id::text,''),j.kind,j.amount,coalesce(j.proof->>'fd','—'),
  CASE c.result WHEN 'matched' THEN 'ОФД · ФП, сумма и операция совпали' WHEN 'different' THEN 'Расхождение с ОФД' WHEN 'absent' THEN 'В выгрузке ОФД пока нет' ELSE CASE WHEN j.proof IS NULL THEN 'Нет подтверждения кассы'
  WHEN j.ofd_at IS NULL THEN 'Ожидает отправки в ОФД' ELSE 'Касса подтвердила отправку' END END,
  coalesce(r.id::text,''),coalesce(CASE r.problem WHEN 'wrong' THEN 'Ошибка в реквизитах' WHEN 'missing' THEN 'Чек отсутствует' ELSE 'Повторный чек' END || ' · ' || r.reason,''),CASE WHEN r.reviewed_at IS NOT NULL THEN 'Проверено владельцем'
@@ -29,7 +29,7 @@ pub async fn show(
  FROM mspos_jobs j LEFT JOIN fiscal_ofd_check c ON c.job=j.id LEFT JOIN fiscal_review r ON r.job=j.id AND r.dismissed_at IS NULL
  ORDER BY (r.id IS NOT NULL) DESC, (c.result IN ('absent','different')) DESC NULLS LAST, j.created_at DESC LIMIT 100")
  .fetch_all(&s.db).await?.into_iter().map(|(job,order,kind,sum,fd,status,id,reason,stage)| ReviewRow {
- job:job.to_string(),order,kind:if kind=="Income" {"Приход"}else{"Возврат прихода"}.into(),
+ job:job.to_string(),order,kind:match kind.as_str(){"Income"=>"Приход","Expense"=>"Расход",_=>"Возврат прихода"}.into(),
  sum:format!("{}.{:02}",sum/100,sum%100),fd,status,id,reason,stage}).collect();
     Ok(visitor::no_store(HtmlTemplate(FiscalReview { lang, rows })))
 }
@@ -61,7 +61,7 @@ pub async fn save(
     };
     let job:Uuid=sqlx::query_scalar("SELECT j.id FROM mspos_jobs j WHERE j.id=CASE WHEN $2='draft' THEN $1 ELSE (SELECT job FROM fiscal_review WHERE id=$1) END FOR UPDATE")
  .bind(f.id).bind(&f.action).fetch_optional(&mut *tx).await?.ok_or_else(err)?;
-    let snapshot:serde_json::Value=sqlx::query_scalar("SELECT jsonb_build_object('order',order_id,'kind',kind,'amount',amount,'proof',proof,'items',body->'Items','ofd',ofd_at AT TIME ZONE 'UTC') FROM mspos_jobs WHERE id=$1").bind(job).fetch_one(&mut *tx).await?;
+    let snapshot:serde_json::Value=sqlx::query_scalar("SELECT jsonb_build_object('order',coalesce(order_id,subscription_job,npd_fee_receipt_id),'kind',kind,'amount',amount,'proof',proof,'items',body->'Items','ofd',ofd_at AT TIME ZONE 'UTC') FROM mspos_jobs WHERE id=$1").bind(job).fetch_one(&mut *tx).await?;
     let result=match f.action.as_str(){
  "draft" if (12..=500).contains(&f.reason.trim().chars().count()) && matches!(f.problem.as_str(),"missing"|"wrong"|"duplicate") =>
  sqlx::query("INSERT INTO fiscal_review(job,owner_id,reason,problem,snapshot) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
@@ -103,7 +103,7 @@ pub(super) async fn sync(s: &AppState) -> Result<(), AppError> {
         serde_json::from_slice(&out.stdout).map_err(|_| AppError::Forbidden)?;
     sqlx::query("INSERT INTO fiscal_ofd_check(job,result)
  SELECT j.id,CASE WHEN d.fd IS NULL THEN 'absent'
- WHEN d.fp=j.proof->>'fp' AND d.amount=j.amount::text AND d.op=CASE j.kind WHEN 'Income' THEN '1' WHEN 'IncomeReturn' THEN '2' END THEN 'matched'
+ WHEN d.fp=j.proof->>'fp' AND d.amount=j.amount::text AND d.op=CASE j.kind WHEN 'Income' THEN '1' WHEN 'IncomeReturn' THEN '2' WHEN 'Expense' THEN '3' END THEN 'matched'
  ELSE 'different' END
  FROM mspos_jobs j LEFT JOIN jsonb_to_recordset($1) d(fn text,fd text,fp text,amount text,op text)
  ON d.fn=j.proof->>'fn' AND d.fd=j.proof->>'fd'

@@ -1,0 +1,517 @@
+//! Unified operational services (v40):
+//! - Immutable staff audit log (`staff_audit_events`)
+//! - Moka L1 read-only maintenance mode guard
+//! - Real-time health snapshot via `tokio::try_join!`
+//! - Deduplicated owner TG/MAX/Email alert state (`ops_alert_state`)
+//! - PostgreSQL `LISTEN/NOTIFY` live bus (`miro_ops_live`) -> Axum SSE
+//! - CSV formula-injection neutralization
+
+use std::time::{Duration, Instant};
+
+use axum::{
+    extract::{Request, State},
+    http::{Method, StatusCode},
+    middleware::Next,
+    response::{Html, IntoResponse, Response},
+};
+use serde_json::Value;
+use sqlx::postgres::PgListener;
+use uuid::Uuid;
+
+use crate::{
+    services::{chat_hub::OpsEvent, mail, site_flags},
+    state::AppState,
+};
+
+#[derive(Debug, Clone)]
+pub struct HealthProbe {
+    pub db_ok: bool,
+    pub db_latency_ms: u64,
+    pub read_only_mode: bool,
+    pub kkt_stuck_count: i64,
+    pub failed_autopublish_7d: i64,
+    pub failed_newsletter_7d: i64,
+    pub overdue_tickets_count: i64,
+    pub pending_b2b_invoices: i64,
+    pub last_backup_status: String,
+    pub last_backup_at: String,
+    pub last_restore_check_status: String,
+    pub last_restore_check_at: String,
+}
+
+impl HealthProbe {
+    pub fn overall_status(&self) -> &'static str {
+        if !self.db_ok || self.last_restore_check_status == "failed" {
+            "degraded"
+        } else if self.read_only_mode {
+            "maintenance"
+        } else if self.kkt_stuck_count > 0
+            || self.overdue_tickets_count > 5
+            || self.failed_autopublish_7d > 10
+            || self.failed_newsletter_7d > 10
+        {
+            "attention"
+        } else {
+            "operational"
+        }
+    }
+}
+
+/// Neutralizes CSV formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`).
+pub fn csv_safe(raw: &str) -> String {
+    let trimmed = raw.trim_start_matches(' ');
+    let needs_prefix = matches!(
+        trimmed.chars().next(),
+        Some('=' | '+' | '-' | '@' | '\t' | '\r')
+    );
+    let inner = if needs_prefix {
+        format!("'{raw}")
+    } else {
+        raw.to_owned()
+    };
+    let escaped = inner.replace('"', "\"\"");
+    format!("\"{escaped}\"")
+}
+
+/// Append an immutable audit event for any privileged staff mutation.
+#[allow(clippy::too_many_arguments)]
+pub async fn record_audit(
+    db: &sqlx::PgPool,
+    actor_id: Option<Uuid>,
+    actor_label: &str,
+    area: &str,
+    action: &str,
+    target_type: &str,
+    target_id: &str,
+    summary: &str,
+    metadata: Value,
+) {
+    let safe_label: String = actor_label.trim().chars().take(120).collect();
+    let safe_action: String = action.trim().chars().take(80).collect();
+    let safe_type: String = target_type.trim().chars().take(48).collect();
+    let safe_id: String = target_id.trim().chars().take(80).collect();
+    let safe_summary: String = summary.trim().chars().take(500).collect();
+    let _ = sqlx::query(
+        "INSERT INTO staff_audit_events
+            (actor_id, actor_label, area, action, target_type, target_id, summary, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(actor_id)
+    .bind(safe_label)
+    .bind(area)
+    .bind(safe_action)
+    .bind(safe_type)
+    .bind(safe_id)
+    .bind(safe_summary)
+    .bind(metadata)
+    .execute(db)
+    .await;
+}
+
+pub async fn load_read_only_cached(state: &AppState) -> bool {
+    match site_flags::enabled(&state.db, site_flags::READ_ONLY_MAINTENANCE).await {
+        Ok(val) => {
+            state.cache.set_read_only(val);
+            val
+        }
+        Err(_) => state.cache.is_read_only(),
+    }
+}
+
+pub async fn set_read_only_mode(
+    state: &AppState,
+    actor_id: Uuid,
+    actor_label: &str,
+    enabled: bool,
+) -> Result<(), sqlx::Error> {
+    site_flags::save(&state.db, &[(site_flags::READ_ONLY_MAINTENANCE, enabled)]).await?;
+    state.cache.set_read_only(enabled);
+    record_audit(
+        &state.db,
+        Some(actor_id),
+        actor_label,
+        "ops",
+        if enabled {
+            "maintenance_on"
+        } else {
+            "maintenance_off"
+        },
+        "site_settings",
+        site_flags::READ_ONLY_MAINTENANCE,
+        if enabled {
+            "Включён режим тихого обслуживания (Read-Only)"
+        } else {
+            "Выключен режим тихого обслуживания (Read-Only)"
+        },
+        serde_json::json!({ "enabled": enabled }),
+    )
+    .await;
+    state.chat_hub.publish_ops_admin(OpsEvent::Updated {
+        source: "maintenance".into(),
+        entity_id: enabled.to_string(),
+    });
+    Ok(())
+}
+
+/// Axum middleware that gracefully blocks non-essential writes during Read-Only maintenance.
+/// Always allows GET/HEAD/OPTIONS, `/admin/*`, `/auth/*`, `/unsubscribe/*`, `/webhooks/*`, and `/status`.
+pub async fn maintenance_guard(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !state.cache.is_read_only() {
+        return next.run(req).await;
+    }
+    let method = req.method();
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(req).await;
+    }
+    let path = req.uri().path();
+    if path.starts_with("/admin/")
+        || path == "/admin"
+        || path.starts_with("/auth/")
+        || path.starts_with("/unsubscribe/")
+        || path.starts_with("/webhooks/")
+        || path.starts_with("/api/v1/webhooks/")
+        || path == "/status"
+    {
+        return next.run(req).await;
+    }
+    if req
+        .headers()
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|a| a.contains("application/json"))
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "error": "maintenance_read_only",
+                "message": "Площадка на коротком техническом обслуживании. Чтение и скачивания работают, изменения временно приостановлены."
+            })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Html(
+            "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><title>Обслуживание — Мир OpenCart</title></head>\
+             <body style=\"font-family:system-ui,sans-serif;max-width:560px;margin:64px auto;padding:24px;line-height:1.5;color:#111827\">\
+             <h1 style=\"font-size:22px;margin:0 0 8px\">Короткое техническое обслуживание</h1>\
+             <p style=\"color:#4b5563\">Витрина, документация и скачивание лицензий работают как обычно. Изменения и новые заказы временно приостановлены на несколько минут.</p>\
+             <p><a href=\"/status\" style=\"color:#1d4ed8\">Проверить статус сервисов →</a></p></body></html>",
+        ),
+    )
+        .into_response()
+}
+
+/// Collects the complete health snapshot in ONE single PostgreSQL round-trip
+/// (avoids exhausting the pool under concurrent `/admin/ops` + `/status` traffic).
+pub async fn collect_health_snapshot(state: &AppState) -> HealthProbe {
+    let db_start = Instant::now();
+    let row = sqlx::query_as::<_, (i64, i64, i64, i64, i64, String, String, String, String)>(
+        "SELECT
+            (SELECT count(*) FROM npd_agent_fee_receipts
+             WHERE status IN ('queued', 'failed') AND created_at < now() - interval '30 minutes'),
+            (SELECT count(*) FROM autopublish_outbox
+             WHERE status = 'failed' AND updated_at >= now() - interval '7 days'),
+            (SELECT count(*) FROM newsletter_deliveries
+             WHERE status = 'failed' AND created_at >= now() - interval '7 days'),
+            (SELECT count(*) FROM order_support_tickets
+             WHERE status IN ('open', 'waiting_author') AND sla_due_at < now()),
+            (SELECT count(*) FROM b2b_invoices
+             WHERE status = 'issued'),
+            coalesce((SELECT status FROM storage_backup_runs ORDER BY started_at DESC LIMIT 1), 'none'),
+            coalesce((SELECT to_char(coalesce(finished_at, started_at) AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') FROM storage_backup_runs ORDER BY started_at DESC LIMIT 1), '—'),
+            coalesce((SELECT status FROM ops_backup_restore_checks ORDER BY checked_at DESC LIMIT 1), 'none'),
+            coalesce((SELECT to_char(checked_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') FROM ops_backup_restore_checks ORDER BY checked_at DESC LIMIT 1), '—')",
+    )
+    .fetch_one(&state.db)
+    .await;
+    let db_latency_ms = db_start.elapsed().as_millis() as u64;
+    match row {
+        Ok((
+            kkt_stuck,
+            fail_ap,
+            fail_nl,
+            overdue_t,
+            open_b2b,
+            last_backup_status,
+            last_backup_at,
+            last_restore_check_status,
+            last_restore_check_at,
+        )) => HealthProbe {
+            db_ok: true,
+            db_latency_ms,
+            read_only_mode: state.cache.is_read_only(),
+            kkt_stuck_count: kkt_stuck,
+            failed_autopublish_7d: fail_ap,
+            failed_newsletter_7d: fail_nl,
+            overdue_tickets_count: overdue_t,
+            pending_b2b_invoices: open_b2b,
+            last_backup_status,
+            last_backup_at,
+            last_restore_check_status,
+            last_restore_check_at,
+        },
+        Err(_) => HealthProbe {
+            db_ok: false,
+            db_latency_ms,
+            read_only_mode: state.cache.is_read_only(),
+            kkt_stuck_count: 0,
+            failed_autopublish_7d: 0,
+            failed_newsletter_7d: 0,
+            overdue_tickets_count: 0,
+            pending_b2b_invoices: 0,
+            last_backup_status: "none".into(),
+            last_backup_at: "—".into(),
+            last_restore_check_status: "none".into(),
+            last_restore_check_at: "—".into(),
+        },
+    }
+}
+
+/// Moka L1 singleflight cached health snapshot (15-second bucket + instant `ops_epoch` invalidation).
+pub async fn get_health_snapshot_cached(state: &AppState) -> HealthProbe {
+    let bucket = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 15);
+    let key = format!("ops:health:{}:{bucket}", state.cache.ops_epoch());
+    let st = state.clone();
+    match state
+        .cache
+        .get_or_load::<HealthProbe, _, _>(key, |_| 256, move || async move {
+            Ok(collect_health_snapshot(&st).await)
+        })
+        .await
+    {
+        Ok(arc) => (*arc).clone(),
+        Err(_) => collect_health_snapshot(state).await,
+    }
+}
+
+/// Upserts deduplicated alert state; returns true if owner notification should be dispatched now.
+pub async fn upsert_alert_state(
+    db: &sqlx::PgPool,
+    alert_key: &str,
+    severity: &str,
+    title: &str,
+    detail: &str,
+    active: bool,
+) -> bool {
+    if !active {
+        let _ = sqlx::query(
+            "UPDATE ops_alert_state
+             SET resolved_at = coalesce(resolved_at, now()), updated_at = now()
+             WHERE alert_key = $1 AND resolved_at IS NULL",
+        )
+        .bind(alert_key)
+        .execute(db)
+        .await;
+        return false;
+    }
+    let notify: Option<bool> = sqlx::query_scalar(
+        "INSERT INTO ops_alert_state (alert_key, severity, title, detail, last_notified_at, resolved_at, updated_at)
+         VALUES ($1, $2, $3, $4, now(), NULL, now())
+         ON CONFLICT (alert_key) DO UPDATE SET
+            severity = excluded.severity,
+            title = excluded.title,
+            detail = excluded.detail,
+            resolved_at = NULL,
+            updated_at = now(),
+            last_notified_at = CASE
+                WHEN ops_alert_state.last_notified_at IS NULL
+                  OR ops_alert_state.resolved_at IS NOT NULL
+                  OR ops_alert_state.last_notified_at < now() - interval '6 hours'
+                THEN now()
+                ELSE ops_alert_state.last_notified_at
+            END
+         RETURNING (last_notified_at = now())",
+    )
+    .bind(alert_key)
+    .bind(severity)
+    .bind(title)
+    .bind(detail)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    notify.unwrap_or(false)
+}
+
+/// Sends a deduplicated owner alert to Telegram when `OPS_ALERT_TG_BOT_TOKEN` & `OPS_ALERT_TG_CHAT_ID` are set.
+async fn send_owner_tg_alert(title: &str, detail: &str) {
+    let token = std::env::var("OPS_ALERT_TG_BOT_TOKEN").unwrap_or_default();
+    let chat_id = std::env::var("OPS_ALERT_TG_CHAT_ID").unwrap_or_default();
+    let token = token.trim();
+    let chat_id = chat_id.trim();
+    if token.is_empty() || chat_id.is_empty() {
+        return;
+    }
+    static TG_ALERT_HTTP: std::sync::LazyLock<Option<reqwest::Client>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok()
+        });
+    let Some(http) = TG_ALERT_HTTP.as_ref() else {
+        return;
+    };
+    let text = format!("[Мир OpenCart Ops]\n{title}\n{detail}");
+    let url = format!("https://api.telegram.org/bot{token}/sendMessage");
+    if let Err(err) = http
+        .post(&url)
+        .json(&serde_json::json!({ "chat_id": chat_id, "text": text }))
+        .send()
+        .await
+    {
+        tracing::warn!(error_kind = ?err.status(), "ops telegram alert failed");
+    }
+}
+
+/// Dispatches pending buyer release emails claimed with `FOR UPDATE SKIP LOCKED`.
+async fn dispatch_pending_release_emails(state: &AppState) {
+    let Ok(mut tx) = state.db.begin().await else {
+        return;
+    };
+    let rows: Vec<(Uuid, Option<String>, String, String, String)> = sqlx::query_as(
+        "SELECT a.id, u.email, m.title, m.slug, a.version
+         FROM module_release_buyer_alerts a
+         JOIN users u ON u.id = a.buyer_id
+         JOIN modules m ON m.id = a.module_id
+         WHERE a.channel_email
+           AND a.email_sent_at IS NULL
+           AND NOT u.is_anonymized
+           AND u.email IS NOT NULL
+         ORDER BY a.created_at ASC
+         LIMIT 25
+         FOR UPDATE OF a SKIP LOCKED",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap_or_default();
+    if rows.is_empty() {
+        let _ = tx.rollback().await;
+        return;
+    }
+    let mut sent_ids: Vec<Uuid> = Vec::with_capacity(rows.len());
+    for (aid, email_opt, title, slug, version) in rows {
+        let Some(clean) = email_opt.as_deref().and_then(mail::email_address) else {
+            sent_ids.push(aid);
+            continue;
+        };
+        let subject = format!("Вышло обновление {title} v{version}");
+        let body = format!(
+            "Для приобретённого вами модуля «{title}» доступна новая версия v{version}.\r\nСкачать обновление можно в личном кабинете."
+        );
+        let path = format!("/account/updates?module={slug}");
+        if mail::send_plain_notice(&state.config.primary_origin, &clean, &subject, &body, &path)
+            .await
+            .is_ok()
+        {
+            sent_ids.push(aid);
+        }
+    }
+    if !sent_ids.is_empty() {
+        let _ = sqlx::query(
+            "UPDATE module_release_buyer_alerts SET email_sent_at = now() WHERE id = ANY($1)",
+        )
+        .bind(&sent_ids)
+        .execute(&mut *tx)
+        .await;
+    }
+    let _ = tx.commit().await;
+}
+
+/// Background worker: auto-escalates overdue 48h SLA tickets, sends release emails,
+/// and dispatches deduplicated owner health alerts.
+pub async fn worker(state: AppState) {
+    let _ = load_read_only_cached(&state).await;
+    let mut interval = tokio::time::interval(Duration::from_secs(120));
+    loop {
+        interval.tick().await;
+        let _ = crate::services::support_sla::auto_escalate_overdue(&state.db).await;
+        dispatch_pending_release_emails(&state).await;
+        let probe = collect_health_snapshot(&state).await;
+        let alerts = [
+            (
+                "kkt_stuck",
+                "critical",
+                "Застряли чеки ККТ/ОФД",
+                format!("{} чеков в очереди/ошибке более 30 минут", probe.kkt_stuck_count),
+                probe.kkt_stuck_count > 0,
+            ),
+            (
+                "autopublish_errors",
+                "warn",
+                "Ошибки очереди автопубликации",
+                format!("{} ошибок за 7 дней", probe.failed_autopublish_7d),
+                probe.failed_autopublish_7d >= 5,
+            ),
+            (
+                "newsletter_errors",
+                "warn",
+                "Ошибки отправки дайджеста",
+                format!("{} ошибок за 7 дней", probe.failed_newsletter_7d),
+                probe.failed_newsletter_7d >= 5,
+            ),
+            (
+                "backup_restore_failed",
+                "critical",
+                "Не прошла тестовая проверка бэкапа PostgreSQL",
+                format!("Последняя проверка: {}", probe.last_restore_check_at),
+                probe.last_restore_check_status == "failed",
+            ),
+        ];
+        for (key, sev, title, detail, active) in alerts {
+            if upsert_alert_state(&state.db, key, sev, title, &detail, active).await {
+                send_owner_tg_alert(title, &detail).await;
+            }
+        }
+    }
+}
+
+/// PostgreSQL `LISTEN/NOTIFY` listener for `miro_ops_live` -> Axum SSE `/admin/ops/stream`.
+pub async fn live_listener(state: AppState) {
+    loop {
+        if let Ok(mut listener) = PgListener::connect(&state.config.database_url).await
+            && listener.listen("miro_ops_live").await.is_ok()
+        {
+            while let Ok(note) = listener.recv().await {
+                let parsed: Value = serde_json::from_str(note.payload()).unwrap_or(Value::Null);
+                let source = parsed
+                    .get("table")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ops")
+                    .to_owned();
+                let entity_id = parsed
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                state.cache.invalidate_ops();
+                state
+                    .chat_hub
+                    .publish_ops_admin(OpsEvent::Updated { source, entity_id });
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::csv_safe;
+
+    #[test]
+    fn csv_safe_neutralizes_formula_injection() {
+        assert_eq!(csv_safe("=SUM(A1:A2)"), "\"'=SUM(A1:A2)\"");
+        assert_eq!(csv_safe("+79991112233"), "\"'+79991112233\"");
+        assert_eq!(csv_safe("@cmd"), "\"'@cmd\"");
+        assert_eq!(csv_safe("ООО \"Ромашка\""), "\"ООО \"\"Ромашка\"\"\"");
+    }
+}

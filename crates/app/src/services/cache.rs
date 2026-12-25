@@ -296,6 +296,8 @@ pub struct CacheSnapshot {
     pub autopublish_epoch: u64,
     pub video_gateway_epoch: u64,
     pub editorial_epoch: u64,
+    pub newsletter_epoch: u64,
+    pub ops_epoch: u64,
     pub licensing_epoch: u64,
     pub manual_epoch: u64,
     pub license_cache_entries: u64,
@@ -346,9 +348,11 @@ pub struct SiteCache {
     data: Cache<String, DataEntry>,
     search: Cache<String, Bytes>,
     user_counters: Cache<Uuid, UserUnreadCounters>,
+    admin_nav_counts: Cache<Uuid, Bytes>,
     license_verify: Cache<String, Bytes>,
     license_negative: Cache<String, ()>,
     callback_dedupe: Cache<String, ()>,
+    newsletter_throttle: Cache<String, ()>,
     revalidating: [Mutex<HashSet<PageKey>>; REVALIDATE_SHARDS],
     revalidating_count: AtomicUsize,
     page_budget_bytes: u64,
@@ -367,6 +371,9 @@ pub struct SiteCache {
     autopublish_epoch: AtomicU64,
     video_gateway_epoch: AtomicU64,
     editorial_epoch: AtomicU64,
+    newsletter_epoch: AtomicU64,
+    ops_epoch: AtomicU64,
+    read_only_maintenance: std::sync::atomic::AtomicBool,
     licensing_epoch: AtomicU64,
     manual_epoch: AtomicU64,
     // Live telemetry counters surfaced on /admin/health.
@@ -510,6 +517,11 @@ impl SiteCache {
             .build();
 
         // L1 Moka cache for /api/v1/license/verify (5-min TTL + 45s negative cache against brute force)
+        let admin_nav_counts = Cache::builder()
+            .max_capacity(256)
+            .time_to_live(Duration::from_secs(10))
+            .time_to_idle(Duration::from_secs(10))
+            .build();
         let license_verify = Cache::builder().support_invalidation_closures()
             .max_capacity(50_000)
             .time_to_live(Duration::from_secs(300))
@@ -523,15 +535,21 @@ impl SiteCache {
             .max_capacity(20_000)
             .time_to_live(Duration::from_secs(600))
             .build();
+        let newsletter_throttle = Cache::builder()
+            .max_capacity(8_192)
+            .time_to_live(Duration::from_secs(300))
+            .build();
 
         Self {
             pages,
             data,
             search,
             user_counters,
+            admin_nav_counts,
             license_verify,
             license_negative,
             callback_dedupe,
+            newsletter_throttle,
             revalidating: std::array::from_fn(|_| Mutex::new(HashSet::new())),
             revalidating_count: AtomicUsize::new(0),
             page_budget_bytes,
@@ -549,6 +567,9 @@ impl SiteCache {
             autopublish_epoch: AtomicU64::new(1),
             video_gateway_epoch: AtomicU64::new(1),
             editorial_epoch: AtomicU64::new(1),
+            newsletter_epoch: AtomicU64::new(1),
+            ops_epoch: AtomicU64::new(1),
+            read_only_maintenance: std::sync::atomic::AtomicBool::new(false),
             licensing_epoch: AtomicU64::new(1),
             manual_epoch: AtomicU64::new(1),
             page_hits: AtomicU64::new(0),
@@ -654,6 +675,10 @@ impl SiteCache {
         self.editorial_epoch.load(Ordering::Acquire)
     }
 
+    pub fn newsletter_epoch(&self) -> u64 {
+        self.newsletter_epoch.load(Ordering::Acquire)
+    }
+
     pub fn licensing_epoch(&self) -> u64 {
         self.licensing_epoch.load(Ordering::Acquire)
     }
@@ -757,6 +782,40 @@ impl SiteCache {
     pub async fn claim_callback_once(&self, provider: &str, callback_id: &str) -> bool {
         let key = format!("{provider}:{callback_id}");
         self.callback_dedupe.entry(key).or_insert(()).await.is_fresh()
+    }
+
+    /// Returns `true` if a Double Opt-In confirmation email can be dispatched for this address (5-min Moka L1 cooldown).
+    pub async fn allow_newsletter_confirm_send(&self, normalized_email: &str) -> bool {
+        self.newsletter_throttle
+            .entry(normalized_email.to_owned())
+            .or_insert(())
+            .await
+            .is_fresh()
+    }
+
+    pub fn ops_epoch(&self) -> u64 {
+        self.ops_epoch.load(Ordering::Relaxed)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only_maintenance.load(Ordering::Relaxed)
+    }
+
+    pub fn set_read_only(&self, enabled: bool) {
+        self.read_only_maintenance.store(enabled, Ordering::Relaxed);
+        self.ops_epoch.fetch_add(1, Ordering::Relaxed);
+        self.publish_epoch_event("ops");
+    }
+
+    pub fn invalidate_ops(&self) {
+        self.ops_epoch.fetch_add(1, Ordering::Relaxed);
+        self.publish_epoch_event("ops");
+    }
+
+    pub fn invalidate_newsletter(&self) {
+        self.newsletter_epoch.fetch_add(1, Ordering::AcqRel);
+        self.admin_nav_counts.invalidate_all();
+        self.broadcast_scope("newsletter");
     }
 
     pub fn purge_all(&self) {
@@ -924,6 +983,33 @@ impl SiteCache {
         self.user_counters.invalidate(&user_id).await;
     }
 
+    /// Short-TTL (10s) Moka L1 zero-copy JSON cache for /admin/nav-counts sidebar badges.
+    pub async fn get_or_load_admin_nav_counts<F, Fut>(
+        &self,
+        user_id: Uuid,
+        load: F,
+    ) -> Result<Bytes, AppError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<Bytes, AppError>> + Send,
+    {
+        self.admin_nav_counts
+            .try_get_with(user_id, load())
+            .await
+            .map_err(|arc_err| match Arc::try_unwrap(arc_err) {
+                Ok(err) => err,
+                Err(shared) => AppError::Internal(anyhow::anyhow!("{shared}")),
+            })
+    }
+
+    pub async fn invalidate_admin_nav_counts(&self, user_id: Uuid) {
+        self.admin_nav_counts.invalidate(&user_id).await;
+    }
+
+    pub fn invalidate_all_admin_nav_counts(&self) {
+        self.admin_nav_counts.invalidate_all();
+    }
+
     pub async fn invalidate_user_counters_batch(&self, user_ids: &[Uuid]) {
         use futures_util::StreamExt;
         if user_ids.is_empty() {
@@ -1000,11 +1086,13 @@ impl SiteCache {
         self.autopublish_epoch.fetch_add(1, Ordering::AcqRel);
         self.video_gateway_epoch.fetch_add(1, Ordering::AcqRel);
         self.editorial_epoch.fetch_add(1, Ordering::AcqRel);
+        self.newsletter_epoch.fetch_add(1, Ordering::AcqRel);
         self.licensing_epoch.fetch_add(1, Ordering::AcqRel);
         self.pages.invalidate_all();
         self.data.invalidate_all();
         self.search.invalidate_all();
         self.user_counters.invalidate_all();
+        self.admin_nav_counts.invalidate_all();
         self.license_verify.invalidate_all();
         self.license_negative.invalidate_all();
     }
@@ -1060,6 +1148,10 @@ impl SiteCache {
                 self.editorial_epoch.fetch_add(1, Ordering::AcqRel);
                 self.content_epoch.fetch_add(1, Ordering::AcqRel);
             }
+            "newsletter" => {
+                self.newsletter_epoch.fetch_add(1, Ordering::AcqRel);
+                self.admin_nav_counts.invalidate_all();
+            }
             "licensing" => {
                 self.licensing_epoch.fetch_add(1, Ordering::AcqRel);
             }
@@ -1104,6 +1196,7 @@ impl SiteCache {
             autopublish_epoch: self.autopublish_epoch(),
             video_gateway_epoch: self.video_gateway_epoch(),
             editorial_epoch: self.editorial_epoch(),
+            newsletter_epoch: self.newsletter_epoch(),
             licensing_epoch: self.licensing_epoch(),
             manual_epoch: self.manual_epoch(),
             license_cache_entries: self.license_verify.entry_count(),

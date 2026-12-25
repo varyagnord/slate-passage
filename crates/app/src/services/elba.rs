@@ -182,6 +182,7 @@ pub struct PlatformFiscalConfig {
     pub payout_cycle: String,
     pub vat_b2b_strategy: String,
     pub sublicense_extra_fee_bps: i16,
+    pub npd_agent_fee_kkt_mode: String,
 }
 
 impl Default for PlatformFiscalConfig {
@@ -202,6 +203,7 @@ impl Default for PlatformFiscalConfig {
             payout_cycle: "monthly".to_owned(),
             vat_b2b_strategy: "sublicense_direct".to_owned(),
             sublicense_extra_fee_bps: 500,
+            npd_agent_fee_kkt_mode: "provision_income".to_owned(),
         }
     }
 }
@@ -214,7 +216,7 @@ pub async fn load_fiscal_config(
                 default_agent_fee_bps, npd_b2c_rate_pct, npd_b2b_rate_pct,
                 npd_annual_limit_kopecks, usn_vat_threshold_kopecks,
                 agent_report_day, npd_receipt_deadline_day, payout_cycle,
-                vat_b2b_strategy, sublicense_extra_fee_bps
+                vat_b2b_strategy, sublicense_extra_fee_bps, npd_agent_fee_kkt_mode
          FROM platform_fiscal_config
          WHERE singleton",
     )

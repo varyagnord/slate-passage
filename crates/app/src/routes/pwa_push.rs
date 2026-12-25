@@ -1170,6 +1170,31 @@ pub async fn account_notifications(
             devices,
             items,
             unread_count: unread_res.unwrap_or(0),
+            newsletter: {
+                let nl = crate::services::newsletter::load_user_state(&state.db, user.id).await?;
+                match nl {
+                    Some(row) => miropencart_templates::NewsletterAccountView {
+                        has_email: true,
+                        email: row.email,
+                        status: row.status,
+                        topic_digest_blog: row.topic_digest_blog,
+                        topic_site_news: row.topic_site_news,
+                        topic_exchange_demand: row.topic_exchange_demand,
+                        cadence: row.cadence,
+                        confirmed_at: row.confirmed_at.unwrap_or_default(),
+                    },
+                    None => miropencart_templates::NewsletterAccountView {
+                        has_email: user.email.is_some(),
+                        email: user.email.clone().unwrap_or_default(),
+                        status: "none".to_owned(),
+                        topic_digest_blog: false,
+                        topic_site_news: false,
+                        topic_exchange_demand: false,
+                        cadence: "weekly".to_owned(),
+                        confirmed_at: String::new(),
+                    },
+                }
+            },
         }),
     )
         .into_response())

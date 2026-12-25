@@ -66,6 +66,7 @@ pub struct CustomerNotificationsTemplate {
     pub devices: Vec<PushDeviceRow>,
     pub items: Vec<NotifyInboxItemRow>,
     pub unread_count: i64,
+    pub newsletter: crate::newsletter::NewsletterAccountView,
 }
 
 #[derive(Debug, Clone)]

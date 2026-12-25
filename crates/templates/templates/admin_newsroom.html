@@ -1,68 +1,117 @@
 {% extends "admin_shell.html" %}
-{% block title %}Обзор новостей — Редакция{% endblock %}
+{% block title %}Источники и обзоры — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/newsroom-desk.js"|asset }}"></script>{% endblock %}
 {% block admin_content %}
-<div class="desk"><div class="desk-heading"><h1>Источники и обзоры</h1><form method="post" class="flex flex-wrap gap-4">
-<input type="hidden" name="revision" value="{{ revision }}">
-<button name="action" value="preview" class="btn">Собрать обзор</button>
-<button name="action" value="draft" class="primary-button">Подготовить черновик</button>
-</form></div>
-<nav class="desk-links" aria-label="Редакция"><a href="/admin/blog">Статьи</a><a aria-current="page" href="/admin/newsroom">Обзоры</a><a href="/admin/blog/plan">Календарь</a></nav>
-<div class="desk-layout"><div class="desk-story"><p class="mt-2">Только черновики · {% if c.daily %}ежедневно в {{ c.hour }}:00 по Москве{% else %}расписание на паузе{% endif %}</p>
-<p>Обзор проверит источники без написания статьи. Поиск через ИИ расходует токены и при обзоре. Если подходящей новости нет, редакция пропустит выпуск.</p>
-<section class="surface mt-5 space-y-3">
-<div class="flex flex-wrap items-center justify-between"><h2 class="text-xl font-bold">Последние запуски</h2><a href="/admin/newsroom" class="admin-link">Обновить журнал</a></div>
-{% if rows.is_empty() %}<p>Здесь появятся проверенные ссылки и результат отбора.</p>{% endif %}
-{% for row in rows %}
-{% if loop.index == 4 %}<details><summary>Предыдущие запуски</summary>{% endif %}
-<div class="border-t py-3 space-y-2">
-<p><strong>{{ row.status }}</strong> · {{ row.time }} МСК{% if !row.note.is_empty() %} · {{ row.note }}{% endif %}</p>
-{% if !row.draft.is_empty() %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть в редакторе →</a>{% endif %}
-{% if !row.sources.is_empty() %}<details><summary>Источники ({{ row.sources.len() }})</summary>
-{% for s in row.sources %}<p class="py-2 break-words"><a class="admin-link" target="_blank" rel="noopener noreferrer" href="{{ s.0 }}">{{ s.1 }}</a> · {{ s.2 }}</p>{% if !s.3.is_empty() %}<blockquote class="border-l pl-3 text-sm break-words" dir="auto">{{ s.3 }}</blockquote>{% endif %}{% endfor %}</details>{% endif %}
+<div class="desk" data-newsroom-root data-sse-url="/admin/newsroom/stream">
+  <div class="desk-heading">
+    <div>
+      <h1 class="text-2xl font-bold">Источники и обзоры</h1>
+    </div>
+    <form method="post" action="/admin/newsroom" hx-post="/admin/newsroom" hx-swap="none" hx-disabled-elt="find button" class="desk-actions">
+      <input id="nr-revision-actions" type="hidden" name="revision" value="{{ revision }}">
+      <button name="action" value="preview" class="btn" title="Проверит ленты и ссылки без генерации статьи">Проверить ленты</button>
+      <button name="action" value="digest" class="btn" title="Соберёт 4–7 главных событий недели в один черновик">Собрать дайджест недели</button>
+      <button name="action" value="draft" class="primary-button" title="Выберет лучшую новость и подготовит черновик статьи">Создать черновик сейчас</button>
+    </form>
+  </div>
+
+  <nav class="desk-links" aria-label="Редакция">
+    <a href="/admin/blog">Статьи</a>
+    <a aria-current="page" href="/admin/newsroom">Обзоры</a>
+    <a href="/admin/blog/plan">Календарь</a>
+  </nav>
+
+  <div class="desk-layout">
+    <div class="desk-story">
+      {% include "admin_newsroom_live.html" %}
+    </div>
+
+    <div class="desk-inspector">
+      <form method="post" action="/admin/newsroom" hx-post="/admin/newsroom" hx-swap="none" hx-disabled-elt="find button" class="space-y-4 nr-settings-form" data-newsroom-form>
+        <input id="nr-revision-settings" type="hidden" name="revision" value="{{ revision }}">
+        <h2>Настройки выпуска</h2>
+
+        <label class="flex items-start gap-2.5">
+          <input name="daily" type="checkbox" value="true" class="mt-1" {% if c.daily %}checked{% endif %}>
+          <span>Ежедневно готовить один черновик (2600–4800 знаков)</span>
+        </label>
+
+        <label class="flex items-start gap-2.5">
+          <input name="digest_weekly" type="checkbox" value="true" class="mt-1" {% if c.digest_weekly %}checked{% endif %}>
+          <span>Раз в неделю собирать «Итоги недели e-commerce» (4–7 событий)</span>
+        </label>
+
+        <label class="block">
+          День дайджеста
+          <select name="digest_weekday" class="field-input mt-1">
+            <option value="1" {% if c.digest_weekday == 1 %}selected{% endif %}>Понедельник</option>
+            <option value="2" {% if c.digest_weekday == 2 %}selected{% endif %}>Вторник</option>
+            <option value="3" {% if c.digest_weekday == 3 %}selected{% endif %}>Среда</option>
+            <option value="4" {% if c.digest_weekday == 4 %}selected{% endif %}>Четверг</option>
+            <option value="5" {% if c.digest_weekday == 5 %}selected{% endif %}>Пятница</option>
+            <option value="6" {% if c.digest_weekday == 6 %}selected{% endif %}>Суббота</option>
+            <option value="7" {% if c.digest_weekday == 7 %}selected{% endif %}>Воскресенье</option>
+          </select>
+        </label>
+
+        <label class="flex items-start gap-2.5">
+          <input name="covers" type="checkbox" value="true" class="mt-1" {% if c.covers %}checked{% endif %}>
+          <span>Создавать обложку для черновика</span>
+        </label>
+
+        <div class="grid grid-cols-2 gap-3">
+          <label>Час запуска, МСК<input class="field-input mt-1 tabular-nums" required name="hour" type="number" min="0" max="23" value="{{ c.hour }}"></label>
+          <label>Глубина, дней<input class="field-input mt-1 tabular-nums" required name="days" type="number" min="1" max="90" value="{{ c.days }}"></label>
+        </div>
+
+        <details class="border-t border-(--line) pt-3">
+          <summary class="font-semibold">Первоисточники и ленты</summary>
+          <p class="mt-2 text-xs text-(--muted)">Один адрес на строку. Разрешение действует только для указанного домена и пути; страницы без даты пропускаются.</p>
+          <label class="block mt-3">Разрешённые домены и пути без https://<textarea id="nr-rules-field" name="rules" class="field-input mt-1" rows="5" required>{{ c.rules }}</textarea></label>
+          <label class="flex items-start gap-2.5 mt-3"><input type="checkbox" name="follow" value="true" class="mt-1" {% if c.follow %}checked{% endif %}><span>Проверять ссылки из выбранной новости (до 4 переходов)</span></label>
+          <label class="block mt-3">RSS и Atom · до 20 лент<textarea id="nr-feeds-field" name="feeds" class="field-input mt-1" rows="4">{{ c.feeds }}</textarea></label>
+          <div class="mt-3">
+            <button type="submit" name="action" value="preset_ru_ecom" formnovalidate class="btn">Добавить источники РФ e-commerce + OpenCart</button>
+            <p class="text-xs mt-1 text-(--muted)">Дополнит домены и RSS-ленты (ocStore, Хабр E-commerce, Oborot, E-pepper, New Retail, Retail.ru, ФНС, ЦБ, Честный ЗНАК, ЮKassa, СДЭК), не удаляя ваши правила.</p>
+          </div>
+          <label class="block mt-3">Ссылки от редактора · до 15 страниц HTTPS<textarea name="links" class="field-input mt-1" rows="2">{{ c.links }}</textarea></label>
+        </details>
+
+        <details class="border-t border-(--line) pt-3">
+          <summary class="font-semibold">Почта · {% if c.mail %}включена{% else %}выключена{% endif %}</summary>
+          <p class="mt-2 text-xs text-(--muted) break-words">newsroom@miropencart.ru · IMAPS 993. Только чтение ссылок из последних 15 писем за неделю. Письма и вложения не передаются модели.</p>
+          <label class="flex items-center gap-2 mt-3"><input type="checkbox" name="mail" value="true" {% if c.mail %}checked{% endif %}> Получать подборки</label>
+          <label class="block mt-3">Сервер<select name="host" class="field-input mt-1">{% for h in ["mail.master83.ru","imap.yandex.ru","imap.mail.ru"] %}<option {% if c.host.as_str() == *h %}selected{% endif %}>{{ h }}</option>{% endfor %}</select></label>
+          <label class="block mt-3">Адреса отправителей через пробел<input name="senders" class="field-input mt-1" value="{{ c.senders }}"></label>
+          <label class="block mt-3">Пароль приложения<input name="password" class="field-input mt-1" autocomplete="new-password" type="password" placeholder="{% if password %}Сохранён{% else %}Не задан{% endif %}"></label>
+          {% if password %}<label class="flex items-center gap-2 mt-2"><input name="forget_password" type="checkbox"> Удалить пароль</label>{% endif %}
+        </details>
+
+        <details class="border-t border-(--line) pt-3">
+          <summary class="font-semibold">Поиск · {% if c.web %}EasyTokens {% endif %}{% if c.yandex %}Яндекс{% endif %}{% if !c.web && !c.yandex %}выключен{% endif %}</summary>
+          <label class="flex items-start gap-2.5 mt-3"><input type="checkbox" name="plan_query" value="true" class="mt-1" {% if c.plan_query %}checked{% endif %}><span>Поручить редактору ИИ уточнять запрос перед поиском</span></label>
+          <p class="text-xs text-(--muted) mt-1">Модель уточнит тему, выберет материал и подготовит текст. Поиск выполнят включённые сервисы ниже.</p>
+          <label class="block mt-3">Публичный запрос без персональных данных<textarea name="query" class="field-input mt-1" rows="3">{{ c.query }}</textarea></label>
+          <label class="flex items-center gap-2 mt-3"><input type="checkbox" name="web" value="true" {% if c.web %}checked{% endif %}> Поиск EasyTokens</label>
+          <p class="text-xs text-(--muted)">До двух поисковых запросов на выпуск.</p>
+          <label class="flex items-center gap-2 mt-3"><input type="checkbox" name="yandex" value="true" {% if c.yandex %}checked{% endif %}> Yandex Search API · по тарифу сервиса</label>
+          <label class="block mt-3">Идентификатор каталога<input class="field-input mt-1" name="folder" value="{{ c.folder }}"></label>
+          <label class="block mt-3">Ключ поиска<input type="password" name="key" class="field-input mt-1" autocomplete="new-password" placeholder="{% if key %}Сохранён{% else %}Не задан{% endif %}"></label>
+          {% if key %}<label class="flex items-center gap-2 mt-2"><input name="forget_key" type="checkbox"> Удалить ключ</label>{% endif %}
+        </details>
+
+        <details class="border-t border-(--line) pt-3">
+          <summary class="font-semibold">Как отбирать темы и писать</summary>
+          <label class="block mt-3">Дополнение к общим правилам блога<textarea name="instructions" rows="6" class="field-input mt-1">{{ c.instructions }}</textarea></label>
+          <a class="admin-link mt-2 inline-block" href="/admin/ai">Модель для редакции и лимиты →</a>
+        </details>
+
+        <div class="desk-save-bar">
+          <span class="desk-dirty-note" data-dirty-note hidden>Есть несохранённые изменения</span>
+          <button name="action" value="save" class="primary-button w-full">Сохранить настройки</button>
+        </div>
+      </form>
+    </div>
+  </div>
 </div>
-{% if loop.last && loop.index >= 4 %}</details>{% endif %}
-{% endfor %}
-</section>
-</div><div class="desk-inspector"><form method="post" class="space-y-5">
-<input type="hidden" name="revision" value="{{ revision }}">
-<h2 class="text-xl font-bold">Ежедневный выпуск</h2>
-<label class="flex items-center gap-2"><input name="daily" type="checkbox" value="true" {% if c.daily %}checked{% endif %}> Ежедневно готовить один черновик</label>
-<label class="block"><input type="checkbox" name="covers" value="true" {% if c.covers %}checked{% endif %}> Готовить обложки к новым ИИ-черновикам блога</label>
-<p class="text-sm">Иллюстрация появится в редакторе. Перед публикацией проверьте её и нажмите «Выбрать обложку».</p>
-<p class="text-sm">После запуска расписания сегодняшнее задание может начаться сразу, если указанное время уже прошло. Черновики получит администратор, сохранивший настройки.</p>
-<div class="grid gap-4 ">
-<label>Час запуска, Москва<input class="field-input mt-2" required name="hour" type="number" min="0" max="23" value="{{ c.hour }}"></label>
-<label>Глубина поиска, дней<input class="field-input mt-2" required name="days" type="number" min="1" max="90" value="{{ c.days }}"></label></div>
-<details><summary class="font-bold">Первоисточники и ленты</summary>
-<p class="mt-3">Один адрес на строку. Разрешение действует только для указанного домена и пути. Страницы без проверяемой даты и ссылки вне списка пропускаются.</p>
-<label class="block mt-3">Разрешённые домены и пути без https://<textarea name="rules" class="field-input mt-2" rows="5" required>{{ c.rules }}</textarea></label>
-<label class="block mt-3"><input type="checkbox" name="follow" value="true" {% if c.follow %}checked{% endif %}> Проверять ссылки из выбранной новости</label>
-<p class="text-sm">До четырёх ссылок из текста на другие разрешённые сайты. Один переход в глубину. В заметку попадёт только источник с датой и подтверждением события.</p>
-<label class="block mt-3">RSS и Atom · до 20 лент<textarea name="feeds" class="field-input mt-2" rows="3">{{ c.feeds }}</textarea></label>
-<label class="block mt-3">Ссылки от редактора · до 15 страниц HTTPS<textarea name="links" class="field-input mt-2" rows="2">{{ c.links }}</textarea></label>
-</details>
-<details><summary class="font-bold">Почта · {% if c.mail %}включена{% else %}выключена{% endif %}</summary>
-<p class="mt-3 break-words">newsroom@miropencart.ru · IMAPS 993. Только чтение ссылок из последних 15 писем за неделю. Письма и вложения не передаются модели.</p>
-<label class="block mt-3"><input type="checkbox" name="mail" value="true" {% if c.mail %}checked{% endif %}> Получать подборки</label>
-<label class="block mt-3">Сервер<select name="host" class="field-input">{% for h in ["mail.master83.ru","imap.yandex.ru","imap.mail.ru"] %}<option {% if c.host.as_str() == *h %}selected{% endif %}>{{ h }}</option>{% endfor %}</select></label>
-<label class="block mt-3">Адреса отправителей через пробел<input name="senders" class="field-input" value="{{ c.senders }}"></label>
-<label class="block mt-3">Пароль приложения<input name="password" class="field-input" autocomplete="new-password" type="password" placeholder="{% if password %}Сохранён{% else %}Не задан{% endif %}"></label>
-{% if password %}<label><input name="forget_password" type="checkbox"> Удалить пароль</label>{% endif %}
-</details>
-<details><summary class="font-bold">Поиск · {% if c.web %}EasyTokens {% endif %}{% if c.yandex %}Яндекс{% endif %}{% if !c.web && !c.yandex %}выключен{% endif %}</summary>
-<label class="block mt-3"><input type="checkbox" name="plan_query" value="true" {% if c.plan_query %}checked{% endif %}> Поручить редактору ИИ уточнять запрос перед поиском</label>
-<p class="text-sm">Модель из раздела «Модели ИИ» уточнит тему, выберет материал и подготовит текст. Поиск выполнят включённые ниже сервисы. Письма для этого не нужны.</p>
-<label class="block mt-3">Публичный запрос без персональных данных<textarea name="query" class="field-input">{{ c.query }}</textarea></label>
-<label class="block mt-3"><input type="checkbox" name="web" value="true" {% if c.web %}checked{% endif %}> Поиск EasyTokens</label><p class="text-sm">Сначала ищем по публичному запросу, после отбора уточняем по заголовку первоисточника. До двух поисковых запросов на выпуск.</p>
-<label class="block mt-3"><input type="checkbox" name="yandex" value="true" {% if c.yandex %}checked{% endif %}> Yandex Search API · по тарифу сервиса</label>
-<label class="block mt-3">Идентификатор каталога<input class="field-input" name="folder" value="{{ c.folder }}"></label>
-<label class="block mt-3">Ключ поиска<input type="password" name="key" class="field-input" autocomplete="new-password" placeholder="{% if key %}Сохранён{% else %}Не задан{% endif %}"></label>
-{% if key %}<label><input name="forget_key" type="checkbox"> Удалить ключ</label>{% endif %}
-</details>
-<details><summary class="font-bold">Как отбирать темы и писать</summary>
-<label class="block mt-3">Дополнение к общим правилам блога<textarea name="instructions" rows="6" class="field-input">{{ c.instructions }}</textarea></label>
-<a class="admin-link" href="/admin/ai">Модель для редакции и лимиты →</a>
-</details>
-<button name="action" value="save" class="primary-button">Сохранить настройки</button>
-</form>
-</div></div></div>{% endblock %}
+{% endblock %}

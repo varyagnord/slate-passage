@@ -78,16 +78,19 @@
     <a class="staff-brand" href="/admin"><img src="{{ "/static/brand.svg"|asset }}" width="36" height="36" alt=""> <span>Мир OpenCart<small>Управление площадкой</small></span></a>
     <nav aria-label="Управление площадкой">
       {% for group in staff_nav_groups %}
-      <section class="staff-nav-group"><h2>{{ group.label }}</h2>
-        {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth" && link.path != "/admin/storage") %}<a class="staff-nav-link" href="{{ link.path }}" hx-preload="mousedown"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
-      </section>
+      <details class="staff-nav-group" data-nav-group="{{ group.label }}" open>
+        <summary class="staff-nav-heading"><span>{{ group.label }}</span><svg class="staff-nav-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+        <div class="staff-nav-list">
+        {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth" && link.path != "/admin/storage") %}<a class="staff-nav-link" href="{{ link.path }}" hx-preload="mousedown"{% if link.path==section %} aria-current="page"{% endif %}><svg class="staff-nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ link.icon }}"/></svg><span class="staff-nav-text">{{ link.label }}</span><span class="staff-nav-count" data-nav-badge="{{ link.path }}" hidden></span></a>{% endif %}{% endfor %}
+        </div>
+      </details>
       {% endfor %}
     </nav>
   </aside>
   <dialog id="staff-menu" class="staff-drawer" aria-labelledby="staff-menu-heading">
     <div class="staff-dialog-head"><h2 id="staff-menu-heading">Разделы админки</h2><form method="dialog"><button class="admin-link" autofocus>Закрыть</button></form></div>
     {% for group in staff_nav_groups %}<section class="staff-nav-group"><h3>{{ group.label }}</h3>
-      {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth" && link.path != "/admin/storage") %}<a class="staff-nav-link" href="{{ link.path }}" hx-preload="mousedown"{% if link.path==section %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endif %}{% endfor %}
+      {% for link in group.links %}{% if staff_owner || (link.path != "/admin/payouts" && link.path != "/admin/growth" && link.path != "/admin/storage") %}<a class="staff-nav-link" href="{{ link.path }}" hx-preload="mousedown"{% if link.path==section %} aria-current="page"{% endif %}><svg class="staff-nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ link.icon }}"/></svg><span class="staff-nav-text">{{ link.label }}</span><span class="staff-nav-count" data-nav-badge="{{ link.path }}" hidden></span></a>{% endif %}{% endfor %}
     </section>{% endfor %}
     <a class="admin-link" href="/">Открыть сайт ↗</a>
   </dialog>

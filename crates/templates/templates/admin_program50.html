@@ -1,0 +1,145 @@
+{% extends "admin_shell.html" %}
+{% block title %}Программа первых 50 авторов и тест-каналы — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="max-w-6xl space-y-8">
+  <header class="flex flex-wrap items-start justify-between gap-4 border-b border-(--border) pb-4">
+    <div>
+      <a href="/admin/growth" class="text-xs font-medium text-(--accent) hover:underline">← Рост маркетплейса</a>
+      <h1 class="mt-1 text-3xl font-bold tracking-tight text-(--ink)">Программа первых 50 авторов (GR-05)</h1>
+      <p class="mt-1.5 text-sm text-(--muted)">
+        Занято слотов: <span class="font-mono tabular-nums font-semibold text-(--ink)">{{ used_slots }}</span> · Осталось: <span class="font-mono tabular-nums font-semibold text-(--ink)">{{ remaining_slots }}</span> · Ступени комиссии: 5% (90 дн.) → 10% (9 мес.) → базовый тариф
+      </p>
+    </div>
+    <form method="post" action="/admin/autopublish/test-rollout">
+      <button type="submit" class="home-cta-secondary whitespace-nowrap shrink-0">
+        Прогон тест-каналов ({{ test_channel_count }})
+      </button>
+    </form>
+  </header>
+
+  {% if !notice.is_empty() %}
+  <div class="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-950" role="status">
+    {% if notice == "enrolled" %}Автор включён в программу первых 50, ступени 5% и 10% записаны в расписание комиссий.
+    {% else if notice == "status_updated" %}Статус слота обновлён.
+    {% else if notice == "test_rollout_ok" %}Контрольная проверка изолированных тестовых каналов выполнена и записана в журнал.
+    {% else %}{{ notice }}
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <section aria-labelledby="enroll-heading" class="border border-(--border) rounded-lg p-5 space-y-4">
+    <h2 id="enroll-heading" class="text-lg font-bold text-(--ink)">Подключить автора к программе</h2>
+    {% if candidate_sellers.is_empty() %}
+    <p class="text-sm text-(--muted)">Все одобренные авторы уже участвуют в программе или пока нет новых заявок.</p>
+    {% else %}
+    <form method="post" action="/admin/authors/program50/enroll" class="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+      <div class="md:col-span-5">
+        <label for="seller_id" class="block text-xs font-medium text-(--muted) mb-1">Одобренный автор</label>
+        <select id="seller_id" name="seller_id" required class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+          {% for (sid, sname) in candidate_sellers %}
+          <option value="{{ sid }}">{{ sname }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="md:col-span-3">
+        <label for="referral_cap_bps" class="block text-xs font-medium text-(--muted) mb-1">Потолок реферала (bps)</label>
+        <input id="referral_cap_bps" name="referral_cap_bps" type="number" min="0" max="10000" value="5000" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="md:col-span-4">
+        <label for="notes" class="block text-xs font-medium text-(--muted) mb-1">Основание / заметка</label>
+        <input id="notes" name="notes" type="text" maxlength="500" placeholder="Личное приглашение, перенос 10+ модулей" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+      </div>
+      <div class="md:col-span-12 flex justify-end">
+        <button type="submit" class="home-cta-primary whitespace-nowrap shrink-0">Выдать слот и активировать 5% / 10%</button>
+      </div>
+    </form>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="slots-heading" class="space-y-3">
+    <h2 id="slots-heading" class="text-xl font-bold tracking-tight">Участники программы</h2>
+    {% if slots.is_empty() %}
+    <div class="border border-(--border) rounded-lg p-6 text-sm text-(--muted)">
+      Пока ни один слот не выдан. Выберите автора выше, чтобы активировать льготную шкалу.
+    </div>
+    {% else %}
+    <div class="overflow-x-auto border border-(--border) rounded-lg">
+      <table class="w-full text-sm border-collapse">
+        <thead>
+          <tr class="border-b border-(--border) text-left text-xs text-(--muted)">
+            <th class="px-4 py-2.5 font-medium">Слот</th>
+            <th class="px-4 py-2.5 font-medium">Автор</th>
+            <th class="px-4 py-2.5 font-medium">Этап</th>
+            <th class="px-4 py-2.5 font-medium text-right">Ставка</th>
+            <th class="px-4 py-2.5 font-medium text-right">Потолок реф.</th>
+            <th class="px-4 py-2.5 font-medium">Границы (5% / 10%)</th>
+            <th class="px-4 py-2.5 font-medium text-right">Заказы</th>
+            <th class="px-4 py-2.5 font-medium text-right">Оборот</th>
+            <th class="px-4 py-2.5 font-medium text-right">Управление</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-(--border)">
+          {% for s in slots %}
+          <tr>
+            <td class="px-4 py-2.5 font-mono tabular-nums font-semibold">#{{ s.slot_number }}</td>
+            <td class="px-4 py-2.5 font-medium">{{ s.seller_name }}</td>
+            <td class="px-4 py-2.5">{{ s.stage_label }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right font-semibold">{{ s.current_fee_pct }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ s.referral_cap_pct }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-xs text-(--muted)">до {{ s.stage1_ends }} · до {{ s.stage2_ends }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ s.paid_orders }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ s.gross_rub }}</td>
+            <td class="px-4 py-2.5 text-right">
+              <form method="post" action="/admin/authors/program50/{{ s.id }}/status" class="inline-flex items-center gap-1.5">
+                {% if s.status == "active" %}
+                <input type="hidden" name="status" value="paused">
+                <button type="submit" class="text-xs font-medium text-amber-800 hover:underline">Пауза</button>
+                {% else %}
+                <input type="hidden" name="status" value="active">
+                <button type="submit" class="text-xs font-medium text-emerald-800 hover:underline">Активировать</button>
+                {% endif %}
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="test-channels-heading" class="space-y-3">
+    <h2 id="test-channels-heading" class="text-xl font-bold tracking-tight">Журнал автопроверки тестовых каналов (TG / MAX / VK / Дзен)</h2>
+    {% if test_runs.is_empty() %}
+    <p class="text-sm text-(--muted)">Тестовые прогоны ещё не выполнялись. Пометьте тестовые каналы флагом is_test_channel и нажмите «Прогон тест-каналов».</p>
+    {% else %}
+    <div class="overflow-x-auto border border-(--border) rounded-lg">
+      <table class="w-full text-sm border-collapse">
+        <thead>
+          <tr class="border-b border-(--border) text-left text-xs text-(--muted)">
+            <th class="px-4 py-2.5 font-medium">Время (МСК)</th>
+            <th class="px-4 py-2.5 font-medium">Провайдер</th>
+            <th class="px-4 py-2.5 font-medium">Тест-канал</th>
+            <th class="px-4 py-2.5 font-medium">Обложка</th>
+            <th class="px-4 py-2.5 font-medium">Статус</th>
+            <th class="px-4 py-2.5 font-medium">Результат</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-(--border)">
+          {% for r in test_runs %}
+          <tr>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-xs">{{ r.created_at }}</td>
+            <td class="px-4 py-2.5 font-mono text-xs">{{ r.provider }}</td>
+            <td class="px-4 py-2.5">{{ r.channel_label }}</td>
+            <td class="px-4 py-2.5 text-xs text-(--muted)">{{ r.cover_source }}</td>
+            <td class="px-4 py-2.5 font-medium">{{ r.status }}</td>
+            <td class="px-4 py-2.5 text-xs text-(--muted)">{{ r.detail }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

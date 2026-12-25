@@ -1,7 +1,7 @@
 //! Only public, locally managed image variants can be attached. Never fetch a submitted URL.
 use super::{AppState, Failure, Url, Value, dzen};
 use crate::services::{
-    media,
+    media, storage_hub,
     video_gateway::{VK_API, VK_API_VERSION},
 };
 use reqwest::{Client, RequestBuilder, multipart};
@@ -67,15 +67,51 @@ fn file(app: &AppState, path: &str) -> Option<PathBuf> {
     None
 }
 
+const MAX_SOCIAL_COVER_BYTES: usize = 5_000_000;
+
+fn is_valid_jpeg(bytes: &[u8]) -> bool {
+    (1..=MAX_SOCIAL_COVER_BYTES).contains(&bytes.len()) && bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+}
+
+/// Fetches a canonical social preview JPEG from synced S3 targets when the local
+/// media disk does not retain a copy (e.g. S3-only storage mode) and caches it
+/// atomically under `media_dir` for both RSS enclosure sizing and VK uploads.
+async fn hydrate_media_cover_from_s3(app: &AppState, candidate: &str, dest: &std::path::Path) -> Option<Vec<u8>> {
+    if media::social_preview_location(candidate).is_none() {
+        return None;
+    }
+    let rel = candidate.strip_prefix("/media/")?;
+    let targets = storage_hub::synced_media_targets(app, rel).await;
+    for (target, object_key) in targets {
+        if let Ok(bytes) = storage_hub::s3_get_bytes(&target, &object_key).await
+            && is_valid_jpeg(&bytes)
+        {
+            if let Some(parent) = dest.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            let tmp = dest.with_extension(format!("tmp-{}", uuid::Uuid::now_v7().simple()));
+            if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+                let _ = tokio::fs::rename(&tmp, dest).await;
+            }
+            return Some(bytes);
+        }
+    }
+    None
+}
+
 pub(super) async fn resolve(app: &AppState, raw: &str, title: &str) -> Option<(String, u64)> {
     let origin = app.config.primary_origin.as_str().trim_end_matches('/');
     for candidate in [path(raw, origin, title), path("", origin, title)] {
-        if let Some(f) = file(app, &candidate)
-            && let Ok(meta) = tokio::fs::metadata(f).await
-            && meta.is_file()
-            && (1..=5_000_000).contains(&meta.len())
-        {
-            return Some((format!("{origin}{candidate}"), meta.len()));
+        if let Some(f) = file(app, &candidate) {
+            if let Ok(meta) = tokio::fs::metadata(&f).await
+                && meta.is_file()
+                && (1..=MAX_SOCIAL_COVER_BYTES as u64).contains(&meta.len())
+            {
+                return Some((format!("{origin}{candidate}"), meta.len()));
+            }
+            if let Some(bytes) = hydrate_media_cover_from_s3(app, &candidate, &f).await {
+                return Some((format!("{origin}{candidate}"), bytes.len() as u64));
+            }
         }
     }
     None
@@ -149,14 +185,15 @@ pub(super) async fn vk_photo(
     url: &str,
 ) -> Result<String, Failure> {
     let origin = app.config.primary_origin.as_str().trim_end_matches('/');
-    let path = url
-        .strip_prefix(origin)
-        .and_then(|p| file(app, p))
-        .ok_or_else(invalid)?;
-    let bytes = tokio::fs::read(path)
-        .await
-        .map_err(|_| Failure::Retry(60))?;
-    if bytes.len() > 5_000_000 || !bytes.starts_with(&[255, 216, 255]) {
+    let rel_path = url.strip_prefix(origin).ok_or_else(invalid)?;
+    let disk_path = file(app, rel_path).ok_or_else(invalid)?;
+    let bytes = match tokio::fs::read(&disk_path).await {
+        Ok(b) => b,
+        Err(_) => hydrate_media_cover_from_s3(app, rel_path, &disk_path)
+            .await
+            .ok_or(Failure::Retry(60))?,
+    };
+    if !is_valid_jpeg(&bytes) {
         return Err(invalid());
     }
     let auth = [

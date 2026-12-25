@@ -1,0 +1,146 @@
+{% extends "admin_shell.html" %}
+{% block title %}Рассылки и дайджест — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/newsletter-desk.js"|asset }}"></script>{% endblock %}
+{% block admin_content %}
+<div class="desk" data-newsletter-root data-sse-url="/admin/newsletter/stream" data-live-url="/admin/newsletter?partial=live">
+  <div class="desk-heading">
+    <div>
+      <h1 class="text-2xl font-bold">Рассылки и дайджест</h1>
+      <p class="mt-1 text-xs text-(--muted)">Double Opt-In (152-ФЗ / 38-ФЗ), RFC 8058 отписка в 1 клик, графовый подбор модулей PG19 и Live SSE прогресс.</p>
+    </div>
+    <div class="desk-actions">
+      <form method="post" action="/admin/newsletter/compose"
+            hx-post="/admin/newsletter/compose"
+            hx-target="#nl-live-region"
+            hx-swap="outerMorph"
+            hx-disabled-elt="find button"
+            class="inline">
+        <input type="hidden" name="kind" value="site_news">
+        <input type="hidden" name="days_back" value="7">
+        <button type="submit" class="btn">Собрать новости площадки</button>
+      </form>
+      <form method="post" action="/admin/newsletter/compose"
+            hx-post="/admin/newsletter/compose"
+            hx-target="#nl-live-region"
+            hx-swap="outerMorph"
+            hx-disabled-elt="find button"
+            class="inline">
+        <input type="hidden" name="kind" value="weekly_digest">
+        <input type="hidden" name="days_back" value="7">
+        <button type="submit" class="primary-button">Собрать дайджест за 7 дней</button>
+      </form>
+    </div>
+  </div>
+
+  <nav class="desk-links" aria-label="Редакция и дистрибуция">
+    <a href="/admin/blog">Блог и статьи</a>
+    <a href="/admin/newsroom">Источники и обзоры</a>
+    <a href="/admin/news">Новости сайта</a>
+    <a href="/admin/autopublish">Автопубликация</a>
+    <a aria-current="page" href="/admin/newsletter">Рассылки и дайджест</a>
+  </nav>
+
+  <div id="nl-toast" role="status" class="empty:hidden rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-medium text-blue-900"></div>
+
+  <div class="desk-layout">
+    <div class="desk-story">
+      {% include "admin_newsletter_live.html" %}
+    </div>
+
+    <div class="desk-inspector space-y-5">
+      <!-- Custom Compose Box -->
+      <form method="post" action="/admin/newsletter/compose"
+            hx-post="/admin/newsletter/compose"
+            hx-target="#nl-live-region"
+            hx-swap="outerMorph"
+            hx-disabled-elt="find button"
+            class="rounded-xl border border-(--border) bg-white p-4 space-y-3">
+        <h2 class="text-sm font-bold text-(--ink)">Подготовить свой выпуск</h2>
+        <label class="block text-xs font-semibold text-(--muted)">Тип выпуска
+          <select name="kind" class="field-input mt-1 w-full">
+            <option value="weekly_digest">Еженедельный дайджест (блог + новости)</option>
+            <option value="site_news">Только новости площадки</option>
+            <option value="exchange_demand">Дайджест спроса и задач Биржи</option>
+            <option value="custom">Спецвыпуск</option>
+          </select>
+        </label>
+        <label class="block text-xs font-semibold text-(--muted)">Период автосбора (дней)
+          <input type="number" name="days_back" min="1" max="30" value="7" class="field-input mt-1 w-full">
+        </label>
+        <label class="block text-xs font-semibold text-(--muted)">Тема письма (если пусто — соберётся сама)
+          <input type="text" name="subject" maxlength="180" placeholder="Главное по OpenCart за неделю…" class="field-input mt-1 w-full">
+        </label>
+        <label class="block text-xs font-semibold text-(--muted)">Вступление редакции
+          <textarea name="intro_md" rows="3" maxlength="4000" placeholder="Короткое приветствие перед подборкой…" class="field-input mt-1 w-full"></textarea>
+        </label>
+        <button type="submit" class="primary-button w-full">Создать черновик выпуска</button>
+      </form>
+
+      <!-- Settings & Schedule Form -->
+      <form method="post" action="/admin/newsletter/settings"
+            hx-post="/admin/newsletter/settings"
+            hx-target="#nl-live-region"
+            hx-swap="outerMorph"
+            hx-disabled-elt="find button"
+            class="rounded-xl border border-(--border) bg-white p-4 space-y-3">
+        <h2 class="text-sm font-bold text-(--ink)">Расписание, лимиты и каналы</h2>
+
+        <label class="flex items-center gap-2 text-xs font-medium text-(--ink) cursor-pointer">
+          <input type="checkbox" name="enabled" value="1" {% if settings.enabled %}checked{% endif %}>
+          <span>Приём подписок и отправка включены</span>
+        </label>
+
+        <label class="flex items-center gap-2 text-xs font-medium text-(--ink) cursor-pointer">
+          <input type="checkbox" name="auto_weekly_digest" value="1" {% if settings.auto_weekly_digest %}checked{% endif %}>
+          <span>Автоматический еженедельный дайджест</span>
+        </label>
+
+        <label class="flex items-center gap-2 text-xs font-medium text-(--ink) cursor-pointer">
+          <input type="checkbox" name="include_graph_modules" value="1" {% if settings.include_graph_modules %}checked{% endif %}>
+          <span>Персональный граф модулей PG19 (по версии CMS и избранному)</span>
+        </label>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <label class="block text-xs font-semibold text-(--muted)">День (1=Пн..7=Вс)
+            <input type="number" name="digest_weekday" min="1" max="7" value="{{ settings.digest_weekday }}" class="field-input mt-1 w-full">
+          </label>
+          <label class="block text-xs font-semibold text-(--muted)">Час (МСК)
+            <input type="number" name="digest_hour_msk" min="0" max="23" value="{{ settings.digest_hour_msk }}" class="field-input mt-1 w-full">
+          </label>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <label class="block text-xs font-semibold text-(--muted)">Пачка (писем)
+            <input type="number" name="batch_size" min="1" max="500" value="{{ settings.batch_size }}" class="field-input mt-1 w-full">
+          </label>
+          <label class="block text-xs font-semibold text-(--muted)">Лимит / мин
+            <input type="number" name="max_per_minute" min="1" max="1000" value="{{ settings.max_per_minute }}" class="field-input mt-1 w-full">
+          </label>
+        </div>
+
+        <label class="block text-xs font-semibold text-(--muted)">Автопауза неактивных (дней)
+          <input type="number" name="inactive_pause_days" min="14" max="365" value="{{ settings.inactive_pause_days }}" class="field-input mt-1 w-full">
+        </label>
+
+        <label class="block text-xs font-semibold text-(--muted)">Имя отправителя
+          <input type="text" name="sender_name" maxlength="96" required value="{{ settings.sender_name }}" class="field-input mt-1 w-full">
+        </label>
+
+        <label class="block text-xs font-semibold text-(--muted)">Reply-To e-mail (опционально)
+          <input type="email" name="reply_to_email" maxlength="254" value="{{ settings.reply_to_email }}" placeholder="support@miropencart.ru" class="field-input mt-1 w-full">
+        </label>
+
+        <label class="block text-xs font-semibold text-(--muted)">Telegram-канал (для подвала писем)
+          <input type="url" name="telegram_channel_url" maxlength="240" value="{{ settings.telegram_channel_url }}" placeholder="https://t.me/miropencart" class="field-input mt-1 w-full">
+        </label>
+
+        <label class="block text-xs font-semibold text-(--muted)">Канал MAX (опционально)
+          <input type="url" name="max_channel_url" maxlength="240" value="{{ settings.max_channel_url }}" placeholder="https://max.ru/..." class="field-input mt-1 w-full">
+        </label>
+
+        <button type="submit" class="btn w-full">Сохранить настройки</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Управление подпиской на новости — Мир OpenCart{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-2xl space-y-6">
+  <div class="surface space-y-4">
+    {% if mode == "expired" %}
+    <h1 class="text-2xl font-bold text-(--ink)">Ссылка подтверждения устарела</h1>
+    <p class="text-sm text-(--ink-secondary)">Срок действия ссылки (72 часа) истёк или адрес уже подтверждён. Вы можете оформить подписку повторно внизу любой статьи блога или в футере сайта.</p>
+    <a href="/blog" class="primary-button inline-flex">Перейти в блог →</a>
+
+    {% else %}
+    {% if mode == "confirmed" %}
+    <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900" role="status">
+      Подписка подтверждена для <strong>{{ email_masked }}</strong>! Раз в неделю будем присылать свежий дайджест OpenCart и новости площадки.
+    </div>
+    {% else if mode == "unsubscribed" %}
+    <div class="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm font-medium text-blue-950 space-y-1" role="status">
+      <p><strong>Вы отписаны от новостей и дайджеста</strong> ({{ email_masked }}).</p>
+      <p class="text-xs text-blue-900">Сервисные письма — чеки 54-ФЗ, доступы к покупкам, коды входа и сообщения по заказам — отписка от новостей не затрагивает.</p>
+    </div>
+    {% else if mode == "saved" %}
+    <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900" role="status">
+      Настройки тем и частоты писем для <strong>{{ email_masked }}</strong> сохранены.
+    </div>
+    {% endif %}
+
+    <h1 id="prefs" class="text-2xl font-bold text-(--ink)">Настройка тем рассылки</h1>
+    <p class="text-sm text-(--muted)">
+      Вы можете оставить только нужные темы (например, редкие важные новости площадки) или полностью отписаться без входа в аккаунт.
+    </p>
+
+    <form method="post" action="/unsubscribe/newsletter/{{ token }}/prefs" class="space-y-4">
+      <div class="space-y-2.5">
+        <label class="flex items-start gap-3 rounded-xl border border-(--border) p-3.5 text-sm cursor-pointer">
+          <input type="checkbox" name="topic_digest_blog" value="1" class="mt-0.5" {% if topic_digest_blog && status == "active" %}checked{% endif %}>
+          <span>
+            <strong class="block text-(--ink)">Еженедельный дайджест блога и e-commerce</strong>
+            <span class="text-xs text-(--muted)">1 письмо в пятницу: лучшие статьи по OpenCart/ocStore, 54-ФЗ и росту продаж.</span>
+          </span>
+        </label>
+
+        <label class="flex items-start gap-3 rounded-xl border border-(--border) p-3.5 text-sm cursor-pointer">
+          <input type="checkbox" name="topic_site_news" value="1" class="mt-0.5" {% if topic_site_news && status == "active" %}checked{% endif %}>
+          <span>
+            <strong class="block text-(--ink)">Новости и обновления площадки</strong>
+            <span class="text-xs text-(--muted)">Новые возможности каталога и Биржи, важные изменения правил и безопасности.</span>
+          </span>
+        </label>
+
+        <label class="flex items-start gap-3 rounded-xl border border-(--border) p-3.5 text-sm cursor-pointer">
+          <input type="checkbox" name="topic_exchange_demand" value="1" class="mt-0.5" {% if topic_exchange_demand && status == "active" %}checked{% endif %}>
+          <span>
+            <strong class="block text-(--ink)">Дайджест спроса и задач Биржи (для разработчиков и студий)</strong>
+            <span class="text-xs text-(--muted)">Востребованные модули и свежие заказы на доработку OpenCart.</span>
+          </span>
+        </label>
+      </div>
+
+      <label class="block text-xs font-semibold text-(--muted)">Частота писем
+        <select name="cadence" class="field-input mt-1 w-full sm:w-72">
+          <option value="weekly" {% if cadence == "weekly" %}selected{% endif %}>Сводный дайджест раз в неделю (рекомендуем)</option>
+          <option value="instant" {% if cadence == "instant" %}selected{% endif %}>По мере выхода важных новостей</option>
+        </select>
+      </label>
+
+      <div class="flex flex-wrap items-center gap-3 pt-2">
+        <button type="submit" name="action" value="save" class="primary-button">Сохранить темы</button>
+        {% if status != "active" %}
+        <button type="submit" name="action" value="resubscribe" class="home-cta-secondary">Вернуть подписку (блог + новости)</button>
+        {% else %}
+        <button type="submit" name="action" value="unsubscribe" class="home-cta-secondary">Отписаться от всех новостей</button>
+        {% endif %}
+        {% if is_authenticated %}
+        <a href="/account/notifications#newsletter-prefs" class="text-xs font-semibold text-(--accent) hover:underline ml-auto">Открыть в ЛК →</a>
+        {% endif %}
+      </div>
+    </form>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

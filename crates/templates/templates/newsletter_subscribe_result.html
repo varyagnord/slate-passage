@@ -1,0 +1,4 @@
+<div class="rounded-xl border px-4 py-3 text-sm {% if tone == "success" %}border-emerald-200 bg-emerald-50 text-emerald-950{% else if tone == "pending" %}border-blue-200 bg-blue-50 text-blue-950{% else %}border-red-200 bg-red-50 text-red-900{% endif %}" role="status">
+  <p class="font-bold">{{ heading }}</p>
+  <p class="mt-0.5 text-xs leading-relaxed">{{ message }}</p>
+</div>

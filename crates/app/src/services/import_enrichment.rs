@@ -994,6 +994,549 @@ pub async fn suggest_draft_enrichment(
     }
 }
 
+/// Extract immutable HTML fragments (`<pre>`, `<code>`, `<img>`, `<iframe>`, factual summary table)
+/// into indexed placeholders `[[KEEP_N]]` so an LLM rewrite can never corrupt code blocks,
+/// screenshot URLs, video embeds, or verified compatibility tables.
+pub fn extract_protected_fragments(html: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(html.len());
+    let mut fragments: Vec<String> = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rest_lower = &lower[i..];
+            // Paired tags whose full inner content must stay verbatim.
+            let paired_tag = if rest_lower.starts_with("<pre")
+                && rest_lower.as_bytes().get(4).is_some_and(|b| *b == b'>' || b.is_ascii_whitespace())
+            {
+                Some("</pre>")
+            } else if rest_lower.starts_with("<code")
+                && rest_lower.as_bytes().get(5).is_some_and(|b| *b == b'>' || b.is_ascii_whitespace())
+            {
+                Some("</code>")
+            } else if rest_lower.starts_with("<iframe")
+                && rest_lower.as_bytes().get(7).is_some_and(|b| *b == b'>' || b.is_ascii_whitespace())
+            {
+                Some("</iframe>")
+            } else if rest_lower.starts_with("<section")
+                && rest_lower[..rest_lower.len().min(180)].contains("import-facts")
+            {
+                Some("</section>")
+            } else {
+                None
+            };
+
+            if let Some(close_tag) = paired_tag {
+                if let Some(rel_end) = rest_lower.find(close_tag) {
+                    let end = i + rel_end + close_tag.len();
+                    let idx = fragments.len();
+                    fragments.push(html[i..end].to_owned());
+                    out.push_str(&format!("[[KEEP_{idx}]]"));
+                    i = end;
+                    continue;
+                }
+            }
+
+            // Void media tag: `<img ...>`
+            if rest_lower.starts_with("<img")
+                && rest_lower.as_bytes().get(4).is_some_and(|b| *b == b'>' || b.is_ascii_whitespace() || *b == b'/')
+            {
+                if let Some(rel_gt) = rest_lower.find('>') {
+                    let end = i + rel_gt + 1;
+                    let idx = fragments.len();
+                    fragments.push(html[i..end].to_owned());
+                    out.push_str(&format!("[[KEEP_{idx}]]"));
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch = html[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    (out, fragments)
+}
+
+/// Restore `[[KEEP_N]]` placeholders verbatim. Returns `(restored_html, missing_placeholder_count)`.
+pub fn restore_protected_fragments(rewritten: &str, fragments: &[String]) -> (String, usize) {
+    let mut out = rewritten.to_owned();
+    let mut missing = 0usize;
+    for (idx, frag) in fragments.iter().enumerate() {
+        let token = format!("[[KEEP_{idx}]]");
+        if out.contains(&token) {
+            out = out.replacen(&token, frag, 1);
+            // Strip any accidental duplicate placeholder emitted by the model.
+            if out.contains(&token) {
+                out = out.replace(&token, "");
+            }
+        } else {
+            missing += 1;
+        }
+    }
+    (out, missing)
+}
+
+fn plain_text_from_html(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn word_shingles(text: &str, width: usize) -> HashSet<String> {
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(ToOwned::to_owned)
+        .collect();
+    if words.is_empty() {
+        return HashSet::new();
+    }
+    let w = width.min(words.len()).max(1);
+    words
+        .windows(w)
+        .map(|win| win.join(" "))
+        .collect()
+}
+
+/// Estimate lexical/structural SEO uniqueness (0..=100%) using 3-word shingle Jaccard distance.
+pub fn estimate_seo_uniqueness_pct(original_html: &str, rewritten_html: &str) -> u8 {
+    let orig_plain = plain_text_from_html(original_html);
+    let new_plain = plain_text_from_html(rewritten_html);
+    let a = word_shingles(&orig_plain, 3);
+    let b = word_shingles(&new_plain, 3);
+    if a.is_empty() && b.is_empty() {
+        return 0;
+    }
+    if a.is_empty() || b.is_empty() {
+        return 100;
+    }
+    let inter = a.intersection(&b).count() as f64;
+    let union = a.union(&b).count().max(1) as f64;
+    let novelty = (1.0 - (inter / union)).clamp(0.0, 1.0) * 100.0;
+    novelty.round() as u8
+}
+
+/// Detect accidental mentions of third-party marketplace brands or domains in rewritten text.
+pub fn detect_foreign_marketplace_mentions(text: &str) -> Vec<String> {
+    let lower = text.to_lowercase();
+    let forbidden = [
+        "liveopencart",
+        "prodelo.biz",
+        "prodelo",
+        "opencartforum",
+        "opencart.com",
+    ];
+    let mut hits = Vec::new();
+    for term in forbidden {
+        if lower.contains(term) {
+            hits.push(term.to_owned());
+        }
+    }
+    hits
+}
+
+/// Extract percentage or currency numbers (e.g. `15%`, `2500 ₽`, `99$`) to catch invented claims.
+fn extract_numeric_claims(text: &str) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == ',') {
+                i += 1;
+            }
+            let num: String = chars[start..i].iter().collect();
+            let mut j = i;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < chars.len() && matches!(chars[j], '%' | '₽' | '$' | '€') {
+                let norm = num.trim_matches(|c| c == '.' || c == ',').replace(',', ".");
+                if !norm.is_empty() {
+                    set.insert(format!("{norm}{}", chars[j]));
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    set
+}
+
+/// Deterministic Stage 2A guard: separates critical blockers (missing code/images, truncation,
+/// competitor brand leakage) from advisory fact warnings (unverified versions, paths, claims).
+pub fn verify_seo_rewrite_deterministic(
+    source_corpus: &str,
+    original_html: &str,
+    rewritten_summary: &str,
+    rewritten_html: &str,
+    missing_placeholders: usize,
+) -> (Vec<String>, Vec<String>) {
+    let mut critical = Vec::new();
+    let mut warnings = Vec::new();
+
+    if missing_placeholders > 0 {
+        critical.push(format!(
+            "Потеряны защищённые блоки кода или медиа ({missing_placeholders} шт.) — автоприменение заблокировано."
+        ));
+    }
+
+    let orig_len = plain_text_from_html(original_html).chars().count();
+    let new_len = plain_text_from_html(rewritten_html).chars().count();
+    if orig_len >= 240 && new_len < (orig_len * 45) / 100 {
+        critical.push(format!(
+            "После рерайта текст сократился слишком сильно ({new_len} из {orig_len} симв.) — возможна потеря важных деталей."
+        ));
+    }
+    if new_len < 40 && orig_len >= 60 {
+        critical.push("Сформированное описание слишком короткое.".to_owned());
+    }
+
+    let combined = format!("{rewritten_summary}\n{rewritten_html}");
+    for brand in detect_foreign_marketplace_mentions(&combined) {
+        critical.push(format!(
+            "В рерайте обнаружено упоминание сторонней площадки («{brand}»)."
+        ));
+    }
+
+    warnings.extend(verify_no_invented_tokens(source_corpus, rewritten_summary));
+    warnings.extend(verify_no_invented_tokens(source_corpus, &plain_text_from_html(rewritten_html)));
+
+    let orig_nums = extract_numeric_claims(source_corpus);
+    for claim in extract_numeric_claims(&combined) {
+        if !orig_nums.contains(&claim) {
+            warnings.push(format!("Новая числовая величина не найдена в исходнике: «{claim}»"));
+        }
+    }
+
+    warnings.sort();
+    warnings.dedup();
+    warnings.truncate(10);
+    (critical, warnings)
+}
+
+async fn call_our_ai(
+    state: &AppState,
+    user_id: uuid::Uuid,
+    idempotency_key: &str,
+    system: &str,
+    prompt: &str,
+    token_budget: i64,
+) -> Option<String> {
+    if let Ok(provider) = Provider::load(state).await {
+        if ai_provider::reserve(state, &provider.settings, Some(user_id), token_budget)
+            .await
+            .unwrap_or(false)
+        {
+            if let Ok(raw) = provider.complete(idempotency_key, system, prompt).await {
+                return Some(raw);
+            }
+        }
+        return None;
+    }
+    if !state.config.ai_api_key.is_empty() {
+        let model = if !state.config.ai_translate_model.trim().is_empty() {
+            state.config.ai_translate_model.as_str()
+        } else {
+            "gpt-4o-mini"
+        };
+        if let Ok(raw) = crate::services::ai_service::call_openai_compatible(
+            state,
+            model,
+            system,
+            prompt,
+            0.25,
+        )
+        .await
+        {
+            return Some(raw);
+        }
+    }
+    None
+}
+
+fn strip_json_fence(raw: &str) -> &str {
+    raw.trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SeoRewriteRequest {
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub builds: Vec<String>,
+    #[serde(default)]
+    pub php: Vec<String>,
+    #[serde(default)]
+    pub changelog_md: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SeoRewriteResponse {
+    /// `"approved"` | `"needs_review"` | `"unavailable"`
+    pub status: String,
+    pub suggested_summary: String,
+    pub suggested_html: String,
+    pub seo_title_hint: String,
+    pub changes_summary: String,
+    pub uniqueness_pct: u8,
+    pub ai_audit_score: u8,
+    pub ai_audit_approved: bool,
+    pub ai_audit_verdict: String,
+    pub critical_issues: Vec<String>,
+    pub fact_warnings: Vec<String>,
+    pub ai_audit_issues: Vec<String>,
+}
+
+/// 2-pass careful SEO rewrite + dual verification via our configured AI:
+/// 1. Extracts `<pre>`, `<code>`, `<img>`, `<iframe>`, and factual tables into immutable `[[KEEP_N]]` tokens.
+/// 2. Pass 1: Rewrites marketing/feature prose for Yandex/Google uniqueness while preserving all technical facts.
+/// 3. Deterministic verification: checks placeholder integrity, length preservation, tokens/versions/paths, numeric claims, brand leaks, and N-gram uniqueness.
+/// 4. Pass 2: Independent AI auditor checks factual fidelity, completeness, and absence of SEO spam.
+pub async fn rewrite_and_verify_seo(
+    state: &AppState,
+    user_id: uuid::Uuid,
+    req: &SeoRewriteRequest,
+    sanitize_html: fn(&str) -> String,
+) -> SeoRewriteResponse {
+    let source_corpus = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}",
+        req.title,
+        req.summary,
+        plain_text_from_html(&req.content),
+        req.builds.join(" "),
+        req.php.join(" "),
+        req.changelog_md
+    );
+
+    let (protected_html, fragments) = extract_protected_fragments(&req.content);
+    let truncated_html: String = protected_html.chars().take(14_000).collect();
+
+    let rewrite_system = "Ты старший технический SEO-редактор каталога расширений OpenCart. \
+Твоя задача — аккуратно переписать русскоязычное описание и краткий анонс модуля так, чтобы текст стал уникальным для Яндекса и Google, но сохранил 100% технических фактов, возможностей и смысла. \
+ЖЁСТКИЕ ПРАВИЛА: \
+1) Все маркеры вида [[KEEP_0]], [[KEEP_1]] и т.д. ОБЯЗАТЕЛЬНО сохрани без изменений на логичных местах. \
+2) НЕ выдумывай новые версии OpenCart/ocStore/PHP, пути файлов, настройки, интеграции, тарифы, скидки или гарантии, которых нет в исходнике. \
+3) НЕ упоминай названия или домены сторонних маркетплейсов. \
+4) Пиши живым, деловым русским языком без воды и переспама ключевыми словами. Используй аккуратный HTML (<p>, <h3>, <ul>, <li>, <strong>). \
+Верни СТРОГО JSON без markdown-обёртки: \
+{\"summary\":\"новый краткий анонс 120-340 символов\",\"description_html\":\"обновлённый HTML с сохранёнными [[KEEP_N]]\",\"seo_title_hint\":\"вариант SEO-заголовка до 75 символов\",\"changes_summary\":\"1-2 предложения что улучшено\"}.";
+
+    let rewrite_payload = json!({
+        "title": req.title.trim(),
+        "summary": req.summary.trim(),
+        "builds": req.builds,
+        "php": req.php,
+        "protected_placeholder_count": fragments.len(),
+        "description_html": truncated_html,
+    })
+    .to_string();
+
+    let run_id = uuid::Uuid::now_v7();
+    let Some(raw_rewrite) = call_our_ai(
+        state,
+        user_id,
+        &format!("seo-rewrite:{user_id}:{run_id}"),
+        rewrite_system,
+        &rewrite_payload,
+        4_500,
+    )
+    .await
+    else {
+        return SeoRewriteResponse {
+            status: "unavailable".into(),
+            suggested_summary: req.summary.clone(),
+            suggested_html: req.content.clone(),
+            seo_title_hint: req.title.clone(),
+            changes_summary: String::new(),
+            uniqueness_pct: 0,
+            ai_audit_score: 0,
+            ai_audit_approved: false,
+            ai_audit_verdict: "ИИ временно недоступен или исчерпан дневной лимит — исходный текст сохранён без изменений.".into(),
+            critical_issues: Vec::new(),
+            fact_warnings: Vec::new(),
+            ai_audit_issues: Vec::new(),
+        };
+    };
+
+    let Ok(parsed) = serde_json::from_str::<Value>(strip_json_fence(&raw_rewrite)) else {
+        return SeoRewriteResponse {
+            status: "needs_review".into(),
+            suggested_summary: req.summary.clone(),
+            suggested_html: req.content.clone(),
+            seo_title_hint: req.title.clone(),
+            changes_summary: String::new(),
+            uniqueness_pct: 0,
+            ai_audit_score: 0,
+            ai_audit_approved: false,
+            ai_audit_verdict: "ИИ вернул некорректный формат ответа — исходный текст сохранён без изменений.".into(),
+            critical_issues: vec!["Некорректный JSON от модели рерайта.".into()],
+            fact_warnings: Vec::new(),
+            ai_audit_issues: Vec::new(),
+        };
+    };
+
+    let candidate_summary = parsed["summary"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| (20..=400).contains(&s.chars().count()))
+        .unwrap_or(req.summary.trim())
+        .to_owned();
+
+    let raw_desc = parsed["description_html"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(protected_html.as_str());
+
+    let (restored_html, missing_placeholders) = restore_protected_fragments(raw_desc, &fragments);
+    let safe_html = sanitize_html(&restored_html);
+
+    let seo_title_hint = parsed["seo_title_hint"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(req.title.trim())
+        .chars()
+        .take(120)
+        .collect::<String>();
+
+    let changes_summary = parsed["changes_summary"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("Обновлена структура и формулировки описания при сохранении технических фактов.")
+        .chars()
+        .take(300)
+        .collect::<String>();
+
+    let uniqueness_pct = estimate_seo_uniqueness_pct(&req.content, &safe_html);
+    let (mut critical_issues, mut fact_warnings) = verify_seo_rewrite_deterministic(
+        &source_corpus,
+        &req.content,
+        &candidate_summary,
+        &safe_html,
+        missing_placeholders,
+    );
+    if uniqueness_pct < 25 {
+        fact_warnings.push(format!(
+            "Низкая уникальность текста ({uniqueness_pct}%) — желательно дополнительно переработать вводный абзац."
+        ));
+    }
+
+    // Pass 2: Independent AI auditor verification.
+    let audit_system = "Ты строгий факт-чекер и SEO-аудитор карточек модулей OpenCart. \
+Сравни исходный текст и предложенный рерайт. Проверь: \
+1) Нет ли выдуманных функций, версий OpenCart/PHP, интеграций, цен или гарантий. \
+2) Не потеряны ли ключевые возможности модуля из исходника. \
+3) Естественно ли звучит русский текст (без канцелярита и переспама). \
+4) Отсутствуют ли упоминания сторонних маркетплейсов. \
+Верни СТРОГО JSON без markdown: \
+{\"approved\":true,\"score\":0-100,\"issues\":[\"список замечаний, пустой если всё чисто\"],\"verdict\":\"краткий вердикт до 200 символов\"}.";
+
+    let audit_payload = json!({
+        "title": req.title.trim(),
+        "original_summary": req.summary.trim(),
+        "original_text": plain_text_from_html(&req.content).chars().take(4_500).collect::<String>(),
+        "rewritten_summary": candidate_summary,
+        "rewritten_text": plain_text_from_html(&safe_html).chars().take(4_500).collect::<String>(),
+        "uniqueness_pct": uniqueness_pct,
+        "deterministic_critical": critical_issues,
+        "deterministic_warnings": fact_warnings,
+    })
+    .to_string();
+
+    let (mut ai_audit_approved, mut ai_audit_score, mut ai_audit_issues, mut ai_audit_verdict) = (
+        false,
+        0u8,
+        Vec::<String>::new(),
+        "Не удалось выполнить второй проход ИИ-проверки — требуется ручной просмотр автора.".to_owned(),
+    );
+
+    if let Some(raw_audit) = call_our_ai(
+        state,
+        user_id,
+        &format!("seo-audit:{user_id}:{run_id}"),
+        audit_system,
+        &audit_payload,
+        2_000,
+    )
+    .await
+    {
+        if let Ok(audit_json) = serde_json::from_str::<Value>(strip_json_fence(&raw_audit)) {
+            ai_audit_approved = audit_json["approved"].as_bool().unwrap_or(false);
+            ai_audit_score = audit_json["score"]
+                .as_u64()
+                .map(|v| v.min(100) as u8)
+                .unwrap_or(if ai_audit_approved { 82 } else { 45 });
+            if let Some(arr) = audit_json["issues"].as_array() {
+                ai_audit_issues = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .take(6)
+                    .map(|s| s.chars().take(220).collect::<String>())
+                    .collect();
+            }
+            if let Some(v) = audit_json["verdict"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                ai_audit_verdict = v.chars().take(240).collect();
+            }
+        }
+    }
+
+    if !ai_audit_approved && critical_issues.is_empty() && ai_audit_issues.is_empty() {
+        critical_issues.push("Второй проход ИИ-аудита не одобрил автоприменение.".into());
+    }
+
+    let approved = critical_issues.is_empty()
+        && fact_warnings.is_empty()
+        && ai_audit_approved
+        && ai_audit_score >= 75
+        && uniqueness_pct >= 25;
+
+    SeoRewriteResponse {
+        status: if approved {
+            "approved".into()
+        } else {
+            "needs_review".into()
+        },
+        suggested_summary: candidate_summary,
+        suggested_html: safe_html,
+        seo_title_hint,
+        changes_summary,
+        uniqueness_pct,
+        ai_audit_score,
+        ai_audit_approved,
+        ai_audit_verdict,
+        critical_issues,
+        fact_warnings,
+        ai_audit_issues,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1104,4 +1647,40 @@ mod tests {
         assert!(warnings.iter().any(|w| w.contains("evil.example")), "{warnings:?}");
         assert!(!warnings.iter().any(|w| w.contains("3.0.3.9")), "{warnings:?}");
     }
+
+    #[test]
+    fn protected_fragments_preserve_code_and_media_and_detect_drops() {
+        let html = r#"<p>Быстрый экспорт товаров.</p><pre><code>php bin/sync.php</code></pre><img src="/media/a.avif" alt="Скрин"><iframe src="https://rutube.ru/play/embed/1"></iframe>"#;
+        let (masked, frags) = extract_protected_fragments(html);
+        assert_eq!(frags.len(), 3);
+        assert!(masked.contains("[[KEEP_0]]") && masked.contains("[[KEEP_1]]") && masked.contains("[[KEEP_2]]"));
+        let (restored, missing) = restore_protected_fragments(&masked, &frags);
+        assert_eq!(missing, 0);
+        assert_eq!(restored, html);
+
+        let dropped = masked.replace("[[KEEP_1]]", "");
+        let (_, missing_drop) = restore_protected_fragments(&dropped, &frags);
+        assert_eq!(missing_drop, 1);
+    }
+
+    #[test]
+    fn seo_uniqueness_and_deterministic_guard_catch_leaks_and_hallucinations() {
+        let orig = "<p>Модуль синхронизирует остатки и цены в OpenCart 3.0.3.9 на PHP 8.1 со скидкой 10% для оптовиков.</p>";
+        assert_eq!(estimate_seo_uniqueness_pct(orig, orig), 0);
+
+        let good_rewrite = "<p>Расширение автоматизирует обновление товарных остатков и прайсов для магазинов на OpenCart 3.0.3.9 (PHP 8.1), поддерживая оптовую скидку 10%.</p>";
+        let uniq = estimate_seo_uniqueness_pct(orig, good_rewrite);
+        assert!(uniq >= 60, "expected high uniqueness, got {uniq}");
+        let (crit, warn) = verify_seo_rewrite_deterministic(orig, orig, "Обновление цен и остатков OpenCart 3.0.3.9", good_rewrite, 0);
+        assert!(crit.is_empty(), "unexpected critical: {crit:?}");
+        assert!(warn.is_empty(), "unexpected warnings: {warn:?}");
+
+        let bad_rewrite = "<p>Работает на PHP 8.4, скидка 50%, куплено на LiveOpenCart.</p>";
+        let (crit2, warn2) = verify_seo_rewrite_deterministic(orig, orig, "Анонс", bad_rewrite, 1);
+        assert!(crit2.iter().any(|c| c.contains("Потеряны защищённые блоки")), "{crit2:?}");
+        assert!(crit2.iter().any(|c| c.contains("liveopencart")), "{crit2:?}");
+        assert!(warn2.iter().any(|w| w.contains("8.4")), "{warn2:?}");
+        assert!(warn2.iter().any(|w| w.contains("50%")), "{warn2:?}");
+    }
+
 }

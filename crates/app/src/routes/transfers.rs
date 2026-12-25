@@ -127,6 +127,8 @@ pub struct Item {
     generate_branded_cover: bool,
     #[serde(default)]
     enrich_factual: bool,
+    #[serde(default)]
+    ai_seo_rewrite: bool,
     #[serde(flatten)]
     form: ProductForm,
 }
@@ -234,6 +236,7 @@ pub async fn submit(
                 import_media,
                 generate_branded_cover,
                 enrich_factual,
+                ai_seo_rewrite,
                 mut form,
             } in rows
             {
@@ -267,15 +270,18 @@ pub async fn submit(
                     "key": key, "title": form.title, "payload": form,
                     "images": queued_images, "changelog": changelog_preview,
                     "cover": generate_branded_cover && import_media, "enrich": enrich_factual,
+                    "ai_seo": ai_seo_rewrite,
                 }));
             }
             sqlx::query(
                 "INSERT INTO import_rows(
                     batch,seller,source_id,external_id,title,payload,source_images,changelog_md,
-                    generate_branded_cover,enrich_factual
+                    generate_branded_cover,enrich_factual,ai_seo_rewrite,ai_seo_status
                  )
                  SELECT $1,$2,$3,r->>'key',r->>'title',r->'payload',r->'images',r->>'changelog',
-                        (r->>'cover')::boolean,(r->>'enrich')::boolean
+                        (r->>'cover')::boolean,(r->>'enrich')::boolean,
+                        COALESCE((r->>'ai_seo')::boolean,false),
+                        CASE WHEN COALESCE((r->>'ai_seo')::boolean,false) THEN 'queued' ELSE 'skipped' END
                  FROM jsonb_array_elements($4) WITH ORDINALITY AS input(r,pos)
                  ORDER BY pos",
             )
@@ -331,6 +337,8 @@ pub async fn history(
                     'media_total',COALESCE(jsonb_array_length(r.source_images),0),
                     'branded_cover',r.branded_cover_url IS NOT NULL,
                     'enrich_factual',r.enrich_factual,
+                    'ai_seo_status',r.ai_seo_status,
+                    'ai_seo_uniqueness',(r.ai_seo_report->>'uniqueness_pct')::int,
                     'accepted_at',EXTRACT(EPOCH FROM r.accepted_at)::bigint
                  )
                  FROM import_rows r
@@ -554,6 +562,8 @@ struct HistoryFragRow {
     media_total: i64,
     branded_cover: bool,
     enrich_factual: bool,
+    ai_seo_status: String,
+    ai_seo_uniqueness: Option<i32>,
     accepted_at: i64,
     accepted_hm: String,
 }
@@ -603,6 +613,8 @@ pub async fn history_fragment(
             COALESCE(jsonb_array_length(r.source_images), 0)::bigint AS media_total,
             (r.branded_cover_url IS NOT NULL) AS branded_cover,
             r.enrich_factual,
+            coalesce(r.ai_seo_status, 'skipped') AS ai_seo_status,
+            (r.ai_seo_report->>'uniqueness_pct')::int4 AS ai_seo_uniqueness,
             EXTRACT(EPOCH FROM r.accepted_at)::bigint AS accepted_at,
             to_char(r.accepted_at AT TIME ZONE 'Europe/Moscow', 'HH24:MI') AS accepted_hm
          FROM import_rows r
@@ -795,6 +807,21 @@ pub async fn history_fragment(
             }
             if r.enrich_factual && r.phase == "saved" {
                 status_full.push_str(" · Факты + FAQ");
+            }
+            if r.phase == "saved" {
+                match r.ai_seo_status.as_str() {
+                    "applied" => {
+                        if let Some(u) = r.ai_seo_uniqueness {
+                            status_full.push_str(&format!(" · SEO-ИИ ✓ ({u}%)"));
+                        } else {
+                            status_full.push_str(" · SEO-ИИ ✓");
+                        }
+                    }
+                    "needs_review" => status_full.push_str(" · SEO-ИИ: проверить"),
+                    "queued" => status_full.push_str(" · SEO-ИИ в очереди"),
+                    "reverted" => status_full.push_str(" · SEO-ИИ: возвращён оригинал"),
+                    _ => {}
+                }
             }
             let tone = if is_warn {
                 "warn"
@@ -1313,6 +1340,104 @@ pub async fn enrich_draft(
     Ok(super::session::no_store(Json(suggestion)))
 }
 
+pub async fn seo_rewrite(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(req): Json<crate::services::import_enrichment::SeoRewriteRequest>,
+) -> Result<axum::response::Response, AppError> {
+    require_same_origin(&s, &h)?;
+    let seller = seller_id(&s, &h).await?;
+    if req.title.trim().chars().count() < 2 || req.title.trim().chars().count() > 200 {
+        return Err(bad("Укажите название модуля для SEO-рерайта."));
+    }
+    if req.content.len() > 60_000 || req.summary.chars().count() > 600 {
+        return Err(bad("Текст превышает допустимый размер."));
+    }
+    if req.content.trim().chars().count() < 40 && req.summary.trim().chars().count() < 25 {
+        return Err(bad("Добавьте описание модуля перед запуском SEO-рерайта."));
+    }
+    if !crate::services::auth::permit(&s.db, "import-seo-rewrite-seller", &seller.to_string(), 15, 600)
+        .await?
+    {
+        return Err(AppError::Classified(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "Слишком много запросов на ИИ-уникализацию. Попробуйте через несколько минут.",
+            "import_seo_rewrite_limit",
+        ));
+    }
+    let result = crate::services::import_enrichment::rewrite_and_verify_seo(
+        &s,
+        seller,
+        &req,
+        clean_editor_html,
+    )
+    .await;
+    Ok(super::session::no_store(Json(result)))
+}
+
+#[derive(Deserialize)]
+pub struct SeoRevertRequest {
+    module_id: Uuid,
+}
+
+pub async fn seo_revert(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(req): Json<SeoRevertRequest>,
+) -> Result<axum::response::Response, AppError> {
+    require_same_origin(&s, &h)?;
+    let seller = seller_id(&s, &h).await?;
+    let mut tx = s.db.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout='2s'")
+        .execute(&mut *tx)
+        .await?;
+    let row: Option<(Uuid, Value)> = sqlx::query_as(
+        "SELECT id, seo_original_snapshot
+         FROM import_rows
+         WHERE seller = $1 AND module_id = $2 AND seo_original_snapshot IS NOT NULL
+         ORDER BY id DESC
+         LIMIT 1
+         FOR UPDATE",
+    )
+    .bind(seller)
+    .bind(req.module_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((row_id, snapshot)) = row else {
+        return Err(bad("Исходный снимок описания для этой карточки не найден."));
+    };
+    let orig_summary = snapshot["summary"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let orig_html = clean_editor_html(snapshot["description_html"].as_str().unwrap_or_default());
+    let updated = sqlx::query(
+        "UPDATE modules
+         SET short_summary = $3, description_html = $4, updated_at = now()
+         WHERE id = $1 AND seller_id = $2 AND status = 'draft'",
+    )
+    .bind(req.module_id)
+    .bind(seller)
+    .bind(&orig_summary)
+    .bind(&orig_html)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(bad("Откат доступен только для вашего неопубликованного черновика."));
+    }
+    sqlx::query("UPDATE import_rows SET ai_seo_status = 'reverted' WHERE id = $1")
+        .bind(row_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(super::session::no_store(Json(json!({
+        "ok": true,
+        "module_id": req.module_id,
+        "summary": orig_summary,
+        "description_html": orig_html,
+    }))))
+}
+
 pub async fn desk(
     State(s): State<AppState>,
     Extension(a): Extension<AdminSession>,
@@ -1383,6 +1508,17 @@ struct MediaIngestJob {
     builds: Vec<String>,
     generate_branded_cover: bool,
     urls: Vec<String>,
+}
+
+struct AiSeoRewriteJob {
+    row_id: Uuid,
+    batch: Uuid,
+    seller_id: Uuid,
+    module_id: Uuid,
+    title: String,
+    builds: Vec<String>,
+    php: Vec<String>,
+    changelog_md: String,
 }
 
 struct RowTick {
@@ -1611,11 +1747,109 @@ async fn ingest_module_media(state: &AppState, job: MediaIngestJob) {
     }
 }
 
+async fn run_ai_seo_rewrite_job(state: &AppState, job: AiSeoRewriteJob) {
+    let still_active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM import_rows WHERE id = $1 AND phase = 'saved' AND ai_seo_status = 'queued')",
+    )
+    .bind(job.row_id)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(false);
+    if !still_active {
+        return;
+    }
+
+    let draft: Option<(String, String)> = sqlx::query_as(
+        "SELECT short_summary, description_html FROM modules WHERE id = $1 AND seller_id = $2 AND status = 'draft'",
+    )
+    .bind(job.module_id)
+    .bind(job.seller_id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+    let Some((orig_summary, orig_html)) = draft else {
+        return;
+    };
+
+    let snapshot = json!({
+        "summary": orig_summary,
+        "description_html": orig_html,
+    });
+    let _ = sqlx::query("UPDATE import_rows SET seo_original_snapshot = $2 WHERE id = $1")
+        .bind(job.row_id)
+        .bind(DbJson(&snapshot))
+        .execute(&state.db)
+        .await;
+
+    let req = crate::services::import_enrichment::SeoRewriteRequest {
+        title: job.title.clone(),
+        summary: orig_summary,
+        content: orig_html,
+        builds: job.builds,
+        php: job.php,
+        changelog_md: job.changelog_md,
+    };
+
+    let result = crate::services::import_enrichment::rewrite_and_verify_seo(
+        state,
+        job.seller_id,
+        &req,
+        clean_editor_html,
+    )
+    .await;
+
+    let next_status = if result.status == "approved" {
+        let updated = sqlx::query(
+            "UPDATE modules
+             SET short_summary = $3, description_html = $4, updated_at = now()
+             WHERE id = $1 AND seller_id = $2 AND status = 'draft'",
+        )
+        .bind(job.module_id)
+        .bind(job.seller_id)
+        .bind(&result.suggested_summary)
+        .bind(&result.suggested_html)
+        .execute(&state.db)
+        .await;
+        if updated.map(|r| r.rows_affected() > 0).unwrap_or(false) {
+            "applied"
+        } else {
+            "needs_review"
+        }
+    } else if result.status == "unavailable" {
+        "failed"
+    } else {
+        "needs_review"
+    };
+
+    let report_json = serde_json::to_value(&result).unwrap_or_else(|_| json!({}));
+    let _ = sqlx::query(
+        "UPDATE import_rows SET ai_seo_status = $2, ai_seo_report = $3 WHERE id = $1",
+    )
+    .bind(job.row_id)
+    .bind(next_status)
+    .bind(DbJson(report_json))
+    .execute(&state.db)
+    .await;
+
+    broadcast_import_snapshot(
+        state,
+        job.seller_id,
+        job.batch,
+        &job.title,
+        "saved",
+        Some(job.module_id),
+        "",
+        true,
+    )
+    .await;
+}
+
 static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub async fn run(s: AppState) {
     loop {
         let delay = match s.priority.run(next_with_media(&s.db)).await {
-            Ok((Some(tick), maybe_job)) => {
+            Ok((Some(tick), maybe_job, maybe_seo_job)) => {
                 broadcast_import_snapshot(
                     &s,
                     tick.seller,
@@ -1624,16 +1858,19 @@ pub async fn run(s: AppState) {
                     &tick.phase,
                     tick.module_id,
                     &tick.notice,
-                    maybe_job.is_none(),
+                    maybe_job.is_none() && maybe_seo_job.is_none(),
                 )
                 .await;
                 if let Some(job) = maybe_job {
                     ingest_module_media(&s, job).await;
                 }
+                if let Some(seo_job) = maybe_seo_job {
+                    run_ai_seo_rewrite_job(&s, seo_job).await;
+                }
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 continue;
             }
-            Ok((None, _)) => 30,
+            Ok((None, _, _)) => 30,
             Err(_) => {
                 tracing::warn!("module import queue unavailable");
                 60
@@ -1668,24 +1905,28 @@ async fn has_similar_title(
     Ok(false)
 }
 
-async fn next_with_media(pool: &sqlx::PgPool) -> Result<(Option<RowTick>, Option<MediaIngestJob>), AppError> {
+async fn next_with_media(
+    pool: &sqlx::PgPool,
+) -> Result<(Option<RowTick>, Option<MediaIngestJob>, Option<AiSeoRewriteJob>), AppError> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL lock_timeout='2s'")
         .execute(&mut *tx)
         .await?;
-    let Some((id, batch, seller, source, key, DbJson(mut form), DbJson(source_images), generate_branded_cover, enrich_factual)) =
-        sqlx::query_as::<_, (Uuid, Uuid, Uuid, Option<Uuid>, String, DbJson<ProductForm>, DbJson<Vec<String>>, bool, bool)>(
-            "SELECT id,batch,seller,source_id,external_id,payload,source_images,generate_branded_cover,enrich_factual
+    let Some((id, batch, seller, source, key, DbJson(mut form), DbJson(source_images), generate_branded_cover, enrich_factual, ai_seo_rewrite)) =
+        sqlx::query_as::<_, (Uuid, Uuid, Uuid, Option<Uuid>, String, DbJson<ProductForm>, DbJson<Vec<String>>, bool, bool, bool)>(
+            "SELECT id,batch,seller,source_id,external_id,payload,source_images,generate_branded_cover,enrich_factual,ai_seo_rewrite
              FROM import_rows WHERE phase='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
         )
         .fetch_optional(&mut *tx)
         .await?
     else {
-        return Ok((None, None));
+        return Ok((None, None, None));
     };
     let row_title = form.title.clone();
     let row_category_id = form.category_id;
+    let row_changelog = form.changelog_md.clone().unwrap_or_default();
     let mut job_builds: Vec<String> = Vec::new();
+    let mut job_php: Vec<String> = Vec::new();
     let mut job_category = String::new();
     // Serialise identity matching across worker replicas, even for different slugs.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,154))")
@@ -1761,6 +2002,7 @@ async fn next_with_media(pool: &sqlx::PgPool) -> Result<(Option<RowTick>, Option
                 }
             }
             job_builds = cms_labels.clone();
+            job_php = php_labels.clone();
 
             if enrich_factual {
                 let price_kopecks = super::seller_products::amount(&form.price);
@@ -1855,9 +2097,23 @@ async fn next_with_media(pool: &sqlx::PgPool) -> Result<(Option<RowTick>, Option
             module_id,
             title: row_title.clone(),
             category: job_category,
-            builds: job_builds,
+            builds: job_builds.clone(),
             generate_branded_cover,
             urls: source_images,
+        })
+    } else {
+        None
+    };
+    let seo_job = if phase == "saved" && ai_seo_rewrite {
+        module.map(|module_id| AiSeoRewriteJob {
+            row_id: id,
+            batch,
+            seller_id: seller,
+            module_id,
+            title: row_title.clone(),
+            builds: job_builds,
+            php: job_php,
+            changelog_md: row_changelog,
         })
     } else {
         None
@@ -1870,7 +2126,7 @@ async fn next_with_media(pool: &sqlx::PgPool) -> Result<(Option<RowTick>, Option
         module_id: module,
         notice,
     };
-    Ok((Some(tick), media_job))
+    Ok((Some(tick), media_job, seo_job))
 }
 
 #[cfg(test)]

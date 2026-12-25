@@ -31,16 +31,16 @@ struct Notice {
 }
 impl Notice {
     fn render(&self) -> anyhow::Result<(String, String, String)> {
-        ensure!(self.amount > 0 && matches!(self.kind.as_str(), "Income" | "IncomeReturn"));
+        ensure!(self.amount > 0 && matches!(self.kind.as_str(), "Income" | "IncomeReturn" | "Expense"));
         for field in [&self.storage, &self.fd, &self.fp, &self.registration] {
             ensure!(
                 !field.is_empty() && field.len() <= 16 && field.bytes().all(|v| v.is_ascii_digit())
             );
         }
-        let heading = if self.kind == "Income" {
-            "Чек об оплате"
-        } else {
-            "Чек возврата"
+        let heading = match self.kind.as_str() {
+            "Income" => "Чек об оплате",
+            "Expense" => "Чек расхода",
+            _ => "Чек возврата",
         };
         let date = OffsetDateTime::parse(&self.stamp, &Rfc3339)?;
         ensure!(date.offset().whole_seconds() == 10800);
@@ -111,7 +111,7 @@ async fn one(s: &AppState) -> anyhow::Result<()> {
     SELECT id FROM mspos_jobs WHERE delivery='site' AND ofd_at IS NOT NULL AND emailed IS NULL AND email_reserved IS NULL
     ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
     UPDATE mspos_jobs j SET email_reserved=now() FROM candidate c WHERE j.id=c.id
-    RETURNING j.id,coalesce(j.order_id,(SELECT invoice_id FROM subscription_receipt_jobs WHERE request_id=j.subscription_job)) AS order_id,j.body->>'email' AS email, j.kind,j.amount,j.proof->>'fn' AS storage,
+    RETURNING j.id,coalesce(j.order_id,(SELECT invoice_id FROM subscription_receipt_jobs WHERE request_id=j.subscription_job),j.npd_fee_receipt_id) AS order_id,j.body->>'email' AS email, j.kind,j.amount,j.proof->>'fn' AS storage,
     j.proof->>'fd' AS fd,j.proof->>'fp' AS fp,j.proof->>'registration' AS registration,
     j.proof->>'timestamp' AS stamp,j.body#>>'{Items,0,label}' AS label").fetch_optional(&s.db).await?;
     let Some(n) = notice else { return Ok(()) };
@@ -181,6 +181,9 @@ mod tests {
         n.label = "<img src=x>".into();
         let (subject, _, html) = n.render().unwrap();
         assert!(subject.contains("возврата") && html.contains("&lt;img") && !html.contains("<img"));
+        n.kind = "Expense".into();
+        let (expense_subject, _, _) = n.render().unwrap();
+        assert!(expense_subject.contains("расхода"));
         n.fp = "</td>".into();
         assert!(n.render().is_err());
     }

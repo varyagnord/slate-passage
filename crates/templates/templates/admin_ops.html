@@ -1,0 +1,95 @@
+{% extends "admin_shell.html" %}
+{% block title %}Надёжность, Read-Only и бэкапы — Мир OpenCart{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/ops-desk.js"|asset }}"></script>{% endblock %}
+{% block admin_content %}
+<div class="desk space-y-6" data-ops-root data-sse-url="/admin/ops/stream">
+  <div class="desk-heading">
+    <div>
+      <h1 class="text-2xl font-bold tracking-tight">Пульт надёжности и обслуживания</h1>
+      <p class="mt-1 text-xs text-(--muted)">
+        Режим Read-Only, SLA тикетов, очереди ККТ и проверка восстановления бэкапов PostgreSQL 19 · <span data-ops-live-label class="tabular-nums">Поток запускается…</span>
+      </p>
+    </div>
+    <div class="desk-actions flex flex-wrap gap-2">
+      <a href="/admin/health" class="btn whitespace-nowrap" hx-preload="mousedown">Мониторинг и кэш</a>
+      <a href="/status" target="_blank" rel="noopener" class="btn whitespace-nowrap">Публичный /status</a>
+      <form method="post" action="/admin/ops/maintenance" hx-post="/admin/ops/maintenance" hx-target="[data-ops-root]" hx-swap="outerMorph" hx-disabled-elt="find button" class="inline">
+        {% if read_only_mode %}
+          <input type="hidden" name="enabled" value="0">
+          <button type="submit" class="primary-button whitespace-nowrap">Выключить Read-Only</button>
+        {% else %}
+          <input type="hidden" name="enabled" value="1">
+          <button type="submit" class="btn whitespace-nowrap">Включить Read-Only</button>
+        {% endif %}
+      </form>
+    </div>
+  </div>
+
+  <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <div class="rounded-xl border border-(--line) bg-white p-4">
+      <div class="text-xs text-(--muted)">Состояние</div>
+      <div class="mt-1 font-semibold {% if overall == "operational" %}text-emerald-700{% else %}text-amber-700{% endif %}">
+        {% if overall == "operational" %}В штатном режиме{% else if overall == "maintenance" %}Режим чтения{% else %}Требует внимания{% endif %}
+      </div>
+    </div>
+    <div class="rounded-xl border border-(--line) bg-white p-4">
+      <div class="text-xs text-(--muted)">Отклик БД</div>
+      <div class="mt-1 text-lg font-bold tabular-nums">{{ db_latency_ms }} мс</div>
+    </div>
+    <div class="rounded-xl border border-(--line) bg-white p-4">
+      <div class="text-xs text-(--muted)">Застрявшие чеки ККТ</div>
+      <div class="mt-1 text-lg font-bold tabular-nums {% if kkt_stuck_count > 0 %}text-red-700{% endif %}">{{ kkt_stuck_count }}</div>
+    </div>
+    <div class="rounded-xl border border-(--line) bg-white p-4">
+      <div class="text-xs text-(--muted)">Просроченные тикеты</div>
+      <div class="mt-1 text-lg font-bold tabular-nums {% if overdue_tickets_count > 0 %}text-red-700{% endif %}">{{ overdue_tickets_count }}</div>
+    </div>
+    <div class="rounded-xl border border-(--line) bg-white p-4">
+      <div class="text-xs text-(--muted)">Открытые счета B2B</div>
+      <div class="mt-1 text-lg font-bold tabular-nums">{{ pending_b2b_invoices }}</div>
+    </div>
+  </div>
+
+  <div class="text-xs text-(--muted) flex flex-wrap gap-x-3 gap-y-1">
+    <span>Ошибки автопубликации (7 дн): <strong class="tabular-nums text-(--ink)">{{ failed_autopublish_7d }}</strong></span>
+    <span aria-hidden="true">·</span>
+    <span>Ошибки дайджеста (7 дн): <strong class="tabular-nums text-(--ink)">{{ failed_newsletter_7d }}</strong></span>
+    <span aria-hidden="true">·</span>
+    <span>Бэкап: <strong class="text-(--ink)">{% if last_backup_status == "ok" || last_backup_status == "completed" || last_backup_status == "passed" %}Успешно{% else if last_backup_status == "none" %}Нет данных{% else %}{{ last_backup_status }}{% endif %}</strong> ({{ last_backup_at }})</span>
+    <span aria-hidden="true">·</span>
+    <span>Тест восстановления: <strong class="text-(--ink)">{% if last_restore_status == "passed" %}Успешно{% else if last_restore_status == "failed" %}Ошибка{% else %}Не запускался{% endif %}</strong> ({{ last_restore_at }})</span>
+  </div>
+
+  <section class="rounded-xl border border-(--line) bg-white p-5">
+    <h2 class="text-base font-semibold mb-3">Активные и недавние алерты</h2>
+    <div class="divide-y divide-(--line) text-sm">
+      {% if alerts.is_empty() %}<p class="py-2 text-(--muted)">Алертов нет — очереди и сервисы работают ровно.</p>{% endif %}
+      {% for a in alerts %}
+      <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
+        <div><strong class="text-(--ink)">{{ a.title }}</strong> <span class="text-xs text-(--muted)">· {{ a.detail }}</span></div>
+        <span class="text-xs tabular-nums whitespace-nowrap {% if a.is_active %}text-red-700 font-semibold{% else %}text-emerald-700{% endif %}">{% if a.is_active %}Активен{% else %}Снят{% endif %} · {{ a.last_notified_at }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+    <div class="p-4 border-b border-(--line)"><h2 class="text-base font-semibold">Еженедельные проверки восстановления бэкапов</h2></div>
+    <table class="w-full text-sm">
+      <thead class="bg-slate-50 text-left text-xs text-(--muted)"><tr><th class="p-3">Дата (МСК)</th><th class="p-3">Файл дампа</th><th class="p-3">Результат</th><th class="p-3 text-right">Таблиц</th><th class="p-3 text-right">Время</th></tr></thead>
+      <tbody class="divide-y divide-(--line)">
+        {% if restore_checks.is_empty() %}<tr><td colspan="5" class="p-4 text-(--muted)">Запустите <code>scripts/backup-restore-check.sh</code> по cron раз в неделю.</td></tr>{% endif %}
+        {% for c in restore_checks %}
+        <tr class="hover:bg-slate-50/60 transition-colors">
+          <td class="p-3 text-xs tabular-nums whitespace-nowrap">{{ c.checked_at }}</td>
+          <td class="p-3 font-mono text-xs">{{ c.backup_ref }}</td>
+          <td class="p-3 font-semibold {% if c.status == "passed" %}text-emerald-700{% else %}text-red-700{% endif %}">{% if c.status == "passed" %}Успешно{% else %}Ошибка{% endif %}</td>
+          <td class="p-3 text-right tabular-nums">{{ c.tables_verified }}</td>
+          <td class="p-3 text-right tabular-nums whitespace-nowrap">{{ c.duration_ms }} мс</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+{% endblock %}

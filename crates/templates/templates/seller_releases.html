@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Релизы и оповещения покупателей — Мир OpenCart{% endblock %}
+{% block content %}
+<main class="max-w-5xl mx-auto px-4 py-8 space-y-6">
+  <h1 class="text-2xl font-bold text-(--ink)">Контроль релизов и уведомления покупателям</h1>
+  {% if !flash.is_empty() %}<div class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">Уведомления о выходе версии разосланы покупателям модуля.</div>{% endif %}
+  <div class="space-y-4">
+    {% if releases.is_empty() %}<p class="rounded-xl border border-(--line) bg-white p-6 text-sm text-(--muted)">Релизов пока нет.</p>{% endif %}
+    {% for r in releases %}
+    <article class="rounded-xl border border-(--line) bg-white p-5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="font-semibold">{{ r.module_title }} · v{{ r.version }}</h2>
+          <p class="text-xs text-(--muted)">{{ r.release_kind_label }} · Проверка OCMOD: {{ r.ocmod_check_status }}{% if !r.php_compat.is_empty() %} · PHP {{ r.php_compat }}{% endif %} · Загружен {{ r.created_at }} · Оповещение: {{ r.notified_at }}</p>
+        </div>
+      </div>
+      <form method="post" action="/seller/releases/{{ r.id }}/notify" class="grid gap-2 sm:grid-cols-4 items-end">
+        <label class="text-xs space-y-1"><span>Тип релиза</span><select class="field-input w-full" name="release_kind"><option value="security">Безопасность</option><option value="compatibility">Совместимость</option><option value="bugfix">Исправление</option><option value="feature">Новые функции</option></select></label>
+        <label class="text-xs space-y-1 sm:col-span-2"><span>Краткий список изменений</span><input class="field-input w-full" name="changelog_md" placeholder="Исправлена совместимость с PHP 8.3 и ocStore 3.0.3.9"></label>
+        <button type="submit" class="btn">Уведомить покупателей</button>
+      </form>
+    </article>
+    {% endfor %}
+  </div>
+</main>
+{% endblock %}

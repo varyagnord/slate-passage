@@ -290,5 +290,25 @@ pub async fn growth(
     let demand = topics.into_iter().filter_map(|(key, count)| {
         SEARCH.iter().find(|(code, _)| *code == key).map(|(_, title)| (*title, count))
     }).collect();
-    Ok(no_store(HtmlTemplate(miropencart_templates::GrowthReportTemplate { metrics, demand })))
+    let (cohorts, module_conversions, transfer_funnel, program50_used) = tokio::try_join!(
+        super::growth_program::load_cohorts(&state),
+        super::growth_program::load_module_conversions(&state),
+        super::growth_program::load_transfer_funnel(&state),
+        async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*)::bigint FROM author_launch_program WHERE status IN ('invited', 'active', 'completed')",
+            )
+            .fetch_one(&state.db)
+            .await
+            .map_err(AppError::from)
+        }
+    )?;
+    Ok(no_store(HtmlTemplate(miropencart_templates::GrowthReportTemplate {
+        metrics,
+        demand,
+        cohorts,
+        module_conversions,
+        transfer_funnel,
+        program50_used,
+    })))
 }

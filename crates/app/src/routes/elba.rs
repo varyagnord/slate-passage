@@ -216,6 +216,7 @@ pub async fn editor(
         vat_b2b_strategy: fiscal_cfg.vat_b2b_strategy,
         sublicense_extra_fee_pct: format!("{:.1}", f64::from(fiscal_cfg.sublicense_extra_fee_bps) / 100.0),
         default_agent_fee_pct: format!("{:.1}", f64::from(fiscal_cfg.default_agent_fee_bps) / 100.0),
+        npd_agent_fee_kkt_mode: fiscal_cfg.npd_agent_fee_kkt_mode,
     })))
 }
 
@@ -440,6 +441,7 @@ pub struct FiscalForm {
     vat: String,
     kkt_taxation_system: Option<i16>,
     default_agent_fee_pct: Option<String>,
+    npd_agent_fee_kkt_mode: Option<String>,
 }
 pub async fn fiscal(
     State(state): State<AppState>,
@@ -469,16 +471,34 @@ pub async fn fiscal(
         .map(|pct| (pct * 100.0).round() as i16)
         .unwrap_or(1500)
         .clamp(0, 5000);
+    let npd_fee_kkt_mode: Option<&str> = match form
+        .npd_agent_fee_kkt_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        None => None,
+        Some("provision_income") => Some("provision_income"),
+        Some("expense_payout") => Some("expense_payout"),
+        Some("manual_off") => Some("manual_off"),
+        Some(_) => {
+            return Err(AppError::BadRequest(
+                "Выберите допустимый режим чека ККТ по расчётам с самозанятыми без ИП.".into(),
+            ));
+        }
+    };
     let mut tx = state.db.begin().await?;
     sqlx::query(
         "UPDATE platform_fiscal_config
          SET kkt_taxation_system=$1, direct_vat_code=$2, default_agent_fee_bps=$3,
-             updated_by=$4, updated_at=now()
+             npd_agent_fee_kkt_mode=coalesce($4, npd_agent_fee_kkt_mode),
+             updated_by=$5, updated_at=now()
          WHERE singleton",
     )
     .bind(sno)
     .bind(vat)
     .bind(default_fee_bps)
+    .bind(npd_fee_kkt_mode)
     .bind(admin.user_id)
     .execute(&mut *tx)
     .await?;

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Партнёрская программа студий — Мир OpenCart{% endblock %}
+{% block content %}
+<main class="max-w-4xl mx-auto px-4 py-8 space-y-6">
+  <h1 class="text-2xl font-bold text-(--ink)">Партнёрский кабинет для веб-студий</h1>
+  {% if !has_profile %}
+  <section class="rounded-xl border border-(--line) bg-white p-6 space-y-4">
+    <p class="text-sm text-(--muted)">Рекомендуйте модули клиентам по персональной ссылке: клиент получает скидку 5%, а студия — вознаграждение 10% на баланс с каждой оплаты.</p>
+    <form method="post" action="/seller/partner/join" class="flex flex-wrap gap-3 items-end">
+      <label class="text-sm space-y-1"><span>Желаемый код ссылки (латиница)</span><input class="field-input" name="referral_code" placeholder="WEBSTUDIO26"></label>
+      <button type="submit" class="primary-button">Активировать партнёрку</button>
+    </form>
+  </section>
+  {% else %}
+  <div class="grid gap-3 sm:grid-cols-4">
+    <div class="rounded-xl border border-(--line) bg-white p-4"><div class="text-xs text-(--muted)">Баланс</div><div class="mt-1 text-lg font-bold tabular-nums">{{ balance_rub }}</div></div>
+    <div class="rounded-xl border border-(--line) bg-white p-4"><div class="text-xs text-(--muted)">Заработано</div><div class="mt-1 text-lg font-bold tabular-nums">{{ total_earned_rub }}</div></div>
+    <div class="rounded-xl border border-(--line) bg-white p-4"><div class="text-xs text-(--muted)">Комиссия / Скидка</div><div class="mt-1 text-lg font-bold">{{ commission_pct }} / {{ client_discount_pct }}</div></div>
+    <div class="rounded-xl border border-(--line) bg-white p-4"><div class="text-xs text-(--muted)">Рефералов</div><div class="mt-1 text-lg font-bold tabular-nums">{{ total_referrals }}</div></div>
+  </div>
+  <section class="rounded-xl border border-(--line) bg-white p-5">
+    <div class="text-xs text-(--muted)">Ваша партнёрская ссылка</div>
+    <div class="mt-1 font-mono text-sm select-all break-all">{{ referral_url }}</div>
+  </section>
+  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="border-b border-(--line) bg-slate-50 text-left text-xs text-(--muted)"><tr><th class="p-3">Дата</th><th class="p-3">Операция</th><th class="p-3">Сумма</th><th class="p-3">Статус</th><th class="p-3">Примечание</th></tr></thead>
+      <tbody class="divide-y divide-(--line)">
+        {% if ledger.is_empty() %}<tr><td colspan="5" class="p-5 text-center text-(--muted)">Начислений пока нет.</td></tr>{% endif %}
+        {% for row in ledger %}<tr><td class="p-3 text-xs text-(--muted)">{{ row.created_at }}</td><td class="p-3">{{ row.entry_kind }}</td><td class="p-3 tabular-nums font-medium">{{ row.amount_rub }}</td><td class="p-3">{{ row.status }}</td><td class="p-3 text-xs">{{ row.note }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}

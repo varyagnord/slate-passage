@@ -86,3 +86,7 @@ pub mod polite_http;
 pub mod storage_hub;
 pub mod web_push;
 pub mod notifications_hub;
+pub mod newsletter;
+pub mod ops;
+pub mod commerce_plus;
+pub mod support_sla;

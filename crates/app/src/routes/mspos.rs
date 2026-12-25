@@ -238,6 +238,7 @@ pub async fn exchange(
     }
     let terminal = &s.config.cloudpayments_public_id;
     let subscription_sdk=headers.get("x-miro-subscriptions").is_some_and(|v|v=="1");
+    let npd_fee_sdk=headers.get("x-miro-npd-fee").is_some_and(|v|v=="1");
     let mut tx = s.db.begin().await?;
     let result = match req {
         Device::Heartbeat {
@@ -262,9 +263,9 @@ pub async fn exchange(
                 && ["MSPOS_FN", "MSPOS_RN"]
                     .iter()
                     .all(|n| std::env::var(n).is_ok_and(|v| number(&v)));
-            sqlx::query("UPDATE mspos_control SET subscription_sdk=$7,agent_sdk=$6,catalog=$5,last_contact=now(),shift_open=$1,ofd_queue=$2,terminal=$3,
+            sqlx::query("UPDATE mspos_control SET npd_fee_sdk=$8,subscription_sdk=$7,agent_sdk=$6,catalog=$5,last_contact=now(),shift_open=$1,ofd_queue=$2,terminal=$3,
                 alive_until=CASE WHEN $4 AND NOT EXISTS(SELECT FROM mspos_jobs WHERE claimed_at IS NOT NULL AND proof IS NULL) THEN now()+interval '60 seconds' END")
-                .bind(shift_open).bind(ofd_queue).bind(terminal).bind(ready).bind(catalog).bind(agent_sdk).bind(subscription_sdk).execute(&mut *tx).await?;
+                .bind(shift_open).bind(ofd_queue).bind(terminal).bind(ready).bind(catalog).bind(agent_sdk).bind(subscription_sdk).bind(npd_fee_sdk).execute(&mut *tx).await?;
             json!({"ready":ready})
         }
         Device::Pull => {
@@ -281,12 +282,15 @@ pub async fn exchange(
                  LEFT JOIN cloudpayments_orders p ON j.order_id=p.order_id
                  LEFT JOIN subscription_receipt_jobs sj ON sj.request_id=j.subscription_job
                  LEFT JOIN subscription_invoices si ON si.id=sj.invoice_id
+                 LEFT JOIN npd_agent_fee_receipts nr ON nr.id=j.npd_fee_receipt_id
                  WHERE j.claimed_at IS NULL AND ((p.terminal_public_id=$1 AND p.fiscal_source='mspos') OR
                     (si.terminal_public_id=$1 AND si.fiscal_source='mspos' AND NOT si.is_test AND sj.state='pending'
                      AND (SELECT subscription_sdk FROM mspos_control)
-                     AND (sj.kind='income' OR EXISTS(SELECT FROM subscription_receipt_jobs sale WHERE sale.invoice_id=sj.invoice_id AND sale.kind='income' AND sale.state='issued'))))
+                     AND (sj.kind='income' OR EXISTS(SELECT FROM subscription_receipt_jobs sale WHERE sale.invoice_id=sj.invoice_id AND sale.kind='income' AND sale.state='issued'))) OR
+                    (nr.id IS NOT NULL AND nr.fiscal_route='mspos' AND nr.state='queued'
+                     AND (SELECT npd_fee_sdk FROM mspos_control)))
                  AND NOT EXISTS(SELECT FROM mspos_jobs WHERE claimed_at IS NOT NULL AND proof IS NULL)
-                 AND (j.subscription_job IS NOT NULL OR j.kind='Income' OR EXISTS(SELECT FROM mspos_jobs sale WHERE sale.order_id=j.order_id
+                 AND (j.subscription_job IS NOT NULL OR j.npd_fee_receipt_id IS NOT NULL OR j.kind='Income' OR EXISTS(SELECT FROM mspos_jobs sale WHERE sale.order_id=j.order_id
                     AND sale.kind='Income' AND sale.proof IS NOT NULL))
                  ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j)
                  UPDATE mspos_jobs SET claimed_at=now(),terminal=$1 FROM next WHERE mspos_jobs.id=next.id
@@ -303,14 +307,14 @@ pub async fn exchange(
             if !verified(&proof) || terminal.is_empty() {
                 return Err(AppError::Forbidden);
             }
-            let (order,subscription_job):(Option<Uuid>,Option<Uuid>)=sqlx::query_as("SELECT order_id,subscription_job FROM mspos_jobs
+            let (order,subscription_job,npd_fee_receipt_id):(Option<Uuid>,Option<Uuid>,Option<Uuid>)=sqlx::query_as("SELECT order_id,subscription_job,npd_fee_receipt_id FROM mspos_jobs
                 WHERE id=$1 AND terminal=$2 AND claimed_at IS NOT NULL AND kind=$3 AND amount=$4
                 AND $5::text::timestamptz>=created_at-interval '5 minutes' FOR UPDATE")
                 .bind(id).bind(terminal).bind(&proof.kind).bind(&proof.amount).bind(&proof.timestamp)
                 .fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
             if let Some(order_id)=order {
                 sqlx::query("SELECT id FROM orders WHERE id=$1 FOR UPDATE").bind(order_id).fetch_one(&mut *tx).await?;
-            } else if subscription_job.is_none(){return Err(AppError::Forbidden)}
+            } else if subscription_job.is_none() && npd_fee_receipt_id.is_none(){return Err(AppError::Forbidden)}
             let previous: Option<Value> =
                 sqlx::query_scalar("SELECT proof FROM mspos_jobs WHERE id=$1 FOR UPDATE")
                     .bind(id)

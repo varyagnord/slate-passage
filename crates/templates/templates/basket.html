@@ -27,9 +27,35 @@
       {% endfor %}
     </section>
     <aside class="surface space-y-5 lg:sticky lg:top-24">
-      <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="text-lg font-bold">{{ "Итого"|tr }}</h2><strong class="text-2xl tabular-nums">{{ total }}</strong></div>
+      <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="text-lg font-bold">{{ "Итого"|tr }}</h2><strong id="basket-total-display" class="text-2xl tabular-nums">{{ total }}</strong></div>
       <p class="text-sm leading-6 text-(--muted)">{{ "На каждый модуль оформляется отдельный заказ. Цена за одну лицензию."|tr }}</p>
       {% if let Some(first) = items.first() %}<a class="primary-button w-full" href="{{ ""|locale_prefix }}/checkout/{{ first.slug }}">{{ "К оформлению"|tr }} →</a>{% endif %}
+      <div class="border-t border-(--border) pt-4 space-y-2">
+        <label class="block text-xs font-medium text-(--muted)" for="basket-promo-code">{{ "Промокод (площадки или автора)"|tr }}</label>
+        <div class="flex gap-2">
+          <input id="basket-promo-code" type="text" maxlength="32" placeholder="OPENCART10" class="field-input flex-1 min-w-0 uppercase text-sm">
+          <button type="button" id="basket-promo-apply" class="btn text-xs whitespace-nowrap">{{ "Проверить"|tr }}</button>
+        </div>
+        <p id="basket-promo-msg" class="text-xs text-(--muted)" aria-live="polite"></p>
+        <a class="admin-link block text-xs pt-1" href="/account/b2b-invoices">{{ "Выставить счёт для ООО или ИП"|tr }} →</a>
+      </div>
+      <script>
+      (function(){
+        var btn=document.getElementById('basket-promo-apply');
+        var inp=document.getElementById('basket-promo-code');
+        var msg=document.getElementById('basket-promo-msg');
+        if(!btn||!inp||!msg)return;
+        function parseTotalKopecks(){var el=document.getElementById('basket-total-display');var raw=(el?el.textContent:'').replace(/[^0-9,.]/g,'').replace(',','.');var v=parseFloat(raw);return Number.isFinite(v)&&v>0?Math.round(v*100):0;}
+        btn.addEventListener('click',function(){
+          var code=(inp.value||'').trim();
+          if(!code){msg.textContent='Введите промокод.';return;}
+          fetch('/api/v1/promos/quote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code,amount_kopecks:parseTotalKopecks()})})
+            .then(function(r){return r.json();})
+            .then(function(d){msg.textContent=d.message||'Готово';msg.className=d.ok?'text-xs text-emerald-700 font-medium':'text-xs text-red-700';})
+            .catch(function(){msg.textContent='Не удалось проверить промокод.';});
+        });
+      })();
+      </script>
     </aside>
   </div>
   {% endif %}

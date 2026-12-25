@@ -1,0 +1,194 @@
+{% extends "base.html" %}
+{% block title %}Мои магазины, совместимость и коннектор — Мир OpenCart{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-5xl space-y-8">
+  <header class="flex flex-wrap items-start justify-between gap-4 border-b border-(--border) pb-4">
+    <div>
+      <a href="/account" class="text-xs font-medium text-(--accent) hover:underline">← В личный кабинет</a>
+      <h1 class="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-(--ink)">Мои магазины и коннектор</h1>
+      <p class="mt-1.5 text-sm text-(--muted)">
+        Укажите стек OpenCart/ocStore и PHP, чтобы видеть точные статусы совместимости модулей, подключать бесплатный коннектор обновлений и управлять магазинами студии.
+      </p>
+    </div>
+  </header>
+
+  {% if !notice.is_empty() %}
+  <div class="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-950" role="status">
+    {% if notice == "store_saved" %}Профиль магазина сохранён, статусы совместимости обновлены.
+    {% else if notice == "store_deleted" %}Магазин и связанные токены коннектора удалены.
+    {% else if notice == "token_issued" %}Токен коннектора выпущен. Скопируйте его сейчас — повторно он не показывается.
+    {% else if notice == "token_revoked" %}Токен коннектора немедленно отозван.
+    {% else if notice == "studio_created" %}Рабочее пространство студии создано.
+    {% else %}{{ notice }}
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if !issued_token_once.is_empty() %}
+  <div class="rounded-lg border border-amber-300 bg-amber-50 p-4 space-y-2" role="alert">
+    <p class="text-xs font-semibold text-amber-950">Одноразовый токен для админки OpenCart (хранится на сервере только в виде SHA-256):</p>
+    <code class="block break-all rounded bg-white px-3 py-2 font-mono text-xs text-slate-900 border border-amber-200">{{ issued_token_once }}</code>
+  </div>
+  {% endif %}
+
+  <section aria-labelledby="add-store-heading" class="border border-(--border) rounded-lg p-5 space-y-4">
+    <h2 id="add-store-heading" class="text-lg font-bold text-(--ink)">Добавить или обновить магазин</h2>
+    <form method="post" action="/account/stores" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+      <div class="lg:col-span-2">
+        <label for="st_title" class="block text-xs font-medium text-(--muted) mb-1">Название</label>
+        <input id="st_title" name="title" type="text" required maxlength="96" placeholder="Основной магазин" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+      </div>
+      <div class="lg:col-span-2">
+        <label for="st_domain" class="block text-xs font-medium text-(--muted) mb-1">Домен</label>
+        <input id="st_domain" name="domain" type="text" required maxlength="190" placeholder="shop.example.ru" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono">
+      </div>
+      <div>
+        <label for="st_cms" class="block text-xs font-medium text-(--muted) mb-1">CMS</label>
+        <select id="st_cms" name="cms_family" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+          <option value="ocstore">ocStore</option>
+          <option value="opencart">OpenCart</option>
+        </select>
+      </div>
+      <div>
+        <label for="st_ver" class="block text-xs font-medium text-(--muted) mb-1">Версия CMS</label>
+        <input id="st_ver" name="cms_version" type="text" required maxlength="24" placeholder="3.0.3.7" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div>
+        <label for="st_php" class="block text-xs font-medium text-(--muted) mb-1">PHP</label>
+        <input id="st_php" name="php_version" type="text" required maxlength="16" placeholder="8.2" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="lg:col-span-2">
+        <label for="st_theme" class="block text-xs font-medium text-(--muted) mb-1">Шаблон</label>
+        <input id="st_theme" name="theme_name" type="text" maxlength="64" placeholder="default / Journal 3 / FeelMart" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+      </div>
+      <div class="lg:col-span-3 flex justify-end">
+        <button type="submit" class="home-cta-primary whitespace-nowrap shrink-0">Сохранить профиль магазина</button>
+      </div>
+    </form>
+  </section>
+
+  <section aria-labelledby="stores-list-heading" class="space-y-4">
+    <h2 id="stores-list-heading" class="text-xl font-bold tracking-tight">Профили магазинов и матрица совместимости</h2>
+    {% if stores.is_empty() %}
+    <div class="border border-(--border) rounded-lg p-6 text-sm text-(--muted)">
+      Вы ещё не добавили ни одного магазина. Данные добровольны и полностью удаляются по запросу (152-ФЗ).
+    </div>
+    {% else %}
+    <div class="space-y-5">
+      {% for st in stores %}
+      <article class="border border-(--border) rounded-lg p-5 space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-3 border-b border-(--border) pb-3">
+          <div>
+            <h3 class="text-lg font-bold text-(--ink)">{{ st.title }}</h3>
+            <p class="text-xs text-(--muted) font-mono tabular-nums">
+              {{ st.domain }} · {{ st.cms_family }} {{ st.cms_version }} · PHP {{ st.php_version }} · шаблон {{ st.theme_name }} · активных токенов: {{ st.active_tokens }}
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-3">
+            <form method="post" action="/account/stores/{{ st.id }}/connector-token">
+              <button type="submit" class="home-cta-secondary text-xs whitespace-nowrap shrink-0">Выпустить токен коннектора</button>
+            </form>
+            <form method="post" action="/account/stores/{{ st.id }}/delete">
+              <button type="submit" class="text-xs font-medium text-red-700 hover:underline whitespace-nowrap shrink-0">Удалить</button>
+            </form>
+          </div>
+        </div>
+
+        {% if st.compat_rows.is_empty() %}
+        <p class="text-xs text-(--muted)">Купленные модули автоматически появятся здесь со статусами совместимости под ваш стек.</p>
+        {% else %}
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm border-collapse">
+            <thead>
+              <tr class="border-b border-(--border) text-left text-xs text-(--muted)">
+                <th class="py-2 pr-4 font-medium">Модуль</th>
+                <th class="py-2 pr-4 font-medium">Статус совместимости</th>
+                <th class="py-2 font-medium">Основание</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-(--border)">
+              {% for row in st.compat_rows %}
+              <tr>
+                <td class="py-2 pr-4"><a href="/module/{{ row.module_slug }}" class="font-medium hover:underline">{{ row.module_title }}</a></td>
+                <td class="py-2 pr-4 font-medium {% if row.status == "verified" %}text-emerald-700{% else if row.status == "conflict" %}text-red-700{% else if row.status == "declared" %}text-blue-700{% else %}text-(--muted){% endif %}">{{ row.status_label }}</td>
+                <td class="py-2 text-xs text-(--muted) font-mono">{{ row.evidence_label }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="tokens-heading" class="space-y-3">
+    <h2 id="tokens-heading" class="text-xl font-bold tracking-tight">Активные подключения коннектора «Мир OpenCart»</h2>
+    {% if tokens.is_empty() %}
+    <p class="text-sm text-(--muted)">Активных токенов коннектора нет.</p>
+    {% else %}
+    <div class="overflow-x-auto border border-(--border) rounded-lg">
+      <table class="w-full text-sm border-collapse">
+        <thead>
+          <tr class="border-b border-(--border) text-left text-xs text-(--muted)">
+            <th class="px-4 py-2.5 font-medium">Магазин</th>
+            <th class="px-4 py-2.5 font-medium">Версия плагина</th>
+            <th class="px-4 py-2.5 font-medium">Последний пинг</th>
+            <th class="px-4 py-2.5 font-medium">Выпущен</th>
+            <th class="px-4 py-2.5 font-medium text-right">Доступ</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-(--border)">
+          {% for tok in tokens %}
+          <tr>
+            <td class="px-4 py-2.5 font-medium">{{ tok.store_title }}</td>
+            <td class="px-4 py-2.5 font-mono text-xs">{{ tok.plugin_version }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-xs">{{ tok.last_seen }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-xs">{{ tok.created_at }}</td>
+            <td class="px-4 py-2.5 text-right">
+              <form method="post" action="/account/stores/tokens/{{ tok.id }}/revoke">
+                <button type="submit" class="text-xs font-medium text-red-700 hover:underline">Отозвать</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="studio-heading" class="border-t border-(--border) pt-6 space-y-4">
+    <h2 id="studio-heading" class="text-xl font-bold tracking-tight">Программа для студий (GR-12)</h2>
+    <p class="text-sm text-(--muted)">Объединяйте клиентские магазины с разделением доступа и передачей лицензий по правилам авторов.</p>
+    {% if !studios.is_empty() %}
+    <div class="divide-y divide-(--border) border border-(--border) rounded-lg">
+      {% for org in studios %}
+      <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+        <div>
+          <span class="font-semibold">{{ org.title }}</span>
+          <span class="text-xs text-(--muted)"> · роль: {{ org.role }}</span>
+        </div>
+        <div class="text-xs font-mono tabular-nums text-(--muted)">
+          магазинов: {{ org.stores_count }} · участников: {{ org.members_count }}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <form method="post" action="/account/studio/create" class="flex flex-wrap gap-3 items-end">
+      <div class="flex-1 min-w-[220px]">
+        <label for="studio_title" class="block text-xs font-medium text-(--muted) mb-1">Название веб-студии</label>
+        <input id="studio_title" name="title" type="text" required minlength="2" maxlength="120" placeholder="Студия OpenCart Pro" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+      </div>
+      <div class="flex-1 min-w-[200px]">
+        <label for="studio_web" class="block text-xs font-medium text-(--muted) mb-1">Сайт (необязательно)</label>
+        <input id="studio_web" name="website" type="url" maxlength="200" placeholder="https://studio.example.ru" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+      </div>
+      <button type="submit" class="home-cta-secondary whitespace-nowrap shrink-0">Создать студию</button>
+    </form>
+  </section>
+</section>
+{% endblock %}

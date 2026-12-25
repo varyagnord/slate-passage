@@ -134,6 +134,22 @@
       <label class="block">VK<textarea id="vk-sample" class="field-input w-full" readonly rows="4"></textarea></label>
       <label class="block">MAX<textarea id="max-sample" class="field-input w-full" readonly rows="4"></textarea></label>
     </div>
+    <div class="border-t border-(--border) pt-3 space-y-2" id="external-adapt-box">
+      <h3 class="font-semibold text-sm">Внешние площадки для трафика (ИИ-адаптация)</h3>
+      <p class="text-xs text-(--muted)">Адаптирует статью без выдумывания фактов под деловой стиль VC.ru, инженерный формат Хабра или пакет постов для TG/VK/MAX/Дзена.</p>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="btn text-xs" data-adapt-target="vc">Для VC.ru</button>
+        <button type="button" class="btn text-xs" data-adapt-target="habr">Для Хабра</button>
+        <button type="button" class="btn text-xs" data-adapt-target="social_pack">Пакет TG/VK/MAX</button>
+      </div>
+      <p id="adapt-status" role="status" class="text-xs text-(--muted)"></p>
+      <div id="adapt-result-wrap" hidden class="space-y-2">
+        <label class="block text-xs font-medium">Заголовок<input id="adapt-title" class="field-input w-full mt-1" readonly></label>
+        <label class="block text-xs font-medium">Готовый текст<textarea id="adapt-body" class="field-input w-full mt-1" readonly rows="8"></textarea></label>
+        <ul id="adapt-checklist" class="list-disc pl-5 text-xs text-(--muted) space-y-1"></ul>
+        <button type="button" class="btn text-xs" id="adapt-copy">Скопировать текст</button>
+      </div>
+    </div>
   </section>
 </aside></div></form>{% if ai_enabled || !drafts.is_empty() %}
 <section class="surface mt-4" id="drafts">

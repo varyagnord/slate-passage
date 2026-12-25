@@ -47,6 +47,7 @@
     brandedCoverHint = get('[data-branded-cover-hint]'),
     importExtraToggle = get('[data-import-extra]'),
     importEnrichToggle = get('[data-import-enrich]'),
+    importAiSeoToggle = get('[data-import-ai-seo]'),
     trackerBox = get('[data-import-tracker]'),
     trackerHeadline = get('[data-tracker-headline]'),
     trackerDetail = get('[data-tracker-detail]'),
@@ -422,7 +423,8 @@
         const mediaText =
           (mi > 0 ? ' · AVIF: ' + mi + (mt > mi ? '/' + mt : '') : mt > 0 && r.phase === 'queued' ? ' · AVIF в очереди: ' + mt : '')
           + (r.branded_cover ? ' · Обложка 1280×720' : '')
-          + (r.enrich_factual && r.phase === 'saved' ? ' · Факты + FAQ' : '');
+          + (r.enrich_factual && r.phase === 'saved' ? ' · Факты + FAQ' : '')
+          + (r.ai_seo_status === 'applied' ? ' · SEO-ИИ ✓' : r.ai_seo_status === 'needs_review' ? ' · SEO-ИИ: проверить' : r.ai_seo_status === 'queued' && r.phase === 'saved' ? ' · SEO-ИИ в очереди' : '');
         const tone = isWarnHistoryRow(r)
           ? 'warn'
           : r.phase === 'queued'
@@ -823,7 +825,7 @@
     try {
       u = new URL(withScheme);
     } catch {
-      return { ok: false, error: 'Некорректный формат URL. Пример: https://liveopencart.ru/имя_автора' };
+      return { ok: false, error: 'Некорректный формат URL. Укажите полную HTTPS-ссылку на профиль автора, например https://example-catalog.ru/author.' };
     }
     const knownHosts = new Set([
       'liveopencart.ru',
@@ -848,13 +850,13 @@
         return {
           ok: false,
           error:
-            'Вы вставили ссылку на карточку модуля, а не на профиль автора. Откройте на LiveOpenCart ссылку «Все товары автора» (вид https://liveopencart.ru/<имя_автора>).',
+            'Вы вставили ссылку на отдельную карточку модуля, а не на страницу со списком всех ваших разработок. Откройте страницу профиля автора («Все товары автора»).',
         };
       }
       const allowedBrowseParams = new Set(['page', 'sort', 'order', 'limit']);
       const unknownParams = [...u.searchParams.keys()].filter((k) => !allowedBrowseParams.has(k));
       if (unknownParams.length) {
-        return { ok: false, error: 'Уберите лишние GET-параметры из ссылки профиля LiveOpenCart.' };
+        return { ok: false, error: 'Уберите лишние GET-параметры из ссылки на профиль автора.' };
       }
       return { ok: true, address: 'https://liveopencart.ru' + cleanPath };
     }
@@ -874,13 +876,13 @@
         return {
           ok: false,
           error:
-            'Вы вставили ссылку на модуль, раздел или услугу, а не на профиль автора ProDelo. Кликните по имени автора в карточке — нужен адрес вида https://prodelo.biz/<имя_автора>.',
+            'Вы вставили ссылку на модуль, раздел или услугу, а не на страницу профиля автора. Кликните по имени автора в карточке модуля и скопируйте адрес страницы профиля.',
         };
       }
       const allowedBrowseParams = new Set(['page', 'sort', 'order', 'limit']);
       const unknownParams = [...u.searchParams.keys()].filter((k) => !allowedBrowseParams.has(k));
       if (unknownParams.length) {
-        return { ok: false, error: 'Уберите лишние GET-параметры из ссылки профиля ProDelo.' };
+        return { ok: false, error: 'Уберите лишние GET-параметры из ссылки на профиль автора.' };
       }
       return { ok: true, address: 'https://prodelo.biz' + cleanPath };
     }
@@ -890,7 +892,7 @@
         return {
           ok: false,
           error:
-            'Вы вставили ссылку на файл, а не на профиль автора OpenCartForum. Нужен адрес вида https://opencartforum.com/profile/<id-имя>.',
+            'Вы вставили ссылку на отдельный файл, а не на страницу профиля автора. Укажите адрес страницы профиля со списком ваших публикаций (/profile/<id-имя>).',
         };
       }
       return { ok: true, address: 'https://opencartforum.com' + cleanPath };
@@ -902,7 +904,7 @@
         return {
           ok: false,
           error:
-            'Вы вставили ссылку на карточку модуля OpenCart.com. Откройте список всех расширений автора (вид https://www.opencart.com/index.php?route=marketplace/extension&filter_member=<имя>).',
+            'Вы вставили ссылку на отдельную карточку расширения. Откройте страницу списка всех ваших расширений (адрес с параметром filter_member=<имя>).',
         };
       }
       if (
@@ -921,38 +923,46 @@
       return {
         ok: false,
         error:
-          'Укажите ссылку на список расширений автора OpenCart.com: https://www.opencart.com/index.php?route=marketplace/extension&filter_member=<имя>.',
+          'Укажите ссылку на страницу списка всех расширений автора (с параметром filter_member=<имя>).',
       };
     }
     return { ok: true, address: u.toString() };
   };
 
-  const sourceKindLabel = (addr) => {
+  const sourceKindKey = (addr) => {
     if (!addr) return '';
     if (addr.startsWith('https://liveopencart.ru/') || addr.startsWith('https://www.liveopencart.ru/'))
-      return 'LiveOpenCart';
+      return 'catalog_a';
     if (addr.startsWith('https://prodelo.biz/') || addr.startsWith('https://www.prodelo.biz/'))
-      return 'ProDelo';
+      return 'catalog_b';
     if (addr.startsWith('https://opencartforum.com/profile/') || addr.startsWith('https://www.opencartforum.com/profile/'))
-      return 'OpenCartForum';
+      return 'forum';
     if (
       addr.startsWith('https://www.opencart.com/index.php?route=marketplace/extension&filter_member=') ||
       addr.startsWith('https://opencart.com/index.php?route=marketplace/extension&filter_member=')
     )
-      return 'OpenCart.com';
+      return 'global';
     return '';
   };
+  const sourceKindLabel = (addr) => {
+    const key = sourceKindKey(addr);
+    if (!key) return '';
+    if (key === 'forum') return 'Форум модулей';
+    if (key === 'global') return 'Международный каталог';
+    return 'Внешний каталог';
+  };
   const formatSourceOptionLabel = (addr) => {
-    const kind = sourceKindLabel(addr);
-    if (!kind) return addr;
+    const key = sourceKindKey(addr);
+    if (!key) return addr;
     try {
       const u = new URL(addr);
-      if (kind === 'OpenCart.com') {
+      const host = u.hostname.replace(/^www\./, '');
+      if (key === 'global') {
         const member = u.searchParams.get('filter_member') || '';
-        return member ? kind + ' · ' + member : kind;
+        return member ? host + ' · ' + member : host;
       }
       const seg = u.pathname.replace(/^\/+|\/+$/g, '').replace(/^profile\//, '');
-      return seg ? kind + ' · ' + seg : kind;
+      return seg ? host + ' · ' + seg : host;
     } catch {
       return addr;
     }
@@ -1047,48 +1057,16 @@
     }
   }
 
-  const PLATFORM_GUIDE = {
-    liveopencart: {
-      placeholder: 'https://liveopencart.ru/<имя_автора>',
-      hint: 'LiveOpenCart: откройте любой ваш модуль и нажмите «Все товары автора» — нужна ссылка вида https://liveopencart.ru/<имя_автора>.',
-    },
-    prodelo: {
-      placeholder: 'https://prodelo.biz/<имя_автора>',
-      hint: 'ProDelo: кликните по имени автора в карточке модуля — нужен адрес вида https://prodelo.biz/<имя_автора>.',
-    },
-    opencartforum: {
-      placeholder: 'https://opencartforum.com/profile/<id-имя>',
-      hint: 'OpenCartForum: скопируйте адрес профиля вида https://opencartforum.com/profile/<id-имя>. Если площадка временно закрыта защитой, используйте .ocmod.zip или Консьержа.',
-    },
-    opencart: {
-      placeholder: 'https://www.opencart.com/index.php?route=marketplace/extension&filter_member=<имя>',
-      hint: 'OpenCart.com: откройте список всех ваших расширений (с параметром filter_member=<имя>).',
-    },
-  };
-  for (const pBtn of box.querySelectorAll('[data-pick-platform]')) {
-    pBtn.onclick = () => {
-      const key = pBtn.dataset.pickPlatform;
-      for (const b of box.querySelectorAll('[data-pick-platform]')) {
-        b.setAttribute('aria-pressed', String(b === pBtn));
+  if (addressInput && addressHint) {
+    addressInput.addEventListener('input', () => {
+      const val = addressInput.value.trim();
+      const label = sourceKindLabel(val);
+      if (label) {
+        addressHint.textContent = 'Распознан формат источника: ' + label + '. Нажмите «Проверить» для подтверждения прав автора.';
+      } else {
+        addressHint.textContent = 'Вставьте адрес страницы со списком ваших разработок с любого популярного каталога, форума OpenCart или личного сайта — формат распознаётся автоматически.';
       }
-      if (key === 'files') {
-        source.value = '';
-        showLive();
-        if (tabBtns.length) activateTab('files');
-        else dropzone?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        file?.focus();
-        return;
-      }
-      const guide = PLATFORM_GUIDE[key];
-      if (!guide) return;
-      if (sourcesDetails) { if (sourcesDetails.tagName === 'DETAILS') sourcesDetails.open = true; else activateTab('platform'); }
-      if (addressInput) {
-        addressInput.placeholder = guide.placeholder;
-        addressInput.focus();
-      }
-      if (addressHint) addressHint.textContent = guide.hint;
-      setClaimStatus('', '');
-    };
+    });
   }
 
   function clear() {
@@ -2075,7 +2053,7 @@
       p.append(el('strong', lbl + ' · '), String(txt));
       body.append(p);
     };
-    line(row.source_label || 'Источник', row.title);
+    line(sourceKindLabel(row.source_url) || 'Источник', row.title);
     if (row.price != null)
       line(
         'Цена источника',
@@ -2084,7 +2062,7 @@
       );
     else if (row.source_price_usd)
       line(
-        'Цена на OpenCart.com',
+        'Цена во внешнем каталоге (USD)',
         '$' + row.source_price_usd + ' USD (укажите цену в ₽ вручную или привяжите к RU-карточке ниже)',
       );
     if (row.free)
@@ -2248,7 +2226,7 @@
       biWrap.append(
         el(
           'strong',
-          'Двуязычная карточка (RU + EN) · привязка OpenCart.com к русскоязычному модулю',
+          'Двуязычная карточка (RU + EN) · привязка англоязычной версии к русскоязычному модулю',
         ),
         el(
           'p',
@@ -2302,7 +2280,7 @@
             } else {
               setToneMsg(
                 biNote,
-                'Готово! Английская версия с OpenCart.com привязана к выбранной RU-карточке (единая карточка RU + EN).',
+                'Готово! Английская версия привязана к выбранной RU-карточке (единая карточка RU + EN).',
                 'success',
               );
               linkBtn.textContent = 'EN привязана ✓';
@@ -2731,15 +2709,15 @@
           else {
             if (s.token) {
               const codeText = 'miro-verify-' + s.token;
-              const kindName = sourceKindLabel(s.address);
+              const kindKey = sourceKindKey(s.address);
               const bioHint =
-                kindName === 'LiveOpenCart'
-                  ? 'Личный кабинет LiveOpenCart → Профиль автора → Описание'
-                  : kindName === 'ProDelo'
-                    ? 'Описание профиля ProDelo ИЛИ первую строку описания любого своего модуля (он виден в списке на вашей странице автора)'
-                    : kindName === 'OpenCart.com'
-                      ? 'Первую строку описания любого вашего расширения на OpenCart.com (отображается в списке filter_member)'
-                      : 'OpenCartForum → Профиль → «О себе» (если площадка закрыта Cloudflare, используйте .ocmod.zip / Консьержа)';
+                kindKey === 'catalog_a'
+                  ? 'Личный кабинет внешней площадки → Профиль автора → Описание'
+                  : kindKey === 'catalog_b'
+                    ? 'Описание профиля автора ИЛИ первую строку описания любого вашего модуля на странице автора'
+                    : kindKey === 'global'
+                      ? 'Первую строку описания любого вашего расширения на внешней странице автора (список filter_member)'
+                      : 'Профиль автора → «О себе» (если внешняя площадка временно ограничивает доступ, используйте .ocmod.zip или Консьержа)';
               const copyBtn = btn('Скопировать код', () => {});
               copyBtn.onclick = () => copyTextWithFallback(codeText, copyBtn, 'Скопировать код');
               li.append(
@@ -3097,6 +3075,7 @@
       const wantBrandedCover = wantMedia && (!importBrandedCoverToggle || importBrandedCoverToggle.checked);
       const wantExtra = !importExtraToggle || importExtraToggle.checked;
       const wantEnrich = !importEnrichToggle || importEnrichToggle.checked;
+      const wantAiSeo = Boolean(importAiSeoToggle && importAiSeoToggle.checked);
       const selectedEntries = rows
         .filter((r) => r.check.checked)
         .map((r) => {
@@ -3112,6 +3091,9 @@
           }
           if (wantEnrich) {
             payload.enrich_factual = true;
+          }
+          if (wantAiSeo) {
+            payload.ai_seo_rewrite = true;
           }
           return { rowRef: r, payload };
         });

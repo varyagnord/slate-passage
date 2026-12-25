@@ -51,6 +51,11 @@
         <option value="22" {% if direct_vat_code=="22" %}selected{% endif %}>22%</option>
       </select></label>
       <label class="block text-sm">Базовая комиссия агента, %<input class="field-input mt-1" type="text" name="default_agent_fee_pct" value="{{ default_agent_fee_pct }}"></label>
+      <label class="block text-sm">Чек ККТ при взаимозачёте комиссии с самозанятыми без ИП (54-ФЗ)<select name="npd_agent_fee_kkt_mode" class="field-input mt-1">
+        <option value="provision_income" {% if npd_agent_fee_kkt_mode=="provision_income" %}selected{% endif %}>Чек № 2 «Приход» на комиссию · встречное предоставление (тег 1217, по умолчанию)</option>
+        <option value="expense_payout" {% if npd_agent_fee_kkt_mode=="expense_payout" %}selected{% endif %}>Альтернатива ФНС (29.10.2024 № ЗГ-2-20/15925@): чек «Расход» (тег 1054) на выплату автору</option>
+        <option value="manual_off" {% if npd_agent_fee_kkt_mode=="manual_off" %}selected{% endif %}>Отключить автоформирование (ручной учёт / расщепление)</option>
+      </select><span class="mt-1 block text-xs text-(--muted)">Применяется только к авторам со статусом физлица на НПД без ИП. Для ИП на НПД и ООО чек на комиссию не требуется.</span></label>
       <button class="admin-link">Сохранить фискальный профиль</button>
     </form>
   </section>

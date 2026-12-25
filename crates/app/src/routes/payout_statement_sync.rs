@@ -604,6 +604,12 @@ async fn synchronize(
             bank: account.bank.into(), bik: account.bik.into(), account:account.number.into(),currency:"RUB".into(),
             reference,beneficiary:String::new(),as_of:until.format(&Rfc3339)?,closing_kopecks:closing,movements,
         };
+        let b2b_credits: Vec<(String, i64, String)> = doc
+            .movements
+            .iter()
+            .filter(|m| m.direction == "credit" && m.amount_kopecks > 0)
+            .map(|m| (m.counterparty_inn.clone().unwrap_or_default(), m.amount_kopecks, m.operation.clone()))
+            .collect();
         let digest = sha256(&serde_json::to_vec(&doc)?);
         let mut tx = s.db.begin().await?;
         if !live || !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM payout_bank_statements WHERE bank=$1 AND source_digest=$2 AND reference=$3 AND bank_api)")
@@ -614,6 +620,19 @@ async fn synchronize(
             statement_ref=NULL,next_attempt=now()+interval '4 minutes',detail='',checked_at=now() WHERE bank=$1 AND account_digest=$2 AND business_day=$3::text::date")
             .bind(account.bank).bind(&account.digest).bind(day.to_string()).execute(&mut *tx).await?;
         tx.commit().await?;
+        for (c_inn, c_amount, c_ref) in b2b_credits {
+            if !c_inn.is_empty() {
+                let _ = crate::services::commerce_plus::auto_match_bank_payment(
+                    &s.db,
+                    &c_inn,
+                    c_amount,
+                    "",
+                    account.bank,
+                    &c_ref,
+                )
+                .await;
+            }
+        }
         Ok::<bool,anyhow::Error>(true)
     }).await;
     let (status, detail) = match result {
