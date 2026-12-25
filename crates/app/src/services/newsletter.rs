@@ -669,7 +669,7 @@ async fn process_delivery_batch(state: &AppState) -> anyhow::Result<usize> {
 
     let claimed: Vec<ClaimedDelivery> = sqlx::query_as(
         "WITH picked AS (
-            SELECT d.id
+            SELECT d.id,d.issue_id,d.subscription_id
             FROM newsletter_deliveries d
             JOIN newsletter_issues i ON i.id = d.issue_id
             WHERE d.status IN ('queued', 'failed')
@@ -685,8 +685,8 @@ async fn process_delivery_batch(state: &AppState) -> anyhow::Result<usize> {
                 attempts = d.attempts + 1,
                 lease_until = now() + interval '2 minutes'
            FROM picked p
-           JOIN newsletter_issues i ON i.id = d.issue_id
-           JOIN newsletter_subscriptions s ON s.id = d.subscription_id
+           JOIN newsletter_issues i ON i.id = p.issue_id
+           JOIN newsletter_subscriptions s ON s.id = p.subscription_id
           WHERE d.id = p.id
          RETURNING
             d.id AS delivery_id,

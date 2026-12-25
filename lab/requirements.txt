@@ -1,0 +1,11 @@
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+pillow==13.0.0
+psycopg==3.3.11
+psycopg-binary==3.3.11
+pyasynchat==1.0.5
+pyasyncore==1.0.5
+pyftpdlib==2.2.0
+requests==2.34.2
+urllib3==2.8.1

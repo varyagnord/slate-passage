@@ -319,3 +319,25 @@ pub struct AdminAuditTemplate {
     pub area_filter: String,
     pub events: Vec<AuditEventRow>,
 }
+
+pub struct LabReview {
+    pub id:String,
+    pub module_id:String,
+    pub title:String,
+    pub version:String,
+    pub previous:String,
+    pub phase:String,
+    pub status:String,
+    pub runs:Vec<String>,
+    pub screens:Vec<String>,
+    pub draft:String,
+    pub pages:Vec<(String,String,String)>,
+    pub updated:String,
+    pub summary:String,
+}
+#[derive(Template)]
+#[template(path="seller_lab.html")]
+pub struct SellerLabTemplate {
+    pub lang:String,
+    pub reviews:Vec<LabReview>,
+}

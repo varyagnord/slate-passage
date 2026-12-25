@@ -3,6 +3,7 @@
 {% block content %}
 <main class="max-w-5xl mx-auto px-4 py-8 space-y-6">
   <h1 class="text-2xl font-bold text-(--ink)">Контроль релизов и уведомления покупателям</h1>
+  <a href="/seller/lab" class="inline-flex items-center gap-2 font-semibold underline">Открыть лабораторию модулей →</a>
   {% if !flash.is_empty() %}<div class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">Уведомления о выходе версии разосланы покупателям модуля.</div>{% endif %}
   <div class="space-y-4">
     {% if releases.is_empty() %}<p class="rounded-xl border border-(--line) bg-white p-6 text-sm text-(--muted)">Релизов пока нет.</p>{% endif %}

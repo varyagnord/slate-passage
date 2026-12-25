@@ -159,7 +159,7 @@ pub async fn load_module_conversions(
             SELECT date_trunc('day', now(), 'Europe/Moscow') - interval '29 days' AS start_at
         ),
         visits AS (
-            SELECT c.module_id, count(DISTINCT v.visitor_key)::bigint AS visits_30d
+            SELECT c.module_id, count(DISTINCT v.visitor_id)::bigint AS visits_30d
             FROM favorite_campaign c
             JOIN favorite_visit v ON v.campaign_id = c.id
             WHERE v.visited_at >= (SELECT start_at FROM period)

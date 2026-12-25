@@ -148,16 +148,17 @@ pub async fn account_stores(
                         evidence_kind,
                         archive_sha256,
                         to_char(tested_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY')
-                 FROM module_compatibility_evidence
+                 FROM actual_compatibility
                  WHERE module_id = ANY($1)
                    AND cms_family = $2
                    AND cms_version = $3
-                   AND php_version = $4",
+                   AND php_version = $4 AND theme IN ('*',lower($5)) ORDER BY CASE status WHEN 'conflict' THEN 0 WHEN 'verified' THEN 1 ELSE 2 END" ,
             )
             .bind(&mod_ids)
             .bind(&cms_family)
             .bind(&cms_version)
             .bind(&php_version)
+            .bind(&theme_name)
             .fetch_all(&state.db)
             .await?;
 
@@ -468,16 +469,16 @@ pub async fn api_connector_heartbeat(
         "SELECT DISTINCT m.id,
                 m.title,
                 m.slug,
-                coalesce(m.latest_version, '1.0.0'),
+                coalesce(m.current_version, '1.0.0'),
                 coalesce(ev.status, 'untested')
          FROM orders o
          JOIN order_items i ON i.order_id = o.id
          JOIN modules m ON m.id = i.module_id
-         LEFT JOIN module_compatibility_evidence ev
-           ON ev.module_id = m.id
+         LEFT JOIN LATERAL (SELECT status FROM actual_compatibility ev WHERE ev.module_id = m.id
           AND ev.cms_family = $2
           AND ev.cms_version = $3
-          AND ev.php_version = $4
+          AND ev.php_version = $4 AND ev.theme IN ('*',lower((SELECT theme_name FROM customer_stores WHERE id=$5)))
+          ORDER BY CASE status WHEN 'conflict' THEN 0 WHEN 'verified' THEN 1 ELSE 2 END LIMIT 1) ev ON true
          WHERE o.buyer_id = $1 AND o.status = 'paid' AND i.refunded_by IS NULL
          ORDER BY m.title ASC
          LIMIT 100",
@@ -486,6 +487,7 @@ pub async fn api_connector_heartbeat(
     .bind(&cms_family)
     .bind(&eff_cms)
     .bind(&eff_php)
+    .bind(store_id)
     .fetch_all(&state.db)
     .await?;
 
@@ -574,12 +576,8 @@ pub async fn seller_demand(
 
     let raw_topics: Vec<(String, i64, i64, String)> = sqlx::query_as(
         "WITH search_demand AS (
-             SELECT subject AS topic, sum(hits)::bigint AS sessions
-             FROM editorial_signals
-             WHERE subject LIKE 'search.miss.%'
-               AND day >= (now() AT TIME ZONE 'Europe/Moscow')::date - 29
-             GROUP BY subject
-             HAVING sum(hits) >= 5
+             SELECT topic_slug AS topic, count(DISTINCT user_id)::bigint AS sessions FROM developer_demand_watches
+             WHERE created_at >= now()-interval '30 days' GROUP BY topic_slug HAVING count(DISTINCT user_id)>=5
          )
          SELECT sd.topic,
                 sd.sessions,
@@ -748,14 +746,14 @@ pub async fn api_recommendations(
                WHERE o.buyer_id = $1 AND o.status = 'paid' AND i.module_id = m.id
            )
            AND NOT EXISTS (
-               SELECT 1 FROM module_compatibility_evidence ev
+               SELECT 1 FROM actual_compatibility ev
                JOIN customer_stores s ON s.user_id = $1
                  AND s.cms_family = ev.cms_family
                  AND s.cms_version = ev.cms_version
                  AND s.php_version = ev.php_version
                WHERE ev.module_id = m.id AND ev.status = 'conflict'
            )
-         ORDER BY m.downloads_count DESC, m.updated_at DESC
+         ORDER BY m.sales_count DESC, m.updated_at DESC
          LIMIT 6",
     )
     .bind(user.id)

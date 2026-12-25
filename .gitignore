@@ -29,3 +29,6 @@ crates/templates/static/.asset-manifest*
 /crates/templates/static/js/module-cards.min.js
 
 crates/templates/static/js/fav-lang/
+
+__pycache__/
+/lab/.fixture-upload

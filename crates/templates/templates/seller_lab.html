@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Лаборатория модулей — Мир OpenCart{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="{{ "/static/css/release-lab.css"|asset }}">{% endblock %}
+{% block content %}
+<main class="lab">
+  <nav><a href="/seller/releases">← Мои релизы</a></nav>
+  <h1>Лаборатория модулей</h1>
+  <p>Проверяем установку и обновление на отдельных копиях магазина. Тестовые данные удаляются после каждого запуска.</p>
+  {% if reviews.is_empty() %}
+  <article><h2>Подготовьте первую версию</h2><p>Передайте оба архива и инструкции через API пакета. Здесь появятся результаты, снимки экранов и черновик справки.</p></article>
+  {% endif %}
+  {% for item in reviews %}
+  <article>
+    <header>
+      <div><small>{{ item.updated }} · {{ item.previous }} → {{ item.version }}</small><h2>{{ item.title }}</h2></div>
+      <strong data-phase="{{ item.phase }}">{{ item.status }}</strong>
+    </header>
+    <p>{{ item.summary }}</p>
+    <section><h3>Проверка магазинов</h3>
+      {% if item.runs.is_empty() %}<p>Протоколов пока нет. <a href="/seller/lab">Обновить</a></p>{% endif %}
+      <ul>{% for run in item.runs %}<li>{{ run }}</li>{% endfor %}</ul>
+    </section>
+    {% if !item.screens.is_empty() %}
+    <details><summary>Снимки стендов · {{ item.screens.len() }}</summary>
+      <div class="lab-gallery">{% for shot in item.screens %}
+        <a href="/seller/lab/{{ item.id }}/screen/{{ shot }}" target="_blank" rel="noopener"><img src="/seller/lab/{{ item.id }}/screen/{{ shot }}" loading="lazy" alt="{{ shot }}">{{ shot }}</a>
+      {% endfor %}</div>
+    </details>
+    {% endif %}
+    <section><h3>Инструкции для покупателя</h3>
+      {% for page in item.pages %}<details><summary>{{ page.0 }}</summary>
+      <div class="lab-diff"><div><small>Сейчас</small><pre>{{ page.1 }}</pre></div><div><small>После публикации</small><pre>{{ page.2 }}</pre></div></div></details>{% endfor %}
+      {% if !item.draft.is_empty() %}<details><summary>Предложение по результатам проверки</summary><pre>{{ item.draft }}</pre><p>Проверьте формулировки. Изменённый пакет потребуется отправить повторно.</p></details>{% endif %}
+    </section>
+    <footer><a href="/seller/modules/{{ item.module_id }}/docs">Редактор справки</a>
+      {% if item.phase == "review" || item.phase == "failed" %}
+      <form method="post" action="/seller/lab/{{ item.id }}/decision">
+        {% if item.phase == "review" %}<button name="action" value="approve">Одобрить пакет</button>
+        {% else %}<button name="action" value="retry">Повторить проверку</button>{% endif %}
+      </form>
+      {% else if item.phase == "approved" %}<span>Ждём публикации через API</span>{% endif %}
+    </footer>
+  </article>
+  {% endfor %}
+</main>
+{% endblock %}

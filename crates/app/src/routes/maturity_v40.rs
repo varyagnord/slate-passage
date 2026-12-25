@@ -1355,6 +1355,9 @@ pub async fn notify_release_buyers(
          WHERE r.id = $1 AND m.seller_id = $2 AND m.status='published'
            AND r.release_status='approved' AND r.version=m.current_version
            AND r.ocmod_check_status IN ('ok','warn') AND r.notify_buyers_sent_at IS NULL
+           AND (m.slug NOT IN ('strizh','strizh-lite') OR EXISTS(
+             SELECT FROM release_candidates c JOIN lab_delivery_checks d ON d.candidate_id=c.id
+             WHERE c.module_id=m.id AND c.version=r.version AND c.state='published' AND d.checked_revision=m.edit_revision))
          FOR UPDATE OF r,m",
     )
     .bind(release_id)
@@ -1380,7 +1383,7 @@ pub async fn notify_release_buyers(
     // Set-based fan-out to all distinct buyers of this module
     sqlx::query(
         "INSERT INTO module_release_buyer_alerts (release_id, module_id, buyer_id, release_kind, version, channel_inapp, channel_email)
-         SELECT DISTINCT $1, $2, o.buyer_id, $3, $4, true, ($3 IN ('security', 'compatibility'))
+         SELECT DISTINCT $1::uuid, $2::uuid, o.buyer_id, $3::text, $4::text, true, ($3 IN ('security', 'compatibility'))
          FROM order_items oi
          JOIN orders o ON o.id = oi.order_id
          WHERE oi.module_id = $2 AND o.status = 'paid' AND oi.refunded_by IS NULL

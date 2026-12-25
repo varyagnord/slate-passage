@@ -33,7 +33,7 @@ struct ReleaseFile {
     checksum: String,
 }
 
-const RELEASE_FILES: &str = "
+pub(super) const RELEASE_FILES: &str = "
     SELECT f.id,r.module_id,r.version,f.label,f.storage_key,f.filename,
            f.file_size_bytes AS size,f.sha256_hex AS checksum,r.created_at
     FROM module_release_files f JOIN module_releases r ON r.id=f.release_id
@@ -427,7 +427,7 @@ pub async fn admin_download(
     )))
 }
 
-fn valid_filename(filename: &str) -> bool {
+pub(super) fn valid_filename(filename: &str) -> bool {
     filename.len() <= 120
         && filename.ends_with(".zip")
         && !filename.starts_with('.')
@@ -590,8 +590,9 @@ async fn store_archive_scoped(
         .map(|b| format!("{b:02x}"))
         .collect();
     let size = bytes.len() as i64;
-    let owned: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT m.id, u.seller_trust_tier
+    let owned: Option<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT m.id, u.seller_trust_tier, m.slug IN ('strizh','strizh-lite')
+            AND m.status='published' AND NULLIF(current_setting('miro.candidate',true),'') IS NULL
          FROM modules m
          JOIN users u ON u.id = m.seller_id
          WHERE m.id=$1 AND ($2::uuid IS NULL OR m.seller_id=$2)
@@ -601,9 +602,12 @@ async fn store_archive_scoped(
     .bind(owner)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((_, trust_tier)) = owned else {
+    let Some((_, trust_tier, needs_lab)) = owned else {
         return Err(AppError::NotFound);
     };
+    if needs_lab {
+        return Err(AppError::BadRequest("Отправьте оба архива и инструкцию на проверку через лабораторию модуля.".into()));
+    }
     // Admin uploads (owner = None) bypass auto-quarantine; probation/suspended sellers' uploads go into quarantine.
     let (release_status, quarantine_reason) = if owner.is_some()
         && matches!(trust_tier.as_str(), "probation" | "suspended")

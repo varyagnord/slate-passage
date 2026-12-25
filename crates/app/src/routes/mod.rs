@@ -424,6 +424,15 @@ pub fn main_router(state: AppState) -> Router {
         .route("/api/v1/search/suggestions", get(search::suggest_all))
         .route("/api/v1/seller/modules/{id}", get(seller_api::get).patch(seller_api::patch)
             .layer(DefaultBodyLimit::max(262_144)))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}/candidates",post(seller_api::bundle::candidate).layer(DefaultBodyLimit::max(2 * downloads::MAX_UPLOAD + 600_000)))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}/candidates/{candidate}",get(seller_api::bundle::status))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}/candidates/{candidate}/{action}",post(seller_api::bundle::action))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}/image", post(seller_api::bundle::screenshot)
+            .layer(DefaultBodyLimit::max(8 * 1024 * 1024)))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}/preview", post(seller_api::bundle::preview)
+            .layer(DefaultBodyLimit::max(524288)))
+        .route("/api/v1/seller/modules/{id}/release-bundle/{version}", get(seller_api::bundle::inspect).post(seller_api::bundle::publish)
+            .layer(DefaultBodyLimit::max(2 * downloads::MAX_UPLOAD + 600_000)))
         .route("/api/v1/seller/modules/{id}/releases", post(seller_api::upload)
             .layer(DefaultBodyLimit::max(downloads::MAX_UPLOAD + 280_000)))
         .route("/api/v1/seller/modules/{id}/purchases/{item}/messages", post(seller_api::message)
@@ -672,6 +681,9 @@ pub fn main_router(state: AppState) -> Router {
         .route("/seller/tickets", get(maturity_v40::seller_tickets))
         .route("/seller/tickets/{id}", get(maturity_v40::seller_ticket_detail))
         .route("/seller/tickets/{id}/reply", post(maturity_v40::seller_ticket_reply).layer(DefaultBodyLimit::max(16_384)))
+        .route("/seller/lab",get(release_lab::desk))
+        .route("/seller/lab/{id}/screen/{name}",get(release_lab::screen))
+        .route("/seller/lab/{id}/decision",post(release_lab::decide).layer(DefaultBodyLimit::max(256)))
         .route("/seller/releases", get(maturity_v40::seller_releases))
         .route("/seller/releases/{id}/notify", post(maturity_v40::notify_release_buyers).layer(DefaultBodyLimit::max(16_384)))
         .route("/seller/notifications", get(author_notifications::seller_index))
@@ -774,3 +786,4 @@ pub mod specs;
 pub mod newsroom;
 pub mod newsletter;
 pub mod maturity_v40;
+mod release_lab;

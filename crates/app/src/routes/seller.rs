@@ -90,7 +90,7 @@ pub struct SaveDocPageForm {
     pub format: String,
 }
 
-fn render_doc(source: &str, format: &str) -> Result<String, AppError> {
+pub(super) fn render_doc(source: &str, format: &str) -> Result<String, AppError> {
     if source.len() > 60000 {
         return Err(AppError::BadRequest("Текст раздела слишком длинный.".into()));
     }
