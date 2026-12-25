@@ -55,7 +55,7 @@
         <option value="provision_income" {% if npd_agent_fee_kkt_mode=="provision_income" %}selected{% endif %}>Приход на комиссию · зачёт</option>
         <option value="expense_payout" {% if npd_agent_fee_kkt_mode=="expense_payout" %}selected{% endif %}>Расход · ручная сверка выплаты</option>
         <option value="manual_off" {% if npd_agent_fee_kkt_mode=="manual_off" %}selected{% endif %}>Ручной учёт без автоотправки</option>
-      </select><span class="mt-1 block text-xs text-(--muted)">Только для физлиц на НПД без ИП. Выбор режима сам по себе не запускает кассу. Для автоматического зачёта требуется отдельное включение на сервере и дата начала. Старые отчёты сверяйте вручную.</span></label>
+      </select><span class="mt-1 block text-xs text-(--muted)">Только для физлиц на НПД без ИП. Выбор режима сам по себе не запускает кассу. По договору 2.3 принятие отчёта не создаёт чек. Сверяйте удержания по заказам в реестре НПД.</span></label>
       <button class="admin-link">Сохранить фискальный профиль</button>
     </form>
   </section>

@@ -1915,6 +1915,7 @@ pub struct AdminNpdRegister {
     pub kkt: bool,
     pub acquiring: bool,
     pub npd_agent_fee_kkt_mode: String,
+    pub settlements: Vec<(String,String,String,String,String,Option<i64>,String)>,
     pub offset_from: String,
     pub fee_receipts: Vec<AdminNpdFeeReceiptRow>,
 }
@@ -2438,9 +2439,11 @@ pub struct Favorites { pub lang:String }
 #[derive(Template)]
 #[template(path="release_policy.html")]
 pub struct ReleasePolicy {
+ pub default_mode:String,
+ pub heartbeat:String,
  pub counts:(i64,i64,i64),pub history:Vec<(String,String,String,String)>,
  pub lang:String, pub q:String,
  pub choices:Vec<(String,String,String,String,String)>,
- pub rules:Vec<(String,String,String,bool,bool,bool,String,String,String)>,
+ pub rules:Vec<(String,String,String,bool,bool,bool,String,String,String,String)>,
  pub findings:Vec<(String,String,String,String,String,String,bool,String,bool,String)>,
 }

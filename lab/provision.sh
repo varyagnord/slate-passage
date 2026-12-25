@@ -15,3 +15,14 @@ for name in linux boot.gz os.sqfs cms.sqfs vm-run; do
  if ssh "${opts[@]}" "$host" "sudo -n sha256sum '$dst' 2>/dev/null"|grep -q "^$hash ";then continue;fi
  ssh "${opts[@]}" "$host" "sudo -n bash -ec 'umask 077; cat > $dst.next; sha256sum $dst.next|grep -q ^$hash; chmod $mode $dst.next; mv $dst.next $dst'" <"$path"
 done
+if [[ "$host" == red ]]; then
+  tar -C lab/systemd -cf - miro-lab.socket miro-lab@.service miro-lab-submit | ssh "${opts[@]}" "$host" 'set -eu
+    d=$(mktemp -d)
+    tar -xf - -C "$d"
+    sudo -n install -m644 "$d/miro-lab.socket" "$d/miro-lab@.service" /etc/systemd/system/
+    sudo -n install -m755 "$d/miro-lab-submit" /usr/local/sbin/
+    rm "$d/miro-lab.socket" "$d/miro-lab@.service" "$d/miro-lab-submit"
+    rmdir "$d"
+    sudo -n systemctl daemon-reload
+    sudo -n systemctl enable --now miro-lab.socket'
+fi

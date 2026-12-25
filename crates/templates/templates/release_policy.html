@@ -5,15 +5,30 @@
 <div class="space-y-5 release-policy">
 <a href="/admin/security" class="admin-link">← Безопасность</a>
 <h1 class="text-3xl font-bold tracking-tight">Правила публикации</h1>
-<p>Сканер работает всегда. Для Стрижа и Lite на RED проверяем установку и обновление на трёх версиях OpenCart. По умолчанию результат подтверждает автор.</p>
+<p>Сканер работает всегда. Для Стрижа и Lite на RED проверяем установку и обновление на трёх версиях OpenCart. В рекомендательном режиме стенд не задерживает выпуск. Отметку совместимости даём только после шести успешных проверок.</p>
+<p><strong>{{ heartbeat }}</strong></p>
 <div class="rp-summary"><div><strong>{{ counts.0 }}</strong>В работе</div><div><strong>{{ counts.1 }}</strong>В очереди</div><div><strong>{{ counts.2 }}</strong>На паузе</div></div>
+<details class="surface space-y-3">
+<summary class="cursor-pointer py-3"><strong>Общий режим · {% if default_mode == "review" %}обязательный{% else if default_mode == "off" %}стенды отключены{% else %}рекомендательный{% endif %}</strong></summary>
+<p>Применяется ко всем модулям без собственного правила или правила автора. Исполнитель запускает только поддерживаемые профили. Изменение не отзывает опубликованные версии.</p>
+<form method="post" class="grid max-w-xl gap-3">
+<input type="hidden" name="id" value="00000000-0000-0000-0000-000000000000">
+<label>По умолчанию<select class="field-input" name="lab">
+<option value="advisory" {% if default_mode == "advisory" %}selected{% endif %}>Рекомендательный</option>
+<option value="review" {% if default_mode == "review" %}selected{% endif %}>Обязательный · решает автор</option>
+<option value="off" {% if default_mode == "off" %}selected{% endif %}>Без проверок на стендах</option>
+</select></label>
+<label>Причина изменения<input class="field-input" name="reason" minlength="5" maxlength="320" required></label>
+<button name="action" value="default" class="primary-button">Сохранить общий режим</button>
+</form>
+</details>
 <section class="surface space-y-4">
 <h2 class="text-lg font-bold">Действующие правила · {{ rules.len() }}</h2>
 <p class="text-sm">Правило модуля важнее правила автора. После отмены или истечения срока снова действует общее правило. Время московское.</p>
 {% for r in rules %}
 <div class="border-t py-4 space-y-2">
 <strong>{{ r.1 }} {{ r.8 }}</strong> · {{ r.2 }} · до {{ r.6 }}
-<p class="rp-mode">{% if r.4 %}Лаборатория на паузе{% else if r.3 %}Автоодобрение после 6 проверок{% else %}Подтверждение автором{% endif %} · {% if r.5 %}Разрешены проверенные файлы{% else %}Без исключений{% endif %}</p>
+<p class="rp-mode">{% if r.9 == "advisory" %}Рекомендательный{% else if r.9 == "off" %}Стенды отключены{% else if r.4 %}Лаборатория на паузе{% else if r.3 %}Автоодобрение после 6 проверок{% else %}Подтверждение автором{% endif %} · {% if r.5 %}Разрешены проверенные файлы{% else %}Без исключений{% endif %}</p>
 <p class="text-sm">{{ r.7 }}</p>
 <form method="post"><input type="hidden" name="id" value="{{ r.0 }}"><button class="admin-link py-3" name="action" value="revoke">Отменить правило</button></form>
 </div>
@@ -28,7 +43,7 @@
 <form method="post" class="grid max-w-xl gap-4 py-4">
 <input type="hidden" name="id" value="{{ m.0 }}"><input type="hidden" name="seller" value="{{ m.1 }}">
 <label>Область действия<select class="field-input" name="scope"><option value="module">Только этот модуль</option><option value="author">Все модули автора</option></select></label>
-<label>Стенды RED · Стриж и Lite<select name="lab" class="field-input"><option value="review">Подтверждает автор</option><option value="auto">Автоодобрение после 6 тестов</option><option value="pause">Пауза проверок и выпуска</option></select></label>
+<label>Стенды RED · Стриж и Lite<select name="lab" class="field-input"><option value="advisory">Рекомендательный</option><option value="off">Без проверок на стендах</option><option value="review">Обязательный · решает автор</option><option value="auto">Обязательный · автоматически</option><option value="pause">Пауза проверок и выпуска</option></select></label>
 <label class="rp-check"><input type="checkbox" name="reviewed" value="yes"><span>Разрешить проверенные вручную файлы с вызовом системной команды</span></label>
 <p class="text-sm">Разрешение каждого файла оформляется отдельно ниже. Новый код или другой критический риск остановит выпуск. Для остальных модулей действует только настройка сканера.</p>
 <label>Срок<select name="days" class="field-input"><option value="7">7 дней</option><option value="30">30 дней</option><option value="90">90 дней</option></select></label>

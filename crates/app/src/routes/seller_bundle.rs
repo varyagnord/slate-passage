@@ -119,6 +119,8 @@ pub(crate) async fn inspect(
         .bind(module)
         .fetch_one(&mut *tx)
         .await?;
+    let mode: String = sqlx::query_scalar("SELECT release_lab_mode($1)")
+        .bind(module).fetch_one(&mut *tx).await?;
     let approvals:Vec<String>=sqlx::query_scalar("SELECT encode(request_hash,'hex') FROM release_candidates WHERE module_id=$1 AND seller_id=$2 AND version=$3 AND revision=$4 AND state='approved'
         AND id IN (SELECT id FROM cleared_release_candidates)")
         .bind(module).bind(t.seller_id).bind(&version).bind(c.revision).fetch_all(&mut *tx).await?;
@@ -129,7 +131,7 @@ pub(crate) async fn inspect(
     tx.commit().await?;
     Ok(respond(
         StatusCode::OK,
-        json!({"revision":c.revision,"card":c,"pages":docs,"files":files,"changelog":history,"integrity":verified,"approved_bundles":approvals,"published_candidate":published}),
+        json!({"revision":c.revision,"card":c,"pages":docs,"files":files,"changelog":history,"integrity":verified,"lab_mode":mode,"approved_bundles":approvals,"published_candidate":published}),
     ))
 }
 async fn validate(
@@ -393,7 +395,9 @@ async fn submit(
     }
     let rendered = validate(&mut tx, &t, &b, true).await?;
     let protected = matches!(c.slug.as_str(), "strizh" | "strizh-lite");
-    if prepare {
+    let mode: String = sqlx::query_scalar("SELECT release_lab_mode($1)")
+        .bind(module).fetch_one(&mut *tx).await?;
+    if prepare || (protected && matches!(mode.as_str(), "advisory" | "off")) {
         if !protected {
             return Err(invalid());
         }
@@ -412,15 +416,17 @@ async fn submit(
             sqlx::query("INSERT INTO release_inputs(candidate_id,variant,filename,sha,content) VALUES ($1,$2,$3,encode(sha256($4),'hex'),$4) ON CONFLICT DO NOTHING")
             .bind(id).bind(variant).bind(&archive.filename).bind(archive.bytes.as_ref()).execute(&mut *tx).await?;
         }
-        tx.commit().await?;
-        return Ok(respond(
-            StatusCode::ACCEPTED,
-            json!({"id":id,"state":phase}),
-        ));
+        if prepare {
+            tx.commit().await?;
+            return Ok(respond(
+                StatusCode::ACCEPTED,
+                json!({"id":id,"state":phase,"lab_mode":mode}),
+            ));
+        }
     }
     let candidate: Option<Uuid> = if protected {
-        let id:Uuid=sqlx::query_scalar("SELECT id FROM release_candidates WHERE module_id=$1 AND seller_id=$2 AND version=$3 AND revision=$4 AND request_hash=$5 AND state='approved' AND previous_version=$6
-        AND id IN (SELECT id FROM cleared_release_candidates) FOR UPDATE")
+        let id:Uuid=sqlx::query_scalar("SELECT id FROM release_candidates WHERE module_id=$1 AND seller_id=$2 AND version=$3 AND revision=$4 AND request_hash=$5 AND previous_version=$6
+        AND id IN (SELECT id FROM publishable_release_candidates) FOR UPDATE")
             .bind(module).bind(t.seller_id).bind(&version).bind(c.revision).bind(hash.as_slice()).bind(&c.current_version)
             .fetch_optional(&mut *tx).await?.ok_or(ApiError(StatusCode::CONFLICT,"lab_approval_required"))?;
         sqlx::query("SELECT set_config('miro.candidate',$1,true)")
@@ -483,7 +489,8 @@ async fn submit(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("UPDATE release_inputs SET content=NULL WHERE candidate_id=$1")
+        sqlx::query("UPDATE release_inputs SET content=NULL WHERE candidate_id=$1 AND NOT EXISTS
+             (SELECT FROM release_candidates WHERE id=$1 AND background IN ('queued','running','failed'))")
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -521,7 +528,7 @@ pub(crate) async fn status(
     let mut tx = state.db.begin().await?;
     let t = authorize(&mut tx, &headers, module).await?;
     scope(&t)?;
-    let result:Value=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'report',report,'attempts',attempts,'revision',revision) FROM release_candidates WHERE module_id=$1 AND version=$2 AND id=$3 AND seller_id=$4")
+    let result:Value=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'background',background,'report',report,'attempts',attempts,'revision',revision) FROM release_candidates WHERE module_id=$1 AND version=$2 AND id=$3 AND seller_id=$4")
  .bind(module).bind(version).bind(id).bind(t.seller_id).fetch_optional(&mut *tx).await?.ok_or_else(conflict)?;
     tx.commit().await?;
     Ok(respond(StatusCode::OK, result))
@@ -599,6 +606,16 @@ pub(crate) async fn action(
         "approve" => ("review", "approved"),
         _ => return Err(invalid()),
     };
+    if action == "retry" {
+        let n = sqlx::query("UPDATE release_candidates SET background='queued'
+            WHERE module_id=$1 AND version=$2 AND id=$3 AND seller_id=$4 AND background='failed'
+              AND state='published' AND attempts<5 AND version=$5 AND release_lab_mode(module_id)<>'off'")
+            .bind(module).bind(&version).bind(id).bind(t.seller_id).bind(&c.current_version).execute(&mut *tx).await?;
+        if n.rows_affected()==1 {
+            tx.commit().await?;
+            return Ok(respond(StatusCode::OK,json!({"id":id,"state":"published","background":"queued"})));
+        }
+    }
     let updated=sqlx::query("UPDATE release_candidates SET state=$6,approved_at=CASE WHEN $6='approved' THEN now() END WHERE module_id=$1 AND version=$2 AND id=$3 AND seller_id=$4 AND state=$5 AND revision=$7 AND ($6='approved' OR attempts<5)")
  .bind(module).bind(version).bind(id).bind(t.seller_id).bind(before).bind(after).bind(c.revision).execute(&mut *tx).await?;
     if updated.rows_affected() != 1 {

@@ -1067,7 +1067,14 @@ pub async fn admin(
     )
     .fetch_all(&s.db)
     .await?;
+    let settlements = sqlx::query_as(
+        "SELECT event,reference::text,seller_id::text,coalesce(doc_version,''),
+                coalesce(to_char(event_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),''),
+                amount,status FROM npd_settlement_events
+         ORDER BY event_at DESC NULLS FIRST,reference,event LIMIT 100",
+    ).fetch_all(&s.db).await?;
     Ok(super::visitor::no_store(HtmlTemplate(AdminNpdRegister {
+        settlements,
         pilot,
         modules,
         summaries,
@@ -1384,6 +1391,9 @@ struct AcceptedNpdReportRow {
 // Never infer the settlement date from report acceptance without a contractual cutover.
 // Limit the automatic path to reports published under that policy, even on restart.
 pub(super) fn offset_start() -> Option<String> {
+    if !crate::services::esignature::REPORT_CREATES_OFFSET {
+        return None;
+    }
     if std::env::var("MIRO_NPD_FEE_POLICY").as_deref() != Ok("confirmed_report_offset_v2") {
         return None;
     }

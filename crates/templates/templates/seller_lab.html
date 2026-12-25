@@ -33,7 +33,7 @@
       {% if !item.draft.is_empty() %}<details><summary>Предложение по результатам проверки</summary><pre>{{ item.draft }}</pre><p>Проверьте формулировки. Изменённый пакет потребуется отправить повторно.</p></details>{% endif %}
     </section>
     <footer><a href="/seller/modules/{{ item.module_id }}/docs">Редактор справки</a>
-      {% if item.phase == "review" || item.phase == "failed" %}
+      {% if item.phase == "review" || item.phase == "failed" || item.phase == "published_failed" || item.phase == "advisory_failed" %}
       <form method="post" action="/seller/lab/{{ item.id }}/decision">
         {% if item.phase == "review" %}<button name="action" value="approve">Одобрить пакет</button>
         {% else %}<button name="action" value="retry">Повторить проверку</button>{% endif %}

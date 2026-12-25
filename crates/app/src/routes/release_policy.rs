@@ -44,16 +44,21 @@ pub async fn desk(
     }
     let counts: (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*)
-         FILTER(WHERE c.state='running'),count(*)
-         FILTER(WHERE c.state='queued'
-         AND NOT coalesce(r.paused,false)),count(*)
-         FILTER(WHERE c.state='queued'
+         FILTER(WHERE coalesce(c.background,c.state)='running'),count(*)
+         FILTER(WHERE coalesce(c.background,c.state)='queued'
+         AND NOT coalesce(r.paused,false) AND coalesce(r.lab_mode,lab_default_mode())<>'off'),count(*)
+         FILTER(WHERE coalesce(c.background,c.state)='queued'
          AND r.paused)
          FROM release_candidates c
          LEFT JOIN effective_release_rule r USING(module_id,seller_id)",
     )
     .fetch_one(&s.db)
     .await?;
+    let default_mode = sqlx::query_scalar("SELECT lab_default_mode()").fetch_one(&s.db).await?;
+    let heartbeat: Option<String> = sqlx::query_scalar(
+        "SELECT upper(host)||CASE WHEN seen_at > now()-interval '6 minutes' THEN ' · исполнитель доступен' ELSE ' · нет свежего сигнала' END
+         ||' · '||to_char(seen_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI')||' мск' FROM lab_heartbeat")
+        .fetch_optional(&s.db).await?;
     let history = sqlx::query_as(
         "SELECT m.title,r.version,to_char(u.applied_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),v.reason
          FROM release_rule_usage u
@@ -78,7 +83,7 @@ pub async fn desk(
     .fetch_all(&s.db)
     .await?;
     let rules = sqlx::query_as(
-        "SELECT r.id::text,coalesce(m.title,'Все модули автора'),u.username,r.automatic,r.paused,r.allow_reviewed,to_char(r.expires_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),r.reason,coalesce(m.slug,'')
+        "SELECT r.id::text,coalesce(m.title,'Все модули автора'),u.username,r.automatic,r.paused,r.allow_reviewed,to_char(r.expires_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),r.reason,coalesce(m.slug,''),r.lab_mode
          FROM release_rules r
          JOIN users u ON u.id=r.seller_id
          LEFT JOIN modules m ON m.id=r.module_id
@@ -107,6 +112,8 @@ pub async fn desk(
     .await?;
     Ok(session::no_store(HtmlTemplate(ReleasePolicy {
         lang,
+        default_mode,
+        heartbeat: heartbeat.unwrap_or_else(|| "Координатор ещё не подключался".into()),
         counts,
         history,
         q,
@@ -136,12 +143,17 @@ pub async fn decide(
     require_same_origin(&s, &headers)?;
     let mut tx = management(&s, a).await?;
     let reason = f.reason.as_deref().unwrap_or("").trim();
-    if matches!(f.action.as_str(), "save" | "review")
+    if matches!(f.action.as_str(), "save" | "review" | "default")
         && !(5..=320).contains(&reason.chars().count())
     {
         return Err(bad());
     }
     let changed = match f.action.as_str() {
+        "default" => {
+            let mode = f.lab.as_deref().filter(|v| matches!(*v, "advisory" | "review" | "off")).ok_or_else(bad)?;
+            sqlx::query("INSERT INTO lab_default_history(mode,actor,reason) VALUES($1,$2,$3)")
+                .bind(mode).bind(OWNER).bind(reason).execute(&mut *tx).await?
+        }
         "save" => {
             let seller = f.seller.ok_or_else(bad)?;
             let module = match f.scope.as_deref() {
@@ -149,10 +161,12 @@ pub async fn decide(
                 Some("module") => Some(f.id),
                 _ => return Err(bad()),
             };
-            let (automatic, paused) = match f.lab.as_deref() {
-                Some("auto") => (true, false),
-                Some("pause") => (false, true),
-                Some("review") => (false, false),
+            let lab = f.lab.as_deref().ok_or_else(bad)?;
+            let (automatic, paused) = match lab {
+                "advisory" | "off" => (false, false),
+                "auto" => (true, false),
+                "pause" => (false, true),
+                "review" => (false, false),
                 _ => return Err(bad()),
             };
             let days = f
@@ -187,8 +201,8 @@ pub async fn decide(
             .execute(&mut *tx)
             .await?;
             sqlx::query(
-                "INSERT INTO release_rules(seller_id,module_id,automatic,paused,allow_reviewed,reason,actor,expires_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(days=>$8))",
+                "INSERT INTO release_rules(seller_id,module_id,automatic,paused,allow_reviewed,reason,actor,expires_at,lab_mode)
+         VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(days=>$8),$9)",
             )
             .bind(seller)
             .bind(module)
@@ -198,6 +212,7 @@ pub async fn decide(
             .bind(reason)
             .bind(OWNER)
             .bind(days)
+            .bind(lab)
             .execute(&mut *tx)
             .await?
         }

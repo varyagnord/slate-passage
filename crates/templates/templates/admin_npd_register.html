@@ -89,9 +89,32 @@
         {% else %}
         <p>Режим «Приход» доступен для отчётов, опубликованных с {{ offset_from }}. Проверьте подключение кассы и доставку через ОФД.</p>
         {% endif %}
-        <p class="text-sm text-(--muted)">Используйте приход на комиссию, только если по договору взаимозачёт происходит при принятии отчёта. Если расчёт происходит при выплате, проверьте фактический перевод автору. Принятие отчёта само по себе перевод не подтверждает.</p>
+        <p class="text-sm text-(--muted)">В редакции 2.3 расчёт по комиссии привязан к оплате и исполнению заказа. Проверьте оба события. Принятый отчёт не создаёт чек. Выплату сверяйте по фактическому переводу.</p>
       </div>
     </div>
+    <h3 class="font-bold">Сверка расчётов · до 100 последних событий</h3>
+    <p>Показаны данные для сверки. Каждая строка требует проверки основания и ранее выданных чеков.</p>
+    {% if settlements.is_empty() %}<p>Расчётов для сверки пока нет.</p>{% endif %}
+    {% for e in settlements %}
+    <details class="border-t py-3">
+      <summary class="cursor-pointer py-3">
+        {% match e.0.as_str() %}{% when "fee" %}Комиссия{% when "refund" %}Возврат по заказу{% when "payout" %}Перевод автору{% else %}Возврат банком{% endmatch %}
+        · {% match e.5 %}{% when Some with (value) %}{{ crate::npd_money(value) }}{% when None %}Уточните сумму{% endmatch %}
+        · {% if e.4.is_empty() %}Дата требует сверки{% else %}{{ e.4 }} мск{% endif %}
+      </summary>
+      <p>{% match e.6.as_str() %}
+        {% when "access_review" %}Подтвердите доступ к файлу и средству активации. Поступление оплаты не доказывает исполнение.
+        {% when "offset" %}Дата поступления денег. Сверьте исполнение поручения и момент зачёта.
+        {% when "contract_review" %}Уточните применимую редакцию договора.
+        {% when "partial_review" %}Частичный возврат. Сопоставьте сумму комиссии с исходным чеком.
+        {% when "refund_review" %}Сверьте возврат комиссии с первоначальным зачётом.
+        {% when "payment_review" %}Сверьте основание и сумму фактического перевода.
+        {% else %}Данные неполные или расходятся. Не отправляйте чек до сверки.
+      {% endmatch %}</p>
+      <p class="break-all">Операция {{ e.1 }} · Автор {{ e.2 }}{% if !e.3.is_empty() %} · Договор {{ e.3 }}{% endif %}</p>
+    </details>
+    {% endfor %}
+    <details><summary class="cursor-pointer py-3">Профиль для расчётов по отчёту</summary>
     <div id="npd-fee-policy-status" aria-live="polite" class="empty:hidden"></div>
     <form method="post" action="/admin/payouts/npd-register/fee-policy"
           hx-post="/admin/payouts/npd-register/fee-policy"
@@ -110,6 +133,7 @@
       </label>
       <button class="btn-primary min-h-11">Сохранить режим</button>
     </form>
+    </details>
     {% if !fee_receipts.is_empty() %}
     <div class="staff-table-scroll" tabindex="0" role="region" aria-label="Чеки ККТ на агентское вознаграждение">
       <table class="table w-full">
@@ -164,7 +188,7 @@
       </table>
     </div>
     {% else %}
-    <p class="text-sm text-(--muted)">Очередь чеков ККТ по отчётам самозанятых без ИП пока пуста. Запись создаётся автоматически в момент принятия отчёта агента.</p>
+    <p class="text-sm text-(--muted)">Очередь чеков ККТ по отчётам самозанятых без ИП пока пуста. События по заказам показаны в разделе сверки.</p>
     {% endif %}
   </section>
   <section class="surface space-y-3"><h2 class="text-xl font-bold">Итоги по месяцам</h2>{% include "npd_summaries.html" %}</section>

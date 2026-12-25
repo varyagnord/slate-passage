@@ -87,7 +87,7 @@ def invoke(oc, slug, new, old=None, fail=False):
             ssh += ["-S", os.environ["LAB_SSH_SOCKET"]]
         with (d / "in").open("rb") as f, (d / "out").open("wb") as out:
             subprocess.run(
-                [*ssh, HOST, "sudo", "-n", "/usr/local/sbin/miro-lab-run"],
+                [*ssh, HOST, "sudo", "-n", "/usr/local/sbin/miro-lab-submit" if HOST == "red" else "/usr/local/sbin/miro-lab-run"],
                 stdin=f,
                 stdout=out,
                 stderr=subprocess.DEVNULL,
@@ -166,15 +166,60 @@ def previous(con, module, version, variant):
     return data
 
 
+last_probe = None
+reachable = False
+
+
+def pulse(con):
+    global last_probe, reachable
+    now = time.monotonic()
+    if last_probe is None or now - last_probe >= 90:
+        last_probe = now
+        reachable = False
+        check = (["systemctl", "is-active", "--quiet", "miro-lab.socket"]
+                 if HOST == "red" else ["test", "-x", "/usr/local/sbin/miro-lab-run"])
+        try:
+            reachable = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", HOST, *check],
+                timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+        if reachable:
+            con.execute("""INSERT INTO lab_heartbeat(host) VALUES (%s)
+                ON CONFLICT(singleton) DO UPDATE SET seen_at=now(),host=excluded.host""", (HOST,))
+    return reachable
+
+
 def claim_job(con):
-    con.execute(
-        "UPDATE release_candidates SET state='failed',claim=NULL WHERE state='running' AND lease_until<now() AND attempts>=5"
-    )
+    if not pulse(con):
+        return None
+    con.execute("""UPDATE release_candidates SET
+        state=CASE WHEN background IS NULL THEN 'failed' ELSE state END,
+        background=CASE WHEN background IS NOT NULL THEN 'failed' END,claim=NULL
+        WHERE coalesce(background,state)='running' AND lease_until<now() AND attempts>=5""")
     return con.execute("""WITH picked AS (SELECT c.id FROM release_candidates c JOIN modules m ON m.id=c.module_id AND m.seller_id=c.seller_id
-      WHERE m.slug IN ('strizh','strizh-lite') AND NOT EXISTS(SELECT FROM effective_release_rule r WHERE r.module_id=m.id AND r.paused) AND c.attempts<5 AND (c.state='queued' OR (c.state='running' AND c.lease_until<now()))
+      WHERE m.slug IN ('strizh','strizh-lite') AND release_lab_mode(m.id) NOT IN ('pause','off')
+      AND (c.background IS NOT NULL OR c.revision=m.edit_revision)
+      AND c.attempts<5 AND (coalesce(c.background,c.state)='queued' OR
+        (coalesce(c.background,c.state)='running' AND c.lease_until<now()))
       ORDER BY c.created_at LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
-      UPDATE release_candidates c SET state='running',attempts=attempts+1,claim=uuidv7(),lease_until=now()+interval '10 minutes'
+      UPDATE release_candidates c SET state=CASE WHEN c.background IS NULL THEN 'running' ELSE c.state END,
+         background=CASE WHEN c.background IS NOT NULL THEN 'running' END,
+         attempts=attempts+1,claim=uuidv7(),lease_until=now()+interval '10 minutes'
       FROM picked p,modules m WHERE p.id=c.id AND m.id=c.module_id RETURNING c.id,c.claim,m.slug,c.module_id,c.previous_version,c.manifest""").fetchone()
+
+
+def end_run(con, cid, claim, outcome, report):
+    # A release may go public while this VM is running. Lock and update both
+    # dimensions in one statement, leaving published versions available.
+    return con.execute("""UPDATE release_candidates SET
+        state=CASE WHEN background IS NULL THEN %s ELSE state END,
+        background=CASE WHEN background IS NOT NULL THEN %s END,
+        claim=NULL,lease_until=NULL,report=%s,attempts=attempts-%s
+        WHERE id=%s AND claim=%s AND coalesce(background,state)='running'""",
+        (outcome, 'passed' if outcome=='review' else outcome, Jsonb(report),
+         int(outcome=='queued'), cid, claim)).rowcount
 
 
 def once(con):
@@ -235,9 +280,10 @@ def once(con):
         for oc in ["3", "23", "4"]:
             var = "oc4" if oc == "4" else "legacy"
             for mode in ("clean", "upgrade"):
+                pulse(con)
                 ensure(
                     con.execute(
-                        "UPDATE release_candidates SET lease_until=now()+interval '10 minutes' WHERE id=%s AND claim=%s AND state='running'",
+                        "UPDATE release_candidates SET lease_until=now()+interval '10 minutes' WHERE id=%s AND claim=%s AND coalesce(background,state)='running'",
                         (cid, claim),
                     ).rowcount,
                     "lease expired",
@@ -270,13 +316,9 @@ def once(con):
             + "\n\nОткройте настройки модуля и проверьте сохранённые значения. В отдельном окне откройте страницу входа. На тестовых магазинах после обновления открылись каталог, корзина и страница входа. Проверка не включала платных запросов."
         )
         with con.transaction():
-            ensure(
-                con.execute(
-                    "UPDATE release_candidates SET state='review',report=%s,claim=NULL WHERE id=%s AND claim=%s AND state='running'",
-                    (Jsonb(summary), cid, claim),
-                ).rowcount,
-                "stale result",
-            )
+            ensure(end_run(con, cid, claim, "review", summary), "stale result")
+            con.execute("""UPDATE release_inputs SET content=NULL WHERE candidate_id=%s AND
+                EXISTS(SELECT FROM release_candidates WHERE id=%s AND background='passed')""", (cid,cid))
             for row in results:
                 con.execute(
                     "INSERT INTO lab_results(candidate_id,variant,cms_version,php_version,theme,scenario,image_sha,runner_sha,details) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -294,20 +336,14 @@ def once(con):
                 (cid,),
             )
     except Exception as exc:
-        if isinstance(exc, subprocess.CalledProcessError) and exc.returncode in (
-            75,
-            255,
+        if isinstance(exc, subprocess.TimeoutExpired) or (
+            isinstance(exc, subprocess.CalledProcessError) and exc.returncode in (75, 255)
         ):
-            con.execute(
-                "UPDATE release_candidates SET state='queued',claim=NULL,lease_until=NULL,attempts=attempts-1 WHERE id=%s AND claim=%s AND state='running'",
-                (cid, claim),
-            )
+            summary["error"] = "RunnerUnavailable"
+            end_run(con, cid, claim, "queued", summary)
             raise
         summary["error"] = type(exc).__name__
-        con.execute(
-            "UPDATE release_candidates SET state='failed',claim=NULL,report=%s WHERE id=%s AND claim=%s",
-            (Jsonb(summary), cid, claim),
-        )
+        end_run(con, cid, claim, "failed", summary)
         raise
     return True
 
