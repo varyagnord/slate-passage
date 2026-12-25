@@ -121,6 +121,11 @@ mod tests {
         assert_eq!(s2.path, "/admin/newsroom");
 
         let total: usize = GROUPS.iter().map(|g| g.links.len()).sum();
-        assert_eq!(total, 35);
+        assert_eq!(total, 41);
+        let mut paths = std::collections::HashSet::new();
+        for link in GROUPS.iter().flat_map(|group| group.links) {
+            assert!(paths.insert(link.path), "duplicate {}", link.path);
+            assert_eq!(current(link.path).unwrap().1.path, link.path);
+        }
     }
 }

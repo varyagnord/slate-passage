@@ -83,7 +83,7 @@ async fn hydrate_media_cover_from_s3(app: &AppState, candidate: &str, dest: &std
     let rel = candidate.strip_prefix("/media/")?;
     let targets = storage_hub::synced_media_targets(app, rel).await;
     for (target, object_key) in targets {
-        if let Ok(bytes) = storage_hub::s3_get_bytes(&target, &object_key).await
+        if let Ok((bytes, _)) = storage_hub::s3_get_bytes(&target, &object_key).await
             && is_valid_jpeg(&bytes)
         {
             if let Some(parent) = dest.parent() {

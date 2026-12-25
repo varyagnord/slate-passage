@@ -804,12 +804,12 @@ impl SiteCache {
     pub fn set_read_only(&self, enabled: bool) {
         self.read_only_maintenance.store(enabled, Ordering::Relaxed);
         self.ops_epoch.fetch_add(1, Ordering::Relaxed);
-        self.publish_epoch_event("ops");
+        self.broadcast_scope("ops");
     }
 
     pub fn invalidate_ops(&self) {
         self.ops_epoch.fetch_add(1, Ordering::Relaxed);
-        self.publish_epoch_event("ops");
+        self.broadcast_scope("ops");
     }
 
     pub fn invalidate_newsletter(&self) {
@@ -1148,6 +1148,7 @@ impl SiteCache {
                 self.editorial_epoch.fetch_add(1, Ordering::AcqRel);
                 self.content_epoch.fetch_add(1, Ordering::AcqRel);
             }
+            "ops" => { self.ops_epoch.fetch_add(1, Ordering::AcqRel); }
             "newsletter" => {
                 self.newsletter_epoch.fetch_add(1, Ordering::AcqRel);
                 self.admin_nav_counts.invalidate_all();
@@ -1196,6 +1197,7 @@ impl SiteCache {
             autopublish_epoch: self.autopublish_epoch(),
             video_gateway_epoch: self.video_gateway_epoch(),
             editorial_epoch: self.editorial_epoch(),
+            ops_epoch: self.ops_epoch(),
             newsletter_epoch: self.newsletter_epoch(),
             licensing_epoch: self.licensing_epoch(),
             manual_epoch: self.manual_epoch(),

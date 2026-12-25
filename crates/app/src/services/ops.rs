@@ -213,7 +213,7 @@ pub async fn collect_health_snapshot(state: &AppState) -> HealthProbe {
     let row = sqlx::query_as::<_, (i64, i64, i64, i64, i64, String, String, String, String)>(
         "SELECT
             (SELECT count(*) FROM npd_agent_fee_receipts
-             WHERE status IN ('queued', 'failed') AND created_at < now() - interval '30 minutes'),
+             WHERE state IN ('review','manual') OR (state IN ('queued','sending') AND created_at < now() - interval '30 minutes')),
             (SELECT count(*) FROM autopublish_outbox
              WHERE status = 'failed' AND updated_at >= now() - interval '7 days'),
             (SELECT count(*) FROM newsletter_deliveries
@@ -375,56 +375,40 @@ async fn send_owner_tg_alert(title: &str, detail: &str) {
 
 /// Dispatches pending buyer release emails claimed with `FOR UPDATE SKIP LOCKED`.
 async fn dispatch_pending_release_emails(state: &AppState) {
-    let Ok(mut tx) = state.db.begin().await else {
-        return;
+    let claim = Uuid::now_v7();
+    let rows: Vec<(Uuid, String, String, String, String)> = match sqlx::query_as(
+        "WITH ready AS (
+          SELECT a.id, u.email, m.title, m.slug, a.version FROM module_release_buyer_alerts a
+          JOIN users u ON u.id=a.buyer_id JOIN modules m ON m.id=a.module_id
+          JOIN module_releases r ON r.id=a.release_id AND r.module_id=m.id
+          WHERE a.channel_email AND a.email_sent_at IS NULL AND a.retry_at<=now() AND a.send_attempts<5
+          AND NOT u.is_anonymized AND u.email IS NOT NULL AND m.status='published'
+          AND r.release_status='approved' AND m.current_version=a.version AND r.version=a.version
+          AND EXISTS(SELECT FROM orders o JOIN order_items i ON i.order_id=o.id
+            WHERE o.buyer_id=a.buyer_id AND i.module_id=m.id AND o.status='paid' AND i.refunded_by IS NULL)
+          ORDER BY a.created_at LIMIT 10 FOR UPDATE OF a SKIP LOCKED)
+         UPDATE module_release_buyer_alerts x SET email_claim=$1, retry_at=now()+interval '10 minutes',
+          send_attempts=send_attempts+1 FROM ready WHERE x.id=ready.id
+         RETURNING x.id,ready.email,ready.title,ready.slug,ready.version"
+    ).bind(claim).fetch_all(&state.db).await {
+        Ok(rows)=>rows,
+        Err(_)=>{tracing::warn!("release mail claim failed");return}
     };
-    let rows: Vec<(Uuid, Option<String>, String, String, String)> = sqlx::query_as(
-        "SELECT a.id, u.email, m.title, m.slug, a.version
-         FROM module_release_buyer_alerts a
-         JOIN users u ON u.id = a.buyer_id
-         JOIN modules m ON m.id = a.module_id
-         WHERE a.channel_email
-           AND a.email_sent_at IS NULL
-           AND NOT u.is_anonymized
-           AND u.email IS NOT NULL
-         ORDER BY a.created_at ASC
-         LIMIT 25
-         FOR UPDATE OF a SKIP LOCKED",
-    )
-    .fetch_all(&mut *tx)
-    .await
-    .unwrap_or_default();
-    if rows.is_empty() {
-        let _ = tx.rollback().await;
-        return;
-    }
-    let mut sent_ids: Vec<Uuid> = Vec::with_capacity(rows.len());
-    for (aid, email_opt, title, slug, version) in rows {
-        let Some(clean) = email_opt.as_deref().and_then(mail::email_address) else {
-            sent_ids.push(aid);
-            continue;
-        };
+    for (aid, email, title, slug, version) in rows {
+        let Some(clean) = mail::email_address(&email) else { continue; };
         let subject = format!("Вышло обновление {title} v{version}");
         let body = format!(
             "Для приобретённого вами модуля «{title}» доступна новая версия v{version}.\r\nСкачать обновление можно в личном кабинете."
         );
         let path = format!("/account/updates?module={slug}");
-        if mail::send_plain_notice(&state.config.primary_origin, &clean, &subject, &body, &path)
-            .await
-            .is_ok()
-        {
-            sent_ids.push(aid);
+        let sent = matches!(tokio::time::timeout(std::time::Duration::from_secs(30),
+            mail::send_plain_notice(&state.config.primary_origin, &clean, &subject, &body, &path)).await, Ok(Ok(_)));
+        if sqlx::query("UPDATE module_release_buyer_alerts SET email_sent_at=CASE WHEN $3 THEN now() END,
+             email_claim=NULL WHERE id=$1 AND email_claim=$2")
+            .bind(aid).bind(claim).bind(sent).execute(&state.db).await.is_err() {
+            tracing::warn!("release mail result unavailable");
         }
     }
-    if !sent_ids.is_empty() {
-        let _ = sqlx::query(
-            "UPDATE module_release_buyer_alerts SET email_sent_at = now() WHERE id = ANY($1)",
-        )
-        .bind(&sent_ids)
-        .execute(&mut *tx)
-        .await;
-    }
-    let _ = tx.commit().await;
 }
 
 /// Background worker: auto-escalates overdue 48h SLA tickets, sends release emails,

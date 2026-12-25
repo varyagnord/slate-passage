@@ -481,11 +481,14 @@ mod tests {
     fn newsletter_headers_implement_rfc8058_one_click() {
         use lettre::message::header::Header;
         let u = ListUnsubscribe("<https://miropencart.ru/unsubscribe/newsletter/test>".into());
-        assert_eq!(ListUnsubscribe::name().as_ref(), "List-Unsubscribe");
-        assert!(u.display().raw_value().contains("/unsubscribe/newsletter/test"));
-        assert_eq!(ListUnsubscribePost::name().as_ref(), "List-Unsubscribe-Post");
+        assert_eq!(ListUnsubscribe::name().to_string(), "List-Unsubscribe");
+        let mut headers = lettre::message::header::Headers::new();
+        headers.set(u);
+        headers.set(ListUnsubscribePost);
+        assert!(headers.get_raw("List-Unsubscribe").unwrap_or_default().contains("/unsubscribe/newsletter/test"));
+        assert_eq!(ListUnsubscribePost::name().to_string(), "List-Unsubscribe-Post");
         assert_eq!(
-            ListUnsubscribePost.display().raw_value(),
+            headers.get_raw("List-Unsubscribe-Post").unwrap_or_default(),
             "List-Unsubscribe=One-Click"
         );
     }

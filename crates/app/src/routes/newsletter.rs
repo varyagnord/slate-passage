@@ -843,7 +843,12 @@ async fn load_admin_live_data(
     .fetch_all(&state.db);
 
     let (settings, stats_raw, issue_rows, sub_rows, surface_rows) =
-        tokio::try_join!(settings_fut, stats_fut, issues_fut, subs_fut, surfaces_fut)?;
+        tokio::try_join!(
+            settings_fut, stats_fut,
+            async { issues_fut.await.map_err(AppError::from) },
+            async { subs_fut.await.map_err(AppError::from) },
+            async { surfaces_fut.await.map_err(AppError::from) }
+        )?;
 
     let stats = AdminNewsletterStatsView {
         active_total: stats_raw.active_total,

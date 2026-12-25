@@ -998,7 +998,7 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
         )
         SELECT u.id, u.channel_id, u.source_kind, u.payload_json, u.rendered_text, u.attempts,
                c.provider, c.label, c.target_ref, c.token_ciphertext, (c.enabled AND c.target_ref IS NOT DISTINCT FROM (u.payload_json->>'target')
-                  AND CASE WHEN u.source_kind='test' THEN u.created_at>now()-interval '10 minutes'
+                  AND CASE WHEN u.source_kind='test' THEN u.created_at>now()-interval '10 minutes' AND (u.payload_json->>'test_only' IS DISTINCT FROM 'true' OR c.is_test_channel)
                   ELSE EXISTS (SELECT FROM autopublish_route_graph r
                     WHERE r.channel_id=c.id AND r.source_kind=u.source_kind AND r.auto_publish AND r.enabled
                       AND (r.category_slug='' OR r.category_slug=u.payload_json->>'category'))

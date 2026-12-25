@@ -18,7 +18,7 @@ CREATE INDEX IF NOT EXISTS idx_nl_deliveries_failed_7d
 
 CREATE INDEX IF NOT EXISTS idx_npd_agent_fee_stuck
     ON npd_agent_fee_receipts (created_at ASC)
-    WHERE status IN ('queued', 'failed');
+    WHERE state IN ('queued','sending','review','manual');
 
 CREATE INDEX IF NOT EXISTS idx_b2b_invoices_issued_created
     ON b2b_invoices (created_at DESC)

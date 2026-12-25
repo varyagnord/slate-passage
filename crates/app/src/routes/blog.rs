@@ -900,7 +900,7 @@ pub async fn adapt_external(
             "Заполните заголовок и текст статьи (от 120 до 30 000 знаков) перед адаптацией.".into(),
         ));
     }
-    let provider = crate::services::text_routes::Provider::for_task(
+    let provider = crate::services::ai_provider::Provider::for_task(
         &state,
         crate::services::text_routes::Task::Editorial,
     )

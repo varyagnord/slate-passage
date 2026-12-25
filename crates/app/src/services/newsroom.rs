@@ -592,7 +592,7 @@ async fn process(state: &AppState, id: Uuid, owner: Uuid, mode: String, rev: i64
             } else {
                 (1200usize, 5200usize, 4500u32)
             };
-            p.settings.output_tokens = p.settings.output_tokens.max(2600).min(max_tokens);
+            p.settings.output_tokens = p.settings.output_tokens.max(2600).min(i32::try_from(max_tokens).unwrap_or(i32::MAX));
             let format_rules = if is_digest {
                 "Напиши авторский еженедельный дайджест «Итоги недели в российском e-commerce и OpenCart» объёмом 3500–6500 знаков. Структура: 1) короткий лид с главным трендом недели; 2) отдельный подзаголовок ## для каждого события с проверенными фактами и цифрами; 3) блок «## Что проверить в магазине на OpenCart на этой неделе» (конкретные шаги); 4) блок «## Вывод редакции «Мир OpenCart»». Проставь маркеры источников в квадратных скобках [1]..[N] для каждого переданного источника. URL и раздел источников добавляет сервер. Если данных недостаточно, верни только JSON {\"skip\":true}."
             } else {

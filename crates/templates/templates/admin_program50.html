@@ -21,7 +21,7 @@
   <div class="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-950" role="status">
     {% if notice == "enrolled" %}Автор включён в программу первых 50, ступени 5% и 10% записаны в расписание комиссий.
     {% else if notice == "status_updated" %}Статус слота обновлён.
-    {% else if notice == "test_rollout_ok" %}Контрольная проверка изолированных тестовых каналов выполнена и записана в журнал.
+    {% else if notice == "test_rollout_requested" %}Запрошена проверка. Статус доставки появится в журнале после ответа сервиса.
     {% else %}{{ notice }}
     {% endif %}
   </div>

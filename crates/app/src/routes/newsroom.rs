@@ -537,12 +537,12 @@ pub async fn save(
         .map_err(|e| AppError::Internal(e.into()))?;
 
         let mut body = format!(
-            "<hx-partial hx-target="#nr-live-region" hx-swap="outerMorph transition:true">{live_html}</hx-partial>             <hx-partial hx-target="#nr-revision-actions" hx-swap="outerHTML"><input id="nr-revision-actions" type="hidden" name="revision" value="{rev}"></hx-partial>             <hx-partial hx-target="#nr-revision-settings" hx-swap="outerHTML"><input id="nr-revision-settings" type="hidden" name="revision" value="{rev}"></hx-partial>",
+            r##"<hx-partial hx-target="#nr-live-region" hx-swap="outerMorph transition:true">{live_html}</hx-partial>             <hx-partial hx-target="#nr-revision-actions" hx-swap="outerHTML"><input id="nr-revision-actions" type="hidden" name="revision" value="{rev}"></hx-partial>             <hx-partial hx-target="#nr-revision-settings" hx-swap="outerHTML"><input id="nr-revision-settings" type="hidden" name="revision" value="{rev}"></hx-partial>"##,
             rev = snap.revision
         );
         if f.action == "preset_ru_ecom" {
             body.push_str(&format!(
-                "<hx-partial hx-target="#nr-rules-field" hx-swap="outerHTML"><textarea id="nr-rules-field" name="rules" class="field-input mt-1" rows="5" required>{}</textarea></hx-partial>                 <hx-partial hx-target="#nr-feeds-field" hx-swap="outerHTML"><textarea id="nr-feeds-field" name="feeds" class="field-input mt-1" rows="4">{}</textarea></hx-partial>",
+                r##"<hx-partial hx-target="#nr-rules-field" hx-swap="outerHTML"><textarea id="nr-rules-field" name="rules" class="field-input mt-1" rows="5" required>{}</textarea></hx-partial>                 <hx-partial hx-target="#nr-feeds-field" hx-swap="outerHTML"><textarea id="nr-feeds-field" name="feeds" class="field-input mt-1" rows="4">{}</textarea></hx-partial>"##,
                 escape_html(&snap.c.rules),
                 escape_html(&snap.c.feeds),
             ));

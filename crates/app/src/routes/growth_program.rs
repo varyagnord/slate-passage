@@ -60,8 +60,8 @@ fn csv_cell(raw: &str) -> String {
     } else {
         raw.to_owned()
     };
-    let escaped = safe.replace('"', """");
-    format!(""{escaped}"")
+    let escaped = safe.replace('"', "\"\"");
+    format!("\"{escaped}\"")
 }
 
 /// Fetches cohort retention, gross revenue, platform fee, estimated acquiring cost,
@@ -296,7 +296,7 @@ pub async fn export_cohorts_csv(
             (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
             (
                 header::CONTENT_DISPOSITION,
-                "attachment; filename="miropencart-growth-cohorts.csv"",
+                r#"attachment; filename="miropencart-growth-cohorts.csv""#,
             ),
             (header::CACHE_CONTROL, "no-store"),
         ],
@@ -691,7 +691,7 @@ pub async fn seller_request_domain_verify(
         "method": method,
         "token": saved_token,
         "dns_record": format!("miropencart-verify={saved_token}"),
-        "meta_tag": format!("<meta name="miropencart-verify" content="{saved_token}">")
+        "meta_tag": format!(r#"<meta name="miropencart-verify" content="{saved_token}">"#)
     })))
 }
 
@@ -764,23 +764,24 @@ pub async fn admin_trigger_test_channel_rollout(
     .fetch_all(&mut *tx)
     .await?;
 
-    for (channel_id, provider, label, attach_cover) in channels {
+    for (channel_id, provider, _, attach_cover) in channels {
         let cover_source = if attach_cover { "s3_or_local_jpeg" } else { "none" };
-        let status = "ok";
-        let remote_ref = format!("queued-test:{provider}:{label}");
+        let id = Uuid::now_v7();
         sqlx::query(
-            "INSERT INTO autopublish_test_runs (channel_id, provider, cover_source, status, remote_ref, latency_ms, triggered_by)
-             VALUES ($1, $2, $3, $4, $5, 0, 'admin_rollout_gate')",
-        )
-        .bind(channel_id)
-        .bind(&provider)
-        .bind(cover_source)
-        .bind(status)
-        .bind(&remote_ref)
-        .execute(&mut *tx)
-        .await?;
+            "WITH job AS (
+              INSERT INTO autopublish_outbox(dedupe_key,channel_id,source_kind,source_id,payload_json,rendered_text,status,next_run_at)
+              SELECT 'rollout:'||id::text||':'||floor(extract(epoch from now())/60)::text,id,'test',$2,
+               jsonb_build_object('target',target_ref,'test_only',true,'attach_cover',attach_cover,'url',$5::text),
+               'Проверка доставки тестового канала Мир OpenCart','queued',now()
+              FROM autopublish_channels WHERE id=$1 AND enabled AND is_test_channel AND provider<>'dzen_rss'
+              ON CONFLICT(dedupe_key) DO NOTHING RETURNING id)
+             INSERT INTO autopublish_test_runs(channel_id,provider,cover_source,status,outbox_id,triggered_by)
+             SELECT $1,$3,$4,'queued',id,'admin_rollout_gate' FROM job"
+        ).bind(channel_id).bind(id).bind(&provider).bind(cover_source)
+          .bind(format!("{}/news",state.config.primary_origin.as_str().trim_end_matches('/')))
+          .execute(&mut *tx).await?;
     }
 
     tx.commit().await?;
-    Ok(Redirect::to("/admin/authors/program50?notice=test_rollout_ok"))
+    Ok(Redirect::to("/admin/authors/program50?notice=test_rollout_requested"))
 }

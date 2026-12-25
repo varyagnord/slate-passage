@@ -223,7 +223,7 @@ def main() -> int:
         "dispatch_pending_release_emails",
         "FOR UPDATE OF a SKIP LOCKED",
         "AND u.email IS NOT NULL",
-        "Option<String>",
+        "email_claim","send_attempts","retry_at",
         "Policy::none()",
     ]:
         check(needle in ops, f"ops.rs missing {needle}")

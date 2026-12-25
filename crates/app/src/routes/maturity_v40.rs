@@ -1352,8 +1352,10 @@ pub async fn notify_release_buyers(
         "SELECT r.module_id, r.version
          FROM module_releases r
          JOIN modules m ON m.id = r.module_id
-         WHERE r.id = $1 AND m.seller_id = $2
-         FOR UPDATE OF r",
+         WHERE r.id = $1 AND m.seller_id = $2 AND m.status='published'
+           AND r.release_status='approved' AND r.version=m.current_version
+           AND r.ocmod_check_status IN ('ok','warn') AND r.notify_buyers_sent_at IS NULL
+         FOR UPDATE OF r,m",
     )
     .bind(release_id)
     .bind(user.id)
@@ -1381,7 +1383,7 @@ pub async fn notify_release_buyers(
          SELECT DISTINCT $1, $2, o.buyer_id, $3, $4, true, ($3 IN ('security', 'compatibility'))
          FROM order_items oi
          JOIN orders o ON o.id = oi.order_id
-         WHERE oi.module_id = $2 AND o.status = 'paid'
+         WHERE oi.module_id = $2 AND o.status = 'paid' AND oi.refunded_by IS NULL
          ON CONFLICT (release_id, buyer_id) DO NOTHING",
     )
     .bind(release_id)
