@@ -362,11 +362,11 @@ pub async fn reserve(
     for (scope, request_limit) in scopes.into_iter().flatten() {
         let count = sqlx::query(
             "INSERT INTO ai_daily_usage (day,scope,requests,token_budget)
-             SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$3 WHERE $3::bigint<=$4::bigint
+             SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$3 WHERE ($4::bigint=0 OR $3::bigint<=$4::bigint)
              ON CONFLICT (day,scope) DO UPDATE SET requests=ai_daily_usage.requests+1,
                  token_budget=ai_daily_usage.token_budget+excluded.token_budget
              WHERE ($2::int IS NULL OR ai_daily_usage.requests < $2)
-               AND ai_daily_usage.token_budget+excluded.token_budget <= $4"
+               AND ($4=0 OR ai_daily_usage.token_budget+excluded.token_budget <= $4)"
         ).bind(scope).bind(settings.request_limits_enabled().then_some(request_limit)).bind(cost).bind(settings.daily_tokens).execute(&mut *tx).await?.rows_affected();
         if count == 0 {
             return Ok(false);
@@ -411,6 +411,19 @@ mod tests {
             "SELECT requests, token_budget FROM ai_daily_usage ORDER BY requests")
             .fetch_all(&state.db).await.unwrap();
         assert_eq!(rows, vec![(9, 10_000_000), (81, 10_000_000)]);
+
+        // Unlimited tokens must still account for both scopes and respect request caps.
+        settings.daily_tokens = 0;
+        assert!(reserve(&state, &settings, Some(visitor), 5100).await.unwrap());
+        assert!(reserve(&state, &settings, Some(Uuid::now_v7()), 5100).await.unwrap());
+        settings.daily_requests = 100;
+        assert!(!reserve(&state, &settings, Some(visitor), 5100).await.unwrap());
+        let usage: (i32,i64) = sqlx::query_as(
+            "SELECT requests,token_budget FROM ai_daily_usage WHERE scope='global'")
+            .fetch_one(&state.db).await.unwrap();
+        assert_eq!(usage, (83, 10_010_200));
+        settings.daily_tokens = 10_000_000;
+        assert!(!reserve(&state, &settings, None, 1).await.unwrap());
     }
 
     #[tokio::test]

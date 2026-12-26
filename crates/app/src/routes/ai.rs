@@ -167,6 +167,11 @@ pub async fn save(
     if (!key.is_empty() || forget) && !actor.fresh {
         return Err(AppError::Forbidden);
     }
+    if !matches!(settings.daily_tokens, 0 | 512..=MAX_DAILY_TOKENS) {
+        return Err(AppError::BadRequest(
+            "Укажите 0 для отключения бюджета или от 512 до 10 000 000 токенов в сутки.".into(),
+        ));
+    }
     if !model_ok(&settings.model)
         || !model_ok(&settings.audio_model)
         || !model_ok(&settings.audio_realtime_model)
@@ -174,7 +179,6 @@ pub async fn save(
         || (enabled && settings.model.is_empty())
         || (settings.vector && settings.embedding_model.is_empty())
         || !(0..=1000).contains(&settings.daily_requests)
-        || !(512..=MAX_DAILY_TOKENS).contains(&settings.daily_tokens)
         || !(256..=4000).contains(&settings.output_tokens)
         || key.len() > 4096
         || key.chars().any(char::is_whitespace)
