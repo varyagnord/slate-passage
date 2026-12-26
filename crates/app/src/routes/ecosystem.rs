@@ -561,7 +561,52 @@ pub async fn create_studio(
     Ok(Redirect::to("/account/stores?notice=studio_created"))
 }
 
-/// GR-07: Aggregated Developer Demand page (anonymity threshold >= 5 unique sessions).
+// Keep only known product categories, even when a query contains private data.
+fn missing_topic(query: &str) -> Option<&'static str> {
+    for word in query.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+        let topic = match word {
+            "доставка" | "доставки" | "delivery" | "сдэк" | "cdek" => "Доставка",
+            "оплата" | "оплаты" | "эквайринг" | "payment" => "Оплата",
+            "1с" | "1c" => "1С",
+            "seo" | "сео" => "SEO",
+            "фильтр" | "фильтры" | "filter" => "Фильтры",
+            "импорт" | "import" => "Импорт",
+            "экспорт" | "export" => "Экспорт",
+            "ozon" | "озон" => "Ozon",
+            "wildberries" | "вб" => "Wildberries",
+            "телеграм" | "telegram" => "Telegram",
+            "whatsapp" | "ватсап" => "WhatsApp",
+            "crm" | "срм" => "CRM",
+            "касса" | "кассы" | "ккт" => "Онлайн-кассы",
+            "бонусы" | "лояльность" => "Программы лояльности",
+            _ => continue,
+        };
+        return Some(topic);
+    }
+    None
+}
+
+#[test]
+fn misses_never_persist_free_text() {
+    assert_eq!(missing_topic("Импорт клиент@example.org"), Some("Импорт"));
+    assert_eq!(missing_topic("private.example.org 79876543210"), None);
+    assert_eq!(missing_topic("CRM"), Some("CRM"));
+}
+
+pub(super) async fn record_miss(state: &AppState, headers: &HeaderMap, query: &str) {
+    let Some(topic) = missing_topic(query) else { return };
+    let Ok(Some(user)) = customer::current(state, headers).await else { return };
+    if !user.email_verified { return }
+    // Best effort only. Never queue work behind checkout queries.
+    let Some(mut conn) = state.db.try_acquire() else { return };
+    let write = sqlx::query(
+        "INSERT INTO catalog_miss_topics (topic,user_id) VALUES ($1,$2)
+         ON CONFLICT (user_id,topic) DO UPDATE SET last_seen=now()
+         WHERE catalog_miss_topics.last_seen < now()-interval '1 hour'"
+    ).bind(topic).bind(user.id).execute(&mut *conn);
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(40), write).await;
+}
+
 pub async fn seller_demand(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
@@ -575,24 +620,24 @@ pub async fn seller_demand(
     }
 
     let raw_topics: Vec<(String, i64, i64, String)> = sqlx::query_as(
-        "WITH search_demand AS (
-             SELECT topic_slug AS topic, count(DISTINCT user_id)::bigint AS sessions FROM developer_demand_watches
-             WHERE created_at >= now()-interval '30 days' GROUP BY topic_slug HAVING count(DISTINCT user_id)>=5
-         )
-         SELECT sd.topic,
-                sd.sessions,
-                coalesce((
-                    SELECT count(*) FROM developer_demand_watches w
-                    WHERE w.topic_slug = sd.topic AND w.notified_at IS NULL
-                ), 0)::bigint AS watchers,
-                coalesce((
-                    SELECT w.oc_version_hint FROM developer_demand_watches w
-                    WHERE w.topic_slug = sd.topic AND w.oc_version_hint <> ''
-                    GROUP BY w.oc_version_hint ORDER BY count(*) DESC LIMIT 1
-                ), 'OpenCart 3 / 4') AS oc_hint
-         FROM search_demand sd
-         ORDER BY sd.sessions DESC, watchers DESC
-         LIMIT 40",
+        "WITH interest AS (
+            SELECT lower(topic_slug) AS topic, user_id, false AS missed, topic_slug AS label
+            FROM developer_demand_watches WHERE created_at >= now()-interval '30 days'
+            UNION ALL
+            SELECT lower(topic), user_id, true, topic FROM catalog_miss_topics
+            WHERE last_seen >= now()-interval '30 days'
+        ), ranked AS (
+            SELECT topic, coalesce(max(label) FILTER (WHERE missed), min(label)) AS label,
+                   count(DISTINCT user_id) AS people
+            FROM interest GROUP BY topic HAVING count(DISTINCT user_id) >= 5
+            ORDER BY people DESC, topic LIMIT 40
+        )
+        SELECT r.label, r.people, count(w.user_id) FILTER (WHERE w.notified_at IS NULL),
+               CASE WHEN count(DISTINCT w.user_id) >= 5
+                    THEN coalesce(mode() WITHIN GROUP (ORDER BY nullif(w.oc_version_hint,'')), '—')
+                    ELSE '—' END
+        FROM ranked r LEFT JOIN developer_demand_watches w ON lower(w.topic_slug)=r.topic
+        GROUP BY r.topic,r.label,r.people ORDER BY r.people DESC,r.topic",
     )
     .fetch_all(&state.db)
     .await?;

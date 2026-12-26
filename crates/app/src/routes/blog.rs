@@ -329,7 +329,7 @@ pub async fn editor(
     Query(query): Query<DraftQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let owner = admin.user_id == super::admin_access::OWNER;
-    let (drafts, settings, posts, module_options, history) = tokio::try_join!(
+    let (drafts, settings, posts, module_options, history, demand_topics) = tokio::try_join!(
 
         async {
             sqlx::query_as::<_, (Uuid, String, String)>(
@@ -365,6 +365,13 @@ pub async fn editor(
             sqlx::query_as::<_,(i64,String,String)>("SELECT revision, instructions, to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI') FROM blog_prompt_versions ORDER BY revision DESC LIMIT 6")
                 .fetch_all(&state.db).await.map_err(AppError::from)
         },
+        async {
+            sqlx::query_as::<_, (String, i64)>(
+                "SELECT topic, count(*) AS people FROM catalog_miss_topics
+                 WHERE last_seen >= now() - interval '30 days'
+                 GROUP BY topic HAVING count(*) >= 5 ORDER BY people DESC, topic LIMIT 6",
+            ).fetch_all(&state.db).await.map_err(AppError::from)
+        },
     )?;
     let default_rules=crate::services::blog_drafts::DEFAULT_RULES;
     let (_,routes)=crate::services::text_routes::read(&state.db).await?;
@@ -372,6 +379,7 @@ pub async fn editor(
         "alice"=>"Алиса","giga"=>"GigaChat","cloud"=>"GigaChat · Cloud.ru",_=>"EasyTokens"
     }.to_owned();
     let mut view = AdminBlogTemplate {
+        demand_topics,
         inspection:String::new(),
         editor_name,
         evidence:vec![],

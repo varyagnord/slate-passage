@@ -213,7 +213,7 @@ pub async fn collect_health_snapshot(state: &AppState) -> HealthProbe {
     let row = sqlx::query_as::<_, (i64, i64, i64, i64, i64, String, String, String, String)>(
         "SELECT
             (SELECT count(*) FROM mspos_jobs
-             WHERE fee_order IS NOT NULL AND ofd_at IS NULL AND created_at < now() - interval '30 minutes'),
+             WHERE fee_order IS NOT NULL AND ofd_at IS NULL AND created_at < now() - make_interval(mins => $1)),
             (SELECT count(*) FROM autopublish_outbox
              WHERE status = 'failed' AND updated_at >= now() - interval '7 days'),
             (SELECT count(*) FROM newsletter_deliveries
@@ -227,6 +227,7 @@ pub async fn collect_health_snapshot(state: &AppState) -> HealthProbe {
             coalesce((SELECT status FROM ops_backup_restore_checks ORDER BY checked_at DESC LIMIT 1), 'none'),
             coalesce((SELECT to_char(checked_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') FROM ops_backup_restore_checks ORDER BY checked_at DESC LIMIT 1), '—')",
     )
+    .bind(fee_delay_minutes())
     .fetch_one(&state.db)
     .await;
     let db_latency_ms = db_start.elapsed().as_millis() as u64;
@@ -312,7 +313,7 @@ pub async fn upsert_alert_state(
         return false;
     }
     let notify: Option<bool> = sqlx::query_scalar(
-        "INSERT INTO ops_alert_state (alert_key, severity, title, detail, last_notified_at, resolved_at, updated_at)
+        "WITH changed AS (INSERT INTO ops_alert_state (alert_key, severity, title, detail, last_notified_at, resolved_at, updated_at)
          VALUES ($1, $2, $3, $4, now(), NULL, now())
          ON CONFLICT (alert_key) DO UPDATE SET
             severity = excluded.severity,
@@ -323,11 +324,19 @@ pub async fn upsert_alert_state(
             last_notified_at = CASE
                 WHEN ops_alert_state.last_notified_at IS NULL
                   OR ops_alert_state.resolved_at IS NOT NULL
+                  OR (excluded.severity = 'critical' AND ops_alert_state.severity <> 'critical')
                   OR ops_alert_state.last_notified_at < now() - interval '6 hours'
                 THEN now()
                 ELSE ops_alert_state.last_notified_at
             END
-         RETURNING (last_notified_at = now())",
+         RETURNING alert_key, title, detail, last_notified_at
+         ), notice AS (
+            INSERT INTO payout_owner_notices(dedup,title,target)
+            SELECT 'ops:' || alert_key || ':' || extract(epoch from last_notified_at)::text,
+                   title || ' · ' || detail, '/admin/ops' FROM changed
+            WHERE last_notified_at = now() AND alert_key IN ('disk_space','kkt_stuck')
+            ON CONFLICT DO NOTHING
+         ) SELECT last_notified_at = now() FROM changed",
     )
     .bind(alert_key)
     .bind(severity)
@@ -335,6 +344,7 @@ pub async fn upsert_alert_state(
     .bind(detail)
     .fetch_optional(db)
     .await
+    .inspect_err(|e| tracing::warn!(%e, "ops alert write failed"))
     .ok()
     .flatten();
     notify.unwrap_or(false)
@@ -411,6 +421,44 @@ async fn dispatch_pending_release_emails(state: &AppState) {
     }
 }
 
+fn bounded_env(key: &str, fallback: i32, bounds: std::ops::RangeInclusive<i32>) -> i32 {
+    std::env::var(key).ok().and_then(|v| v.parse().ok())
+        .filter(|n| bounds.contains(n)).unwrap_or(fallback)
+}
+
+pub(crate) fn fee_delay_minutes() -> i32 {
+    bounded_env("MIRO_FEE_ALERT_MINUTES", 10, 1..=1440)
+}
+
+fn disk_level(free: u64, warning: u64, critical: u64) -> &'static str {
+    if free <= critical { "critical" } else if free <= warning { "warn" } else { "ok" }
+}
+
+async fn monitor_storage(state: &AppState) {
+    let warning = bounded_env("MIRO_DISK_WARN_MIB", 4096, 1024..=1048576);
+    let critical = bounded_env("MIRO_DISK_CRITICAL_MIB", 2048.min(warning / 2), 256..=warning-1);
+    let (level, detail) = match rustix::fs::statvfs("/") {
+        Ok(fs) => {
+            let free = fs.f_bavail.saturating_mul(fs.f_frsize) >> 20;
+            (disk_level(free, warning as u64, critical as u64),
+             format!("Свободно {free} МиБ. Пороги предупреждения и критического уровня — {warning} и {critical} МиБ."))
+        }
+        Err(_) => ("warn", "Не удалось измерить свободное место.".to_owned()),
+    };
+    let title = "Свободное место на сервере";
+    if upsert_alert_state(&state.db, "disk_space", level, title, &detail, level != "ok").await {
+        tracing::warn!(level, %detail, "disk space alert");
+        send_owner_tg_alert(title, &detail).await;
+    }
+}
+
+#[test]
+fn disk_alert_boundaries() {
+    assert_eq!(disk_level(4097,4096,2048), "ok");
+    assert_eq!(disk_level(4096,4096,2048), "warn");
+    assert_eq!(disk_level(2048,4096,2048), "critical");
+}
+
 /// Background worker: auto-escalates overdue 48h SLA tickets, sends release emails,
 /// and dispatches deduplicated owner health alerts.
 pub async fn worker(state: AppState) {
@@ -418,6 +466,11 @@ pub async fn worker(state: AppState) {
     let mut interval = tokio::time::interval(Duration::from_secs(120));
     loop {
         interval.tick().await;
+        monitor_storage(&state).await;
+        if let Err(e) = sqlx::query("DELETE FROM catalog_miss_topics WHERE last_seen < now() - interval '30 days'")
+            .execute(&state.db).await {
+            tracing::warn!(%e, "catalog topic retention");
+        }
         let _ = crate::services::support_sla::auto_escalate_overdue(&state.db).await;
         dispatch_pending_release_emails(&state).await;
         let probe = collect_health_snapshot(&state).await;
@@ -426,7 +479,7 @@ pub async fn worker(state: AppState) {
                 "kkt_stuck",
                 "critical",
                 "Застряли чеки ККТ/ОФД",
-                format!("{} чеков в очереди/ошибке более 30 минут", probe.kkt_stuck_count),
+                format!("Чеков комиссии без подтверждения ОФД дольше {} мин. — {}", fee_delay_minutes(), probe.kkt_stuck_count),
                 probe.kkt_stuck_count > 0,
             ),
             (

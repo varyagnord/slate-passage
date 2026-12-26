@@ -955,6 +955,7 @@ pub struct BlogArticleTemplate {
 #[derive(Template)]
 #[template(path = "admin_blog.html")]
 pub struct AdminBlogTemplate {
+    pub demand_topics: Vec<(String, i64)>,
     pub inspection:String,
     pub owner: bool,
     pub rules: String,

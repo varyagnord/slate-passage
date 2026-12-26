@@ -5,25 +5,34 @@
   <header class="flex flex-wrap items-start justify-between gap-4 border-b border-(--border) pb-4">
     <div>
       <a href="/seller" class="text-xs font-medium text-(--accent) hover:underline">← Кабинет автора</a>
-      <h1 class="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-(--ink)">Спрос для разработчиков (GR-07)</h1>
+      <h1 class="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-(--ink)">Спрос для разработчиков</h1>
       <p class="mt-1.5 text-sm text-(--muted)">
-        Агрегированные запросы без результата за 30 дней с порогом анонимности от 5 сессий · Черновиков базы знаний на утверждении: <span class="font-mono tabular-nums font-semibold">{{ kb_pending_count }}</span>
+        Поиск без результатов и заявки на модули за 30 дней. Каждую тему искали или ждали минимум 5 разных пользователей. Черновиков базы знаний на утверждении: <span class="font-mono tabular-nums font-semibold">{{ kb_pending_count }}</span>
       </p>
     </div>
   </header>
 
   {% if topics.is_empty() %}
   <div class="border border-(--border) rounded-lg p-6 text-sm text-(--muted)">
-    За последние 30 дней пока нет тем, преодолевших порог анонимности в 5 уникальных сессий.
+    Пока нет тем, которые заинтересовали хотя бы 5 пользователей за месяц.
   </div>
   {% else %}
   <div class="overflow-x-auto border border-(--border) rounded-lg">
-    <table class="w-full text-sm border-collapse">
+    <dl class="divide-y divide-(--border) sm:hidden">
+      {% for row in topics %}
+      <div class="p-4">
+        <dt class="font-semibold break-words">{{ row.topic }}</dt>
+        <dd class="text-sm mt-1">За 30 дней — {{ row.unique_sessions }} чел.</dd>
+        <dd class="text-sm text-(--muted)">Ждут релиза — {{ row.watchers }}{% if row.oc_version_hint != "—" %} · {{ row.oc_version_hint }}{% endif %}</dd>
+      </div>
+      {% endfor %}
+    </dl>
+    <table class="hidden sm:table w-full text-sm border-collapse">
       <thead>
         <tr class="border-b border-(--border) text-left text-xs text-(--muted)">
           <th class="px-4 py-2.5 font-medium">Запрашиваемая задача / тема</th>
           <th class="px-4 py-2.5 font-medium">Ориентир CMS</th>
-          <th class="px-4 py-2.5 font-medium text-right">Сессий (30 дн.)</th>
+          <th class="px-4 py-2.5 font-medium text-right">Пользователей за 30 дней</th>
           <th class="px-4 py-2.5 font-medium text-right">Ждут релиза</th>
         </tr>
       </thead>

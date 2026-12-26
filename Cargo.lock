@@ -2374,6 +2374,7 @@ dependencies = [
  "regex-automata",
  "reqwest",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "serde_urlencoded",

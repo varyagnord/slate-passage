@@ -61,10 +61,29 @@ def export(engine, image, folder, wanted):
     archive.unlink()
 
 
+def space_budget(size, same_disk):
+    # Base export, extracted layers and docker.tar; allow room for Podman's copy.
+    work = 3 * size + (128 << 20)
+    return (2 << 30) + 2 * size + (work if same_disk else 0), work
+
+
+def preflight(size, loading=False):
+    store = Path('/var/lib/containers/storage')
+    tmp = Path(tempfile.gettempdir())
+    shared = store.stat().st_dev == tmp.stat().st_dev
+    required, work = space_budget(size, shared and not loading)
+    require(shutil.disk_usage(store).free >= required,
+            f'Not enough Podman space, need {required >> 20} MiB including reserve')
+    if not loading and not shared:
+        require(shutil.disk_usage(tmp).free >= work,
+                f'Not enough scratch space, need {work >> 20} MiB')
+
+
 def receive(folder, apply):
     # The control line contains only hashes, lengths and reference hashes.
     stream = sys.stdin.buffer
     header = json.loads(stream.readline(65536))
+    preflight(header['size'])
     image = digest(header['id'])
     layers = [digest(h) for h in header['layers']]
     require(0 < len(layers) <= 64, 'invalid layer count')
@@ -104,6 +123,7 @@ def receive(folder, apply):
             dst.add(folder / h, h+'.tar')
     if apply:
         require(info('podman', BASE)['id']==base['id'], 'server changed during transfer')
+        preflight(archive.stat().st_size, loading=True)
         sp.run(['podman', 'load', '-i', archive], check=True)
         require(info('podman', tag)['id'] == image, 'loaded image ID mismatch')
     print('staged' if apply else 'verified', image, flush=True)
@@ -118,7 +138,9 @@ def remote(host, statement):
 
 def send(args, folder):
     image = info('docker', args.image)
-    base = json.loads(sp.check_output(remote(args.host, "print(json.dumps(info('podman', BASE)))")))
+    size = int(sp.check_output(['docker','inspect','--type=image','--format','{{.Size}}',args.image]))
+    base = json.loads(sp.check_output(remote(args.host,
+        f"base=info('podman', BASE); base['size']=max({size},int(sp.check_output(['podman','image','inspect','--format','{{{{.Size}}}}',BASE]))); preflight(base['size']); print(json.dumps(base))")))
     changed = set(image['layers']) - set(base['layers'])
     if image['id'] == base['id']:
         print('Already active, 0 data bytes')
@@ -144,6 +166,7 @@ def send(args, folder):
     jobs = sorted(changed | {image['id']}, key=lambda h: -(folder/h).stat().st_size)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         header['parts'] = dict(pool.map(compress, jobs))
+    header['size'] = base['size']
     print('Compressed payload:',sum(n for n,_ in header['parts'].values()),flush=True)
     command = 'with tempfile.TemporaryDirectory() as d: receive(Path(d), '+str(args.load)+')'
     with sp.Popen(remote(args.host,command),stdin=sp.PIPE) as proc:

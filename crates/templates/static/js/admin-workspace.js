@@ -143,3 +143,17 @@ document.addEventListener('change', async ({target: input}) => {
     }
   });
 })();
+
+// Insert at the caret without replacing the editor’s existing brief.
+document.addEventListener('click', event => {
+  const button = event.target.closest('button[data-demand-topic]');
+  const field = button?.form?.elements.namedItem('topic');
+  if (!(field instanceof HTMLTextAreaElement)) return;
+  const pos = field.selectionEnd;
+  const text = (pos && !/\s$/.test(field.value.slice(0, pos)) ? ' ' : '') +
+    button.dataset.demandTopic + (pos < field.value.length ? ' ' : '');
+  field.focus();
+  if (field.value.length + text.length > field.maxLength) return;
+  field.setRangeText(text, pos, pos, 'end');
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+});

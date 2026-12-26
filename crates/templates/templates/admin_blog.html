@@ -157,6 +157,17 @@
   <a class="admin-link" href="/admin/blog#drafts">Обновить список</a>
   {% if ai_enabled %}
   <form method="post" action="/admin/blog/drafts" class="mt-4 space-y-3">
+    {% if !demand_topics.is_empty() %}
+    <div class="space-y-2">
+      <p class="text-sm font-semibold">Что не нашли в каталоге за 30 дней</p>
+      <p class="text-xs text-(--muted)">Число рядом с темой показывает, сколько покупателей её искали. Выберите тему, чтобы добавить её в задание.</p>
+      <div class="flex flex-wrap gap-2">
+        {% for (topic, people) in demand_topics %}
+        <button type="button" class="btn" data-demand-topic="{{ topic }}">{{ topic }} · {{ people }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
     <label class="block text-sm">Тема и задача статьи<textarea class="field-input mt-2" name="topic" rows="2" maxlength="800" required></textarea></label>
     <div class="grid gap-3 sm:grid-cols-2">
       <label class="block text-sm">Материалы модуля<select class="field-input mt-2" name="module">

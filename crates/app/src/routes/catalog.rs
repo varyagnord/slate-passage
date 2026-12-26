@@ -346,6 +346,12 @@ pub async fn catalog_list(
     {
         items = load_module_cards(&state,None,None,25,Some(&params),&lang,Some(&ids)).await?;
     }
+    if page == 1 && items.is_empty() && active_preset.is_empty()
+        && params.build.is_none() && params.php.is_none() && !params.free_only.unwrap_or(false)
+        && let Some(query) = needle
+    {
+        super::ecosystem::record_miss(&state, &headers, query).await;
+    }
     if page > 1 && items.is_empty() { return Err(AppError::NotFound); }
     let previous = (page > 1).then(||page_link(page-1));
     let next = (items.len()>24).then(||page_link(page+1));
