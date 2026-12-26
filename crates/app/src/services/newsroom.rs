@@ -68,7 +68,7 @@ async fn ask(
             state,
             &p.settings,
             None,
-            (text.len() + system.len()) as i64 + i64::from(p.settings.output_tokens) + 600
+            (text.len() + system.len()) as i64 + p.settings.output_reserve() + 600
         )
         .await?,
         "budget"

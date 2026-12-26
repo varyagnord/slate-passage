@@ -178,7 +178,7 @@ pub async fn translate(state: &AppState, job_id: Uuid, payload: &Value) -> anyho
         let batch=&missing[start..end];
         let input=serde_json::to_string(batch)?;
         ensure!(ai_provider::reserve(state,&provider.settings,None,
-            size as i64+i64::from(provider.settings.output_tokens)+300).await?,"Daily translation limit reached");
+            size as i64+provider.settings.output_reserve()+300).await?,"Daily translation limit reached");
         let text=if provider.external.is_none() && provider.settings.model=="easypro" && crate::routes::writing::local_available(){
             crate::routes::writing::local_batch(&system,&input,provider.settings.output_tokens.try_into()?).await?
         }else{

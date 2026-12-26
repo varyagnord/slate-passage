@@ -179,7 +179,7 @@ pub async fn save(
         || (enabled && settings.model.is_empty())
         || (settings.vector && settings.embedding_model.is_empty())
         || !(0..=1000).contains(&settings.daily_requests)
-        || !(256..=4000).contains(&settings.output_tokens)
+        || !matches!(settings.output_tokens, 0 | 256..=4000)
         || key.len() > 4096
         || key.chars().any(char::is_whitespace)
         || (forget && (enabled || !key.is_empty()))
@@ -347,7 +347,7 @@ async fn answer(
         let fallback = || json!({"summary":"Найдены подходящие по запросу модули. Сравните их характеристики в каталоге.",
             "modules":suggestions(&state,&candidates,docs_enabled)});
         if !provider.settings.advisor || !ai_provider::reserve(&state, &provider.settings, Some(who),
-            input.len() as i64 + i64::from(provider.settings.output_tokens) + 600).await? {
+            input.len() as i64 + provider.settings.output_reserve() + 600).await? {
             return Ok(fallback());
         }
         let generated = provider.complete(&format!("{request_id}:advisor"),

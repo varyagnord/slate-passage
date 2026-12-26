@@ -57,7 +57,7 @@ pub async fn generate(state: &AppState, job: Uuid, payload: &Value) -> anyhow::R
             state,
             &provider.settings,
             None,
-            (input.len() + system.len()) as i64 + i64::from(provider.settings.output_tokens) + 600
+            (input.len() + system.len()) as i64 + provider.settings.output_reserve() + 600
         )
         .await?,
         "Достигнут дневной лимит ИИ"

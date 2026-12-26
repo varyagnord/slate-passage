@@ -100,7 +100,7 @@ async fn translate_text(
                 state,
                 &provider.settings,
                 None,
-                text.len() as i64 + i64::from(provider.settings.output_tokens) + 300
+                text.len() as i64 + provider.settings.output_reserve() + 300
             )
             .await?,
             "Достигнут дневной лимит ИИ"

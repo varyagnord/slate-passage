@@ -48,7 +48,7 @@
   <div class="grid gap-4 sm:grid-cols-3">
     <label class="block text-sm">Запросов в сутки<input class="field-input mt-2" type="number" name="daily_requests" aria-describedby="ai-request-limit-help" min="0" max="1000" required value="{{ settings.daily_requests }}"><small id="ai-request-limit-help">0 — без ограничения количества запросов.</small></label>
     <label class="block text-sm">Дневной бюджет токенов<input class="field-input mt-2" type="number" name="daily_tokens" aria-describedby="ai-token-budget-help" min="0" max="{{ settings.max_daily_tokens }}" required value="{{ settings.daily_tokens }}"><small id="ai-token-budget-help">0 — без ограничения. Для лимита укажите от 512 до 10 000 000 токенов в сутки.</small></label>
-    <label class="block text-sm">Токенов на ответ<input class="field-input mt-2" type="number" name="output_tokens" min="256" max="4000" required value="{{ settings.output_tokens }}"></label>
+    <label class="block text-sm">Токенов на ответ<input class="field-input mt-2" type="number" name="output_tokens" aria-describedby="ai-output-limit-help" min="0" max="4000" required value="{{ settings.output_tokens }}"><small id="ai-output-limit-help">0 — без ограничения со стороны магазина. Для лимита укажите от 256 до 4 000 токенов.</small></label>
   </div>
   <button class="primary-button">Сохранить</button>
   {% if has_key %}<button type="button" class="admin-link" id="ai-test">Проверить ключ и список моделей</button>{% endif %}

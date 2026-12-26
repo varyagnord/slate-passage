@@ -263,8 +263,8 @@ impl External {
         Ok(models)
     }
     fn body(&self, system: &str, input: &str, max: i32) -> Value {
-        json!({"model":self.model_id(),"temperature":0.2,"max_tokens":max,"stream":false,
-          "messages":[{"role":"system","content":system},{"role":"user","content":input}]})
+        ai_provider::with_output_limit(json!({"model":self.model_id(),"temperature":0.2,"stream":false,
+          "messages":[{"role":"system","content":system},{"role":"user","content":input}]}), max)
     }
     pub async fn complete(
         &self,

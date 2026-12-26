@@ -44,7 +44,21 @@ pub struct Settings {
     pub output_tokens: i32,
 }
 
+/// The provider chooses the output length when the store has no configured ceiling.
+pub(crate) fn with_output_limit(mut body: Value, limit: impl Into<i64>) -> Value {
+    let limit = limit.into();
+    if limit != 0 {
+        body["max_tokens"] = Value::from(limit);
+    }
+    body
+}
+
 impl Settings {
+    /// Estimate for admission accounting only. Never sent to the model as a cap.
+    pub fn output_reserve(&self) -> i64 {
+        if self.output_tokens == 0 { 1300 } else { i64::from(self.output_tokens) }
+    }
+
     pub fn request_limits_enabled(&self) -> bool {
         self.daily_requests > 0
     }
@@ -273,8 +287,8 @@ impl Provider {
         }
         let url = format!("{}/chat/completions", self.origin);
         let response = self.client.post(url).bearer_auth(&self.key).header("Idempotency-Key", key)
-            .json(&json!({"model": self.settings.model, "max_tokens": self.settings.output_tokens, "temperature": 0.2,
-                "messages": [{"role":"system","content":system},{"role":"user","content":input}]}))
+            .json(&with_output_limit(json!({"model": self.settings.model, "temperature": 0.2,
+                "messages": [{"role":"system","content":system},{"role":"user","content":input}]}), self.settings.output_tokens))
             .send().await?;
         let payload = Self::response(response).await?;
         anyhow::ensure!(
@@ -424,6 +438,25 @@ mod tests {
         assert_eq!(usage, (83, 10_010_200));
         settings.daily_tokens = 10_000_000;
         assert!(!reserve(&state, &settings, None, 1).await.unwrap());
+    }
+
+    #[test]
+    fn zero_omits_output_limit_and_stream_respects_explicit_limits() {
+        let mut provider = Provider {
+            settings: Settings::default(),
+            client: reqwest::Client::new(),
+            key: "test".into(),
+            origin: "http://127.0.0.1".into(),
+            external: None,
+        };
+        for limit in [0, 256, 1300, 4000] {
+            provider.settings.output_tokens = limit;
+            let request = provider.stream_request("test", "system", "question").build().unwrap();
+            let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body["stream"], true);
+            assert_eq!(body.get("max_tokens").cloned(), (limit != 0).then(|| json!(limit)));
+            assert_eq!(provider.settings.output_reserve(), if limit == 0 { 1300 } else { i64::from(limit) });
+        }
     }
 
     #[tokio::test]
@@ -684,9 +717,9 @@ impl Provider {
     fn stream_request(&self,key:&str,system:&str,input:&str)->reqwest::RequestBuilder {
         self.client.post(format!("{}/chat/completions",self.origin))
             .bearer_auth(&self.key).header("Idempotency-Key",key)
-            .json(&json!({"model":self.settings.model,"max_tokens":self.settings.output_tokens.min(1300),
+            .json(&with_output_limit(json!({"model":self.settings.model,
                 "temperature":0.1,"stream":true,
-                "messages":[{"role":"system","content":system},{"role":"user","content":input}]}))
+                "messages":[{"role":"system","content":system},{"role":"user","content":input}]}), self.settings.output_tokens))
     }
 
     pub(crate) async fn read_stream<F,R>(request:reqwest::RequestBuilder,mut emit:F)->anyhow::Result<String>

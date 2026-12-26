@@ -225,7 +225,7 @@ pub async fn blog(
     let system = format!("{rules}\nОбязательная операция над фрагментом. {operation}");
     let cost = system.len() as i64 + input.text.len() as i64
         + input.before.len() as i64
-        + i64::from(provider.settings.output_tokens)
+        + provider.settings.output_reserve()
         + 300;
     if provider.settings.request_limits_enabled() && !permit(
         &state.db,
@@ -307,8 +307,8 @@ impl PrivateRoute {
             .header("X-Miro-Lane",if self.batch {"batch"}else{"interactive"})
             .bearer_auth(&self.key)
             .json(
-                &json!({"model": self.model, "temperature":0.2,"chat_template_kwargs":{"enable_thinking":false},"max_tokens":max_tokens,
-                "messages":[{"role":"system","content":system},{"role":"user","content":user}]}),
+                &ai_provider::with_output_limit(json!({"model": self.model, "temperature":0.2,"chat_template_kwargs":{"enable_thinking":false},
+                "messages":[{"role":"system","content":system},{"role":"user","content":user}]}), max_tokens),
             )
             .send()
             .await?
@@ -885,7 +885,7 @@ pub async fn compose(
             &state,
             &cfg,
             None,
-            (system.len() + text.len()) as i64 + 1500,
+            (system.len() + text.len()) as i64 + cfg.output_reserve() + 200,
         )
         .await?
     {
@@ -893,8 +893,8 @@ pub async fn compose(
     }
     let request = if let Some(route) = private {
         shared_writing_http()?.post(route.endpoint).bearer_auth(route.key)
-            .json(&json!({"model":route.model,"temperature":0.1,"chat_template_kwargs":{"enable_thinking":false},"max_tokens":cfg.output_tokens.min(1300),
-                "stream":true,"messages":[{"role":"system","content":system},{"role":"user","content":text}]}))
+            .json(&ai_provider::with_output_limit(json!({"model":route.model,"temperature":0.1,"chat_template_kwargs":{"enable_thinking":false},
+                "stream":true,"messages":[{"role":"system","content":system},{"role":"user","content":text}]}), cfg.output_tokens))
     } else {
         let provider =
             ai_provider::Provider::for_task(&state, crate::services::text_routes::Task::Editorial)

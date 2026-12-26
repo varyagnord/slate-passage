@@ -204,7 +204,7 @@ async fn answer(
         &state,
         &provider.settings,
         Some(who),
-        if dictate { 700 } else { 3800 + i64::from(provider.settings.output_tokens.min(1300)) },
+        if dictate { 700 } else { 3800 + provider.settings.output_reserve() },
     )
     .await
     .map_err(|_| unavailable)?;
