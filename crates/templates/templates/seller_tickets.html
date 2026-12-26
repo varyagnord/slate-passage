@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Поддержка покупателей (SLA) — Мир OpenCart{% endblock %}
+{% block content %}
+<main class="max-w-5xl mx-auto px-4 py-8 space-y-6">
+  <div class="flex flex-wrap items-baseline justify-between gap-3">
+    <div>
+      <h1 class="text-2xl font-bold text-(--ink)">Тикеты поддержки покупателей</h1>
+      <p class="mt-1 text-sm text-(--muted)">Среднее время первого ответа: <strong>{{ avg_response_label }}</strong> · Просрочено по SLA (48 ч): <strong>{{ overdue_count }}</strong></p>
+    </div>
+  </div>
+  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="border-b border-(--line) bg-slate-50 text-left text-xs text-(--muted)"><tr><th class="p-3">Тикет</th><th class="p-3">Вопрос</th><th class="p-3">CMS / PHP</th><th class="p-3">Статус</th><th class="p-3">SLA до</th></tr></thead>
+      <tbody class="divide-y divide-(--line)">
+        {% if tickets.is_empty() %}<tr><td colspan="5" class="p-5 text-center text-(--muted)">Открытых обращений нет.</td></tr>{% endif %}
+        {% for t in tickets %}
+        <tr>
+          <td class="p-3 font-mono"><a href="/seller/tickets/{{ t.id }}" class="text-(--accent) hover:underline">{{ t.ticket_number }}</a></td>
+          <td class="p-3"><a href="/seller/tickets/{{ t.id }}" class="font-medium hover:underline">{{ t.subject }}</a><div class="text-xs text-(--muted)">{{ t.module_title }} · {{ t.category_label }}</div></td>
+          <td class="p-3 text-xs">{{ t.cms_context }}</td>
+          <td class="p-3">{{ t.status_label }}</td>
+          <td class="p-3 text-xs tabular-nums {% if t.is_overdue %}text-red-700 font-semibold{% endif %}">{{ t.sla_due_at }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</main>
+{% endblock %}

@@ -271,9 +271,228 @@ pub(super) fn transport(origin: &Url) -> anyhow::Result<(AsyncSmtpTransport<Toki
     Ok((transport.build(), sender, reply_to))
 }
 
+
+/// RFC 2369 / RFC 8058 `List-Unsubscribe` header for native one-click opt-out
+/// in Yandex Mail, Mail.ru, Gmail and Apple Mail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListUnsubscribe(pub String);
+
+impl lettre::message::header::Header for ListUnsubscribe {
+    fn name() -> lettre::message::header::HeaderName {
+        lettre::message::header::HeaderName::new_from_ascii_str("List-Unsubscribe")
+    }
+
+    fn parse(s: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(Self(s.to_owned()))
+    }
+
+    fn display(&self) -> lettre::message::header::HeaderValue {
+        lettre::message::header::HeaderValue::new(Self::name(), self.0.clone())
+    }
+}
+
+/// RFC 8058 `List-Unsubscribe-Post: List-Unsubscribe=One-Click` header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListUnsubscribePost;
+
+impl lettre::message::header::Header for ListUnsubscribePost {
+    fn name() -> lettre::message::header::HeaderName {
+        lettre::message::header::HeaderName::new_from_ascii_str("List-Unsubscribe-Post")
+    }
+
+    fn parse(_s: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(Self)
+    }
+
+    fn display(&self) -> lettre::message::header::HeaderValue {
+        lettre::message::header::HeaderValue::new(
+            Self::name(),
+            "List-Unsubscribe=One-Click".to_owned(),
+        )
+    }
+}
+
+/// Isolated SMTP transport for news/blog digests so marketing reputation never affects
+/// transactional receipts (54-FZ) or login codes. Falls back to primary SMTP_* when
+/// NEWSLETTER_SMTP_* is not configured.
+pub(crate) fn newsletter_transport(
+    origin: &Url,
+    sender_display_name: Option<&str>,
+    reply_to_override: Option<&str>,
+) -> anyhow::Result<(AsyncSmtpTransport<Tokio1Executor>, Mailbox, Option<Mailbox>)> {
+    let local = origin.scheme() == "http";
+    let env_or = |primary: &str, fallback: &str| {
+        std::env::var(primary)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| std::env::var(fallback).ok().filter(|v| !v.trim().is_empty()))
+    };
+    let host = env_or("NEWSLETTER_SMTP_HOST", "SMTP_HOST")
+        .or_else(|| local.then(|| "127.0.0.1".into()))
+        .context("SMTP_HOST не настроен")?;
+    let port = env_or("NEWSLETTER_SMTP_PORT", "SMTP_PORT")
+        .map(|number| number.parse())
+        .transpose()?
+        .unwrap_or(if local { 1025 } else { 587 });
+    let mode = env_or("NEWSLETTER_SMTP_TLS", "SMTP_TLS").unwrap_or_else(|| {
+        if local {
+            "local".into()
+        } else {
+            "starttls".into()
+        }
+    });
+    let mut transport = match mode.as_str() {
+        "local" => {
+            ensure!(
+                local && matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "mailpit"),
+                "SMTP без TLS доступен только в локальной разработке"
+            );
+            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&host)
+        }
+        "starttls" => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&host)?,
+        "tls" => AsyncSmtpTransport::<Tokio1Executor>::relay(&host)?,
+        _ => anyhow::bail!("NEWSLETTER_SMTP_TLS: допустимо starttls, tls или local"),
+    }
+    .port(port)
+    .timeout(Some(Duration::from_secs(10)));
+    if let Some(user) = env_or("NEWSLETTER_SMTP_USERNAME", "SMTP_USERNAME") {
+        let pass = env_or("NEWSLETTER_SMTP_PASSWORD", "SMTP_PASSWORD")
+            .context("SMTP_PASSWORD не настроен")?;
+        transport = transport.credentials(Credentials::new(user, pass));
+    }
+    let mut sender = env_or("NEWSLETTER_FROM", "SMTP_FROM")
+        .or_else(|| local.then(|| "Мир OpenCart · Дайджест <digest@miropencart.local>".into()))
+        .context("NEWSLETTER_FROM / SMTP_FROM не настроен")?
+        .parse::<Mailbox>()?;
+    if let Some(name) = sender_display_name.map(str::trim).filter(|n| !n.is_empty()) {
+        sender.name = Some(name.to_owned());
+    }
+    let reply_to = reply_to_override
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or_else(|| env_or("NEWSLETTER_REPLY_TO", "SMTP_REPLY_TO"))
+        .map(|value| value.parse::<Mailbox>())
+        .transpose()?;
+    Ok((transport.build(), sender, reply_to))
+}
+
+pub(crate) fn escape_mail_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub async fn send_newsletter_confirm(
+    origin: &Url,
+    email: &str,
+    confirm_token: uuid::Uuid,
+    unsubscribe_token: uuid::Uuid,
+    sender_name: &str,
+    reply_to_override: &str,
+) -> anyhow::Result<()> {
+    let (transport, sender, reply_to) =
+        newsletter_transport(origin, Some(sender_name), Some(reply_to_override))?;
+    let confirm_url = origin.join(&format!("/newsletter/confirm/{confirm_token}"))?;
+    let unsub_url = origin.join(&format!("/unsubscribe/newsletter/{unsubscribe_token}"))?;
+    let host = origin.host_str().context("Нет домена отправителя")?;
+    let plain = format!(
+        "Подтвердите подписку на новости и дайджест «Мир OpenCart».\r\n\r\n\
+         Мы присылаем 1 письмо в неделю с главными статьями блога по OpenCart/e-commerce и важными новостями площадки.\r\n\
+         Никакого спама — отписаться именно от новостей можно в 1 клик в любом письме.\r\n\r\n\
+         Подтвердить подписку: {confirm_url}\r\n\r\n\
+         Если вы не оформляли подписку, просто проигнорируйте это письмо или отмените её: {unsub_url}"
+    );
+    let html = format!(
+        "<!doctype html><html lang=\"ru\"><body style=\"margin:0;padding:24px;background:#F6F7F9;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111827\">\
+         <div style=\"max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:14px;padding:28px\">\
+         <p style=\"margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#1D4ED8\">Мир OpenCart · Подписка</p>\
+         <h1 style=\"margin:0 0 12px;font-size:22px;line-height:1.3\">Подтвердите e-mail для дайджеста</h1>\
+         <p style=\"margin:0 0 18px;font-size:15px;line-height:1.6;color:#374151\">Раз в неделю присылаем свежие статьи блога об OpenCart и e-commerce, а также важные новости площадки. Отписаться именно от новостей можно в один клик — чеки и сервисные письма это не затронет.</p>\
+         <p style=\"margin:0 0 20px\"><a href=\"{}\" style=\"display:inline-block;padding:12px 22px;background:#1D4ED8;color:#FFFFFF;text-decoration:none;border-radius:10px;font-weight:600;font-size:15px\">Подтвердить подписку</a></p>\
+         <p style=\"margin:0;font-size:12px;line-height:1.5;color:#6B7280\">Ссылка действует 72 часа. Если вы не запрашивали подписку, просто проигнорируйте письмо или <a href=\"{}\" style=\"color:#4B5563\">отмените её в 1 клик</a>.</p>\
+         </div></body></html>",
+        escape_mail_html(confirm_url.as_str()),
+        escape_mail_html(unsub_url.as_str()),
+    );
+    let mut builder = Message::builder()
+        .from(sender)
+        .to(email.parse()?)
+        .subject("Подтвердите подписку на новости и блог · Мир OpenCart")
+        .message_id(Some(format!("<nl-confirm-{confirm_token}@{host}>")))
+        .header(ListUnsubscribe(format!("<{unsub_url}>")))
+        .header(ListUnsubscribePost);
+    if let Some(reply) = reply_to {
+        builder = builder.reply_to(reply);
+    }
+    transport
+        .send(builder.multipart(MultiPart::alternative_plain_html(plain, html))?)
+        .await?;
+    Ok(())
+}
+
+pub async fn send_newsletter_issue_email(
+    origin: &Url,
+    email: &str,
+    subject: &str,
+    plain: String,
+    html: String,
+    issue_id: uuid::Uuid,
+    unsubscribe_token: uuid::Uuid,
+    sender_name: &str,
+    reply_to_override: &str,
+) -> anyhow::Result<()> {
+    let (transport, sender, reply_to) =
+        newsletter_transport(origin, Some(sender_name), Some(reply_to_override))?;
+    let unsub_url = origin.join(&format!("/unsubscribe/newsletter/{unsubscribe_token}"))?;
+    let host = origin.host_str().context("Нет домена отправителя")?;
+    let mut builder = Message::builder()
+        .from(sender)
+        .to(email.parse()?)
+        .subject(subject)
+        .message_id(Some(format!(
+            "<nl-{issue_id}-{}@{host}>",
+            uuid::Uuid::new_v4()
+        )))
+        .header(ListUnsubscribe(format!("<{unsub_url}>")))
+        .header(ListUnsubscribePost);
+    if let Some(reply) = reply_to {
+        builder = builder.reply_to(reply);
+    }
+    transport
+        .send(builder.multipart(MultiPart::alternative_plain_html(plain, html))?)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn newsletter_headers_implement_rfc8058_one_click() {
+        use lettre::message::header::Header;
+        let u = ListUnsubscribe("<https://miropencart.ru/unsubscribe/newsletter/test>".into());
+        assert_eq!(ListUnsubscribe::name().to_string(), "List-Unsubscribe");
+        let mut headers = lettre::message::header::Headers::new();
+        headers.set(u);
+        headers.set(ListUnsubscribePost);
+        assert!(headers.get_raw("List-Unsubscribe").unwrap_or_default().contains("/unsubscribe/newsletter/test"));
+        assert_eq!(ListUnsubscribePost::name().to_string(), "List-Unsubscribe-Post");
+        assert_eq!(
+            headers.get_raw("List-Unsubscribe-Post").unwrap_or_default(),
+            "List-Unsubscribe=One-Click"
+        );
+    }
+
     #[test]
     fn account_actions_have_mime_and_standard_headers() {
         let origin = Url::parse("https://miropencart.ru").unwrap();
@@ -305,6 +524,38 @@ pub async fn send_admin_access(origin:&Url,email:&str,link:&Url,invite:bool)->an
     if let Some(reply)=reply{msg=msg.reply_to(reply)}
     let body=format!("{subject} Мир OpenCart. Владелец площадки выдал вам одноразовую ссылку. Откройте её и задайте пароль.\r\n\r\n{link}\r\n\r\nСсылка действует {valid}. Если вы не ожидали это письмо, обратитесь к владельцу площадки.");
     transport.send(msg.body(body)?).await?;
+    Ok(())
+}
+
+pub async fn send_plain_notice(
+    origin: &Url,
+    address: &str,
+    subject: &str,
+    body_text: &str,
+    target_path: &str,
+) -> anyhow::Result<()> {
+    ensure!(
+        target_path.starts_with('/') && !target_path.starts_with("//") && !target_path.contains('\r') && !target_path.contains('\n'),
+        "Invalid notice path"
+    );
+    let (transport, sender, reply_to) = transport(origin)?;
+    let link = origin.join(target_path)?;
+    let clean_subject: String = subject.chars().filter(|c| *c != '\r' && *c != '\n').take(160).collect();
+    let mut message = Message::builder()
+        .from(sender)
+        .to(address.parse()?)
+        .subject(format!("{clean_subject} · Мир OpenCart"))
+        .message_id(Some(format!(
+            "<{}@{}>",
+            uuid::Uuid::new_v4(),
+            origin.host_str().context("Нет домена отправителя")?
+        )));
+    if let Some(reply) = reply_to {
+        message = message.reply_to(reply);
+    }
+    transport
+        .send(message.body(format!("{body_text}\r\n\r\n{link}"))?)
+        .await?;
     Ok(())
 }
 

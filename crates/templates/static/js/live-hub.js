@@ -183,6 +183,7 @@
       if (frame.type === 'favorites_changed') { document.dispatchEvent(new Event('miro:favorites')); return; }
       if (frame.type === 'unread_sync') {
         updateCounters(frame);
+        document.dispatchEvent(new CustomEvent('miro:unread-sync', { detail: frame }));
         if (document.querySelector('[data-notif-bell][open]') && document.getElementById('notif-bell-body') && typeof window.htmx?.ajax === 'function') {
           window.htmx.ajax('GET', '/api/v1/notifications/panel', {
             target: '#notif-bell-body',

@@ -327,6 +327,69 @@ fn truncate_chars_safe(input: &str, max_chars: usize) -> String {
     out
 }
 
+fn extract_sentences(text: &str, max_count: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in text.split_inclusive(['.', '!', '?']) {
+        let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if clean.chars().count() >= 12 {
+            out.push(clean);
+            if out.len() >= max_count {
+                break;
+            }
+        }
+    }
+    if out.is_empty() {
+        let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !clean.is_empty() {
+            out.push(clean);
+        }
+    }
+    out
+}
+
+fn extract_bullets(excerpt: &str) -> String {
+    let parts = extract_sentences(excerpt, 3);
+    if parts.len() <= 1 {
+        return parts.into_iter().next().unwrap_or_default();
+    }
+    parts
+        .into_iter()
+        .map(|s| format!("— {s}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn extract_takeaway(excerpt: &str) -> String {
+    extract_sentences(excerpt, 1)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+fn default_discussion_prompt(tags: &[String]) -> &'static str {
+    let has_opencart = tags.iter().any(|t| {
+        let low = t.to_lowercase();
+        low.contains("opencart") || low.contains("ocstore") || low.contains("php")
+    });
+    if has_opencart {
+        "А вы уже проверили это на своём магазине OpenCart или ocStore? Делитесь опытом в комментариях."
+    } else {
+        "Как эти изменения отражаются на вашем интернет-магазине? Обсудим в комментариях."
+    }
+}
+
+fn is_generic_template(tpl: &str) -> bool {
+    let norm: String = tpl.split_whitespace().collect::<Vec<_>>().join(" ");
+    norm.is_empty()
+        || matches!(
+            norm.as_str(),
+            "{{title}} {{excerpt}} {{url}}"
+                | "<b>{{title}}</b> {{excerpt}} {{url}}"
+                | "{{title}} {{excerpt}} {{url}} {{tags}}"
+                | "<b>{{title}}</b> {{excerpt}} {{url}} {{tags}}"
+        )
+}
+
 pub fn render_post_body(
     provider: &str,
     template_body: &str,
@@ -336,10 +399,76 @@ pub fn render_post_body(
     tags: &[String],
 ) -> String {
     let hashtags = format_hashtags(tags);
+    let bullets = extract_bullets(excerpt);
+    let takeaway = extract_takeaway(excerpt);
+    let discussion = default_discussion_prompt(tags);
+
+    if is_generic_template(template_body) {
+        let native = match provider {
+            "telegram" => {
+                let mut s = format!("<b>{}</b>", escape_html(title.trim()));
+                if !bullets.is_empty() {
+                    s.push_str("\n\n");
+                    s.push_str(&escape_html(&bullets));
+                }
+                if !target_url.is_empty() {
+                    s.push_str("\n\nЧитать разбор: ");
+                    s.push_str(&escape_html(target_url));
+                }
+                if !hashtags.is_empty() {
+                    s.push_str("\n\n");
+                    s.push_str(&escape_html(&hashtags));
+                }
+                return truncate_chars_safe(s.trim(), 4000);
+            }
+            "max" => {
+                let mut s = title.trim().to_owned();
+                if !takeaway.is_empty() {
+                    s.push_str("\n\n");
+                    s.push_str(&takeaway);
+                }
+                if !target_url.is_empty() {
+                    s.push_str("\n\nПодробности: ");
+                    s.push_str(target_url);
+                }
+                if !hashtags.is_empty() {
+                    s.push_str("\n\n");
+                    s.push_str(&hashtags);
+                }
+                return truncate_chars_safe(s.trim(), 3800);
+            }
+            "vk" => {
+                let mut s = title.trim().to_owned();
+                if !bullets.is_empty() {
+                    s.push_str("\n\n");
+                    s.push_str(&bullets);
+                }
+                s.push_str("\n\n");
+                s.push_str(discussion);
+                if !target_url.is_empty() {
+                    s.push_str("\n\nПолный разбор: ");
+                    s.push_str(target_url);
+                }
+                if !hashtags.is_empty() {
+                    s.push_str("\n\n");
+                    s.push_str(&hashtags);
+                }
+                return truncate_chars_safe(s.trim(), 3800);
+            }
+            _ => String::new(),
+        };
+        if !native.is_empty() {
+            return native;
+        }
+    }
+
     if provider == "telegram" {
         let mut rendered = template_body
             .replace("{{title}}", &escape_html(title))
             .replace("{{excerpt}}", &escape_html(excerpt))
+            .replace("{{bullets}}", &escape_html(&bullets))
+            .replace("{{takeaway}}", &escape_html(&takeaway))
+            .replace("{{discussion_prompt}}", &escape_html(discussion))
             .replace("{{url}}", &escape_html(target_url))
             .replace("{{tags}}", &escape_html(&hashtags));
         if rendered.trim().is_empty() {
@@ -360,9 +489,12 @@ pub fn render_post_body(
         let mut rendered = stripped
             .replace("{{title}}", title)
             .replace("{{excerpt}}", excerpt)
+            .replace("{{bullets}}", &bullets)
+            .replace("{{takeaway}}", &takeaway)
+            .replace("{{discussion_prompt}}", discussion)
             .replace("{{url}}", target_url)
             .replace("{{tags}}", &hashtags);
-        if !rendered.contains(target_url) {
+        if !target_url.is_empty() && !rendered.contains(target_url) {
             rendered.push_str("\n\n");
             rendered.push_str(target_url);
         }
@@ -453,12 +585,15 @@ pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
             &channel.provider,
             &graph.settings.default_utm_campaign,
         );
-        let mut announcement=input.excerpt.clone();
-        if input.source_kind=="blog" {
-            announcement=match channel.provider.as_str(){
-              "max"=>announcement.split_inclusive(['.','!','?']).next().unwrap_or("").to_owned(),
-              "vk"=>format!("{announcement}\n\nЧитайте материал и делитесь опытом в комментариях."),
-              _=>announcement,
+        let mut announcement = input.excerpt.clone();
+        if input.source_kind == "blog" && !is_generic_template(&channel.template_body) {
+            announcement = match channel.provider.as_str() {
+                "max" => extract_takeaway(&announcement),
+                "vk" => format!(
+                    "{announcement}\n\n{}",
+                    default_discussion_prompt(&input.tags)
+                ),
+                _ => announcement,
             };
         }
         let rendered_text = render_post_body(
@@ -863,7 +998,7 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
         )
         SELECT u.id, u.channel_id, u.source_kind, u.payload_json, u.rendered_text, u.attempts,
                c.provider, c.label, c.target_ref, c.token_ciphertext, (c.enabled AND c.target_ref IS NOT DISTINCT FROM (u.payload_json->>'target')
-                  AND CASE WHEN u.source_kind='test' THEN u.created_at>now()-interval '10 minutes'
+                  AND CASE WHEN u.source_kind='test' THEN u.created_at>now()-interval '10 minutes' AND (u.payload_json->>'test_only' IS DISTINCT FROM 'true' OR c.is_test_channel)
                   ELSE EXISTS (SELECT FROM autopublish_route_graph r
                     WHERE r.channel_id=c.id AND r.source_kind=u.source_kind AND r.auto_publish AND r.enabled
                       AND (r.category_slug='' OR r.category_slug=u.payload_json->>'category'))
@@ -964,5 +1099,40 @@ pub async fn worker(state: AppState) {
         }
         drop(slot);
         tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_native_formatting_differs_across_tg_max_vk() {
+        let excerpt = "ФНС обновила формат чеков для интернет-магазинов. Старые шаблоны нужно проверить до конца месяца. Разбираем настройки модулей OpenCart.";
+        let tags = vec!["OpenCart".to_owned(), "54ФЗ".to_owned()];
+        let tg = render_post_body("telegram", "", "Обновление 54-ФЗ & чеки", excerpt, "https://miropencart.ru/blog/54fz", &tags);
+        let max = render_post_body("max", "", "Обновление 54-ФЗ", excerpt, "https://miropencart.ru/blog/54fz", &tags);
+        let vk = render_post_body("vk", "", "Обновление 54-ФЗ", excerpt, "https://miropencart.ru/blog/54fz", &tags);
+
+        assert!(tg.contains("<b>Обновление 54-ФЗ &amp; чеки</b>"));
+        assert!(tg.contains("— ФНС обновила формат чеков"));
+        assert!(!max.contains("<b>"));
+        assert!(max.len() < vk.len());
+        assert!(vk.contains("комментариях"));
+    }
+
+    #[test]
+    fn custom_template_placeholders_expand_cleanly() {
+        let body = render_post_body(
+            "vk",
+            "{{title}}\n{{bullets}}\n{{discussion_prompt}}\n{{url}}",
+            "Релиз ocStore",
+            "Вышло обновление безопасности. Исправлена совместимость с PHP 8.3.",
+            "https://miropencart.ru/blog/ocstore",
+            &["ocStore".to_owned()],
+        );
+        assert!(body.contains("— Вышло обновление безопасности."));
+        assert!(body.contains("OpenCart или ocStore"));
+        assert!(body.contains("https://miropencart.ru/blog/ocstore"));
     }
 }

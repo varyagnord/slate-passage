@@ -6,6 +6,23 @@
 {% block content %}
 <div class="mx-auto max-w-6xl">
   <h1 class="text-4xl font-bold tracking-tight sm:text-5xl">{{ "Блог"|tr }}</h1>
+  <section aria-label="Подписка на блог и новости" class="mt-5 rounded-2xl border border-(--border) bg-(--surface-warm) p-4 sm:p-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+    <div class="space-y-1">
+      <p class="text-sm font-bold text-(--ink)">Еженедельный дайджест статей и новостей Мир OpenCart</p>
+      <p class="text-xs text-(--muted)">Раз в неделю в пятницу · отписка в 1 клик · <a href="https://t.me/miropencart" target="_blank" rel="noopener noreferrer" class="font-medium text-(--accent) hover:underline">Telegram ↗</a> · <a href="/news/rss.xml" class="font-medium text-(--accent) hover:underline">RSS</a></p>
+    </div>
+    <div hx-get="/newsletter/me-bar?surface=blog_index" hx-trigger="load" hx-swap="outerHTML" class="w-full lg:w-auto">
+      <form method="post" action="/newsletter/subscribe" hx-post="/newsletter/subscribe" hx-swap="outerHTML" class="flex flex-wrap items-center gap-2">
+        <input type="hidden" name="source_surface" value="blog_index">
+        <input type="hidden" name="topic_digest_blog" value="1">
+        <input type="hidden" name="topic_site_news" value="1">
+        <input type="text" name="website" value="" tabindex="-1" autocomplete="off" aria-hidden="true" class="hidden">
+        <label class="sr-only" for="nl-blog-index-email">Ваш e-mail</label>
+        <input id="nl-blog-index-email" type="email" name="email" required placeholder="Ваш e-mail для дайджеста…" class="field-input flex-1 sm:w-64 bg-white text-sm">
+        <button type="submit" class="primary-button text-sm">Подписаться</button>
+      </form>
+    </div>
+  </section>
   <div class="mt-7 grid gap-x-7 gap-y-10 sm:grid-cols-3">
     {% for post in posts %}
     <article {% if loop.first %}class="sm:col-span-3 border-b border-(--border) pb-9"{% endif %}>

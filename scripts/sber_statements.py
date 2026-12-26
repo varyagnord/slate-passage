@@ -261,3 +261,33 @@ if __name__ == '__main__':
     except Exception as err:
         # Never print an HTTP body, token, callback, file contents or stack.
         sys.exit('Sber statement authorization failed ('+type(err).__name__+')')
+
+
+def notify_b2b_match(inn: str, amount_kopecks: int, purpose: str, reference: str) -> bool:
+    """Optional webhook call to Rust `/api/internal/b2b-match` (requires B2B_MATCH_URL & B2B_STATEMENT_TOKEN)."""
+    import json as _json
+    import os as _os
+    import urllib.request as _req
+
+    url = _os.environ.get("B2B_MATCH_URL", "").strip()
+    token = _os.environ.get("B2B_STATEMENT_TOKEN", "").strip()
+    if not url.startswith("https://") or len(token) < 16 or amount_kopecks <= 0:
+        return False
+    body = _json.dumps({
+        "inn": inn,
+        "amount_kopecks": amount_kopecks,
+        "purpose": purpose,
+        "bank_source": "sber",
+        "bank_reference": reference,
+    }).encode("utf-8")
+    r = _req.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+        method="POST",
+    )
+    try:
+        with _req.urlopen(r, timeout=5) as resp:
+            return resp.status == 200 and _json.loads(resp.read(4096)).get("matched") is True
+    except Exception:
+        return False

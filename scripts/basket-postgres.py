@@ -109,6 +109,19 @@ def run():
                 compose_stream_fixture.verify(owner, site)
                 return
             print(sql("select slug,is_free,is_demo,status,price_kopecks from modules where slug in ('strizh','indexnow');select cards from acquiring_routes where provider='cloudpayments'"))
+            # Seed the original version before making the fixture listing public.
+            Path(env["RELEASE_DIR"]).mkdir(exist_ok=True,parents=True)
+            import io, re, zipfile
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr("upload/readme.txt", "fixture")
+            data = buffer.getvalue()
+            Path(env["RELEASE_DIR"],"fixture.zip").write_bytes(data)
+            sql(f"""
+            UPDATE modules SET title=slug,protection_type='none',activation_sku=null,domain_policy='required_at_checkout',checkout_ready=true,seller_id='019af100-0000-7000-8000-000000000001',current_version='1.0.0' WHERE slug IN ('strizh','indexnow');
+            INSERT INTO module_releases(module_id,version,storage_key,file_size_bytes,sha256_hex,release_status,security_scan_status)
+            SELECT id,current_version,'fixture.zip',{len(data)},'{hashlib.sha256(data).hexdigest()}','approved','clean' FROM modules WHERE slug IN ('strizh','indexnow');
+            """)
             sql("update acquiring_routes set cards=true where provider='cloudpayments';update modules set activation_sku=slug,is_demo=false,status='published',is_free=false,price_kopecks=100000 where slug in ('indexnow','strizh')")
             owner.cookies.set('miro_cart','strizh,indexnow')
             admin.cookies.set("miro_cart","strizh,indexnow")
@@ -129,17 +142,7 @@ def run():
                 subprocess.run(["node", "scripts/basket-browser.cjs"], check=True, text=True,
                                input=json.dumps([site, owner.cookies.get_dict()]))
             env.update(MSPOS_ONLY_TERMINAL="local_stub",MSPOS_ACCEPTANCE="ofd_verified_no_provider_receipts",MSPOS_MAIL="site",MSPOS_DEVICE_SECRET=secrets.token_hex(32),MOCK_CUSTOMER=owner.cookies.get("miropencart-customer"))
-            Path(env["RELEASE_DIR"]).mkdir(exist_ok=True,parents=True)
-            import io, re, zipfile
-            buffer = io.BytesIO()
-            with zipfile.ZipFile(buffer, "w") as archive:
-                archive.writestr("upload/readme.txt", "fixture")
-            data = buffer.getvalue()
-            Path(env["RELEASE_DIR"],"fixture.zip").write_bytes(data)
             sql(f"""
-            UPDATE modules SET title=slug,protection_type='none',activation_sku=null,domain_policy='required_at_checkout',checkout_ready=true,seller_id='019af100-0000-7000-8000-000000000001',current_version='1.0.0' WHERE slug IN ('strizh','indexnow');
-            INSERT INTO module_releases(module_id,version,storage_key,file_size_bytes,sha256_hex,release_status,security_scan_status)
-            SELECT id,current_version,'fixture.zip',{len(data)},'{hashlib.sha256(data).hexdigest()}','approved','clean' FROM modules WHERE slug IN ('strizh','indexnow');
             UPDATE card_sales SET scope='public',own=true;
             UPDATE mspos_control SET mode='mspos',catalog=true,terminal='local_stub',alive_until=now()+interval '1 hour';
             WITH o AS (INSERT INTO orders(buyer_id,provider,total_kopecks,status) VALUES('{user}','cloudpayments',1000,'refunded') RETURNING id),

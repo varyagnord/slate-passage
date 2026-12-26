@@ -57,12 +57,12 @@ pub async fn publish(
         .bind(f.seller).bind(&month).fetch_optional(&mut *tx).await?.ok_or_else(||bad("Нужен завершённый месяц со сверенными начислениями. Расхождения по возвратам требуют сверки."))?};
     let prior: Option<(i32, String,bool)> =
         sqlx::query_as("SELECT revision,state,EXISTS(
-        (SELECT item_id,remaining,line_total_kopecks,gross_refund,fee_after_refund,rate,buyer_inn,npd_period
+        (SELECT item_id,remaining,line_total_kopecks,gross_refund,fee_after_refund,rate,buyer_inn,buyer_name,npd_period
          FROM payout_report_rows v WHERE v.seller_id=r.seller_id AND v.report_period=r.report_month
-         EXCEPT SELECT item_id,amount,gross,refunded,fee,npd_rate,npd_buyer_inn,npd_tax_period FROM payout_report_items WHERE report_version=r.id)
+         EXCEPT SELECT item_id,amount,gross,refunded,fee,npd_rate,npd_buyer_inn,npd_buyer_name,npd_tax_period FROM payout_report_items WHERE report_version=r.id)
         UNION ALL
-        (SELECT item_id,amount,gross,refunded,fee,npd_rate,npd_buyer_inn,npd_tax_period FROM payout_report_items WHERE report_version=r.id
-         EXCEPT SELECT item_id,remaining,line_total_kopecks,gross_refund,fee_after_refund,rate,buyer_inn,npd_period
+        (SELECT item_id,amount,gross,refunded,fee,npd_rate,npd_buyer_inn,npd_buyer_name,npd_tax_period FROM payout_report_items WHERE report_version=r.id
+         EXCEPT SELECT item_id,remaining,line_total_kopecks,gross_refund,fee_after_refund,rate,buyer_inn,buyer_name,npd_period
          FROM payout_report_rows v WHERE v.seller_id=r.seller_id AND v.report_period=r.report_month))
         FROM current_payout_reports r WHERE report_id=$1")
             .bind(id)
@@ -77,8 +77,8 @@ pub async fn publish(
         VALUES($1,$2,$3,(SELECT (day+1)::timestamp AT TIME ZONE 'Europe/Moscow' FROM payout_calendar
           WHERE working AND day>(now() AT TIME ZONE 'Europe/Moscow')::date ORDER BY day OFFSET 4 LIMIT 1)) RETURNING id")
         .bind(id).bind(revision).bind(a.user_id).fetch_one(&mut *tx).await?;
-    let inserted=sqlx::query("INSERT INTO payout_report_items(report_version,item_id,amount,gross,refunded,fee,npd_rate,npd_buyer_inn,npd_tax_period)
-        SELECT $1,v.item_id,v.remaining,v.line_total_kopecks,v.gross_refund,v.fee_after_refund,v.rate,v.buyer_inn,v.npd_period
+    let inserted=sqlx::query("INSERT INTO payout_report_items(report_version,item_id,amount,gross,refunded,fee,npd_rate,npd_buyer_inn,npd_buyer_name,npd_tax_period)
+        SELECT $1,v.item_id,v.remaining,v.line_total_kopecks,v.gross_refund,v.fee_after_refund,v.rate,v.buyer_inn,v.buyer_name,v.npd_period
         FROM payout_report_rows v WHERE v.seller_id=$2 AND v.report_period=$3::text::date")
         .bind(version).bind(f.seller).bind(&month).execute(&mut *tx).await?;
     if inserted.rows_affected() == 0 {
@@ -145,7 +145,7 @@ pub async fn lines(
     s: &AppState,
     seller: Option<Uuid>,
 ) -> Result<Vec<(String, String, String, String)>, AppError> {
-    Ok(sqlx::query_as("SELECT r.id::text,oi.order_id::text,coalesce(m.title,'Модуль'),concat('Продажа ',(ri.gross::numeric/100)::numeric(20,2),' ₽ · возвраты ',(ri.refunded::numeric/100)::numeric(20,2),' ₽ · комиссия ',(ri.fee::numeric/100)::numeric(20,2),' ₽ · автору ',(ri.amount::numeric/100)::numeric(20,2))
+    Ok(sqlx::query_as("SELECT r.id::text,oi.order_id::text,coalesce(m.title,'Модуль'),concat(CASE WHEN ri.npd_rate=4 THEN 'НПД 4% (физлицо) · ' WHEN ri.npd_rate=6 THEN concat('НПД 6% · ИНН ',coalesce(ri.npd_buyer_inn,'—'),CASE WHEN nullif(btrim(coalesce(ri.npd_buyer_name,'')),'') IS NOT NULL THEN concat(' (',btrim(ri.npd_buyer_name),')') ELSE '' END,' · ') ELSE '' END,'Продажа ',(ri.gross::numeric/100)::numeric(20,2),' ₽ · возвраты ',(ri.refunded::numeric/100)::numeric(20,2),' ₽ · комиссия ',(ri.fee::numeric/100)::numeric(20,2),' ₽ · автору ',(ri.amount::numeric/100)::numeric(20,2))
         FROM current_payout_reports r JOIN payout_report_items ri ON ri.report_version=r.id JOIN order_items oi ON oi.id=ri.item_id
         JOIN modules m ON m.id=oi.module_id WHERE $1::uuid IS NULL OR r.seller_id=$1 ORDER BY r.published_at DESC,oi.order_id")
         .bind(seller).fetch_all(&s.db).await?)

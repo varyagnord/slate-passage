@@ -1,0 +1,43 @@
+{% extends "admin_shell.html" %}
+{% block title %}Журнал аудита персонала — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="desk space-y-6" id="audit-wrap">
+  <div class="desk-heading">
+    <div>
+      <h1 class="text-2xl font-bold tracking-tight">Единый журнал аудита админки</h1>
+      <p class="mt-1 text-xs text-(--muted)">Неизменяемая история действий: цены, выплаты, ККТ, лицензии, B2B-счета, промокоды и режим Read-Only.</p>
+    </div>
+    <div class="desk-actions"><a href="/admin/audit/export.csv?area={{ area_filter }}" class="btn whitespace-nowrap">Экспорт CSV</a></div>
+  </div>
+  <form method="get" action="/admin/audit" hx-get="/admin/audit" hx-target="#audit-wrap" hx-select="#audit-wrap" hx-swap="outerMorph" hx-push-url="true" hx-trigger="change, submit" hx-sync="this:replace" class="flex flex-wrap gap-2 items-center">
+    <select class="field-input" name="area" aria-label="Фильтр по разделу">
+      <option value="">Все разделы</option>
+      <option value="b2b_invoices" {% if area_filter == "b2b_invoices" %}selected{% endif %}>B2B-счета</option>
+      <option value="promos" {% if area_filter == "promos" %}selected{% endif %}>Промокоды</option>
+      <option value="bundles" {% if area_filter == "bundles" %}selected{% endif %}>Комплекты</option>
+      <option value="tickets" {% if area_filter == "tickets" %}selected{% endif %}>Тикеты SLA</option>
+      <option value="ops" {% if area_filter == "ops" %}selected{% endif %}>Операции и Read-Only</option>
+      <option value="kkt" {% if area_filter == "kkt" %}selected{% endif %}>ККТ и ОФД</option>
+      <option value="payouts" {% if area_filter == "payouts" %}selected{% endif %}>Выплаты</option>
+    </select>
+    <button type="submit" class="btn whitespace-nowrap">Показать</button>
+  </form>
+  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="bg-slate-50 text-left text-xs text-(--muted)"><tr><th class="p-3">Время (МСК)</th><th class="p-3">Кто</th><th class="p-3">Раздел</th><th class="p-3">Действие</th><th class="p-3">Описание</th></tr></thead>
+      <tbody class="divide-y divide-(--line)">
+        {% if events.is_empty() %}<tr><td colspan="5" class="p-4 text-(--muted)">Событий по выбранному разделу пока нет.</td></tr>{% endif %}
+        {% for ev in events %}
+        <tr class="hover:bg-slate-50/60 transition-colors">
+          <td class="p-3 text-xs tabular-nums whitespace-nowrap">{{ ev.created_at }}</td>
+          <td class="p-3 text-xs whitespace-nowrap">{{ ev.actor_label }}</td>
+          <td class="p-3 font-mono text-xs whitespace-nowrap">{{ ev.area }}</td>
+          <td class="p-3 font-mono text-xs whitespace-nowrap">{{ ev.action }}</td>
+          <td class="p-3">{{ ev.summary }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+{% endblock %}

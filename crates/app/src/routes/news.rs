@@ -486,6 +486,13 @@ pub async fn save(
     } else { Vec::new() };
     tx.commit().await?;
     state.cache.bump_content();
+    if form.action == "publish" {
+        if let Err(err) = crate::services::indexnow::enqueue_path(&state.db, false, &format!("/news/{slug}")).await {
+            tracing::warn!(%slug, error = %err, "indexnow enqueue news failed");
+        } else {
+            crate::services::indexnow::wake();
+        }
+    }
     for event in events {
         state.chat_hub.publish_autopublish(event);
     }

@@ -7,6 +7,11 @@ pub mod editorial_ai;
 pub mod exchange;
 pub mod promotion;
 pub mod pwa_push;
+pub mod newsletter;
+pub use newsletter::*;
+pub mod maturity_v40;
+pub use maturity_v40::*;
+pub mod roadmap;
 pub mod video_gateway;
 use askama::{FastWritable, Template, Values};
 use std::fmt;
@@ -546,6 +551,7 @@ pub struct ModuleDetailTemplate {
     pub category: String,
     pub author_name: String,
     pub author_slug: String,
+    pub seller_response_label: String,
     pub is_free: bool,
     pub is_demo: bool,
     pub checkout_available: bool,
@@ -1877,11 +1883,12 @@ pub struct AdminInboxBlock { pub threads: Vec<ThreadSummary>, pub unread: bool }
 #[derive(Template)]
 #[template(path = "admin_npd_register.html")]
 pub struct AdminNpdRegister {
+    pub settlements: Vec<(String,String,String,String,String,Option<i64>,String)>,
     pub offsets: Vec<(String,String,i64,String)>,
     pub pilot: Option<(String,String,String)>,
     pub modules: Vec<(String,String)>,
-    pub summaries: Vec<(String,i16,String,i64,i64,i64,i64,i64,i64)>,
-    pub events: Vec<(String,String,i16,String,String,String,i64,String,String)>,
+    pub summaries: Vec<(String,i16,String,String,i64,i64,i64,i64,i64,i64)>,
+    pub events: Vec<(String,String,i16,String,String,String,String,i64,String,String)>,
     pub postings: Vec<(String,String,String,i64,String,String)>,
     pub kkt: bool,
     pub acquiring: bool,
@@ -1892,8 +1899,8 @@ pub struct AdminNpdRegister {
 pub struct AuthorNpdRegister {
     pub offsets: Vec<(String,String,i64,String)>,
     pub lang: String,
-    pub summaries: Vec<(String,i16,String,i64,i64,i64,i64,i64,i64)>,
-    pub events: Vec<(String,String,i16,String,String,String,i64,String,String)>,
+    pub summaries: Vec<(String,i16,String,String,i64,i64,i64,i64,i64,i64)>,
+    pub events: Vec<(String,String,i16,String,String,String,String,i64,String,String)>,
     pub drafts: Vec<(String,String,i64,i64)>,
     pub legacy: i64,
 }
@@ -1927,6 +1934,10 @@ pub struct SupportStages {
 pub struct GrowthReportTemplate {
     pub metrics: Vec<(String, i64)>,
     pub demand: Vec<(&'static str, i64)>,
+    pub cohorts: Vec<roadmap::GrowthCohortRow>,
+    pub module_conversions: Vec<roadmap::GrowthModuleConversionRow>,
+    pub transfer_funnel: Vec<roadmap::GrowthFunnelRow>,
+    pub program50_used: i64,
 }
 
 #[derive(Template)]
@@ -1944,11 +1955,13 @@ pub struct EditorialPlanTemplate {
     pub vector: bool,
 }
 
-#[derive(serde::Serialize,serde::Deserialize)]
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
 pub struct NewsConfig {
  #[serde(default)] pub follow:bool,
  #[serde(default="covers_default")] pub covers:bool,
  #[serde(default)] pub daily:bool,
+ #[serde(default="digest_weekly_default")] pub digest_weekly:bool,
+ #[serde(default="digest_weekday_default")] pub digest_weekday:i32,
  pub hour:i32,pub days:i32,
  #[serde(default)] pub mail:bool,
  pub host:String,pub senders:String,
@@ -1958,13 +1971,48 @@ pub struct NewsConfig {
  pub folder:String,pub query:String,pub rules:String,pub feeds:String,pub links:String,pub instructions:String,
 }
 fn covers_default() -> bool { true }
+fn digest_weekly_default() -> bool { true }
+fn digest_weekday_default() -> i32 { 5 }
+pub struct NewsSourceView {
+ pub url: String,
+ pub title: String,
+ pub meta: String,
+ pub quote: String,
+}
 pub struct NewsRun {
- pub time:String,pub status:String,pub note:String,pub draft:String,pub sources:Vec<(String,String,String,String)>,
+ pub time: String,
+ pub status: String,
+ pub status_kind: String,
+ pub stats_line: String,
+ pub summary: String,
+ pub draft: String,
+ pub selected_sources: Vec<NewsSourceView>,
+ pub other_sources: Vec<NewsSourceView>,
+}
+pub struct NewsroomStats {
+ pub drafts_7d: i64,
+ pub skips_7d: i64,
+ pub errors_7d: i64,
+ pub has_active: bool,
+ pub weekday_label: String,
 }
 #[derive(Template)]
 #[template(path="admin_newsroom.html")]
 pub struct NewsroomTemplate {
- pub lang:String,pub revision:i64,pub c:NewsConfig,pub password:bool,pub key:bool,pub rows:Vec<NewsRun>,
+ pub lang: String,
+ pub revision: i64,
+ pub c: NewsConfig,
+ pub password: bool,
+ pub key: bool,
+ pub stats: NewsroomStats,
+ pub rows: Vec<NewsRun>,
+}
+#[derive(Template)]
+#[template(path="admin_newsroom_live.html")]
+pub struct NewsroomLivePartialTemplate {
+ pub c: NewsConfig,
+ pub stats: NewsroomStats,
+ pub rows: Vec<NewsRun>,
 }
 
 pub struct BasketItem { pub slug:String, pub title:String, pub price:Kopecks }

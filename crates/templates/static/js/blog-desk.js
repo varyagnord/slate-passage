@@ -205,3 +205,80 @@
   };
   check();
 })();
+
+(() => {
+  const box = document.getElementById('external-adapt-box');
+  if (!box) return;
+  const form = box.closest('form');
+  const statusEl = document.getElementById('adapt-status');
+  const wrapEl = document.getElementById('adapt-result-wrap');
+  const titleEl = document.getElementById('adapt-title');
+  const bodyEl = document.getElementById('adapt-body');
+  const listEl = document.getElementById('adapt-checklist');
+  const copyBtn = document.getElementById('adapt-copy');
+  const buttons = Array.from(box.querySelectorAll('[data-adapt-target]'));
+  let busy = false;
+
+  const setDisabled = (flag) => {
+    busy = flag;
+    buttons.forEach((b) => { b.disabled = flag; });
+  };
+
+  buttons.forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (busy) return;
+      const target = btn.dataset.adaptTarget;
+      const title = (document.getElementById('post-title')?.value || '').trim();
+      const excerpt = (document.getElementById('post-excerpt')?.value || '').trim();
+      const content = (form?.elements?.content?.value || '').trim();
+      const slug = (document.getElementById('post-slug')?.value || form?.dataset?.slug || '').trim();
+      if (!title || content.length < 120) {
+        statusEl.textContent = 'Сначала заполните заголовок и текст статьи (минимум 120 знаков).';
+        return;
+      }
+      setDisabled(true);
+      statusEl.textContent = 'Готовим адаптацию под площадку…';
+      try {
+        const res = await fetch('/admin/blog/adapt-external', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify({ target, title, excerpt, content, slug }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || !data.body) {
+          statusEl.textContent = (data && data.message) || 'Не удалось выполнить адаптацию. Проверьте настройки ИИ.';
+          return;
+        }
+        titleEl.value = data.title || title;
+        bodyEl.value = data.body;
+        listEl.replaceChildren();
+        (Array.isArray(data.checklist) ? data.checklist : []).forEach((item) => {
+          const li = document.createElement('li');
+          li.textContent = String(item);
+          listEl.appendChild(li);
+        });
+        wrapEl.hidden = false;
+        statusEl.textContent = 'Адаптация готова. Проверьте факты перед публикацией на внешней площадке.';
+      } catch {
+        statusEl.textContent = 'Ошибка соединения при обращении к ИИ-редактору.';
+      } finally {
+        setDisabled(false);
+      }
+    });
+  });
+
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      const text = (titleEl.value ? titleEl.value + '\n\n' : '') + (bodyEl.value || '');
+      if (!text.trim()) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        statusEl.textContent = 'Текст скопирован в буфер обмена.';
+      } catch {
+        bodyEl.select();
+        statusEl.textContent = 'Выделили текст — нажмите Ctrl+C для копирования.';
+      }
+    });
+  }
+})();

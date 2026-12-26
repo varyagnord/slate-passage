@@ -803,11 +803,12 @@ pub async fn fns(
     Ok(Redirect::to(HOME))
 }
 
-type Summary = (String, i16, String, i64, i64, i64, i64, i64, i64);
+type Summary = (String, i16, String, String, i64, i64, i64, i64, i64, i64);
 type Event = (
     String,
     String,
     i16,
+    String,
     String,
     String,
     String,
@@ -816,7 +817,7 @@ type Event = (
     String,
 );
 async fn summaries(s: &AppState, seller: Option<Uuid>) -> Result<Vec<Summary>, AppError> {
-    Ok(sqlx::query_as("SELECT period::text,rate,coalesce(buyer_inn,''),sum(line_total_kopecks)::bigint,sum(refunded)::bigint,
+    Ok(sqlx::query_as("SELECT period::text,rate,coalesce(buyer_inn,''),coalesce(max(nullif(btrim(buyer_name),'')),''),sum(line_total_kopecks)::bigint,sum(refunded)::bigint,
         sum(line_total_kopecks-refunded)::bigint,sum(fee_after_refund)::bigint,sum(remaining)::bigint,
         count(*) FILTER(WHERE needs_attention) FROM (
         SELECT p.*,v.fee_after_refund,v.remaining,EXISTS(SELECT FROM npd_tax_events e WHERE e.item_id=p.item_id
@@ -832,12 +833,13 @@ async fn events(
     period: Option<&str>,
     limit: Option<i64>,
 ) -> Result<Vec<Event>, AppError> {
-    Ok(sqlx::query_as("SELECT e.order_id::text,coalesce(e.period::text,''),e.rate,coalesce(e.buyer_inn,''),
+    Ok(sqlx::query_as("SELECT e.order_id::text,coalesce(e.period::text,''),e.rate,coalesce(e.buyer_inn,''),btrim(coalesce(p.buyer_name,'')),
         e.operation,coalesce(to_char(e.movement_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD HH24:MI:SS'),''),
         e.amount,e.status,coalesce((SELECT i.instruction_id::text FROM payout_allocations i
                   JOIN payout_instruction_status a ON a.id=i.instruction_id AND a.state='executed'
-                  JOIN npd_tax_positions p ON p.item_id=i.item_id WHERE p.item_id=e.item_id ORDER BY i.instruction_id DESC LIMIT 1),'')
-        FROM npd_tax_events e WHERE ($1::uuid IS NULL OR e.seller_id=$1) AND ($2::text IS NULL OR e.period=$2::text::date)
+                  JOIN npd_tax_positions p2 ON p2.item_id=i.item_id WHERE p2.item_id=e.item_id ORDER BY i.instruction_id DESC LIMIT 1),'')
+        FROM npd_tax_events e JOIN npd_tax_positions p ON p.item_id=e.item_id
+        WHERE ($1::uuid IS NULL OR e.seller_id=$1) AND ($2::text IS NULL OR e.period=$2::text::date)
         ORDER BY e.period DESC NULLS FIRST,e.order_id,e.operation NOT LIKE 'sale%',e.movement_at NULLS LAST,e.operation LIMIT $3")
         .bind(seller).bind(period).bind(limit).fetch_all(&s.db).await?)
 }
@@ -871,7 +873,14 @@ pub async fn admin(
     )
     .fetch_all(&s.db)
     .await?;
+    let settlements = sqlx::query_as(
+        "SELECT event,reference::text,seller_id::text,coalesce(doc_version,''),
+                coalesce(to_char(event_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),''),
+                amount,status FROM npd_settlement_events
+         ORDER BY event_at DESC NULLS FIRST,reference,event LIMIT 100",
+    ).fetch_all(&s.db).await?;
     Ok(super::visitor::no_store(HtmlTemplate(AdminNpdRegister {
+        settlements,
         offsets: offsets(&s,None).await?,
         pilot,
         modules,
@@ -918,6 +927,7 @@ struct ExportLine {
     period: String,
     rate: i16,
     inn: String,
+    buyer_name: String,
     operation: String,
     stamp: String,
     amount: i64,
@@ -927,6 +937,30 @@ struct ExportLine {
     acquiring_fee: Option<i64>,
     author_net: Option<i64>,
     sent: i64,
+}
+
+/// RFC 4180 CSV escaping with spreadsheet formula-injection neutralization
+/// for untrusted counterparty text (buyer organization names).
+pub(crate) fn csv_safe_cell(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
+        .collect();
+    let trimmed_start = cleaned.trim_start_matches(|c: char| c.is_whitespace() && c != '\t');
+    let neutralized = if trimmed_start
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t'))
+    {
+        format!("'{cleaned}")
+    } else {
+        cleaned
+    };
+    if neutralized.contains([',', '"', ';', '\t']) || neutralized.starts_with('\'') {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
+    } else {
+        neutralized
+    }
 }
 
 pub async fn export(
@@ -943,7 +977,7 @@ pub async fn export(
         .execute(&mut *tx)
         .await?;
     let rows: Vec<ExportLine>=sqlx::query_as("SELECT e.order_id::text,e.period::text,e.rate,
-        coalesce(e.buyer_inn,'') AS inn,e.operation,
+        coalesce(e.buyer_inn,'') AS inn,btrim(coalesce(p.buyer_name,'')) AS buyer_name,e.operation,
         coalesce(to_char(e.movement_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD HH24:MI:SS'),'') AS stamp,
         e.amount,e.status,p.line_total_kopecks-p.refunded AS basis,v.fee_after_refund AS fee,
         coalesce(x.acquiring_fee,(SELECT l.acquiring FROM cp_lines l WHERE l.sale=e.order_id AND l.gross=p.line_total_kopecks)) AS acquiring_fee,v.remaining AS author_net,coalesce(t.sent,0) AS sent
@@ -955,22 +989,22 @@ pub async fn export(
         .bind(seller).bind(&date).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     let mut csv = String::from(
-        "\u{feff}Заказ,Налоговый месяц,Ставка,ИНН покупателя,Операция,Дата МСК,Сумма ₽,Статус ФНС,База после возвратов,Комиссия площадки,Комиссия эквайера,Начислено автору,Выплачено автору\r\n",
+        "\u{feff}Заказ,Налоговый месяц,Ставка,ИНН покупателя,Наименование покупателя,Операция,Дата МСК,Сумма ₽,Статус ФНС,База после возвратов,Комиссия площадки,Комиссия эквайера,Начислено автору,Выплачено автору\r\n",
     );
     for r in rows {
-        // The text cells contain UUIDs, numeric IDs, dates and controlled enums.
         let money = super::cloud_checkout::decimal;
         let _ = write!(
             csv,
-            "{},{},{},{},{},{},{},{}",
-            r.order_id,
-            r.period,
+            "{},{},{},{},{},{},{},{},{}",
+            csv_safe_cell(&r.order_id),
+            csv_safe_cell(&r.period),
             r.rate,
-            r.inn,
-            r.operation,
-            r.stamp,
+            csv_safe_cell(&r.inn),
+            csv_safe_cell(&r.buyer_name),
+            csv_safe_cell(&r.operation),
+            csv_safe_cell(&r.stamp),
             money(r.amount),
-            r.status
+            csv_safe_cell(&r.status)
         );
         if r.operation == "sale" || r.operation.starts_with("sale:") {
             let optional = |v: Option<i64>| v.map(|n| money(n).to_string()).unwrap_or_default();
@@ -1018,4 +1052,23 @@ async fn offsets(s:&AppState,seller:Option<Uuid>)->Result<Vec<(String,String,i64
         LEFT JOIN mspos_jobs j ON j.fee_order=e.reference AND j.fee_contract=e.agreement_id
         WHERE e.event='fee' AND ($1::uuid IS NULL OR e.seller_id=$1)
         ORDER BY o.paid_at DESC LIMIT 100").bind(seller).fetch_all(&s.db).await?)
+}
+
+#[cfg(test)]
+mod csv_tests {
+    use super::csv_safe_cell;
+
+    #[test]
+    fn csv_safe_cell_neutralizes_spreadsheet_formulas_and_quotes() {
+        assert_eq!(
+            csv_safe_cell("=HYPERLINK(\"http://evil\",\"x\")"),
+            "\"'=HYPERLINK(\"\"http://evil\"\",\"\"x\"\")\""
+        );
+        assert_eq!(csv_safe_cell("+1+1"), "\"'+1+1\"");
+        assert_eq!(csv_safe_cell("-2+3"), "\"'-2+3\"");
+        assert_eq!(csv_safe_cell("@SUM(A1)"), "\"'@SUM(A1)\"");
+        assert_eq!(csv_safe_cell("ООО \"Ромашка\", 1"), "\"ООО \"\"Ромашка\"\", 1\"");
+        assert_eq!(csv_safe_cell("\u{00A0}=1+1"), "\"\'\u{00A0}=1+1\"");
+        assert_eq!(csv_safe_cell("ИП Иванов"), "ИП Иванов");
+    }
 }

@@ -164,6 +164,7 @@ fn tbank_movement(operation: &Value) -> Result<Option<Movement>> {
             .as_str()
             .or(side["inn"].as_str())
             .and_then(checked_inn),
+        invoice: operation["payPurpose"].as_str().and_then(crate::services::commerce_plus::extract_invoice_number),
         document: purpose_id(
             operation["payPurpose"].as_str().unwrap_or_default(),
             direction,
@@ -207,6 +208,7 @@ fn tochka_movement(transaction: &Value, day: Date) -> Result<Option<Movement>> {
         }]["inn"]
             .as_str()
             .and_then(checked_inn),
+        invoice: transaction["description"].as_str().and_then(crate::services::commerce_plus::extract_invoice_number),
         document: purpose_id(
             transaction["description"].as_str().unwrap_or_default(),
             direction,
@@ -287,6 +289,7 @@ fn sber_movement(item: &Value, account: &Account<'_>, day: Date) -> Result<Movem
         counterparty_inn: transfer[format!("{other}Inn")]
             .as_str()
             .and_then(checked_inn),
+        invoice: item["paymentPurpose"].as_str().and_then(crate::services::commerce_plus::extract_invoice_number),
         document: purpose_id(
             item["paymentPurpose"].as_str().unwrap_or_default(),
             direction,
@@ -604,6 +607,10 @@ async fn synchronize(
             bank: account.bank.into(), bik: account.bik.into(), account:account.number.into(),currency:"RUB".into(),
             reference,beneficiary:String::new(),as_of:until.format(&Rfc3339)?,closing_kopecks:closing,movements,
         };
+        let b2b_credits: Vec<_> = doc.movements.iter()
+            .filter(|m| m.direction == "credit" && m.amount_kopecks > 0 && m.document.is_none() && m.reverses.is_none())
+            .filter_map(|m| Some((m.counterparty_inn.clone()?, m.amount_kopecks, m.operation.clone(), m.invoice.clone()?)))
+            .collect();
         let digest = sha256(&serde_json::to_vec(&doc)?);
         let mut tx = s.db.begin().await?;
         if !live || !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM payout_bank_statements WHERE bank=$1 AND source_digest=$2 AND reference=$3 AND bank_api)")
@@ -614,6 +621,13 @@ async fn synchronize(
             statement_ref=NULL,next_attempt=now()+interval '4 minutes',detail='',checked_at=now() WHERE bank=$1 AND account_digest=$2 AND business_day=$3::text::date")
             .bind(account.bank).bind(&account.digest).bind(day.to_string()).execute(&mut *tx).await?;
         tx.commit().await?;
+        for (inn, amount, reference, invoice) in b2b_credits {
+            if crate::services::commerce_plus::auto_match_bank_payment(
+                &s.db, &inn, amount, &invoice, account.bank, &reference,
+            ).await.is_err() {
+                tracing::warn!("B2B statement match requires review");
+            }
+        }
         Ok::<bool,anyhow::Error>(true)
     }).await;
     let (status, detail) = match result {

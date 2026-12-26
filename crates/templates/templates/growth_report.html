@@ -1,18 +1,164 @@
 {% extends "admin_shell.html" %}
-{% block title %}Рост маркетплейса — Мир OpenCart{% endblock %}
+{% block title %}Рост маркетплейса, когорты и маржа — Мир OpenCart{% endblock %}
 {% block admin_content %}
-<div class="max-w-4xl space-y-6">
-  <h1 class="text-3xl font-bold tracking-tight">Рост маркетплейса</h1>
-  {% if staff_owner %}<details data-fav-admin><summary>Избранное и рекомендации</summary></details>{% endif %}
-  <p>Сторонние авторы за 30 дней, включая сегодня по Москве. Два последних показателя отражают текущее состояние каталога.</p>
-  <dl>{% for (label, value) in metrics %}
-    <div class="flex items-baseline justify-between gap-5 border-b border-(--border) py-3"><dt>{{ label }}</dt><dd class="text-xl font-bold tabular-nums">{{ value }}</dd></div>
-  {% endfor %}</dl>
-  <p class="text-sm text-(--muted)">Учитываем оплаченные позиции без возврата. Исключаем бесплатные лицензии, демомодули, тестовые платежи CloudPayments и собственные продажи площадки. Оплата не подтверждает установку.</p>
-  <h2 class="text-2xl font-bold tracking-tight">Что искали без результата</h2>
-  <p>Просмотры пустой выдачи по известным темам с согласием на аналитику. Названия тем подсказывают направление работы. Исходные запросы здесь не сохраняются.</p>
-  {% if demand.is_empty() %}<p>Пока нет данных за этот период.</p>{% else %}
-  <dl>{% for (label, value) in demand %}<div class="flex justify-between gap-4 border-b border-(--border) py-3"><dt>{{ label }}</dt><dd class="font-bold tabular-nums">{{ value }}</dd></div>{% endfor %}</dl>{% endif %}
-  <a class="admin-link" href="/admin/blog/plan">Редакционный календарь →</a>
+<div class="max-w-6xl space-y-8">
+  <header class="flex flex-wrap items-start justify-between gap-4 border-b border-(--border) pb-4">
+    <div>
+      <h1 class="text-3xl font-bold tracking-tight text-(--ink)">Рост маркетплейса</h1>
+      <p class="mt-1.5 text-sm text-(--muted)">
+        Сторонние авторы за 30 дней (МСК) · Когортная экономика 6 мес. · Программа первых 50 авторов: <span class="font-mono tabular-nums font-semibold text-(--ink)">{{ program50_used }} / 50</span>
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-3">
+      <a class="home-cta-secondary whitespace-nowrap shrink-0" href="/admin/authors/program50">Программа 50 авторов →</a>
+      <a class="home-cta-primary whitespace-nowrap shrink-0" href="/admin/growth/export.csv">Экспорт когорт CSV</a>
+    </div>
+  </header>
+
+  {% if staff_owner %}<details data-fav-admin><summary class="cursor-pointer text-sm font-medium text-(--ink)">Избранное и рекомендации</summary></details>{% endif %}
+
+  <section aria-labelledby="growth-kpi-heading" class="space-y-3">
+    <h2 id="growth-kpi-heading" class="text-xl font-bold tracking-tight">Оперативные показатели за 30 дней</h2>
+    <dl class="divide-y divide-(--border) border-y border-(--border)">
+      {% for (label, value) in metrics %}
+      <div class="flex items-baseline justify-between gap-5 py-3">
+        <dt class="text-sm text-(--ink)">{{ label }}</dt>
+        <dd class="text-lg font-bold font-mono tabular-nums text-(--ink)">{{ value }}</dd>
+      </div>
+      {% endfor %}
+    </dl>
+    <p class="text-xs text-(--muted)">
+      Учитываем оплаченные позиции без возврата. Исключаем бесплатные лицензии, демомодули, тестовые платежи CloudPayments и собственные продажи площадки. Оплата не подтверждает установку.
+    </p>
+  </section>
+
+  <section aria-labelledby="cohorts-heading" class="space-y-3">
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 id="cohorts-heading" class="text-xl font-bold tracking-tight">Когорты покупателей и чистая маржа (GR-06)</h2>
+      <span class="text-xs text-(--muted)">Периодические метрики и когорты разделены · расчётный эквайринг 2,4%</span>
+    </div>
+    {% if cohorts.is_empty() %}
+    <div class="border border-(--border) rounded-lg p-6 text-sm text-(--muted)">
+      Когортные данные появятся после первых оплаченных заказов сторонних авторов.
+    </div>
+    {% else %}
+    <div class="overflow-x-auto border border-(--border) rounded-lg">
+      <table class="w-full text-sm border-collapse">
+        <thead>
+          <tr class="border-b border-(--border) text-left text-xs text-(--muted)">
+            <th class="px-4 py-2.5 font-medium">Когорта</th>
+            <th class="px-4 py-2.5 font-medium text-right">Покупатели</th>
+            <th class="px-4 py-2.5 font-medium text-right">Повторные</th>
+            <th class="px-4 py-2.5 font-medium text-right">Удержание</th>
+            <th class="px-4 py-2.5 font-medium text-right">Заказы</th>
+            <th class="px-4 py-2.5 font-medium text-right">Оборот</th>
+            <th class="px-4 py-2.5 font-medium text-right">Комиссия</th>
+            <th class="px-4 py-2.5 font-medium text-right">Эквайринг</th>
+            <th class="px-4 py-2.5 font-medium text-right">Чистая маржа</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-(--border)">
+          {% for row in cohorts %}
+          <tr class="hover:bg-black/[0.02]">
+            <td class="px-4 py-2.5 font-mono tabular-nums font-medium">{{ row.cohort_month }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ row.buyers }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ row.repeat_buyers }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ row.repeat_rate_pct }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ row.orders }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ row.gross_rub }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ row.platform_fee_rub }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right text-(--muted)">{{ row.est_acquiring_rub }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right font-semibold">{{ row.net_margin_rub }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="funnel-heading" class="space-y-3">
+    <h2 id="funnel-heading" class="text-xl font-bold tracking-tight">Воронка переноса модулей авторов (GR-04 · 30 дней)</h2>
+    {% if transfer_funnel.is_empty() %}
+    <p class="text-sm text-(--muted)">Событий переноса за последние 30 дней пока не зафиксировано.</p>
+    {% else %}
+    <div class="overflow-x-auto border border-(--border) rounded-lg">
+      <table class="w-full text-sm border-collapse">
+        <thead>
+          <tr class="border-b border-(--border) text-left text-xs text-(--muted)">
+            <th class="px-4 py-2.5 font-medium">Этап воронки</th>
+            <th class="px-4 py-2.5 font-medium text-right">События</th>
+            <th class="px-4 py-2.5 font-medium text-right">Уникальные авторы</th>
+            <th class="px-4 py-2.5 font-medium text-right">Среднее время</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-(--border)">
+          {% for row in transfer_funnel %}
+          <tr>
+            <td class="px-4 py-2.5">{{ row.stage_label }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ row.events }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ row.sellers }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ row.avg_minutes }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="module-conv-heading" class="space-y-3">
+    <h2 id="module-conv-heading" class="text-xl font-bold tracking-tight">Конверсия и выручка модулей (30 дней)</h2>
+    {% if module_conversions.is_empty() %}
+    <p class="text-sm text-(--muted)">Нет данных по визитам кампаний или оплаченным заказам модулей за 30 дней.</p>
+    {% else %}
+    <div class="overflow-x-auto border border-(--border) rounded-lg">
+      <table class="w-full text-sm border-collapse">
+        <thead>
+          <tr class="border-b border-(--border) text-left text-xs text-(--muted)">
+            <th class="px-4 py-2.5 font-medium">Модуль</th>
+            <th class="px-4 py-2.5 font-medium text-right">Визиты (кампании)</th>
+            <th class="px-4 py-2.5 font-medium text-right">Оплаченные заказы</th>
+            <th class="px-4 py-2.5 font-medium text-right">Конверсия</th>
+            <th class="px-4 py-2.5 font-medium text-right">Выручка</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-(--border)">
+          {% for m in module_conversions %}
+          <tr>
+            <td class="px-4 py-2.5"><a href="/module/{{ m.slug }}" class="hover:underline font-medium">{{ m.title }}</a></td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ m.visits_30d }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ m.paid_orders_30d }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ m.conversion_pct }}</td>
+            <td class="px-4 py-2.5 font-mono tabular-nums text-right font-semibold">{{ m.revenue_rub }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="demand-heading" class="space-y-3">
+    <h2 id="demand-heading" class="text-xl font-bold tracking-tight">Что искали без результата</h2>
+    <p class="text-sm text-(--muted)">Просмотры пустой выдачи по известным темам с согласием на аналитику.</p>
+    {% if demand.is_empty() %}
+    <p class="text-sm text-(--muted)">Пока нет данных за этот период.</p>
+    {% else %}
+    <dl class="divide-y divide-(--border) border-y border-(--border)">
+      {% for (label, value) in demand %}
+      <div class="flex justify-between gap-4 py-2.5 text-sm">
+        <dt>{{ label }}</dt>
+        <dd class="font-mono font-bold tabular-nums">{{ value }}</dd>
+      </div>
+      {% endfor %}
+    </dl>
+    {% endif %}
+  </section>
+
+  <div class="flex flex-wrap gap-4 text-sm pt-2">
+    <a class="admin-link" href="/admin/blog/plan">Редакционный календарь →</a>
+    <a class="admin-link" href="/admin/authors/program50">Пульт первых 50 авторов и тест-каналов →</a>
+  </div>
 </div>
 {% endblock %}

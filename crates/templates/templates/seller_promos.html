@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Промокоды автора — Мир OpenCart{% endblock %}
+{% block content %}
+<main class="max-w-5xl mx-auto px-4 py-8 space-y-6">
+  <h1 class="text-2xl font-bold text-(--ink)">Промокоды на ваши модули</h1>
+  <section class="rounded-xl border border-(--line) bg-white p-5">
+    <form method="post" action="/seller/promos" class="grid gap-3 sm:grid-cols-3">
+      <label class="text-sm space-y-1"><span>Модуль</span><select class="field-input w-full" name="module_id" required>{% for m in modules %}<option value="{{ m.id }}">{{ m.label }}</option>{% endfor %}</select></label>
+      <label class="text-sm space-y-1"><span>Код</span><input class="field-input w-full" name="code" required placeholder="SPRING15"></label>
+      <label class="text-sm space-y-1"><span>Скидка, %</span><input class="field-input w-full" type="number" name="discount_percent" min="1" max="70" value="15" required></label>
+      <label class="text-sm space-y-1"><span>Лимит активаций</span><input class="field-input w-full" type="number" name="max_uses" min="1" placeholder="Без лимита"></label>
+      <label class="text-sm space-y-1"><span>Срок (дней)</span><input class="field-input w-full" type="number" name="days_valid" min="1" max="365" value="30"></label>
+      <label class="text-sm space-y-1"><span>Заметка</span><input class="field-input w-full" name="note" placeholder="Для клиентов студии"></label>
+      <div class="sm:col-span-3"><button type="submit" class="primary-button">Создать промокод</button></div>
+    </form>
+  </section>
+  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="border-b border-(--line) bg-slate-50 text-left text-xs text-(--muted)"><tr><th class="p-3">Код</th><th class="p-3">Модуль</th><th class="p-3">Скидка</th><th class="p-3">Использований</th><th class="p-3">Действует до</th><th class="p-3">Состояние</th></tr></thead>
+      <tbody class="divide-y divide-(--line)">
+        {% if promos.is_empty() %}<tr><td colspan="6" class="p-5 text-center text-(--muted)">Промокодов пока нет.</td></tr>{% endif %}
+        {% for p in promos %}
+        <tr>
+          <td class="p-3 font-mono font-semibold">{{ p.code }}</td>
+          <td class="p-3">{{ p.scope_label }}</td>
+          <td class="p-3">−{{ p.discount_percent }}%</td>
+          <td class="p-3 tabular-nums">{{ p.used_count }} / {{ p.max_uses_label }}</td>
+          <td class="p-3 text-xs">{{ p.expires_at }}</td>
+          <td class="p-3"><form method="post" action="/seller/promos/{{ p.id }}/toggle"><button type="submit" class="btn text-xs">{% if p.enabled %}Выключить{% else %}Включить{% endif %}</button></form></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</main>
+{% endblock %}

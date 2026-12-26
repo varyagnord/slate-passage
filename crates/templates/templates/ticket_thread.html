@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Тикет {{ ticket.ticket_number }} — Мир OpenCart{% endblock %}
+{% block content %}
+<main class="max-w-3xl mx-auto px-4 py-8 space-y-5">
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <div>
+      <a href="{{ back_url }}" class="text-xs text-(--accent) hover:underline">← Назад к списку тикетов</a>
+      <h1 class="mt-1 text-xl font-bold text-(--ink)">{{ ticket.ticket_number }} — {{ ticket.subject }}</h1>
+      <p class="mt-1 text-xs text-(--muted)">{{ ticket.status_label }} · {{ ticket.category_label }} · {{ ticket.module_title }}{% if !ticket.cms_context.is_empty() %} · {{ ticket.cms_context }}{% endif %} · SLA: {{ ticket.sla_due_at }}</p>
+    </div>
+  </div>
+  <div class="space-y-3">
+    {% for m in messages %}
+    <article class="rounded-xl border border-(--line) p-4 {% if m.is_internal %}bg-amber-50 border-amber-200{% else %}bg-white{% endif %}">
+      <div class="flex items-center justify-between text-xs text-(--muted) mb-1.5">
+        <span class="font-semibold text-(--ink)">{{ m.author_role_label }}{% if m.is_internal %} (внутренняя заметка){% endif %}</span>
+        <span>{{ m.created_at }}</span>
+      </div>
+      <div class="text-sm whitespace-pre-wrap leading-relaxed">{{ m.body }}</div>
+    </article>
+    {% endfor %}
+  </div>
+  <section class="rounded-xl border border-(--line) bg-white p-5">
+    <form method="post" action="{{ reply_url }}" class="space-y-3">
+      <label class="block text-sm space-y-1"><span>Ваш ответ</span><textarea class="field-input w-full" name="body" rows="4" required maxlength="8000"></textarea></label>
+      <div class="flex flex-wrap items-center gap-4 text-sm">
+        {% if viewer_role == "staff" %}<label class="inline-flex items-center gap-1.5"><input type="checkbox" name="is_internal" value="1"><span>Внутренняя заметка (не видна клиенту)</span></label>{% endif %}
+        <label class="inline-flex items-center gap-1.5"><input type="checkbox" name="resolve" value="1"><span>Отметить как решённый</span></label>
+      </div>
+      <button type="submit" class="primary-button">Отправить ответ</button>
+    </form>
+  </section>
+</main>
+{% endblock %}

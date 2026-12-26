@@ -363,6 +363,8 @@ async fn run_startup_warmup(worker_state: AppState, main_router: Router, docs_ro
         services::autopublish::load_graph_cached(&worker_state),
         services::autopublish::render_dzen_rss_cached(&worker_state),
         services::video_gateway::load_graph_cached(&worker_state),
+        services::newsletter::load_settings_cached(&worker_state),
+        services::ops::load_read_only_cached(&worker_state),
     );
 
     for &(path, scope) in &[
@@ -710,6 +712,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Фоновые воркеры работают через изолированный worker_state (общий SiteCache, отдельный PgPool)
     tokio::spawn(services::cache::epoch_sync_listener(worker_state.clone()));
+    tokio::spawn(services::chat_hub::live_bus_listener(worker_state.clone()));
     tokio::spawn(routes::transfers::run(worker_state.clone()));
     tokio::spawn(services::ai_service::run_background_worker(worker_state.clone()));
     tokio::spawn(services::public_locales::scheduler(worker_state.clone()));
@@ -724,6 +727,10 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(services::video_gateway::worker(worker_state.clone()));
     tokio::spawn(services::press::worker(worker_state.clone()));
     tokio::spawn(services::newsroom::worker(worker_state.clone()));
+    tokio::spawn(services::newsletter::worker(worker_state.clone()));
+    tokio::spawn(services::newsletter::live_listener(worker_state.clone()));
+    tokio::spawn(services::ops::worker(worker_state.clone()));
+    tokio::spawn(services::ops::live_listener(worker_state.clone()));
     tokio::spawn(services::editorial_ai::worker(worker_state.clone()));
     tokio::spawn(services::licensing_hub::invalidation_listener(worker_state.clone()));
     tokio::spawn(routes::favorites::worker(worker_state.clone()));

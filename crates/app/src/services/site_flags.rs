@@ -3,6 +3,7 @@ use sqlx::PgPool;
 pub const CHAT_ENABLED: &str = "community_chat_enabled";
 pub const DEMO_CHECKOUT: &str = "demo_checkout_enabled";
 pub const DEMO_RECEIPT: &str = "demo_receipt_enabled";
+pub const READ_ONLY_MAINTENANCE: &str = "read_only_maintenance_enabled";
 
 pub async fn enabled(db: &PgPool, flag: &str) -> sqlx::Result<bool> {
     Ok(

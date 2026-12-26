@@ -67,3 +67,79 @@ document.addEventListener('change', async ({target: input}) => {
     input.disabled = false;
   }
 });
+
+// Sidebar collapsible groups (persisted per admin, active group always stays open)
+(() => {
+  const KEY = 'staff-nav-collapsed-v1';
+  const groups = [...document.querySelectorAll('.staff-sidebar details[data-nav-group]')];
+  if (!groups.length) return;
+  let collapsed = new Set();
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) || '[]');
+    if (Array.isArray(raw)) collapsed = new Set(raw);
+  } catch {}
+
+  for (const details of groups) {
+    const name = details.dataset.navGroup || '';
+    const hasCurrent = Boolean(details.querySelector('[aria-current="page"]'));
+    if (collapsed.has(name) && !hasCurrent) {
+      details.open = false;
+    }
+    details.addEventListener('toggle', () => {
+      if (details.open) collapsed.delete(name);
+      else collapsed.add(name);
+      try { localStorage.setItem(KEY, JSON.stringify([...collapsed])); } catch {}
+    });
+  }
+})();
+
+// Non-blocking live-synced actionable sidebar badges (/admin/nav-counts backed by Moka L1 + WS/SSE events)
+(() => {
+  const slots = [...document.querySelectorAll('[data-nav-badge]')];
+  if (!slots.length) return;
+  let timer = null;
+  let lastFetch = 0;
+
+  function renderCounts(counts) {
+    if (!counts || typeof counts !== 'object') return;
+    for (const slot of slots) {
+      const path = slot.dataset.navBadge || '';
+      const value = Number(counts[path] || 0);
+      if (value > 0) {
+        slot.textContent = value > 99 ? '99+' : String(value);
+        slot.hidden = false;
+      } else {
+        slot.hidden = true;
+      }
+    }
+  }
+
+  function refreshCounts(force = false) {
+    const now = Date.now();
+    if (!force && now - lastFetch < 3000) return;
+    lastFetch = now;
+    fetch('/admin/nav-counts', { cache: 'no-store', redirect: 'error' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(renderCounts)
+      .catch(() => {});
+  }
+
+  function scheduleRefresh(delay = 350) {
+    if (document.hidden) return;
+    if (timer !== null) clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      timer = null;
+      refreshCounts(true);
+    }, delay);
+  }
+
+  refreshCounts(true);
+  document.addEventListener('miro:inbox', () => scheduleRefresh(400));
+  document.addEventListener('miro:unread-sync', () => scheduleRefresh(400));
+  document.addEventListener('miro:nav-counts-refresh', () => scheduleRefresh(250));
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && Date.now() - lastFetch > 10000) {
+      refreshCounts(true);
+    }
+  });
+})();

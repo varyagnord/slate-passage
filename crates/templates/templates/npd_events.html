@@ -3,12 +3,12 @@
 <table class="table w-full">
   <thead><tr><th scope="col">Заказ и операция</th><th scope="col">Месяц дохода</th><th scope="col">Дата операции, МСК</th><th scope="col">Ставка и ИНН покупателя</th><th scope="col" class="text-right">Сумма</th><th scope="col">Учёт в ФНС</th><th scope="col">Выплата</th></tr></thead>
   <tbody>
-  {% for (order, period, rate, inn, operation, stamp, amount, status, payout) in events %}
+  {% for (order, period, rate, inn, buyer_name, operation, stamp, amount, status, payout) in events %}
   <tr>
     <td>{% if operation == "sale" %}Продажа{% else if operation.starts_with("sale:") %}Продажа · <code>{{ operation }}</code>{% else %}Возврат · <code>{{ operation }}</code>{% endif %}<br><code>{{ order }}</code></td>
     <td>{% if period.is_empty() %}На сверке{% else %}{{ period }}{% endif %}</td>
     <td>{% if stamp.is_empty() %}На сверке{% else %}{{ stamp }}{% endif %}</td>
-    <td>{{ rate }}%{% if !inn.is_empty() %}<br>{{ inn }}{% endif %}</td>
+    <td>{{ rate }}%{% if !inn.is_empty() %}<br>{{ inn }}{% endif %}{% if !buyer_name.is_empty() %}<br><span class="text-xs text-(--muted)">{{ buyer_name }}</span>{% endif %}</td>
     <td class="text-right tabular-nums">{{ crate::npd_money(amount) }}</td>
     <td>{% match status.as_str() %}
       {% when "confirmed" %}Подтверждён

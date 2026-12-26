@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Счета для ООО и ИП — Мир OpenCart{% endblock %}
+{% block content %}
+<main class="max-w-5xl mx-auto px-4 py-8 space-y-6">
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <div>
+      <h1 class="text-2xl font-bold text-(--ink)">Счета на оплату для ООО и ИП</h1>
+      <p class="mt-1 text-sm text-(--muted)">Выставьте счёт с проверкой ИНН. После прихода оплаты в выписку лицензии и УПД готовятся автоматически.</p>
+    </div>
+    <a href="/account" class="text-sm text-(--accent) hover:underline">← В кабинет</a>
+  </div>
+  {% if !flash.is_empty() %}
+    <div class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">Счёт успешно сформирован. Откройте печатную форму или скачайте PDF.</div>
+  {% endif %}
+  {% if !error_msg.is_empty() %}
+    <div class="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">{{ error_msg }}</div>
+  {% endif %}
+  <section class="rounded-xl border border-(--line) bg-white p-5">
+    <h2 class="text-base font-semibold mb-4">Выставить новый счёт</h2>
+    <form method="post" action="/account/b2b-invoices" class="grid gap-3 sm:grid-cols-2">
+      <label class="text-sm space-y-1 sm:col-span-2"><span>Название организации или ИП</span><input class="field-input w-full" id="b2b-company-input" name="company_name" required placeholder="ООО «Интернет-Магазин»"></label>
+      <label class="text-sm space-y-1"><span>ИНН (10 или 12 цифр)</span><div class="flex gap-2"><input id="b2b-inn-input" class="field-input flex-1" name="inn" required pattern="[0-9]{10,12}" placeholder="7707083893"><button type="button" id="b2b-inn-fill" class="btn text-xs whitespace-nowrap">Заполнить</button></div></label>
+      <label class="text-sm space-y-1"><span>КПП (для ООО)</span><input class="field-input w-full" id="b2b-kpp-input" name="kpp" pattern="[0-9]{9}" placeholder="773601001"></label>
+      <label class="text-sm space-y-1"><span>ОГРН / ОГРНИП</span><input class="field-input w-full" id="b2b-ogrn-input" name="ogrn" placeholder="1027700132195"></label>
+      <label class="text-sm space-y-1"><span>Сумма к оплате, ₽</span><input class="field-input w-full" name="amount_rub" required placeholder="5000.00"></label>
+      <label class="text-sm space-y-1"><span>E-mail бухгалтерии</span><input class="field-input w-full" type="email" name="contact_email" required placeholder="buh@shop.ru"></label>
+      <label class="text-sm space-y-1"><span>Комментарий / номер заказа</span><input class="field-input w-full" name="purpose_note" placeholder="Комплект SEO + Доставка"></label>
+      <label class="text-sm space-y-1 sm:col-span-2"><span>Юридический адрес</span><input class="field-input w-full" id="b2b-addr-input" name="legal_address" placeholder="125009, г. Москва, ул. ..."></label>
+      <div class="sm:col-span-2 pt-2"><button type="submit" class="primary-button">Сформировать счёт</button></div>
+    </form>
+  </section>
+  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="border-b border-(--line) bg-slate-50 text-left text-xs text-(--muted)">
+        <tr><th class="p-3">Счёт</th><th class="p-3">Плательщик</th><th class="p-3">Сумма</th><th class="p-3">Статус</th><th class="p-3">УПД</th><th class="p-3">Документы</th></tr>
+      </thead>
+      <tbody class="divide-y divide-(--line)">
+        {% if invoices.is_empty() %}
+          <tr><td colspan="6" class="p-5 text-center text-(--muted)">Выставленных счетов пока нет.</td></tr>
+        {% endif %}
+        {% for inv in invoices %}
+        <tr>
+          <td class="p-3 font-mono font-medium">{{ inv.invoice_number }}<div class="text-xs text-(--muted)">до {{ inv.due_at }}</div></td>
+          <td class="p-3">{{ inv.company_name }}<div class="text-xs text-(--muted)">ИНН {{ inv.inn }}</div></td>
+          <td class="p-3 tabular-nums font-medium">{{ inv.amount_rub }}</td>
+          <td class="p-3">{{ inv.status_label }}</td>
+          <td class="p-3 text-xs text-(--muted)">{{ inv.upd_label }}</td>
+          <td class="p-3 whitespace-nowrap space-x-2">
+            <a href="/account/b2b-invoices/{{ inv.id }}/print" target="_blank" rel="noopener" class="text-(--accent) hover:underline">Печать</a>
+            <a href="/account/b2b-invoices/{{ inv.id }}/pdf" class="text-(--accent) hover:underline">PDF</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+<script>
+(function(){
+  var btn=document.getElementById('b2b-inn-fill');
+  if(!btn)return;
+  btn.addEventListener('click',function(){
+    var inn=(document.getElementById('b2b-inn-input').value||'').trim();
+    if(inn.length!==10&&inn.length!==12)return;
+    fetch('/api/v1/b2b/inn-lookup?inn='+encodeURIComponent(inn))
+      .then(function(r){return r.json();})
+      .then(function(d){
+        if(!d||!d.found)return;
+        if(d.company_name)document.getElementById('b2b-company-input').value=d.company_name;
+        if(d.kpp)document.getElementById('b2b-kpp-input').value=d.kpp;
+        if(d.ogrn)document.getElementById('b2b-ogrn-input').value=d.ogrn;
+        if(d.legal_address)document.getElementById('b2b-addr-input').value=d.legal_address;
+      }).catch(function(){});
+  });
+})();
+</script>
+</main>
+{% endblock %}

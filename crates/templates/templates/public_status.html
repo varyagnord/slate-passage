@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Статус сервисов — Мир OpenCart{% endblock %}
+{% block content %}
+<main id="status-panel" class="max-w-3xl mx-auto px-4 py-10 space-y-6">
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div>
+      <h1 class="text-2xl font-bold tracking-tight text-(--ink)">Статус сервисов Мир OpenCart</h1>
+      <p class="mt-1 text-sm text-(--muted)">Доступность витрины, скачиваний, лицензий и резервного копирования.</p>
+    </div>
+    <button type="button" class="btn text-xs whitespace-nowrap" hx-get="/status" hx-target="#status-panel" hx-select="#status-panel" hx-swap="outerMorph" hx-disabled-elt="this">Обновить</button>
+  </div>
+  <div class="rounded-xl border border-(--line) bg-white p-5">
+    {% if overall == "operational" %}
+      <p class="text-base font-semibold text-emerald-700">Все основные сервисы работают в штатном режиме</p>
+    {% else if overall == "maintenance" %}
+      <p class="text-base font-semibold text-amber-700">Режим чтения: витрина и скачивания доступны, изменения временно на паузе</p>
+    {% else %}
+      <p class="text-base font-semibold text-amber-700">Часть фоновых сервисов требует внимания команды</p>
+    {% endif %}
+    <p class="mt-1 text-xs text-(--muted) tabular-nums">Отклик базы данных: {{ db_latency_ms }} мс</p>
+  </div>
+  <div class="grid gap-3 sm:grid-cols-2">
+    <div class="rounded-xl border border-(--line) bg-white p-4">
+      <div class="text-xs text-(--muted)">База данных и каталог</div>
+      <div class="mt-1 font-semibold {% if db_ok %}text-emerald-700{% else %}text-red-700{% endif %}">{% if db_ok %}Работает{% else %}Недоступна{% endif %}</div>
+    </div>
+    <div class="rounded-xl border border-(--line) bg-white p-4">
+      <div class="text-xs text-(--muted)">Заказы и изменения</div>
+      <div class="mt-1 font-semibold">{% if read_only_mode %}Тихое обслуживание{% else %}Принимаются{% endif %}</div>
+    </div>
+    <div class="rounded-xl border border-(--line) bg-white p-4">
+      <div class="text-xs text-(--muted)">Последний бэкап</div>
+      <div class="mt-1 font-semibold tabular-nums">{% if last_backup_status == "ok" || last_backup_status == "completed" || last_backup_status == "passed" %}Успешно{% else if last_backup_status == "none" %}Нет данных{% else %}{{ last_backup_status }}{% endif %} · {{ last_backup_at }}</div>
+    </div>
+    <div class="rounded-xl border border-(--line) bg-white p-4">
+      <div class="text-xs text-(--muted)">Проверка восстановления бэкапа</div>
+      <div class="mt-1 font-semibold tabular-nums">{% if last_restore_status == "passed" %}Успешно{% else if last_restore_status == "failed" %}Требует проверки{% else %}Не запускалась{% endif %} · {{ last_restore_at }}</div>
+    </div>
+  </div>
+</main>
+{% endblock %}

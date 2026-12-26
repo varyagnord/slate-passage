@@ -2764,7 +2764,7 @@ fn bilingual_score(en_title: &str, en_summary: &str, local: &Value, ext_id: &str
             .as_str()
             .is_some_and(|existing| existing == ext_id)
     {
-        return (120, "Уже привязана по ID OpenCart.com");
+        return (120, "Уже привязана по внешнему ID");
     }
     let ru_title = local["title"].as_str().unwrap_or_default();
     let ru_summary = local["summary"].as_str().unwrap_or_default();

@@ -318,3 +318,66 @@ pub async fn save_screenshot_settings(
     .await?;
     Ok(Redirect::to("/admin/settings?screenshot_saved=true#screenshots"))
 }
+
+/// Lightweight actionable counts for sidebar navigation badges (Moka L1 10s zero-copy Bytes + PG19 partial indexes).
+pub async fn nav_counts(
+    State(state): State<AppState>,
+    Extension(actor): Extension<super::auth::AdminSession>,
+) -> Result<impl IntoResponse, AppError> {
+    let db = state.db.clone();
+    let uid = actor.user_id;
+    let payload = state
+        .cache
+        .get_or_load_admin_nav_counts(uid, move || async move {
+            let (
+                pending_modules,
+                pending_authors,
+                unread_messages,
+                ready_drafts,
+                failed_autopublish,
+                pending_newsletter,
+                overdue_tickets,
+                open_b2b,
+            ): (i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+                "SELECT
+                    (SELECT count(*) FROM modules WHERE status='pending_review'),
+                    (SELECT count(*) FROM author_applications a JOIN users u ON u.id=a.user_id
+                     WHERE a.status='pending' AND u.seller_status='pending' AND NOT u.is_anonymized),
+                    (SELECT count(*) FROM conversations c
+                     LEFT JOIN staff_conversation_reads r ON r.conversation_id=c.id AND r.staff_id=$1
+                     WHERE EXISTS(SELECT FROM direct_messages m WHERE m.conversation_id=c.id
+                       AND m.sender_id IN (c.buyer_id, c.seller_id)
+                       AND (r.message_id IS NULL OR m.id > r.message_id))),
+                    (SELECT count(*) FROM ai_blog_drafts WHERE author_id=$1 AND status='ready'),
+                    (SELECT count(*) FROM autopublish_outbox
+                     WHERE status='failed' AND updated_at >= now() - interval '7 days'),
+                    (SELECT count(*) FROM newsletter_issues
+                     WHERE status IN ('draft', 'sending')),
+                    (SELECT count(*) FROM order_support_tickets
+                     WHERE status = 'escalated' OR (status IN ('open', 'waiting_author') AND sla_due_at < now())),
+                    (SELECT count(*) FROM b2b_invoices
+                     WHERE status = 'issued')",
+            )
+            .bind(uid)
+            .fetch_one(&db)
+            .await?;
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "/admin/modules": pending_modules,
+                "/admin/authors/applications": pending_authors,
+                "/admin/messages": unread_messages,
+                "/admin/blog": ready_drafts,
+                "/admin/autopublish": failed_autopublish,
+                "/admin/newsletter": pending_newsletter,
+                "/admin/tickets": overdue_tickets,
+                "/admin/b2b": open_b2b,
+            }))
+            .map(bytes::Bytes::from)
+            .map_err(|e| AppError::Internal(e.into()))?;
+            Ok(bytes)
+        })
+        .await?;
+    Ok(super::visitor::no_store((
+        [(axum::http::header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        payload,
+    )))
+}

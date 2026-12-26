@@ -26,20 +26,14 @@
         <!-- Tab 1: Marketplace URL / verified profile -->
         <section id="tr-panel-platform" role="tabpanel" aria-labelledby="tr-tab-platform" data-transfer-panel="platform" class="tr-panel space-y-5">
           <div class="tr-source-block" data-sources>
-            <div class="tr-market-row" role="group" aria-label="Площадка">
-              <button type="button" class="tr-market-btn" data-pick-platform="liveopencart" aria-pressed="true">LiveOpenCart</button>
-              <button type="button" class="tr-market-btn" data-pick-platform="prodelo" aria-pressed="false">ProDelo</button>
-              <button type="button" class="tr-market-btn" data-pick-platform="opencartforum" aria-pressed="false">OpenCartForum</button>
-              <button type="button" class="tr-market-btn" data-pick-platform="opencart" aria-pressed="false">OpenCart.com</button>
-            </div>
             <div class="tr-url-row">
               <label class="block flex-1 min-w-0 text-sm font-medium">
-                Ссылка на профиль автора
-                <input type="url" data-address class="field-input mt-1.5" placeholder="https://liveopencart.ru/&lt;имя_автора&gt;" maxlength="350" autocomplete="url">
+                Ссылка на ваш публичный профиль или витрину модулей
+                <input type="url" data-address class="field-input mt-1.5" placeholder="https://example-catalog.ru/author/your-name" maxlength="350" autocomplete="url">
               </label>
               <button type="button" class="primary-button tr-url-btn" data-claim>Проверить</button>
             </div>
-            <p class="tr-hint" data-address-hint>Нужна страница со списком ваших модулей, не отдельная карточка.</p>
+            <p class="tr-hint" data-address-hint>Вставьте адрес страницы со списком ваших разработок с любого популярного каталога, форума OpenCart или личного сайта — формат распознаётся автоматически.</p>
             <p class="text-xs font-medium wrap-anywhere" data-claim-status role="status" aria-live="polite"></p>
             <ul data-claims class="tr-claims"></ul>
           </div>
@@ -159,6 +153,13 @@
                 <small>Соберём версии OpenCart и базовый FAQ</small>
               </span>
             </label>
+            <label class="tr-option">
+              <input type="checkbox" data-import-ai-seo checked>
+              <span>
+                <strong>Аккуратная ИИ-уникализация SEO</strong>
+                <small>Мягкий рерайт описания через наш ИИ + двойная проверка фактов, версий и кода (оригинал сохраняется)</small>
+              </span>
+            </label>
           </div>
         </div>
 
@@ -221,8 +222,9 @@
         <div class="import-submit-bar">
           <label class="tr-rights">
             <input type="checkbox" data-rights>
-            <span>Подтверждаю право на перенос и публикацию этих модулей</span>
+            <span>Подтверждаю, что являюсь автором или правообладателем переносимых модулей, текстов и изображений и переношу собственные материалы</span>
           </label>
+          <p class="text-xs text-(--muted)">Импорт выполняется по инициативе правообладателя исключительно в приватные черновики. Платформа не аффилирована со сторонними каталогами.</p>
           <div class="tr-submit-actions">
             <button type="button" class="primary-button" data-start disabled>Создать черновики</button>
             <button type="button" class="tr-text-btn" data-fix-slugs hidden>Исправить дубли slug</button>
@@ -249,7 +251,7 @@
           <details class="tr-concierge" data-concierge>
             <summary class="sr-only">Заявка на бесплатный перенос</summary>
             <div class="space-y-3 pt-3">
-              <label class="block text-sm font-medium">Ссылка на профиль<input type="url" class="field-input mt-1" data-concierge-url placeholder="https://liveopencart.ru/…" maxlength="350"></label>
+              <label class="block text-sm font-medium">Ссылка на профиль<input type="url" class="field-input mt-1" data-concierge-url placeholder="https://example-catalog.ru/author/…" maxlength="350"></label>
               <label class="block text-sm font-medium">Количество модулей<input type="number" class="field-input mt-1 tabular-nums" data-concierge-count min="1" max="500" value="10"></label>
               <div class="grid gap-1.5 text-sm">
                 <label class="flex items-center gap-2"><input type="checkbox" data-concierge-covers checked>Обложки и скриншоты</label>

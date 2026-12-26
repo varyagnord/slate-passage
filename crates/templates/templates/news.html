@@ -12,8 +12,28 @@
   {% else %}
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h1 class="text-3xl font-bold">{{ "Новости сайта"|tr }}</h1>
-    <a class="admin-link" href="/news/rss.xml">{{ "Подписаться по RSS"|tr }}</a>
+    <div class="flex flex-wrap items-center gap-3 text-sm">
+      <a class="admin-link" href="https://t.me/miropencart" target="_blank" rel="noopener noreferrer">Telegram ↗</a>
+      <a class="admin-link" href="/news/rss.xml">{{ "Подписаться по RSS"|tr }}</a>
+    </div>
   </div>
+  <section aria-label="Почтовая подписка на новости площадки" class="rounded-2xl border border-(--border) bg-(--surface-warm) p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div class="space-y-0.5">
+      <p class="text-sm font-bold text-(--ink)">Получать новости площадки и дайджест на почту</p>
+      <p class="text-xs text-(--muted)">Только важные обновления и еженедельные статьи блога · отписка в 1 клик.</p>
+    </div>
+    <div hx-get="/newsletter/me-bar?surface=news_index" hx-trigger="load" hx-swap="outerHTML" class="w-full sm:w-auto">
+      <form method="post" action="/newsletter/subscribe" hx-post="/newsletter/subscribe" hx-swap="outerHTML" class="flex flex-wrap items-center gap-2">
+        <input type="hidden" name="source_surface" value="news_index">
+        <input type="hidden" name="topic_digest_blog" value="1">
+        <input type="hidden" name="topic_site_news" value="1">
+        <input type="text" name="website" value="" tabindex="-1" autocomplete="off" aria-hidden="true" class="hidden">
+        <label class="sr-only" for="nl-news-index-email">Ваш e-mail</label>
+        <input id="nl-news-index-email" type="email" name="email" required placeholder="name@shop.ru" class="field-input flex-1 sm:w-56 bg-white text-sm">
+        <button type="submit" class="primary-button text-sm">Подписаться</button>
+      </form>
+    </div>
+  </section>
   {% endif %}
   {% for item in items %}
   <article class="surface">

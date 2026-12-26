@@ -152,6 +152,73 @@
     </div>
   </form>
 
+  <!-- Email Newsletter & Blog Digest Preferences (Independent from transactional 54-FZ/order emails) -->
+  <section id="newsletter-prefs" class="rounded-2xl border border-(--border) bg-white p-5 space-y-4">
+    <div class="flex flex-wrap items-start justify-between gap-3 border-b border-(--border) pb-3">
+      <div>
+        <h2 class="text-lg font-bold text-(--ink)">Почтовый дайджест и новости площадки</h2>
+        <p class="mt-0.5 text-xs text-(--muted)">
+          Отдельная подписка на статьи блога и обновления «Мир OpenCart». Отписка здесь или в письме отключает только новости — чеки 54-ФЗ, заказы и письма безопасности продолжат приходить.
+        </p>
+      </div>
+      <span class="sub-status-badge {% if newsletter.status == "active" %}sub-status-active{% else %}sub-status-paused{% endif %}">
+        {% if newsletter.status == "active" %}Подписка активна{% else if newsletter.status == "pending" %}Ждёт подтверждения{% else %}Отключено{% endif %}
+      </span>
+    </div>
+
+    {% if !newsletter.has_email %}
+    <p class="text-sm text-(--muted)">Чтобы получать почтовый дайджест, сначала привяжите e-mail в <a href="/account" class="font-semibold text-(--accent) hover:underline">настройках профиля</a>.</p>
+    {% else %}
+    <div id="lk-newsletter-status" role="status" class="empty:hidden"></div>
+    <form method="post" action="/account/notifications/newsletter"
+          hx-post="/account/notifications/newsletter"
+          hx-target="#lk-newsletter-status"
+          hx-swap="innerHTML"
+          class="space-y-4">
+      <input type="hidden" name="return_to" value="/account/notifications">
+      <p class="text-xs text-(--muted)">Адрес доставки: <strong class="font-mono text-(--ink)">{{ newsletter.email }}</strong></p>
+
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="flex items-start gap-3 rounded-xl border border-(--border) p-3 text-sm cursor-pointer">
+          <input type="checkbox" name="topic_digest_blog" value="1" class="mt-0.5" {% if newsletter.status == "active" && newsletter.topic_digest_blog %}checked{% endif %}>
+          <span>
+            <strong class="block text-(--ink)">Еженедельный дайджест блога</strong>
+            <span class="text-xs text-(--muted)">1 письмо в пятницу: разборы OpenCart/ocStore, 54-ФЗ и подборки модулей.</span>
+          </span>
+        </label>
+        <label class="flex items-start gap-3 rounded-xl border border-(--border) p-3 text-sm cursor-pointer">
+          <input type="checkbox" name="topic_site_news" value="1" class="mt-0.5" {% if newsletter.status == "active" && newsletter.topic_site_news %}checked{% endif %}>
+          <span>
+            <strong class="block text-(--ink)">Новости и релизы площадки</strong>
+            <span class="text-xs text-(--muted)">Новые возможности каталога, Биржи и важные изменения правил.</span>
+          </span>
+        </label>
+        {% if is_seller %}
+        <label class="flex items-start gap-3 rounded-xl border border-(--border) p-3 text-sm cursor-pointer sm:col-span-2">
+          <input type="checkbox" name="topic_exchange_demand" value="1" class="mt-0.5" {% if newsletter.status == "active" && newsletter.topic_exchange_demand %}checked{% endif %}>
+          <span>
+            <strong class="block text-(--ink)">Спрос на модули и задачи Биржи (для авторов)</strong>
+            <span class="text-xs text-(--muted)">Востребованные идеи модулей и свежие заказы клиентов.</span>
+          </span>
+        </label>
+        {% endif %}
+      </div>
+
+      <label class="block text-xs font-semibold text-(--muted)">Частота писем
+        <select name="cadence" class="field-input mt-1 w-full sm:w-72">
+          <option value="weekly" {% if newsletter.cadence == "weekly" %}selected{% endif %}>Сводный дайджест 1 раз в неделю</option>
+          <option value="instant" {% if newsletter.cadence == "instant" %}selected{% endif %}>По мере выхода важных новостей</option>
+        </select>
+      </label>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="submit" class="primary-button">Сохранить подписку на новости</button>
+        <button type="submit" name="unsubscribe_all" value="1" class="home-cta-secondary">Отписаться от новостей</button>
+      </div>
+    </form>
+    {% endif %}
+  </section>
+
   <!-- Full Inbox History -->
   <section class="rounded-2xl border border-(--border) bg-white p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-(--border) pb-3">

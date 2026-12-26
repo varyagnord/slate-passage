@@ -34,6 +34,9 @@
     {% if !subscriptions.is_empty() %}<a href="#subscriptions">{{ "Подписки"|tr }}</a>{% endif %}
     <a href="#settings">{{ "Настройки"|tr }}</a>
     <a href="{{ ""|locale_prefix }}/account/notifications">{{ "Уведомления и PWA"|tr }}</a>
+    <a href="/account/b2b-invoices">Счета для ООО и ИП</a>
+    <a href="/account/tickets">Тикеты поддержки (SLA)</a>
+    <a href="/account/updates">Обновления модулей</a>
   </nav>
   <section id="library"><h2 class="text-xl font-bold">{{ "Мои модули"|tr }}</h2>
   <ul class="mt-4 space-y-3">{% for item in library %}

@@ -37,6 +37,8 @@ pub(super) struct Movement {
     pub(super) counterparty_account: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) counterparty_inn: Option<String>,
+    #[serde(skip)] // derived from the bank API only, outside the statement digest
+    pub(super) invoice: Option<String>,
     pub(super) document: Option<Uuid>,
     pub(super) reverses: Option<String>,
     #[serde(default)]

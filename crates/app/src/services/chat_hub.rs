@@ -1,12 +1,23 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, RwLock},
+    sync::{Arc, OnceLock, RwLock},
     time::Duration,
 };
 
-use serde::Serialize;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
 use uuid::Uuid;
+
+/// PostgreSQL LISTEN/NOTIFY channel for cross-instance user WebSocket fan-out.
+pub const LIVE_BUS_CHANNEL: &str = "miro_live_events";
+const LIVE_BUS_MAX_PAYLOAD_BYTES: usize = 7_500;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct LiveBusEnvelope {
+    origin: Uuid,
+    user_id: Uuid,
+    event: UserLiveEvent,
+}
 
 /// Heartbeat interval kept well below Caddy's 2-minute idle timeout.
 pub const WS_PING_INTERVAL: Duration = Duration::from_secs(25);
@@ -35,7 +46,7 @@ pub enum ThreadEvent {
     Presence { viewers: usize },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UserLiveEvent {
     FavoritesChanged,
@@ -252,6 +263,36 @@ pub enum EditorialEvent {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NewsroomEvent {
+    RunUpdated {
+        run_id: String,
+        phase: String,
+        status: String,
+        note: String,
+        has_active: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OpsEvent {
+    Updated {
+        source: String,
+        entity_id: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NewsletterEvent {
+    Updated {
+        source: String,
+        entity_id: String,
+    },
+}
+
 type RoomMap<T> = RwLock<HashMap<Uuid, broadcast::Sender<T>>>;
 
 /// In-process low-latency WebSocket pub/sub hub for community chat, DM threads,
@@ -266,6 +307,9 @@ pub struct ChatHub {
     autopublish: broadcast::Sender<AutopublishEvent>,
     video_admin: broadcast::Sender<VideoGatewayEvent>,
     editorial_admin: broadcast::Sender<EditorialEvent>,
+    newsroom_admin: broadcast::Sender<NewsroomEvent>,
+    newsletter_admin: broadcast::Sender<NewsletterEvent>,
+    ops_admin: broadcast::Sender<OpsEvent>,
     threads: RoomMap<ThreadEvent>,
     participants: RwLock<HashMap<Uuid, HashMap<Uuid, usize>>>,
     user_live: RoomMap<UserLiveEvent>,
@@ -275,6 +319,8 @@ pub struct ChatHub {
     orders: RoomMap<OrderEvent>,
     video_users: RoomMap<VideoGatewayEvent>,
     slots: Arc<Semaphore>,
+    instance_id: Uuid,
+    pg_live_tx: OnceLock<mpsc::Sender<String>>,
 }
 
 impl ChatHub {
@@ -285,12 +331,18 @@ impl ChatHub {
         let (autopublish, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
         let (video_admin, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
         let (editorial_admin, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
+        let (newsroom_admin, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
+        let (newsletter_admin, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
+        let (ops_admin, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
         Self {
             community,
             exchange_feed,
             autopublish,
             video_admin,
             editorial_admin,
+            newsroom_admin,
+            newsletter_admin,
+            ops_admin,
             threads: RwLock::new(HashMap::new()),
             participants: RwLock::default(),
             user_live: RwLock::new(HashMap::new()),
@@ -300,6 +352,8 @@ impl ChatHub {
             orders: RwLock::new(HashMap::new()),
             video_users: RwLock::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(cap)),
+            instance_id: Uuid::now_v7(),
+            pg_live_tx: OnceLock::new(),
         }
     }
 
@@ -398,6 +452,34 @@ impl ChatHub {
         let _ = self.editorial_admin.send(event);
     }
 
+    // ---- Newsroom Admin Live SSE Stream ----
+
+    pub fn subscribe_newsroom_admin(&self) -> broadcast::Receiver<NewsroomEvent> {
+        self.newsroom_admin.subscribe()
+    }
+
+    pub fn publish_newsroom_admin(&self, event: NewsroomEvent) {
+        let _ = self.newsroom_admin.send(event);
+    }
+
+    // ---- Newsletter Admin Live SSE Stream ----
+
+    pub fn subscribe_ops_admin(&self) -> broadcast::Receiver<OpsEvent> {
+        self.ops_admin.subscribe()
+    }
+
+    pub fn publish_ops_admin(&self, event: OpsEvent) {
+        let _ = self.ops_admin.send(event);
+    }
+
+    pub fn subscribe_newsletter_admin(&self) -> broadcast::Receiver<NewsletterEvent> {
+        self.newsletter_admin.subscribe()
+    }
+
+    pub fn publish_newsletter_admin(&self, event: NewsletterEvent) {
+        let _ = self.newsletter_admin.send(event);
+    }
+
     // ---- Direct Message Threads (/messages/ws/{thread}) ----
 
     pub fn subscribe_thread(self: &Arc<Self>, thread_id: Uuid, user: Uuid) -> ThreadSubscription {
@@ -476,7 +558,59 @@ impl ChatHub {
         }
     }
 
+    /// Attaches a 25ms-batched `pg_notify('miro_live_events', ...)` broadcaster
+    /// so user live events (favorites, unread counters, import progress, toasts)
+    /// propagate across all running app instances without Redis.
+    pub fn attach_pg_live_bus(&self, db: sqlx::PgPool) {
+        let (tx, mut rx) = mpsc::channel::<String>(512);
+        if self.pg_live_tx.set(tx).is_err() {
+            return;
+        }
+        tokio::spawn(async move {
+            let mut batch: Vec<String> = Vec::with_capacity(64);
+            while let Some(first) = rx.recv().await {
+                batch.clear();
+                batch.push(first);
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                while batch.len() < 64 {
+                    match rx.try_recv() {
+                        Ok(item) => batch.push(item),
+                        Err(_) => break,
+                    }
+                }
+                let _ = sqlx::query("SELECT pg_notify($1, p) FROM UNNEST($2::text[]) AS p")
+                    .bind(LIVE_BUS_CHANNEL)
+                    .bind(&batch)
+                    .execute(&db)
+                    .await;
+            }
+        });
+    }
+
+    pub fn apply_remote_live_event(&self, payload: &str) -> bool {
+        let Ok(env) = serde_json::from_str::<LiveBusEnvelope>(payload) else {
+            return false;
+        };
+        if env.origin == self.instance_id {
+            return false;
+        }
+        Self::publish_map(&self.user_live, env.user_id, env.event);
+        true
+    }
+
     pub fn publish_user_live(&self, user_id: Uuid, event: UserLiveEvent) {
+        if let Some(tx) = self.pg_live_tx.get() {
+            let envelope = LiveBusEnvelope {
+                origin: self.instance_id,
+                user_id,
+                event: event.clone(),
+            };
+            if let Ok(json) = serde_json::to_string(&envelope)
+                && json.len() <= LIVE_BUS_MAX_PAYLOAD_BYTES
+            {
+                let _ = tx.try_send(json);
+            }
+        }
         Self::publish_map(&self.user_live, user_id, event);
     }
 
@@ -695,6 +829,24 @@ impl<T> Drop for RoomSubscription<T> {
         if let Some(cleanup) = self.cleanup.take() {
             cleanup();
         }
+    }
+}
+
+
+/// Background listener bridging `miro_live_events` PostgreSQL NOTIFY messages
+/// into local WebSocket rooms across multiple application processes.
+pub async fn live_bus_listener(state: crate::state::AppState) {
+    use sqlx::postgres::PgListener;
+    state.chat_hub.attach_pg_live_bus(state.db.clone());
+    loop {
+        if let Ok(mut listener) = PgListener::connect(&state.config.database_url).await
+            && listener.listen(LIVE_BUS_CHANNEL).await.is_ok()
+        {
+            while let Ok(Some(notif)) = listener.try_recv().await {
+                state.chat_hub.apply_remote_live_event(notif.payload());
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 

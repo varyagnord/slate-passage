@@ -1340,7 +1340,36 @@ pub async fn module_detail(
             .collect()
         }
     };
+    let seller_response_label = if module.is_demo {
+        String::new()
+    } else {
+        let sla_key = format!("seller:sla:{}:{}", module.seller_id, state.cache.ops_epoch());
+        let db_sla = state.db.clone();
+        let sid = module.seller_id;
+        let mins = state
+            .cache
+            .get_or_load::<Option<i32>, _, _>(sla_key, |_| 64, move || async move {
+                Ok(
+                    sqlx::query_scalar::<_, Option<i32>>("SELECT seller_avg_response_minutes($1)")
+                        .bind(sid)
+                        .fetch_one(&db_sla)
+                        .await
+                        .ok()
+                        .flatten(),
+                )
+            })
+            .await
+            .ok()
+            .and_then(|arc| *arc);
+        match mins {
+            Some(m) if m > 0 && m < 60 => format!("~{m} мин"),
+            Some(m) if m >= 60 && m < 1440 => format!("~{} ч", (m + 30) / 60),
+            Some(m) if m >= 1440 => format!("~{} дн", (m + 720) / 1440),
+            _ => String::new(),
+        }
+    };
     let template = HtmlTemplate(ModuleDetailTemplate {
+        seller_response_label,
         subscription_plans,
         specs:module.specs.0.clone(),
         default_pane,

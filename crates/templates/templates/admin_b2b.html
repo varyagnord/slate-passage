@@ -1,0 +1,52 @@
+{% extends "admin_shell.html" %}
+{% block title %}Счета B2B (ООО/ИП) — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="desk space-y-6" id="b2b-desk">
+  <div class="desk-heading">
+    <h1 class="text-2xl font-bold tracking-tight">Счета для ООО и ИП · автосверка выписок</h1>
+  </div>
+  <section class="rounded-xl border border-(--line) bg-white p-5">
+    <h2 class="text-base font-semibold mb-3">Сопоставить входящий платёж из выписки</h2>
+    <form method="post" action="/admin/b2b/match" class="grid gap-3 sm:grid-cols-3 items-end">
+      <label class="text-xs space-y-1"><span>ИНН</span><input class="field-input w-full tabular-nums" name="inn" required></label>
+      <label class="text-xs space-y-1"><span>Сумма, ₽</span><input class="field-input w-full tabular-nums" name="amount_rub" required></label>
+      <label class="text-xs space-y-1"><span>Банк</span><select class="field-input w-full" name="bank_source"><option value="sber">Сбер</option><option value="tochka">Точка</option><option value="tbank">Т-Банк</option></select></label>
+      <label class="text-xs space-y-1"><span>Назначение платежа</span><input class="field-input w-full" name="purpose" required placeholder="MOC-2026-1001"></label>
+      <label class="text-xs space-y-1"><span>Номер операции в банке</span><input class="field-input w-full" name="bank_reference" required maxlength="128"></label>
+      <button type="submit" class="primary-button whitespace-nowrap">Сопоставить</button>
+    </form>
+  </section>
+  <form method="get" action="/admin/b2b" hx-get="/admin/b2b" hx-target="#b2b-table-wrap" hx-select="#b2b-table-wrap" hx-swap="outerMorph" hx-push-url="true" hx-trigger="input changed delay:220ms, search, submit" hx-sync="this:replace" class="flex flex-wrap gap-2 items-center">
+    <input class="field-input w-full sm:w-80" type="search" name="q" value="{{ query }}" placeholder="Поиск по номеру, компании или ИНН…">
+    <button type="submit" class="btn whitespace-nowrap">Найти</button>
+  </form>
+  <section id="b2b-table-wrap" class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="bg-slate-50 text-left text-xs text-(--muted)"><tr><th class="p-3">Счёт</th><th class="p-3">Компания и ИНН</th><th class="p-3 text-right">Сумма</th><th class="p-3">Статус</th><th class="p-3">УПД</th><th class="p-3">Действие</th></tr></thead>
+      <tbody class="divide-y divide-(--line)">
+        {% if invoices.is_empty() %}<tr><td colspan="6" class="p-4 text-(--muted)">Счетов по запросу не найдено.</td></tr>{% endif %}
+        {% for inv in invoices %}
+        <tr class="hover:bg-slate-50/60 transition-colors">
+          <td class="p-3 font-mono text-xs whitespace-nowrap">{{ inv.invoice_number }}</td>
+          <td class="p-3">{{ inv.company_name }}<div class="text-xs text-(--muted) tabular-nums">ИНН {{ inv.inn }}</div></td>
+          <td class="p-3 text-right tabular-nums font-medium whitespace-nowrap">{{ inv.amount_rub }}</td>
+          <td class="p-3 whitespace-nowrap">{{ inv.status_label }}</td>
+          <td class="p-3 text-xs">
+            <form method="post" action="/admin/b2b/{{ inv.id }}/upd" hx-post="/admin/b2b/{{ inv.id }}/upd" hx-target="#b2b-table-wrap" hx-select="#b2b-table-wrap" hx-swap="outerMorph" hx-disabled-elt="find button" class="flex flex-wrap gap-1 items-center">
+              <select class="field-input text-xs py-1" name="upd_status" aria-label="Статус УПД">
+                <option value="pending" {% if inv.upd_status == "pending" %}selected{% endif %}>Готовится</option>
+                <option value="sent_diadoc" {% if inv.upd_status == "sent_diadoc" %}selected{% endif %}>Диадок</option>
+                <option value="signed" {% if inv.upd_status == "signed" %}selected{% endif %}>Подписан</option>
+                <option value="not_needed" {% if inv.upd_status == "not_needed" %}selected{% endif %}>Не нужен</option>
+              </select>
+              <button type="submit" class="btn text-[11px] py-1 px-2 whitespace-nowrap">Сохранить</button>
+            </form>
+          </td>
+          <td class="p-3">{% if inv.status == "issued" %}<form method="post" action="/admin/b2b/{{ inv.id }}/paid" hx-post="/admin/b2b/{{ inv.id }}/paid" hx-target="#b2b-table-wrap" hx-select="#b2b-table-wrap" hx-swap="outerMorph" hx-disabled-elt="find button"><button type="submit" class="btn text-xs whitespace-nowrap">Отметить оплату</button></form>{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+{% endblock %}
