@@ -993,8 +993,7 @@ pub async fn invoice_page(
         }
     }
 
-    Ok(super::visitor::no_store(crate::error::HtmlTemplate(
-        miropencart_templates::SubscriptionInvoiceTemplate {
+    let invoice = miropencart_templates::SubscriptionInvoiceTemplate {
             lang,
             invoice_id: invoice_id.to_string(),
             subscription_id: sub_id.to_string(),
@@ -1014,16 +1013,18 @@ pub async fn invoice_page(
             acquiring_ready: sb::acquiring_ready(&state),
             payment_hint,
             last_error,
-            fiscal_status: fiscal_status.clone(),
             fiscal_status_label: sb::fiscal_status_label_ru(&fiscal_status),
+            fiscal_status,
             fiscal_receipt_url: f_url.unwrap_or_default(),
             fiscal_number: f_num.unwrap_or_default(),
             fiscal_document_number: f_doc.unwrap_or_default(),
             fiscal_sign: f_sign.unwrap_or_default(),
             lines,
-        },
-    ))
-    .into_response())
+        };
+    if crate::delivery::hx_target_is(&headers, "section", "invoice-status") {
+        return Ok(super::visitor::no_store(crate::error::HtmlTemplate(invoice.as_invoice_panel())));
+    }
+    Ok(super::visitor::no_store(crate::error::HtmlTemplate(invoice)))
 }
 
 /// Initiate or resume payment link for a pending subscription invoice (`POST /subscriptions/invoices/{id}/pay`).

@@ -4,6 +4,7 @@
 {% block admin_content %}
 <a class="admin-link" href="/admin/payments">← Эквайринг и чеки</a>
 <h1 class="mt-2 text-3xl font-bold tracking-tight">Возврат CloudPayments</h1>
+{% block refund_panel %}
 <section id="refund-status" class="surface mt-5 space-y-4" data-order="{{ order_id }}" data-tracking="{{ tracking }}">
   {% if !order_id.is_empty() %}
   <div class="flex flex-wrap items-center justify-between gap-3">
@@ -66,4 +67,5 @@
   {% endif %}
   {% endif %}
 </section>
+{% endblock %}
 {% endblock %}

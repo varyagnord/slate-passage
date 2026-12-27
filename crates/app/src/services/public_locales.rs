@@ -20,8 +20,45 @@ struct Job {
 
 static READERS: LazyLock<moka::future::Cache<(bool,String,String),()>> = LazyLock::new(||
     moka::future::Cache::builder().max_capacity(4096).time_to_live(Duration::from_secs(180)).build());
-static READY: LazyLock<tokio::sync::broadcast::Sender<(bool,String,String)>> =
-    LazyLock::new(||tokio::sync::broadcast::channel(256).0);
+type PageKey = (bool, String, String);
+type Waiters = std::collections::HashMap<PageKey, tokio::sync::watch::Sender<()>>;
+static READY: LazyLock<std::sync::Mutex<Waiters>> = LazyLock::new(Default::default);
+
+// A publication wakes only readers of the matching site, path and language.
+// Registration precedes the first await. watch remembers an early notification.
+struct PageWatch {
+    key: PageKey,
+    rx: Option<tokio::sync::watch::Receiver<()>>,
+}
+
+impl PageWatch {
+    fn subscribe(key: PageKey) -> Self {
+        let rx = READY.lock().unwrap_or_else(|e| e.into_inner())
+            .entry(key.clone()).or_insert_with(|| tokio::sync::watch::channel(()).0)
+            .subscribe();
+        Self { key, rx: Some(rx) }
+    }
+
+    fn publish(key: &PageKey) {
+        if let Some(tx) = READY.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+            tx.send_replace(());
+        }
+    }
+}
+
+impl Drop for PageWatch {
+    fn drop(&mut self) {
+        let mut waiting = READY.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = waiting.get(&self.key) {
+            // Release our receiver under the same lock as registration and cleanup.
+            drop(self.rx.take());
+            let last = tx.receiver_count() == 0;
+            if last {
+                waiting.remove(&self.key);
+            }
+        }
+    }
+}
 
 pub async fn scheduler(state: AppState) {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now()+Duration::from_secs(120),Duration::from_secs(120));
@@ -233,7 +270,7 @@ pub async fn translate(state: &AppState, job_id: Uuid, payload: &Value) -> anyho
     if updated.rows_affected() != 0 {
         state.cache.bump_locale();
         let page=job.path.split('#').next().unwrap_or_default();
-        let _=READY.send((job.host,page.to_owned(),job.lang));
+        PageWatch::publish(&(job.host,page.to_owned(),job.lang));
         super::indexnow::wake();
         if !job.host && (job.path.starts_with("/catalog/") || job.path.starts_with("/#menu/")) {
             state.presentation.layout.invalidate();
@@ -424,21 +461,41 @@ pub async fn watch<const DOCS:bool>(
         return Err(crate::error::AppError::NotFound)
     }
     let Ok(permit)=LIMIT.try_acquire() else{return Ok(axum::http::StatusCode::NO_CONTENT.into_response())};
-    let mut rx=READY.subscribe();
-    let key=(DOCS,path,lang);
-    READERS.insert(key.clone(),()).await;
+    let mut reader = PageWatch::subscribe((DOCS, path, lang));
+    READERS.insert(reader.key.clone(), ()).await;
     let stream=futures_util::stream::once(async move {
         let _slot=permit;
-        let ready=tokio::time::timeout(Duration::from_secs(150),async {
-            while let Ok(changed)=rx.recv().await {
-                if changed==key{return true}
-            }
-            false
-        }).await.unwrap_or(false);
+        let ready = matches!(tokio::time::timeout(Duration::from_secs(150),
+            reader.rx.as_mut().expect("registered reader").changed()).await, Ok(Ok(())));
         Ok::<_,std::convert::Infallible>(Event::default().data(if ready{"ready"}else{"idle"}))
     });
     let mut response=Sse::new(stream).keep_alive(KeepAlive::default()).into_response();
     response.headers_mut().insert("x-accel-buffering",axum::http::HeaderValue::from_static("no"));
     response.headers_mut().insert("cache-control",axum::http::HeaderValue::from_static("private, no-store, no-transform"));
     Ok(response)
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    #[test]
+    fn only_matching_readers_are_woken_and_empty_rooms_are_removed() {
+        let key = (false, "/catalog/qa".to_owned(), "en".to_owned());
+        let first = PageWatch::subscribe(key.clone());
+        let second = PageWatch::subscribe(key.clone());
+        let docs = PageWatch::subscribe((true, key.1.clone(), key.2.clone()));
+        let other = PageWatch::subscribe((false, key.1.clone(), "de".into()));
+        let unrelated: Vec<_> = (0..508)
+            .map(|i| PageWatch::subscribe((false, format!("/catalog/other-{i}"), "en".into())))
+            .collect();
+        PageWatch::publish(&key);
+        assert!(unrelated.iter().all(|r| !r.rx.as_ref().unwrap().has_changed().unwrap()));
+        for (reader, expected) in [(&first,true),(&second,true),(&docs,false),(&other,false)] {
+            assert_eq!(reader.rx.as_ref().unwrap().has_changed().unwrap(), expected);
+        }
+        drop(first);
+        assert!(READY.lock().unwrap().contains_key(&key));
+        drop(second);
+        assert!(!READY.lock().unwrap().contains_key(&key));
+    }
 }

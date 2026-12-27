@@ -172,8 +172,11 @@
     sock.onopen = () => {
       if (liveWs !== sock) return;
       liveBackoff = 1500;
-      stopImportPoll();
+      // Reconcile progress missed between sockets. Share an in-flight initial GET.
       emitLiveWsState(true);
+      if (importPollTimer !== null) clearTimeout(importPollTimer);
+      importPollTimer = null;
+      if (lastImportActive && !importRequest) pollImportBanner();
     };
     sock.onmessage = (event) => {
       if (liveWs !== sock) return;
@@ -196,9 +199,11 @@
         handleInboxBump(frame);
         document.dispatchEvent(new Event('miro:inbox'));
       } else if (frame.type === 'import_progress') {
+        stopImportPoll();
         renderImportBanner(Number(frame.queued || 0) > 0 ? frame : null);
         document.dispatchEvent(new CustomEvent('miro:import-ws', { detail: frame }));
       } else if (frame.type === 'import_finished') {
+        stopImportPoll();
         // Backend sends a dedicated ToastNotice alongside import_finished, so suppress duplicate banner toast
         lastImportActive = false;
         renderImportBanner(null);
@@ -383,7 +388,11 @@
     banner.hidden = false;
   }
 
+  let importRequest = null;
+  let retryMs = 3000;
   function stopImportPoll() {
+    importRequest?.abort();
+    importRequest = null;
     if (importPollTimer !== null) {
       clearTimeout(importPollTimer);
       importPollTimer = null;
@@ -391,17 +400,25 @@
   }
 
   async function pollImportBanner() {
+    if (importRequest) return;
     stopImportPoll();
     const banner = document.querySelector('[data-import-live-banner]');
     // When on /seller/modules/new, draft-import.js drives miro:import-progress directly
-    if (!banner || document.hidden || document.querySelector('[data-batch]')) return;
+    if (!banner || document.hidden || document.querySelector('#transfer[data-batch]')) return;
+    const controller = new AbortController();
+    importRequest = controller;
     try {
       const res = await fetch('/seller/imports', {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+        cache: 'no-store', redirect: 'error',
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
       });
+      if (res.status >= 500) throw new Error('Temporary import error');
       if (!res.ok) return;
       const data = await res.json();
+      if (controller !== importRequest || document.hidden) return;
+      retryMs = 3000;
       renderImportBanner(data?.active || null);
       if (
         data?.active &&
@@ -412,7 +429,12 @@
         importPollTimer = window.setTimeout(pollImportBanner, 3000);
       }
     } catch {
-      // silent backoff on transient network issue
+      if (controller === importRequest && !document.hidden && !window.__miroLiveWsOpen) {
+        importPollTimer = setTimeout(pollImportBanner, retryMs);
+        retryMs = Math.min(30000, retryMs * 2);
+      }
+    } finally {
+      if (controller === importRequest) importRequest = null;
     }
   }
 
@@ -444,6 +466,7 @@
         body: JSON.stringify({ action: 'cancel', batch: btn.dataset.batch }),
       });
       if (res.ok) {
+        stopImportPoll();
         showToast('Остаток партии импорта отменён.', 'info');
         pollImportBanner();
         document.dispatchEvent(new Event('miro:import-refresh'));

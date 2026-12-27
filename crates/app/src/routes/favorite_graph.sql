@@ -1,4 +1,5 @@
-INSERT INTO favorite_pairs
+MERGE INTO favorite_pairs AS dst
+USING (
 WITH recent AS MATERIALIZED (
  SELECT user_id,module_id FROM (SELECT user_id,module_id,
  row_number() OVER(PARTITION BY user_id ORDER BY saved_at DESC,module_id) AS n
@@ -12,4 +13,8 @@ WITH recent AS MATERIALIZED (
 )
 SELECT lhs,rhs,support FROM (
  SELECT *,row_number() OVER(PARTITION BY lhs ORDER BY support DESC,rhs) AS rank FROM directed
-) p WHERE rank<=3;
+) p WHERE rank<=3
+) AS src ON dst.lhs = src.lhs AND dst.rhs = src.rhs
+WHEN MATCHED AND dst.support <> src.support THEN UPDATE SET support = src.support
+WHEN NOT MATCHED BY TARGET THEN INSERT (lhs,rhs,support) VALUES (src.lhs,src.rhs,src.support)
+WHEN NOT MATCHED BY SOURCE THEN DELETE;

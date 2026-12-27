@@ -9,11 +9,11 @@
     if (url.pathname !== '/admin/payments/refunds' || url.searchParams.get('order') !== panel.dataset.order) return;
     busy = true;
     try {
-      const response = await fetch(url, {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(10000)});
+      const response = await fetch(url, {cache:'no-store', redirect:'error', headers:{'HX-Request':'true','HX-Target':'refund-status'}, signal:AbortSignal.timeout(10000)});
       if (!response.ok) return;
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
       const next = doc.querySelector('#refund-status');
-      if (panel.isConnected && next?.dataset.order === panel.dataset.order &&
+      if (!document.hidden && panel.isConnected && next?.dataset.order === panel.dataset.order &&
           !panel.contains(document.activeElement) && location.href === url.href) panel.replaceWith(next);
     } catch { /* Leave the last known state and manual refresh available. */ }
     finally { busy = false; }

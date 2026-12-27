@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Счёт на подписку — {{ module_title }} · Мир OpenCart{% endblock %}
 {% block content %}
-<section class="mx-auto max-w-2xl space-y-5"{% if status == "pending" || fiscal_status == "submitted" %} hx-get="/subscriptions/invoices/{{ invoice_id }}" hx-trigger="every 5s" hx-select="section" hx-swap="outerHTML"{% endif %}>
+{% block invoice_panel %}
+<section id="invoice-status" class="mx-auto max-w-2xl space-y-5"{% if status == "pending" || fiscal_status == "submitted" %} hx-get="{{ ""|locale_prefix }}/subscriptions/invoices/{{ invoice_id }}" hx-trigger="every 5s [!document.hidden]" hx-select="#invoice-status" hx-swap="outerMorph" hx-status:4xx="swap:none" hx-status:5xx="swap:none"{% endif %}>
   <div class="flex flex-wrap items-center justify-between gap-3">
     <a class="admin-link text-sm" href="/account#subscriptions">← Мои подписки</a>
     <span class="sub-status-badge sub-status-{{ status }}">{{ status_label }}</span>
@@ -79,4 +80,5 @@
     {% endif %}
   </div>
 </section>
+{% endblock %}
 {% endblock %}

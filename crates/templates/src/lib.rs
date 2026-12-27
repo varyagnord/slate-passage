@@ -1089,7 +1089,7 @@ pub struct AdminPaymentsTemplate {
 }
 
 #[derive(Template)]
-#[template(path = "admin_cloud_refund.html")]
+#[template(path = "admin_cloud_refund.html", blocks = ["refund_panel"])]
 pub struct AdminCloudRefundTemplate {
     pub choices:Vec<(String,String,Kopecks)>,
     pub tracking: bool,
@@ -2242,7 +2242,7 @@ pub struct SubReceiptLineView {
 }
 
 #[derive(Template)]
-#[template(path = "subscription_invoice.html")]
+#[template(path = "subscription_invoice.html", blocks = ["invoice_panel"])]
 pub struct SubscriptionInvoiceTemplate {
     pub lang: String,
     pub invoice_id: String,

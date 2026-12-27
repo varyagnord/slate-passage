@@ -142,6 +142,7 @@ pub async fn editor(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Extension(admin): Extension<AdminSession>,
     Query(query): Query<RefundQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let order = if let Some(id) = query.order {
         Some(
@@ -282,6 +283,9 @@ pub async fn editor(
                 )
             })
             .collect();
+    }
+    if !template.order_id.is_empty() && crate::delivery::hx_target_is(&headers, "section", "refund-status") {
+        return Ok(visitor::no_store(HtmlTemplate(template.as_refund_panel())));
     }
     Ok(visitor::no_store(HtmlTemplate(template)))
 }

@@ -40,22 +40,15 @@ pub(super) async fn suggest(
             bytes::Bytes::from_static(b"[]"),
         ));
     }
-    let cache_key = format!(
-        "search:mod:{locale}:{}:{}:{}:{}:{}:{}:{}",
-        terms.join("|"),
-        query.build.as_deref().unwrap_or_default(),
-        query.php.as_deref().unwrap_or_default(),
-        query.free_only.unwrap_or(false),
-        preset(&query.preset).unwrap_or_default(),
-        state.cache.catalog_epoch(),
-        state.cache.locale_epoch()
-    );
-    let st = state.clone();
-    let loc = locale.clone();
+    let cache_key = serde_json::to_string(&(
+        "search:mod", &locale, search_filters(&query, &terms),
+        state.cache.catalog_epoch(), state.cache.locale_epoch(),
+    )).map_err(anyhow::Error::from)?;
+    let st = &state;
     let payload = state
         .cache
         .get_or_load_search(cache_key, move || async move {
-            let results = module_results(&st, &loc, &query, &terms, 8).await?;
+            let results = module_results(st, &locale, &query, &terms, 8).await?;
             let json = serde_json::to_vec(&results).map_err(anyhow::Error::from)?;
             Ok(bytes::Bytes::from(json))
         })
@@ -67,6 +60,23 @@ pub(super) async fn suggest(
         ],
         payload,
     ))
+}
+
+// Keep user-controlled delimiters and absent vs empty SQL filters distinct.
+fn search_filters<'a>(q: &'a CatalogQuery, terms: &'a [String]) -> impl Serialize + 'a {
+    (terms, &q.build, &q.php, q.free_only.unwrap_or(false), preset(&q.preset))
+}
+
+#[test]
+fn different_search_filters_cannot_alias() {
+    let key = |build: Option<&str>, php: Option<&str>| {
+        let mut q = CatalogQuery::default();
+        q.build = build.map(str::to_owned);
+        q.php = php.map(str::to_owned);
+        serde_json::to_string(&search_filters(&q, &[])).unwrap()
+    };
+    assert_ne!(key(None,None), key(Some(""),None));
+    assert_ne!(key(Some("x:y"),Some("z")), key(Some("x"),Some("y:z")));
 }
 
 pub(super) fn search_terms(query: &CatalogQuery) -> Vec<String> {
@@ -85,7 +95,10 @@ pub(super) async fn module_results(
     state: &AppState, locale: &str, query: &CatalogQuery, terms: &[String], limit: i32,
 ) -> Result<Vec<Suggestion>, AppError> {
     if terms.is_empty() { return Ok(Vec::new()); }
-    let mut results: Vec<Suggestion> = sqlx::query_as(
+    // Russian results have no locale fallback. Start from the bounded hit set.
+    let sql = if locale == "ru" {
+        include_str!("search_modules_ru.sql")
+    } else {
             "SELECT m.slug,coalesce(l.title,t.title,m.title) AS title,coalesce(l.summary,t.short_summary,m.short_summary) AS summary,
                     CASE WHEN image.frame_count>1 THEN
                         CASE WHEN image.poster_ready THEN '/media/images/'||image.id||'-poster.avif' END
@@ -105,7 +118,9 @@ pub(super) async fn module_results(
                     WHERE strpos(lower(l.title),q)>0 OR q <% lower(l.title)
                     OR websearch_to_tsquery('simple',q) @@ to_tsvector('simple',l.title||' '||l.summary)))
              ORDER BY hit.rank * coalesce(lp.weight,100) / 100.0 DESC NULLS LAST,m.slug LIMIT $7"
-        ).bind(terms).bind(locale).bind(&query.build).bind(&query.php).bind(query.free_only.unwrap_or(false))
+    };
+    let mut results: Vec<Suggestion> = sqlx::query_as(sql)
+        .bind(terms).bind(locale).bind(&query.build).bind(&query.php).bind(query.free_only.unwrap_or(false))
             .bind(preset(&query.preset)).bind(limit).fetch_all(&state.db).await?;
     for item in &mut results {
         if let Some(url) = &mut item.cover_url {
@@ -182,27 +197,17 @@ pub(super) async fn suggest_all(
             empty,
         ));
     }
-    let cache_key = format!(
-        "search:all:{locale}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
-        query.context.as_deref().unwrap_or_default(),
-        terms.join("|"),
-        query.build.as_deref().unwrap_or_default(),
-        query.php.as_deref().unwrap_or_default(),
-        query.free_only.unwrap_or(false),
-        preset(&query.preset).unwrap_or_default(),
-        docs_enabled,
-        forum_enabled,
-        blog_enabled,
-        state.cache.catalog_epoch(),
-        state.cache.locale_epoch(),
-        state.cache.content_epoch(),
-        state.cache.forum_epoch()
-    );
-    let st = state.clone();
+    let cache_key = serde_json::to_string(&(
+        "search:all", &locale, query.context.as_deref() == Some("forum"),
+        search_filters(&query, &terms), docs_enabled, forum_enabled, blog_enabled,
+        state.cache.catalog_epoch(), state.cache.locale_epoch(),
+        state.cache.content_epoch(), state.cache.forum_epoch(),
+    )).map_err(anyhow::Error::from)?;
+    let st = &state;
     let payload = state
         .cache
         .get_or_load_search(cache_key, move || async move {
-            let value = suggest_all_uncached(&st, &locale, &query, &terms, docs_enabled, forum_enabled, blog_enabled).await?;
+            let value = suggest_all_uncached(st, &locale, &query, &terms, docs_enabled, forum_enabled, blog_enabled).await?;
             let json = serde_json::to_vec(&value).map_err(anyhow::Error::from)?;
             Ok(bytes::Bytes::from(json))
         })

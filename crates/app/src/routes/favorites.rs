@@ -302,6 +302,16 @@ async fn notify(s: &AppState) -> Result<(), sqlx::Error> {
         .fetch_all(&s.db)
         .await?;
     let mut groups = std::collections::BTreeMap::new();
+    #[derive(serde::Serialize)]
+    struct Ack {
+        user_id: Uuid,
+        module_id: Uuid,
+        snapshot: Value,
+        previous: Value,
+        watches: Vec<String>,
+        watch_id: Uuid,
+    }
+    let mut delivered = Vec::with_capacity(changes.len());
     for change in changes {
         let single = !change.9 || change.8.is_empty();
         groups
@@ -372,9 +382,15 @@ async fn notify(s: &AppState) -> Result<(), sqlx::Error> {
                 continue;
             }
         }
-        for (_, id, _, _, next, old, watches, watch_id, _, _, _) in batch {
-            sqlx::query("UPDATE customer_favorites SET seen=$3,watch_id=gen_random_uuid() WHERE user_id=$1 AND module_id=$2 AND seen=$4 AND watches=$5 AND watch_id=$6").bind(user).bind(id).bind(next).bind(old).bind(watches).bind(watch_id).execute(&s.db).await?;
+        for (_, module_id, _, _, snapshot, previous, watches, watch_id, _, _, _) in batch {
+            delivered.push(Ack { user_id: user, module_id, snapshot, previous, watches, watch_id });
         }
+    }
+    if !delivered.is_empty() {
+        sqlx::query(include_str!("favorite_ack.sql"))
+            .bind(sqlx::types::Json(delivered))
+            .execute(&s.db)
+            .await?;
     }
     Ok(())
 }
@@ -403,9 +419,6 @@ async fn graph(s: &AppState) -> Result<(), sqlx::Error> {
         return Ok(());
     }
     sqlx::query("SET LOCAL statement_timeout='5s'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM favorite_pairs")
         .execute(&mut *tx)
         .await?;
     sqlx::query(include_str!("favorite_graph.sql"))
