@@ -92,7 +92,8 @@ pub(super) async fn module_results(
                         ELSE m.cover_url END AS cover_url,module_public_unit_price(m.id,m.price_kopecks) AS price,
                     m.compatible_builds
              FROM modules m LEFT JOIN catalog_search_matches($1,$2,$3,$4,$5,
-                    CASE WHEN $6::text IS NULL THEN $7 ELSE 96 END) hit ON m.id=hit.module_id
+                    CASE WHEN $6::text IS NULL THEN least($7*3,96) ELSE 96 END) hit ON m.id=hit.module_id
+             LEFT JOIN listing_policy lp ON lp.module_id=m.id
              LEFT JOIN public_locale_ready l ON $2<>'ru' AND NOT l.on_docs AND l.path='/module/'||m.slug AND l.lang=$2
              LEFT JOIN module_translations t ON $2<>'ru' AND t.module_id=m.id AND t.lang=$2
              LEFT JOIN media_images image ON image.id=substring(m.cover_url from '^/media/images/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[.][a-z]+$')::uuid
@@ -103,7 +104,7 @@ pub(super) async fn module_results(
                AND (hit.module_id IS NOT NULL OR EXISTS (SELECT 1 FROM unnest($1::text[]) q
                     WHERE strpos(lower(l.title),q)>0 OR q <% lower(l.title)
                     OR websearch_to_tsquery('simple',q) @@ to_tsvector('simple',l.title||' '||l.summary)))
-             ORDER BY hit.rank DESC NULLS LAST,m.slug LIMIT $7"
+             ORDER BY hit.rank * coalesce(lp.weight,100) / 100.0 DESC NULLS LAST,m.slug LIMIT $7"
         ).bind(terms).bind(locale).bind(&query.build).bind(&query.php).bind(query.free_only.unwrap_or(false))
             .bind(preset(&query.preset)).bind(limit).fetch_all(&state.db).await?;
     for item in &mut results {
@@ -164,11 +165,14 @@ pub(super) async fn suggest_all(
     let forum_enabled = super::presentation::CURRENT
         .try_with(|layout| layout.page("forum"))
         .unwrap_or(true);
+    let blog_enabled = super::presentation::CURRENT
+        .try_with(|layout| layout.page("blog"))
+        .unwrap_or(true);
     if terms.is_empty() {
         let empty = if query.context.as_deref() == Some("forum") {
             bytes::Bytes::from_static(br#"{"topics":[],"modules":[],"docs":[]}"#)
         } else {
-            bytes::Bytes::from_static(br#"{"modules":[],"docs":[]}"#)
+            bytes::Bytes::from_static(br#"{"modules":[],"docs":[],"blog":[]}"#)
         };
         return Ok((
             [
@@ -179,7 +183,7 @@ pub(super) async fn suggest_all(
         ));
     }
     let cache_key = format!(
-        "search:all:{locale}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        "search:all:{locale}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         query.context.as_deref().unwrap_or_default(),
         terms.join("|"),
         query.build.as_deref().unwrap_or_default(),
@@ -188,6 +192,7 @@ pub(super) async fn suggest_all(
         preset(&query.preset).unwrap_or_default(),
         docs_enabled,
         forum_enabled,
+        blog_enabled,
         state.cache.catalog_epoch(),
         state.cache.locale_epoch(),
         state.cache.content_epoch(),
@@ -197,7 +202,7 @@ pub(super) async fn suggest_all(
     let payload = state
         .cache
         .get_or_load_search(cache_key, move || async move {
-            let value = suggest_all_uncached(&st, &locale, &query, &terms, docs_enabled, forum_enabled).await?;
+            let value = suggest_all_uncached(&st, &locale, &query, &terms, docs_enabled, forum_enabled, blog_enabled).await?;
             let json = serde_json::to_vec(&value).map_err(anyhow::Error::from)?;
             Ok(bytes::Bytes::from(json))
         })
@@ -218,6 +223,7 @@ async fn suggest_all_uncached(
     terms: &[String],
     docs_enabled: bool,
     forum_enabled: bool,
+    blog_enabled: bool,
 ) -> Result<serde_json::Value, AppError> {
     if query.context.as_deref()==Some("forum") {
         let enabled=forum_enabled;
@@ -235,11 +241,18 @@ async fn suggest_all_uncached(
         }
         return Ok(serde_json::json!({"topics":topics,"modules":[],"docs":[]}));
     }
-    let (modules, mut docs) = tokio::try_join!(
+    let (modules, mut docs, blog) = tokio::try_join!(
         module_results(state, locale, query, terms, 4),
         async {
             if docs_enabled {
                 document_results(state, query, terms, locale).await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        async {
+            if blog_enabled {
+                blog_results(state, terms, locale).await
             } else {
                 Ok(Vec::new())
             }
@@ -265,7 +278,51 @@ async fn suggest_all_uncached(
             "cover_url":module.cover_url, "price":module.price, "compatibility":compatibility,
         })
     }).collect();
-    Ok(serde_json::json!({"modules":modules, "docs":docs}))
+    Ok(serde_json::json!({"modules":modules, "docs":docs, "blog":blog}))
+}
+
+async fn blog_results(
+    state: &AppState,
+    terms: &[String],
+    locale: &str,
+) -> Result<Vec<serde_json::Value>, AppError> {
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<(String, String, String, i32)> = sqlx::query_as(
+        "SELECT p.slug,
+                coalesce(t_req.title, t_src.title) AS title,
+                to_char(p.published_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY') AS date,
+                greatest(1, (char_length(coalesce(t_req.body_html, t_src.content_html)) + 1199) / 1200)::int AS read_minutes
+         FROM blog_posts p
+         JOIN blog_post_translations t_src ON t_src.post_id = p.id AND t_src.lang = p.source_lang
+         LEFT JOIN public_locale_ready t_req ON NOT t_req.on_docs AND t_req.path = '/blog/' || p.slug AND t_req.lang = $2
+         WHERE p.is_published AND p.published_at <= now()
+           AND ($2 = 'ru' OR p.source_lang = $2 OR t_req.lang IS NOT NULL)
+           AND EXISTS (
+               SELECT 1 FROM unnest($1::text[]) q
+               WHERE strpos(lower(coalesce(t_req.title, t_src.title)), q) > 0
+                  OR strpos(lower(coalesce(t_req.summary, t_src.excerpt)), q) > 0
+                  OR word_similarity(q, coalesce(t_req.title, t_src.title)) >= 0.45
+           )
+         ORDER BY p.published_at DESC, p.slug
+         LIMIT 3",
+    )
+    .bind(terms)
+    .bind(locale)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(slug, title, date, read_minutes)| {
+            let url = miropencart_templates::locale::path(locale, &format!("/blog/{slug}"));
+            serde_json::json!({
+                "url": url,
+                "title": title,
+                "module": format!("{date} · {read_minutes} мин"),
+            })
+        })
+        .collect())
 }
 
 async fn query_embedding(

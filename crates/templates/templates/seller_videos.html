@@ -15,8 +15,8 @@
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-2 text-xs">
-      <span class="rounded-md border border-(--border) bg-white px-3 py-1.5 text-slate-700" data-vg-user-ws-state>Live-статус…</span>
-      <span class="rounded-md border border-(--border) bg-slate-50 px-3 py-1.5 font-medium tabular-nums">
+      <span class="rounded-md border border-(--border) bg-white px-3 py-1.5 text-(--ink-secondary)" data-vg-user-ws-state>Live-статус…</span>
+      <span class="rounded-md border border-(--border) bg-(--surface-warm) px-3 py-1.5 font-medium tabular-nums">
         Квота сегодня: {{ used_today }} / {{ daily_quota }} · до {{ max_file_mb }} МиБ
       </span>
     </div>
@@ -93,7 +93,7 @@
         </label>
         <div class="hidden space-y-1.5" data-vg-form-progress-wrap>
           <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200">
-            <div class="h-full bg-blue-600 transition-all duration-150" style="width: 0%" data-vg-form-progress-bar></div>
+            <div class="h-full bg-(--accent) transition-all duration-150" style="width: 0%" data-vg-form-progress-bar></div>
           </div>
           <p class="text-xs text-(--muted)" data-vg-form-progress-label>Загрузка файла на шлюз…</p>
         </div>
@@ -122,7 +122,7 @@
         </form>
       </div>
       {% else %}
-      <form method="post" action="/seller/videos/connect/vk" class="space-y-3 rounded-lg border border-(--border) bg-slate-50/70 p-4">
+      <form method="post" action="/seller/videos/connect/vk" class="space-y-3 rounded-lg border border-(--border) bg-(--surface-warm)/70 p-4">
         <label class="block text-xs">Название канала / сообщества
           <input class="field-input mt-1" name="display_name" maxlength="80" placeholder="Мой канал OpenCart">
         </label>
@@ -139,7 +139,7 @@
       </form>
       {% endif %}
 
-      <div class="rounded-lg border border-slate-200 p-3 text-xs text-(--muted) space-y-1">
+      <div class="rounded-lg border border-(--border) p-3 text-xs text-(--muted) space-y-1">
         <p class="font-semibold text-(--ink)">Как работает пул площадки:</p>
         <p>• Если личный канал не подключён, видео уходит в официальный пул Мир OpenCart в закрытом режиме (карантин).</p>
         <p>• После быстрой проверки модератора ролик автоматически открывается и добавляется в тематический плейлист вашей категории.</p>
@@ -178,7 +178,7 @@
         </div>
 
         <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-          <div class="h-full {% if job.status == "approved" %}bg-emerald-600{% else if job.status == "failed" || job.status == "rejected" %}bg-rose-500{% else %}bg-blue-600{% endif %} transition-all duration-200" style="width: {{ job.progress_pct }}%" data-job-progress-bar></div>
+          <div class="h-full {% if job.status == "approved" %}bg-emerald-600{% else if job.status == "failed" || job.status == "rejected" %}bg-rose-500{% else %}bg-(--accent){% endif %} transition-all duration-200" style="width: {{ job.progress_pct }}%" data-job-progress-bar></div>
         </div>
 
         {% if !job.public_url.is_empty() %}
@@ -192,7 +192,7 @@
         {% endif %}
 
         {% if !job.moderation_note.is_empty() %}
-        <p class="text-xs text-slate-600">Модератор: {{ job.moderation_note }}</p>
+        <p class="text-xs text-(--muted)">Модератор: {{ job.moderation_note }}</p>
         {% endif %}
         {% if !job.last_error.is_empty() %}
         <p class="rounded bg-rose-50 px-3 py-1.5 text-xs text-rose-800">{{ job.last_error }}</p>

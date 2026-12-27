@@ -43,9 +43,9 @@
 <form method="post" class="grid max-w-xl gap-4 py-4">
 <input type="hidden" name="id" value="{{ m.0 }}"><input type="hidden" name="seller" value="{{ m.1 }}">
 <label>Область действия<select class="field-input" name="scope"><option value="module">Только этот модуль</option><option value="author">Все модули автора</option></select></label>
-<label>Стенды RED · Стриж и Lite<select name="lab" class="field-input"><option value="advisory">Рекомендательный</option><option value="off">Без проверок на стендах</option><option value="review">Обязательный · решает автор</option><option value="auto">Обязательный · автоматически</option><option value="pause">Пауза проверок и выпуска</option></select></label>
+<label>Стенды RED · изолированная офлайн-песочница (универсальный профиль + Стриж/Lite)<select name="lab" class="field-input"><option value="advisory">Рекомендательный</option><option value="off">Без проверок на стендах</option><option value="review">Обязательный · решает автор</option><option value="auto">Обязательный · автоматически</option><option value="pause">Пауза проверок и выпуска</option></select></label>
 <label class="rp-check"><input type="checkbox" name="reviewed" value="yes"><span>Разрешить проверенные вручную файлы с вызовом системной команды</span></label>
-<p class="text-sm">Разрешение каждого файла оформляется отдельно ниже. Новый код или другой критический риск остановит выпуск. Для остальных модулей действует только настройка сканера.</p>
+<p class="text-sm">Разрешение каждого файла оформляется отдельно ниже. Новый код или другой критический риск остановит выпуск. Для сторонних модулей используется универсальный офлайн-профиль generic_ocmod (без внешней сети).</p>
 <label>Срок<select name="days" class="field-input"><option value="7">7 дней</option><option value="30">30 дней</option><option value="90">90 дней</option></select></label>
 <label>Основание<input name="reason" class="field-input" required minlength="5" maxlength="320"></label>
 <p class="text-sm">Сохранение заменит предыдущее правило для выбранной области.</p><button name="action" value="save" class="primary-button">Сохранить правило</button>

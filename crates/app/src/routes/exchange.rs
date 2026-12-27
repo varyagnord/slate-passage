@@ -29,7 +29,7 @@ use miropencart_templates::{
     exchange::{
         AdminDisputeView, AdminExchangeTemplate, ExchangeAiBriefPanelTemplate, ExchangeBidView,
         ExchangeDealChatBlockTemplate, ExchangeDealMessageView, ExchangeDealMilestonesBlockTemplate,
-        ExchangeDealTemplate, ExchangeFixedServiceView, ExchangeIndexTemplate,
+        ExchangeDealTemplate, ExchangeFixedServiceView, ExchangeIndexTemplate, ExchangeNewTemplate,
         ExchangeMilestoneView, ExchangeTaskBidsBlockTemplate, ExchangeTaskDetailTemplate,
         ExchangeTaskView, MatchedModuleView, SynergyNodeView,
     },
@@ -46,6 +46,9 @@ pub struct FeedQuery {
     pub from_forum: String,
     pub module: String,
     pub service: String,
+    pub template: String,
+    pub q: String,
+    pub sort: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -156,6 +159,153 @@ pub struct DealMessageForm {
     pub milestone_id: Option<Uuid>,
 }
 
+struct TaskPrefill {
+    category: String,
+    active_template: String,
+    module_slug: String,
+    module_title: String,
+    title: String,
+    summary: String,
+    oc_version: String,
+    budget_min: String,
+    budget_max: String,
+    deadline_days: String,
+}
+
+async fn resolve_task_prefill(state: &AppState, q: &FeedQuery) -> Result<TaskPrefill, AppError> {
+    let mut prefill = TaskPrefill {
+        category: q.category.clone(),
+        active_template: String::new(),
+        module_slug: String::new(),
+        module_title: String::new(),
+        title: String::new(),
+        summary: String::new(),
+        oc_version: String::new(),
+        budget_min: String::new(),
+        budget_max: String::new(),
+        deadline_days: String::new(),
+    };
+
+    let mod_slug = q.module.trim();
+    if !mod_slug.is_empty()
+        && mod_slug.len() <= 80
+        && mod_slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        let found: Option<(String, Vec<String>)> = sqlx::query_as(
+            "SELECT m.title, ARRAY(SELECT coalesce((SELECT b.label FROM cms_builds b WHERE b.code=build LIMIT 1), build) FROM unnest(m.compatible_builds) build) FROM modules m WHERE m.slug=$1 AND m.status='published' AND NOT m.is_demo LIMIT 1",
+        )
+        .bind(mod_slug)
+        .fetch_optional(&state.db)
+        .await?;
+        if let Some((mod_title, builds)) = found {
+            prefill.module_slug = mod_slug.to_owned();
+            prefill.module_title = mod_title.clone();
+            prefill.oc_version = builds.first().cloned().unwrap_or_default();
+            let action_label = if q.service == "adapt" {
+                "Адаптация модуля"
+            } else {
+                "Установка и адаптация модуля"
+            };
+            prefill.title = format!("{action_label} «{mod_title}» под шаблон магазина")
+                .chars()
+                .take(140)
+                .collect();
+            let compat_note = if builds.is_empty() {
+                String::new()
+            } else {
+                format!(" Поддерживаемые сборки: {}.", builds.join(", "))
+            };
+            prefill.summary = format!(
+                "Нужна установка и проверка совместимости модуля «{mod_title}» (/module/{mod_slug}) на магазине OpenCart / ocStore.{compat_note} Задачи: поставить архив без правки ядра, адаптировать вывод под текущий шаблон и проверить работу на тестовой копии."
+            );
+            prefill.budget_min = "3000".to_owned();
+            prefill.budget_max = "6000".to_owned();
+            prefill.deadline_days = "2".to_owned();
+            return Ok(prefill);
+        }
+    }
+
+    match q.template.trim() {
+        "vat5" | "checks" => {
+            prefill.active_template = "vat5".to_owned();
+            prefill.category = "54fz-payments".to_owned();
+            prefill.title = "Проверить ставку НДС в электронном чеке 54-ФЗ".to_owned();
+            prefill.summary = "Сверьте ставку в заказе и в электронном чеке с настройками магазина. Покажите результат на тестовых данных для оплаты и возврата без правки ядра.".to_owned();
+            prefill.oc_version = "ocStore 3".to_owned();
+            prefill.budget_min = "8500".to_owned();
+            prefill.budget_max = "15000".to_owned();
+            prefill.deadline_days = "4".to_owned();
+        }
+        "cwv" | "speed" => {
+            prefill.active_template = "cwv".to_owned();
+            prefill.category = "speed-cwv".to_owned();
+            prefill.title = "Ускорить загрузку каталога на телефоне".to_owned();
+            prefill.summary = "При выборе фильтра товары появляются с задержкой. Найдите причину и сравните время загрузки и LCP до и после изменений на одной категории.".to_owned();
+            prefill.oc_version = "ocStore 3".to_owned();
+            prefill.budget_min = "12000".to_owned();
+            prefill.budget_max = "22000".to_owned();
+            prefill.deadline_days = "6".to_owned();
+        }
+        "1c" => {
+            prefill.active_template = "1c".to_owned();
+            prefill.category = "erp-1c-sync".to_owned();
+            prefill.title = "Настроить обмен заказами и остатками с 1С".to_owned();
+            prefill.summary = "Передавайте новые заказы в 1С, а остатки по складам — в магазин. Покажите на примере, что при повторном обмене заказ не дублируется.".to_owned();
+            prefill.oc_version = "ocStore 3".to_owned();
+            prefill.budget_min = "28000".to_owned();
+            prefill.budget_max = "45000".to_owned();
+            prefill.deadline_days = "12".to_owned();
+        }
+        _ => {}
+    }
+
+    Ok(prefill)
+}
+
+fn extract_initials(name: &str) -> String {
+    let parts: Vec<char> = name
+        .split_whitespace()
+        .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
+        .take(2)
+        .collect();
+    if parts.len() == 2 {
+        parts.into_iter().flat_map(|c| c.to_uppercase()).collect()
+    } else {
+        name.chars()
+            .filter(|c| c.is_alphanumeric())
+            .take(2)
+            .flat_map(|c| c.to_uppercase())
+            .collect()
+    }
+}
+
+fn format_oc_label(raw: &str) -> String {
+    let v = raw.trim();
+    if v.is_empty() || v == "Не указана" {
+        return "Не указана".to_owned();
+    }
+    let lower = v.to_lowercase();
+    if lower.contains("opencart") || lower.contains("ocstore") {
+        v.to_owned()
+    } else {
+        format!("OpenCart {v}")
+    }
+}
+
+fn format_php_label(raw: &str) -> String {
+    let v = raw.trim();
+    if v.is_empty() || v == "Не указана" {
+        return "Не указана".to_owned();
+    }
+    if v.to_lowercase().contains("php") {
+        v.to_owned()
+    } else {
+        format!("PHP {v}")
+    }
+}
+
 pub async fn index(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
@@ -171,79 +321,63 @@ pub async fn index(
     } else {
         false
     };
-
-    let (mut tasks, services) = if settings.enabled { tokio::try_join!(
-        exchange::list_public_tasks(&state, Some(&q.category), viewer_is_pro),
-        exchange::list_fixed_services(&state),
-    )? } else { (vec![],vec![]) };
-
-    // One batch for the feed. Keep shared cached source rows language-neutral.
+    let (mut tasks, services) = if settings.enabled {
+        tokio::try_join!(
+            exchange::list_public_tasks(&state, Some(&q.category), viewer_is_pro),
+            exchange::list_fixed_services(&state),
+        )?
+    } else {
+        (vec![], vec![])
+    };
     if !tasks.is_empty() {
-        let paths: Vec<_> = tasks.iter().map(|t|format!("/exchange/tasks/{}",t.slug)).collect();
-        let rows: Vec<(String,String,String)> = sqlx::query_as(
+        let paths: Vec<_> = tasks.iter().map(|t| format!("/exchange/tasks/{}", t.slug)).collect();
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT path,title,summary FROM public_locale_ready WHERE NOT on_docs AND lang=$1 AND path=ANY($2)"
         ).bind(&lang).bind(&paths).fetch_all(&state.db).await?;
-        let mut copy: std::collections::HashMap<_,_> = rows.into_iter().map(|(p,t,s)|(p,(t,s))).collect();
-        for (task,path) in tasks.iter_mut().zip(paths) {
-            if let Some((title,summary))=copy.remove(&path) {
-                task.title=title;
-                task.summary=summary;
+        let mut copy: std::collections::HashMap<_, _> = rows.into_iter().map(|(p, t, s)| (p, (t, s))).collect();
+        for (task, path) in tasks.iter_mut().zip(paths) {
+            if let Some((title, summary)) = copy.remove(&path) {
+                task.title = title;
+                task.summary = summary;
             }
         }
     }
-    let mut prefill_module_slug = String::new();
-    let mut prefill_module_title = String::new();
-    let mut prefill_title = String::new();
-    let mut prefill_summary = String::new();
-    let mut prefill_oc_version = String::new();
-    let mod_slug = q.module.trim();
-    if !mod_slug.is_empty()
-        && mod_slug.len() <= 80
-        && mod_slug
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        let found: Option<(String, Vec<String>)> = sqlx::query_as(
-            "SELECT m.title, ARRAY(SELECT coalesce((SELECT b.label FROM cms_builds b WHERE b.code=build LIMIT 1), build) FROM unnest(m.compatible_builds) build) FROM modules m WHERE m.slug=$1 AND m.status='published' AND NOT m.is_demo LIMIT 1",
-        )
-        .bind(mod_slug)
-        .fetch_optional(&state.db)
-        .await?;
-        if let Some((mod_title, builds)) = found {
-            prefill_module_slug = mod_slug.to_owned();
-            prefill_module_title = mod_title.clone();
-            prefill_oc_version = builds.first().cloned().unwrap_or_default();
-            let action_label = if q.service == "adapt" {
-                "Адаптация модуля"
-            } else {
-                "Установка и адаптация модуля"
-            };
-            prefill_title = format!("{action_label} «{mod_title}» под шаблон магазина")
-                .chars()
-                .take(140)
-                .collect();
-            let compat_note = if builds.is_empty() {
-                String::new()
-            } else {
-                format!(" Поддерживаемые сборки: {}.", builds.join(", "))
-            };
-            prefill_summary = format!(
-                "Нужна установка и проверка совместимости модуля «{mod_title}» (/module/{mod_slug}) на магазине OpenCart / ocStore.{compat_note} Задачи: поставить архив без правки ядра, адаптировать вывод под текущий шаблон и проверить работу на тестовой копии."
-            );
-        }
+    let total_tasks_count = tasks.len();
+    let query_norm = q.q.trim().to_lowercase();
+    if !query_norm.is_empty() {
+        tasks.retain(|t| {
+            t.title.to_lowercase().contains(&query_norm)
+                || t.summary.to_lowercase().contains(&query_norm)
+                || t.oc_version.to_lowercase().contains(&query_norm)
+                || t.php_version.to_lowercase().contains(&query_norm)
+                || t.buyer_name.to_lowercase().contains(&query_norm)
+        });
     }
+    match q.sort.trim() {
+        "fewest_bids" => tasks.sort_by_key(|t| t.bids_count),
+        "budget_desc" => tasks.sort_by(|a, b| b.budget_max_kopecks.cmp(&a.budget_max_kopecks)),
+        _ => {}
+    }
+    let prefill = resolve_task_prefill(&state, &q).await?;
     let tpl = ExchangeIndexTemplate {
         lang,
         enabled: settings.enabled,
         suggest: settings.ai_brief_enabled,
         b2b: settings.allow_b2b_nominal_escrow,
         active_category: q.category,
+        active_query: q.q.trim().to_owned(),
+        active_sort: match q.sort.trim() {
+            "fewest_bids" => "fewest_bids".to_owned(),
+            "budget_desc" => "budget_desc".to_owned(),
+            _ => "default".to_owned(),
+        },
+        total_tasks_count,
         from_forum_slug: q.from_forum,
-        prefill_module_slug,
-        prefill_module_title,
-        prefill_title,
-        prefill_summary,
-        prefill_oc_version,
+        prefill_module_slug: prefill.module_slug,
+        prefill_module_title: prefill.module_title,
+        prefill_title: prefill.title,
+        prefill_summary: prefill.summary,
+        prefill_oc_version: prefill.oc_version,
         signed_in: viewer.is_some(),
         viewer_is_pro,
         fee_standard_pct: (settings.fee_standard_bps as f64 / 100.0).to_string().replace(".", ","),
@@ -255,10 +389,12 @@ pub async fn index(
                 slug: t.slug,
                 title: t.title,
                 summary: t.summary,
-                buyer_photo:t.buyer_photo, buyer_name: t.buyer_name,
+                buyer_photo: t.buyer_photo,
+                buyer_name: t.buyer_name.clone(),
+                buyer_initials: extract_initials(&t.buyer_name),
                 category: t.category,
-                oc_version: t.oc_version,
-                php_version: t.php_version,
+                oc_version: format_oc_label(&t.oc_version),
+                php_version: format_php_label(&t.php_version),
                 theme_name: t.theme_name,
                 budget_min: Kopecks(t.budget_min_kopecks).to_string(),
                 budget_max: Kopecks(t.budget_max_kopecks).to_string(),
@@ -277,7 +413,9 @@ pub async fn index(
                 slug: s.slug,
                 module_slug: s.module_slug,
                 module_title: s.module_title,
-                author_photo:s.author_photo, author_name: s.author_name,
+                author_photo: s.author_photo,
+                author_name: s.author_name.clone(),
+                author_initials: extract_initials(&s.author_name),
                 title: s.title,
                 description: s.description,
                 oc_versions: s.oc_versions,
@@ -287,6 +425,47 @@ pub async fn index(
                 orders_count: s.orders_count,
             })
             .collect(),
+    };
+    Ok(HtmlTemplate(tpl))
+}
+
+pub async fn new_task_page(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Query(q): Query<FeedQuery>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, AppError> {
+    let (settings, viewer) = tokio::try_join!(
+        exchange::load_settings_cached(&state),
+        customer::current(&state, &headers),
+    )?;
+    let viewer_is_pro = if let Some(u) = viewer.as_ref() {
+        exchange::is_pro_executor_cached(&state, u.id).await?
+    } else {
+        false
+    };
+    let prefill = resolve_task_prefill(&state, &q).await?;
+    let tpl = ExchangeNewTemplate {
+        lang,
+        enabled: settings.enabled,
+        suggest: settings.ai_brief_enabled,
+        b2b: settings.allow_b2b_nominal_escrow,
+        active_category: prefill.category,
+        active_template: prefill.active_template,
+        from_forum_slug: q.from_forum,
+        prefill_module_slug: prefill.module_slug,
+        prefill_module_title: prefill.module_title,
+        prefill_title: prefill.title,
+        prefill_summary: prefill.summary,
+        prefill_oc_version: prefill.oc_version,
+        prefill_budget_min: prefill.budget_min,
+        prefill_budget_max: prefill.budget_max,
+        prefill_deadline_days: prefill.deadline_days,
+        signed_in: viewer.is_some(),
+        viewer_is_pro,
+        fee_standard_pct: (settings.fee_standard_bps as f64 / 100.0).to_string().replace(".", ","),
+        fee_pro_pct: (settings.fee_pro_bps as f64 / 100.0).to_string().replace(".", ","),
+        fee_friendly_pct: (settings.fee_friendly_bps as f64 / 100.0).to_string().replace(".", ","),
     };
     Ok(HtmlTemplate(tpl))
 }
@@ -662,7 +841,7 @@ pub async fn task_detail(
         brief: task.brief,
         pages: if allowed_pages { (1..=task.page_count).collect() } else { Vec::new() },
         summary: task.summary,
-        buyer_photo:task.buyer_photo, buyer_name: task.buyer_name,
+        buyer_photo:task.buyer_photo, buyer_initials: extract_initials(&task.buyer_name), buyer_name: task.buyer_name,
         category: task.category,
         oc_version: task.oc_version,
         php_version: task.php_version,
@@ -887,7 +1066,7 @@ pub async fn deal_room(
         deal_id: deal.id.to_string(),
         deal_number: deal.deal_number,
         title: deal.title,
-        buyer_photo:deal.buyer_photo, buyer_name: deal.buyer_name,
+        buyer_photo:deal.buyer_photo, buyer_initials: extract_initials(&deal.buyer_name), buyer_name: deal.buyer_name,
         executor_photo:deal.executor_photo, executor_name: deal.executor_name,
         is_buyer: user.id == deal.buyer_id,
         is_executor: user.id == deal.executor_id,

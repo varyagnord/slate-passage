@@ -395,18 +395,52 @@ async fn submit(
     }
     let rendered = validate(&mut tx, &t, &b, true).await?;
     let protected = matches!(c.slug.as_str(), "strizh" | "strizh-lite");
+    let lab_profile = match c.slug.as_str() {
+        "strizh" => "strizh",
+        "strizh-lite" => "strizh_lite",
+        _ => "generic_ocmod",
+    };
+    let evidence_tier = if protected { "verified_deep" } else { "generic_smoke" };
     let mode: String = sqlx::query_scalar("SELECT release_lab_mode($1)")
         .bind(module).fetch_one(&mut *tx).await?;
-    if prepare || (protected && matches!(mode.as_str(), "advisory" | "off")) {
+    let mut queued_candidate_id: Option<Uuid> = None;
+    if prepare || mode != "off" {
+        // Per-author fairness quota: max 3 new lab candidates per hour for non-protected third-party modules
         if !protected {
-            return Err(invalid());
+            let recent_count: i64 = sqlx::query_scalar(
+                "SELECT count(*)::bigint FROM release_candidates WHERE seller_id=$1 AND created_at >= now() - interval '1 hour'",
+            )
+            .bind(t.seller_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if recent_count >= 3 {
+                return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "lab_rate_limited"));
+            }
         }
+        let priority: i16 = sqlx::query_scalar(
+            "SELECT CASE WHEN status='published' THEN 10::smallint ELSE 0::smallint END FROM modules WHERE id=$1",
+        )
+        .bind(module)
+        .fetch_one(&mut *tx)
+        .await?;
         let (id,phase):(Uuid,String)=sqlx::query_as(
-        "INSERT INTO release_candidates(module_id,seller_id,version,previous_version,revision,request_hash,manifest,required_reviews)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(module_id,version,request_hash,revision)
-         DO UPDATE SET required_reviews=EXCLUDED.required_reviews RETURNING id,state")
+        "INSERT INTO release_candidates(module_id,seller_id,version,previous_version,revision,request_hash,manifest,required_reviews,lab_profile,evidence_tier,priority)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(module_id,version,request_hash,revision)
+         DO UPDATE SET required_reviews=EXCLUDED.required_reviews,lab_profile=EXCLUDED.lab_profile,evidence_tier=EXCLUDED.evidence_tier,priority=GREATEST(release_candidates.priority,EXCLUDED.priority)
+         RETURNING id,state")
           .bind(module).bind(t.seller_id).bind(&version).bind(&c.current_version).bind(c.revision)
-          .bind(hash.as_slice()).bind(json!(&b)).bind(&required_reviews).fetch_one(&mut *tx).await?;
+          .bind(hash.as_slice()).bind(json!(&b)).bind(&required_reviews).bind(lab_profile).bind(evidence_tier).bind(priority)
+          .fetch_one(&mut *tx).await?;
+        // Auto-supersede older queued candidates of the same module so RED runs only the freshest build
+        sqlx::query(
+            "UPDATE release_candidates SET superseded_by=$2, state='reverted'
+             WHERE module_id=$1 AND seller_id=$3 AND id<>$2 AND state='queued' AND background IS NULL AND superseded_by IS NULL",
+        )
+        .bind(module)
+        .bind(id)
+        .bind(t.seller_id)
+        .execute(&mut *tx)
+        .await?;
         for archive in &archives {
             let variant = if archive.label == "OpenCart 4.x" {
                 "oc4"
@@ -416,15 +450,17 @@ async fn submit(
             sqlx::query("INSERT INTO release_inputs(candidate_id,variant,filename,sha,content) VALUES ($1,$2,$3,encode(sha256($4),'hex'),$4) ON CONFLICT DO NOTHING")
             .bind(id).bind(variant).bind(&archive.filename).bind(archive.bytes.as_ref()).execute(&mut *tx).await?;
         }
+        queued_candidate_id = Some(id);
         if prepare {
             tx.commit().await?;
             return Ok(respond(
                 StatusCode::ACCEPTED,
-                json!({"id":id,"state":phase,"lab_mode":mode}),
+                json!({"id":id,"state":phase,"lab_mode":mode,"lab_profile":lab_profile,"evidence_tier":evidence_tier}),
             ));
         }
     }
-    let candidate: Option<Uuid> = if protected {
+    let require_gate = protected || matches!(mode.as_str(), "review" | "auto" | "pause");
+    let candidate: Option<Uuid> = if require_gate {
         let id:Uuid=sqlx::query_scalar("SELECT id FROM release_candidates WHERE module_id=$1 AND seller_id=$2 AND version=$3 AND revision=$4 AND request_hash=$5 AND previous_version=$6
         AND id IN (SELECT id FROM publishable_release_candidates) FOR UPDATE")
             .bind(module).bind(t.seller_id).bind(&version).bind(c.revision).bind(hash.as_slice()).bind(&c.current_version)
@@ -436,6 +472,13 @@ async fn submit(
         let old = pages(&mut tx, module, true).await?;
         sqlx::query("UPDATE release_candidates SET before_docs=$2,before_changelog=(SELECT changelog_md FROM modules WHERE id=$3) WHERE id=$1")
             .bind(id).bind(old).bind(module).execute(&mut *tx).await?;
+        Some(id)
+    } else if let Some(id) = queued_candidate_id {
+        // Advisory background run for third-party OCMOD modules: publish immediately, RED verifies asynchronously
+        sqlx::query("UPDATE release_candidates SET background='queued' WHERE id=$1 AND background IS NULL")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         Some(id)
     } else {
         None

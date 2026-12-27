@@ -75,25 +75,39 @@
 </head>
 <body{% if !page.signed_in && !page.on_docs %} data-public-replay{% endif %}{% if page.signed_in && !page.on_docs %} data-user-signed-in="1"{% endif %} class="antialiased selection:bg-[#E9E7DF] selection:text-(--accent)">
   <div id="hx-top-progress" class="hx-top-progress" aria-hidden="true"></div>
-  <header class="site-header sticky top-0 z-30 border-b border-(--border) bg-white" data-site-header>
+  {% let is_checkout_flow = !page.on_docs && (page.route == "/cart" || page.route.starts_with("/checkout/")) %}
+  <header class="site-header sticky top-0 z-30 border-b border-(--border) bg-white{% if is_checkout_flow %} site-header--checkout{% endif %}" data-site-header>
     <div class="header-inner mx-auto flex min-h-16 max-w-7xl items-center gap-2 px-4 sm:gap-4 sm:px-6">
       <a href="{{ marketplace }}{{ ""|locale_prefix }}/" data-site-home class="header-brand mr-auto inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md text-lg font-extrabold tracking-tight whitespace-nowrap text-(--ink) focus-visible:outline-2 focus-visible:outline-(--accent) md:mr-0 lg:text-xl">
         {% let mark = ""|brand_mark %}
         <span aria-hidden="true" class="brand-mark{% if mark.1 %} brand-tint{% endif %}">{% if mark.0.is_empty() %}{{ ""|planet|safe }}{% else %}<img src="{{ mark.0 }}" width="38" height="38" alt="">{% endif %}</span>
         <span class="brand-wordmark max-sm:sr-only" lang="ru">Мир OpenCart</span>
       </a>
+      {% if is_checkout_flow %}
+      <p class="checkout-trust-note hidden md:inline-flex">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+        <span>{{ "Защищённая оплата · Чек 54-ФЗ"|tr }}</span>
+      </p>
+      {% else %}
       <div class="header-nav-inline hidden min-w-0 lg:flex">{{ site_nav(marketplace, true) }}</div>
-      <div data-header-search class="header-search-slot hidden min-w-0 flex-1 md:block">{{ finder::module_search(marketplace, "header-module-search", true) }}</div>
-      <details data-site-menu class="shrink-0 md:ms-auto xl:hidden">
+      <div data-header-search class="header-search-slot">
+        <button type="button" data-search-open class="header-search-trigger" aria-label="{{ "Открыть поиск по модулям, документации и блогу"|tr }}" aria-haspopup="dialog" aria-controls="site-search-palette">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <span class="header-search-trigger-label">{{ "Поиск"|tr }}</span>
+          <kbd class="header-search-trigger-kbd" aria-hidden="true">/</kbd>
+        </button>
+      </div>
+      <details data-site-menu class="shrink-0 lg:hidden">
         <summary class="flex min-h-11 cursor-pointer list-none items-center rounded-md px-2 text-sm font-medium whitespace-nowrap text-(--ink-secondary) hover:text-(--accent) focus-visible:outline-2 focus-visible:outline-(--accent) [&::-webkit-details-marker]:hidden">{{ "Меню"|tr }}</summary>
         <div class="absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] space-y-3 overflow-y-auto border-y border-(--border) bg-white px-4 py-4 shadow-lg sm:px-6">
           <div class="md:hidden">{{ finder::module_search(marketplace, "menu-module-search", false) }}</div>
           {{ site_nav(marketplace, false) }}
         </div>
       </details>
+      {% endif %}
       <div class="header-actions flex shrink-0 items-center gap-1">
         {% if page.signed_in && !page.on_docs %}
-        <details class="notif-bell-wrap" data-notif-bell hx-get="/api/v1/notifications/panel" hx-trigger="toggle[this.open]" hx-target="#notif-bell-body" hx-swap="innerHTML">
+        <details class="notif-bell-wrap" data-notif-bell hx-get="/api/v1/notifications/panel" hx-trigger="toggle[this.open]" hx-target="#notif-bell-body" hx-swap="innerMorph transition:true" hx-sync="this:replace">
           <summary class="notif-bell-trigger" aria-label="{{ "Уведомления"|tr }}">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
             <span id="bell-unread-badge" class="live-counter-badge" data-live-counter="inbox" hidden>0</span>
@@ -246,16 +260,16 @@
         <a class="mt-1 inline-block hover:underline" href="{{ marketplace }}{{ ""|locale_prefix }}/legal/offer" lang="ru">Реквизиты и адрес продавца</a>
         <div class="mt-4 pt-4 border-t border-(--border) space-y-2">
           <p class="text-xs font-bold text-(--ink)">{{ "Новости площадки и дайджест блога"|tr }}</p>
-          <form method="post" action="/newsletter/subscribe" hx-post="/newsletter/subscribe" hx-swap="outerHTML" class="flex flex-wrap items-center gap-2">
+          <form method="post" action="/newsletter/subscribe" hx-post="/newsletter/subscribe" hx-swap="outerMorph transition:true" hx-disable="find button" hx-sync="this:drop" class="flex flex-wrap items-center gap-2">
             <input type="hidden" name="source_surface" value="footer">
             <input type="hidden" name="topic_digest_blog" value="1">
             <input type="hidden" name="topic_site_news" value="1">
             <input type="text" name="website" value="" tabindex="-1" autocomplete="off" aria-hidden="true" class="hidden">
-            <label class="sr-only" for="nl-footer-email">E-mail для новостей</label>
+            <label class="sr-only" for="nl-footer-email">{{ "E-mail для новостей"|tr }}</label>
             <input id="nl-footer-email" type="email" name="email" required placeholder="name@shop.ru" class="field-input flex-1 min-w-[160px] bg-white text-xs py-1.5">
             <button type="submit" class="rounded-lg bg-(--accent) px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90">{{ "Подписаться"|tr }}</button>
           </form>
-          <p class="text-[11px] text-(--muted)">1 письмо в неделю · отписка в 1 клик (152-ФЗ / 38-ФЗ)</p>
+          <p class="text-[11px] text-(--muted)">{{ "1 письмо в неделю · отписка в 1 клик (152-ФЗ / 38-ФЗ)"|tr }}</p>
         </div>
       </div>
       <div><h2>{{ "Каталог"|tr }}</h2>
@@ -300,7 +314,7 @@
     </div>
   </footer>
   {% if !page.vitals_group().is_empty() %}
-  <aside class="consent-bar" data-consent-bar hidden role="region" aria-label="{{ "Настройки аналитики"|tr }}">
+  <aside class="consent-bar" data-consent-bar hidden role="region" aria-label="{{ "Настройки аналитики"|tr }}">    <img src="{{ "/static/brand/cookie-badge.avif"|asset }}" alt="" width="48" height="48" loading="lazy" class="consent-bar-cookie">
     <p class="consent-bar-text">{{ "Мы используем Яндекс Метрику для анализа посещений и заказов. Вы можете изменить выбор в подвале сайта."|tr }} <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/privacy" class="underline hover:text-(--accent)">{{ "Политика ПДн (152-ФЗ)"|tr }}</a></p>
     <form method="post" action="/api/v1/promotion/choice" data-consent-form class="consent-bar-actions">
       <input type="hidden" name="back" value="{{ page.canonical }}">
@@ -308,6 +322,29 @@
       <button type="submit" name="analytics" value="no" class="consent-bar-decline">{{ "Отключить аналитику"|tr }}</button>
     </form>
   </aside>
+  {% endif %}
+  {% if !is_checkout_flow %}
+  <dialog id="site-search-palette" class="search-palette" data-search-palette aria-label="{{ "Поиск по площадке"|tr }}">
+    <div class="search-palette-shell">
+      <div class="search-palette-head">
+        <span class="search-palette-eyebrow">{{ "Модули · Документация · Блог"|tr }}</span>
+        <button type="button" class="search-palette-close" data-search-palette-close aria-label="{{ "Закрыть поиск"|tr }}">
+          <kbd aria-hidden="true">Esc</kbd>
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+      <div class="search-palette-body">
+        {{ finder::module_search(marketplace, "palette-module-search", true) }}
+      </div>
+      <nav class="search-palette-quick" aria-label="{{ "Быстрые переходы"|tr }}">
+        <a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog" hx-preload="mousedown">{{ "Каталог модулей"|tr }}</a>
+        <a href="{{ page.docs_origin }}{{ ""|locale_prefix }}/">{{ "Документация"|tr }}</a>
+        <a href="{{ marketplace }}{{ ""|locale_prefix }}/blog" hx-preload="mousedown">{{ "Блог"|tr }}</a>
+        <a href="{{ marketplace }}{{ ""|locale_prefix }}/news" hx-preload="mousedown">{{ "Новости"|tr }}</a>
+        <a href="{{ marketplace }}{{ ""|locale_prefix }}/exchange" hx-preload="mousedown">{{ "Биржа"|tr }}</a>
+      </nav>
+    </div>
+  </dialog>
   {% endif %}
   <div id="live-toast-stack" class="live-toast-stack" aria-live="polite" aria-atomic="true"></div>
 <script defer src="{{ "/static/js/locale-live.js"|asset }}"></script>

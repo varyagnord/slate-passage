@@ -1,5 +1,7 @@
 #[path = "seller_bundle.rs"]
 pub(super) mod bundle;
+#[path = "seller_gallery_api.rs"]
+pub(super) mod gallery;
 use axum::{
     Json,
     body::Bytes,
@@ -110,6 +112,11 @@ struct Card {
     category_id: Uuid,
     price_kopecks: i64,
     video_url: String,
+    card_cover: String,
+    gallery_count: i64,
+    changelog_md: String,
+    search_title: String,
+    search_description: String,
     current_version: String,
     status: String,
     revision: i64,
@@ -118,9 +125,17 @@ struct Card {
 async fn card(tx: &mut DbTx<'_>, token: &Token, lock: bool) -> Result<Card> {
     let source = "SELECT m.id,m.slug,m.title,m.short_summary AS summary,m.description_html,m.category_id,m.price_kopecks,
             coalesce(jsonb_path_query_first(m.gallery_media,'$[*] ? (@.type == \"embed\").source_url') #>> '{}','') AS video_url,
-            m.current_version,m.status,m.edit_revision AS revision FROM modules m WHERE id=$1 AND seller_id=$2";
+            coalesce(jsonb_path_query_first(m.gallery_media,'$[*] ? (@.type == \"card_cover\").url') #>> '{}', m.cover_url, '') AS card_cover,
+            (SELECT count(*) FROM jsonb_array_elements(m.gallery_media) elem WHERE elem->>'type'='image') AS gallery_count,
+            m.changelog_md,
+            coalesce(e.search_title, '') AS search_title,
+            coalesce(e.search_description, '') AS search_description,
+            m.current_version,m.status,m.edit_revision AS revision
+            FROM modules m
+            LEFT JOIN module_editorial e ON e.module_id=m.id AND e.lang=m.source_lang
+            WHERE m.id=$1 AND m.seller_id=$2";
     let query = if lock {
-        format!("{source} FOR UPDATE")
+        format!("{source} FOR UPDATE OF m")
     } else {
         source.to_owned()
     };
@@ -165,14 +180,17 @@ struct Changes {
     category_id: Option<Uuid>,
     price_kopecks: Option<i64>,
     video_url: Option<String>,
+    changelog_md: Option<String>,
+    search_title: Option<String>,
+    search_description: Option<String>,
     make_current: Option<bool>,
 }
 
 impl Changes {
     fn apply(self, current: Card) -> ProductForm {
         ProductForm {
-            changelog_md: None,
-            specs:None,
+            changelog_md: self.changelog_md,
+            specs: None,
             extra_categories: None,
             slug: current.slug,
             title: self.title.unwrap_or(current.title),
@@ -181,11 +199,12 @@ impl Changes {
             category_id: self.category_id.unwrap_or(current.category_id),
             price: seller_products::rubles(self.price_kopecks.unwrap_or(current.price_kopecks)),
             video_url: self.video_url,
-            search_title: None,
-            search_description: None,
+            search_title: self.search_title,
+            search_description: self.search_description,
             faq: None,
             featured: None,
             test_copy: None,
+            demand_topics: None,
         }
     }
 }

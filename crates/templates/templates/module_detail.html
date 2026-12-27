@@ -15,7 +15,7 @@
     <h1{% if software %} itemprop="name"{% endif %} class="text-3xl font-bold tracking-tight text-(--ink) sm:text-4xl">{{ title }}</h1>
     <p class="mt-3 max-w-3xl text-base leading-relaxed text-(--ink-secondary)">{{ summary }}</p>
     <p class="mt-3 text-sm text-(--muted)">
-      {% if !photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ photo }}?w=32" srcset="/photos/{{ photo }}?w=64 2x" width="30" height="30">{% endif %}{% if !author_slug.is_empty() %}<a class="font-medium text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/authors/{{ author_slug }}" hx-preload="mousedown">{{ author_name }}</a>{% else %}{{ author_name }}{% endif %} · <span class="tabular-nums">v<span>{{ version }}</span></span>{% if !is_demo %}{% if reviews_count > 0 %} · <span class="tabular-nums">★ {{ rating }} ({{ reviews_count }})</span>{% endif %}{% if !seller_response_label.is_empty() %} · <span class="tabular-nums" title="Среднее время ответа автора в поддержке">Ответ {{ seller_response_label }}</span>{% endif %}{% endif %}
+      {% if !photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ photo }}?w=32" srcset="/photos/{{ photo }}?w=64 2x" width="30" height="30">{% endif %}{% if !author_slug.is_empty() %}<a class="font-medium text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/authors/{{ author_slug }}" hx-preload="mousedown">{{ author_name }}</a>{% else %}{{ author_name }}{% endif %} · <span class="tabular-nums">v<span>{{ version }}</span></span>{% if !is_demo %}{% if reviews_count > 0 %} · <span class="tabular-nums">★ {{ rating }} ({{ reviews_count }})</span>{% endif %}{% if !seller_response_label.is_empty() %} · <span class="tabular-nums" title="{{ "Среднее время ответа автора в поддержке"|tr }}">{{ "Ответ"|tr }} {{ seller_response_label }}</span>{% endif %}{% endif %}
     </p>
     {% if !compatibility.is_empty() %}
     <p class="mt-2 text-sm text-(--muted)">{{ compatibility }}</p>
@@ -101,6 +101,15 @@
         </div>
       </section>
       {% endif %}
+      {% if !lab_badge_label.is_empty() %}
+      <section class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs space-y-1.5" data-lab-tier="{{ lab_badge_tier }}">
+        <p class="font-semibold text-emerald-900">✓ {{ lab_badge_label|tr }}</p>
+        <p class="text-emerald-800">{{ "Изолированный офлайн-стенд без доступа во внешнюю сеть."|tr }}</p>
+        {% if !lab_verified_matrix.is_empty() %}
+        <ul class="flex flex-wrap gap-1.5 pt-0.5">{% for item in lab_verified_matrix %}<li class="rounded border border-emerald-200 bg-white px-2 py-0.5 font-mono text-[11px] text-emerald-900">{{ item }}</li>{% endfor %}</ul>
+        {% endif %}
+      </section>
+      {% endif %}
       {% if !downloads.is_empty() %}
       <section id="downloads" class="space-y-2 border-t border-(--border) pt-3">
         <h2 class="font-semibold">{{ "Скачать файлы"|tr }}</h2>
@@ -122,7 +131,7 @@
       <div class="border-t border-(--border) pt-4 space-y-2">
         <p class="text-sm font-semibold text-(--ink)">{{ "Установка и доработка"|tr }}</p>
         <p class="text-xs leading-relaxed text-(--muted)">{{ "Установка оплачивается отдельно. Согласуйте цену и срок с исполнителем."|tr }}</p>
-        <a href="{{ ""|locale_prefix }}/exchange?module={{ slug }}&service=install#new-task" rel="nofollow" hx-preload="mousedown" class="flex min-h-11 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-center text-sm font-semibold text-(--accent) hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Создать задачу"|tr }}</a>
+        <a href="{{ ""|locale_prefix }}/exchange/new?module={{ slug }}&amp;service=install" rel="nofollow" hx-preload="mousedown" class="flex min-h-11 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-center text-sm font-semibold text-(--accent) hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Создать задачу"|tr }}</a>
       </div>
       {% endif %}
     </section>
@@ -237,8 +246,8 @@
       {% if !relations.is_empty() %}
       <h3 class="mt-4 font-bold">{{ "Совместная работа модулей"|tr }}</h3>
       <ul class="mt-2 space-y-2">{% for (slug,title,kind,note) in relations %}<li>
-        {% if kind=="requires" %}{{ "Требуется"|tr }}{% else if kind=="conflicts_with" %}{{ "Несовместим с"|tr }}{% else if kind=="indirect" %}{{ "Требуется через зависимость"|tr }}{% else %}{{ "Работает вместе с"|tr }}{% endif %}
-        <a class="admin-link" href="/module/{{ slug }}" hx-preload="mousedown">{{ title }}</a>{% if !note.is_empty() %} · {{ note }}{% endif %}
+        {% if kind=="suggested" %}{{ "Похожие решения"|tr }}{% else if kind=="requires" %}{{ "Требуется"|tr }}{% else if kind=="conflicts_with" %}{{ "Несовместим с"|tr }}{% else if kind=="indirect" %}{{ "Требуется через зависимость"|tr }}{% else %}{{ "Работает вместе с"|tr }}{% endif %}
+        <a class="admin-link" href="{{ ""|locale_prefix }}/module/{{ slug }}" hx-preload="mousedown">{{ title }}</a>{% if !note.is_empty() %} · {{ note }}{% endif %}
       </li>{% endfor %}</ul>{% endif %}
     </section>
     {% endif %}

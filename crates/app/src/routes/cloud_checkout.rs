@@ -435,6 +435,29 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
         if card_test || policy.scope=="smoke" || super::mspos::mode(&mut tx,&state).await?!="mspos" {return Err(AppError::Forbidden)}
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(buyer.id.to_string()).execute(&mut *tx).await?;
     }
+    // A common lock order for overlapping multi-seller baskets avoids deadlocks and
+    // permits concurrent customers to wait for the preceding reservation, not retry.
+    {
+        let slugs: Vec<&str> = lines.iter().map(|(slug,_)| slug.as_str()).collect();
+        sqlx::query("WITH keys AS MATERIALIZED (
+            SELECT DISTINCT hashtextextended('miro_promo_zero:' || p.seller_id::text || ':' ||
+                CASE WHEN p.promo_zero_scope='per_module' THEN m.id::text ELSE 'all' END,44) AS k
+            FROM modules m JOIN author_launch_program p ON p.seller_id=m.seller_id
+            WHERE m.slug=ANY($1::text[]) AND p.status='active' AND p.promo_zero_scope<>'disabled'
+            ORDER BY k)
+            SELECT pg_advisory_xact_lock(k) FROM keys ORDER BY k")
+            .bind(slugs).execute(&mut *tx).await?;
+    }
+    let raw_direct_ref = headers.get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.split(';').find_map(|pair| {
+            let (name,value) = pair.trim().split_once('=')?;
+            (name=="miro_author_ref" && value.len()<=150).then_some(value)
+        })).unwrap_or_default();
+    let direct_key: Option<Vec<u8>> = if raw_direct_ref.is_empty() { None } else {
+        Some(sqlx::query_scalar("SELECT referral_cookie_key FROM author_fee_policy WHERE singleton")
+            .fetch_one(&mut *tx).await?)
+    };
     for (pos,(slug,form)) in lines.into_iter().enumerate(){
     if form.request_id!=request_id || basket && (form.payment_method!="card" || form.quantity!=1 || !form.promo.is_empty()){return Err(AppError::Forbidden)}
     let method = match form.payment_method.as_str() {
@@ -644,46 +667,114 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
     if npd && (sale_legal_model != "agent" || product.direct_seller) {
         return Err(not_available());
     }
-    let (fee_bps, schedule_id): (i16, Option<Uuid>) = if let Some(bps) = fixed_sale_fee(&sale_legal_model, product.staff_fee_bps) {
-        (bps, None)
-    } else if let Some(custom_bps) = product.custom_commission_bps {
-        let base_bps = custom_bps.clamp(0, 5000);
-        let total_bps = if sale_legal_model == "sublicense_platform" {
-            base_bps.saturating_add(fiscal_cfg.sublicense_extra_fee_bps).min(5000)
-        } else {
-            base_bps
-        };
-        (total_bps, None)
+    let direct_ref_code = direct_key.as_ref()
+        .and_then(|key| verify_author_cookie(key,product.seller_id,raw_direct_ref,time::OffsetDateTime::now_utc().unix_timestamp()))
+        .unwrap_or_default();
+
+    // A site-wide coupon or an administrator's promotion is not seller attribution.
+    let own_promo = if let Some(promo) = quote.promo {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM module_promo_codes WHERE id=$1 AND module_id=$2 AND created_by=$3)"
+        ).bind(promo).bind(product.id).bind(product.seller_id).fetch_one(&mut *tx).await?
+    } else { false };
+    let direct_link = !direct_ref_code.is_empty();
+    let is_direct_author_traffic = own_promo || direct_link;
+    let mut partner_cap_bps: i16 = 5000;
+    let (fee_bps, schedule_id, commission_reason): (i16, Option<Uuid>, String) = if let Some(bps) = fixed_sale_fee(&sale_legal_model, product.staff_fee_bps) {
+        (bps, None, "fixed_platform_model".to_owned())
     } else {
-        let sched: Option<(Uuid, i16)> = sqlx::query_as(
-            "SELECT id, fee_bps
-             FROM commission_schedules
-             WHERE effective_period @> now()
-               AND (
-                 (scope_kind = 'module' AND scope_id = $1) OR
-                 (scope_kind = 'seller' AND scope_id = $2) OR
-                 (scope_kind = 'category' AND scope_id = $3) OR
-                 scope_kind = 'global'
-               )
-             ORDER BY scope_priority ASC
-             LIMIT 1",
-        )
-        .bind(product.id)
-        .bind(product.seller_id)
-        .bind(product.category_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let (sched_id, base_bps) = match sched {
-            Some((id, bps)) => (Some(id), bps),
-            None => (None, fiscal_cfg.default_agent_fee_bps.clamp(0, 5000)),
-        };
+        // 1. Baseline from custom module override or active commission_schedules
+        let (mut best_bps, mut best_sched, mut best_reason): (i16, Option<Uuid>, String) =
+            if let Some(custom_bps) = product.custom_commission_bps {
+                (custom_bps.clamp(0, 5000), None, "custom_module_rate".to_owned())
+            } else {
+                let sched: Option<(Uuid, i16)> = sqlx::query_as(
+                    "SELECT id, fee_bps
+                     FROM live_commission_schedules
+                     WHERE effective_period @> now()
+                       AND (
+                         (scope_kind = 'module' AND scope_id = $1) OR
+                         (scope_kind = 'seller' AND scope_id = $2) OR
+                         (scope_kind = 'category' AND scope_id = $3) OR
+                         scope_kind = 'global'
+                       )
+                     ORDER BY scope_priority ASC
+                     LIMIT 1",
+                )
+                .bind(product.id)
+                .bind(product.seller_id)
+                .bind(product.category_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                match sched {
+                    Some((id, bps)) => (bps.clamp(0, 5000), Some(id), "commission_schedule".to_owned()),
+                    None => (fiscal_cfg.default_agent_fee_bps.clamp(0, 5000), None, "base_tariff".to_owned()),
+                }
+            };
+
+        let (scope,sales_limit,gmv_cap,direct_rate,window_open,cap): (String,i32,i64,i16,bool,i16) = sqlx::query_as(
+            "SELECT coalesce(p.promo_zero_scope,'disabled'),coalesce(p.promo_zero_sales_limit,0),
+                    coalesce(p.promo_zero_gmv_cap_kopecks,0),
+                    coalesce(p.direct_traffic_fee_bps,d.direct_traffic_fee_bps),
+                    coalesce((CASE WHEN p.starts_on_first_publish THEN p.first_published_at ELSE p.started_at END)
+                        + make_interval(days=>p.promo_zero_days)>now(),false),
+                    coalesce(p.referral_cap_bps,5000)::smallint
+             FROM author_fee_policy d LEFT JOIN author_launch_program p ON p.seller_id=$1 AND p.status='active'
+             WHERE d.singleton"
+        ).bind(product.seller_id).fetch_one(&mut *tx).await?;
+        partner_cap_bps = cap;
+        if is_direct_author_traffic && direct_rate < best_bps {
+            best_bps = direct_rate;
+            best_sched = None;
+            best_reason = format!("direct_author_traffic_{direct_rate}bps");
+        }
+
+        if window_open && scope != "disabled" && sales_limit > 0 && gmv_cap > 0
+            && best_bps > 0 && !test && !smoke {
+            let scope_key = if scope == "per_module" {
+                format!("miro_promo_zero:{}:{}", product.seller_id, product.id)
+            } else {
+                format!("miro_promo_zero:{}:all", product.seller_id)
+            };
+            // Never wait on a second basket lock out of order. An overlapping checkout
+            // can be safely retried before a payment or order has been committed.
+            if !sqlx::query_scalar::<_,bool>("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 44))")
+                .bind(&scope_key).fetch_one(&mut *tx).await? {
+                return Err(AppError::BadRequest("Обновляется квота автора. Повторите оформление через секунду.".into()));
+            }
+
+            // The payment row for a basket is created after its last line. Count earlier
+            // lines of this basket once, in addition to committed orders and live holds.
+            let (used_sales, used_gmv): (i64, i64) = sqlx::query_as(
+                "SELECT count(*)::bigint, coalesce(sum(line_total_kopecks),0)::bigint FROM (
+                    SELECT line_total_kopecks FROM author_quota_items
+                    WHERE seller_id=$1 AND ($2::uuid IS NULL OR module_id=$2) AND order_id<>$3
+                    UNION ALL
+                    SELECT line_total_kopecks FROM order_items
+                    WHERE seller_id=$1 AND ($2::uuid IS NULL OR module_id=$2) AND order_id=$3
+                    AND commission_reason LIKE 'promo_zero_%'
+                 ) usage"
+            ).bind(product.seller_id).bind((scope == "per_module").then_some(product.id))
+             .bind(request_id).fetch_one(&mut *tx).await?;
+            if used_sales < i64::from(sales_limit) && used_gmv < gmv_cap {
+                best_bps = 0;
+                best_sched = None;
+                best_reason = if scope == "per_module" {
+                    format!("promo_zero_per_module_{}_{}", used_sales + 1, sales_limit)
+                } else {
+                    format!("promo_zero_per_seller_{}_{}", used_sales + 1, sales_limit)
+                };
+            }
+        }
+
         let total_bps = if sale_legal_model == "sublicense_platform" {
-            base_bps.saturating_add(fiscal_cfg.sublicense_extra_fee_bps).min(5000)
+            best_bps.saturating_add(fiscal_cfg.sublicense_extra_fee_bps).min(5000)
         } else {
-            base_bps
+            best_bps
         };
-        (total_bps, sched_id)
+        (total_bps, best_sched, best_reason)
     };
+    let referral_payout_capped = fee_bps < 1000;
 
     let split = crate::services::ledger::calculate_split(quote.total, i64::from(fee_bps), 0, false);
     let seller_agreement_id: Option<Uuid> = if product.direct_seller {
@@ -775,14 +866,21 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
         sqlx::query("UPDATE orders SET total_kopecks=$2,fiscal_receipt_payload=$3 WHERE id=$1 AND status='pending'")
             .bind(request_id).bind(total).bind(&combined).execute(&mut *tx).await?;
     }
+    if direct_link {
+        sqlx::query("UPDATE orders SET seller_direct_ref_code = $2 WHERE id = $1 AND seller_direct_ref_code = ''")
+            .bind(form.request_id)
+            .bind(direct_ref_code)
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(
-        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots,builtin_license,license_subdomains,receipt_position,npd_inn,test_copy)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,CASE WHEN $24 THEN (SELECT inn FROM seller_agreements WHERE id=$17) END,$25)"
+        "INSERT INTO order_items(order_id,module_id,seller_id,qty,unit_price_kopecks,discount_percent,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks,applied_fee_bps,commission_schedule_id,applied_vat_code,requires_agent_vat_journal,sale_legal_model,bound_domains,license_domains,seller_agreement_id,activation_mode,assigned_slots,pending_slots,builtin_license,license_subdomains,receipt_position,npd_inn,test_copy,commission_reason,referral_payout_capped,partner_cap_bps)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,CASE WHEN $24 THEN (SELECT inn FROM seller_agreements WHERE id=$17) END,$25,$26,$27,$28)"
     ).bind(form.request_id).bind(product.id).bind(product.seller_id).bind(form.quantity).bind(quote.unit)
         .bind(quote.percent).bind(quote.total).bind(split.platform_fee_total_kopecks).bind(split.seller_net_kopecks)
         .bind(fee_bps).bind(schedule_id).bind(applied_vat_code).bind(requires_agent_vat_journal)
         .bind(&sale_legal_model).bind(bound).bind(serde_json::Value::Array(pairs)).bind(seller_agreement_id)
-        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).bind(product.builtin_license).bind(product.allow_subdomains).bind(pos as i32).bind(npd).bind(product.supports_test_domains() && product.activation_sku.as_ref().is_none_or(|sku| state.config.activation_issuers.get(sku).is_some_and(|issuer|issuer.test_domains))).execute(&mut *tx).await?;
+        .bind(activation_mode).bind(assigned_slots).bind(pending_slots).bind(product.builtin_license).bind(product.allow_subdomains).bind(pos as i32).bind(npd).bind(product.supports_test_domains() && product.activation_sku.as_ref().is_none_or(|sku| state.config.activation_issuers.get(sku).is_some_and(|issuer|issuer.test_domains))).bind(&commission_reason).bind(referral_payout_capped).bind(if referral_payout_capped { partner_cap_bps } else { 10000_i16 }).execute(&mut *tx).await?;
     if let Some(route)=settlement {
         let first=bank_route.is_none();
         if first {route.freeze(&mut tx,form.request_id).await?;bank_route=Some((route.bank.clone(),route.mode.clone()));}
@@ -1826,11 +1924,16 @@ pub(crate) async fn complete_payment(
     state:&AppState, tx:&mut Transaction<'_,Postgres>, order_id:Uuid, reference:&str,
     is_test:bool, fiscal:&str,
 ) -> Result<(), AppError> {
-    let changed = sqlx::query("UPDATE orders SET status='paid',external_payment_id=$2,paid_at=now(),fiscal_receipt_status=$3 WHERE id=$1 AND status='pending'")
+    let changed: Option<(Uuid, i64, Option<Uuid>)> = sqlx::query_as(
+        "UPDATE orders SET status='paid',external_payment_id=$2,paid_at=now(),fiscal_receipt_status=$3
+         WHERE id=$1 AND status='pending' RETURNING buyer_id,total_kopecks,referral_user_id")
         .bind(order_id).bind(reference).bind(if is_test {"test"} else {fiscal})
-        .execute(&mut **tx).await?.rows_affected();
-    if changed==0 {return Ok(());}
+        .fetch_optional(&mut **tx).await?;
+    let Some((buyer_id, gross, partner))=changed else {return Ok(());};
     if !is_test {
+        if partner.is_some() {
+            crate::services::commerce_plus::accrue_partner_reward_tx(tx,order_id,gross,buyer_id).await?;
+        }
         let hold_days = state.config.default_hold_days.clamp(0, 365) as i32;
         sqlx::query(
             "INSERT INTO ledger_entries(user_id,order_id,entry_type,amount_kopecks,available_after,idempotency_key)
@@ -2009,8 +2112,31 @@ pub(super) async fn apply_agent_refund(
         }).await
 }
 
-/// A staff rate already includes any sublicense surcharge. Direct platform
-/// sales have no third-party seller settlement.
+const REF_TTL: i64 = 30 * 24 * 3600;
+
+pub(super) fn sign_author_cookie(key: &[u8], seller: Uuid, code: &str, now: i64) -> Option<String> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let payload = format!("{code}.{now}");
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
+    mac.update(seller.as_bytes());
+    mac.update(payload.as_bytes());
+    Some(format!("{payload}.{}",URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())))
+}
+
+fn verify_author_cookie<'a>(key: &[u8], seller: Uuid, raw: &'a str, now: i64) -> Option<&'a str> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let (payload, tag) = raw.rsplit_once('.')?;
+    let (code, timestamp) = payload.split_once('.')?;
+    let age = now.checked_sub(timestamp.parse::<i64>().ok()?)?;
+    if !(0..REF_TTL).contains(&age) { return None; }
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
+    mac.update(seller.as_bytes());
+    mac.update(payload.as_bytes());
+    mac.verify_slice(&URL_SAFE_NO_PAD.decode(tag).ok()?).ok()?;
+    Some(code)
+}
+
+/// A staff rate includes the sublicense surcharge. Direct sales have no seller settlement.
 fn fixed_sale_fee(legal_model: &str, staff_rate: Option<i16>) -> Option<i16> {
     if legal_model == "direct_platform" { Some(0) } else { staff_rate }
 }
@@ -2018,6 +2144,18 @@ fn fixed_sale_fee(legal_model: &str, staff_rate: Option<i16>) -> Option<i16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn author_ref_must_be_signed_recent_and_for_this_seller() {
+        let seller=Uuid::now_v7();
+        let k=[3;32];
+        let cookie=sign_author_cookie(&k,seller,"author-code",900).unwrap();
+        assert_eq!(verify_author_cookie(&k,seller,&cookie,910),Some("author-code"));
+        assert!(verify_author_cookie(&k,seller,"author-code",910).is_none());
+        assert!(verify_author_cookie(&k,seller,&cookie,900+REF_TTL).is_none());
+        assert!(verify_author_cookie(&k,seller,&cookie,899).is_none());
+        assert!(verify_author_cookie(&k,Uuid::now_v7(),&cookie,910).is_none());
+        assert!(verify_author_cookie(&k,seller,&cookie.replace("author-", "other-"),910).is_none());
+    }
     #[test]
     fn browser_cannot_confirm_payment_or_override_refund() {
         for hint in [Some("success"),Some("fail"),Some("unavailable"),None] {

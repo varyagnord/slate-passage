@@ -2,15 +2,15 @@
 {% block title %}{% if demo || test %}{{ "Тестовое оформление"|tr }}{% else %}{{ "Оформление заказа"|tr }}{% endif %} {{ "— Мир OpenCart"|tr }}{% endblock %}
 {% block content %}
 <div class="mx-auto grid max-w-5xl items-start gap-5 lg:grid-cols-[minmax(0,1fr)_21rem]">
-  <a href="{{ ""|locale_prefix }}/module/{{ slug }}" class="lg:col-span-2 inline-flex min-h-11 items-center text-sm font-medium text-blue-700 hover:underline">{{ "← К товару"|tr }}</a>
+  <a href="{{ ""|locale_prefix }}/module/{{ slug }}" class="lg:col-span-2 inline-flex min-h-11 items-center text-sm font-medium text-(--accent) hover:underline">{{ "← К товару"|tr }}</a>
   <section class="surface min-w-0">
-    <h1 class="text-2xl font-bold tracking-tight text-slate-900">{% if demo || test %}{{ "Тестовое оформление"|tr }}{% else %}{{ "Оформление заказа"|tr }}{% endif %}</h1>
+    <h1 class="text-2xl font-bold tracking-tight text-(--ink)">{% if demo || test %}{{ "Тестовое оформление"|tr }}{% else %}{{ "Оформление заказа"|tr }}{% endif %}</h1>
     <p class="mt-3 font-semibold">{{ title }}</p>
-    <p class="mt-1 text-sm text-slate-600">{{ unit_price }} {{ "за лицензию"|tr }}</p>
+    <p class="mt-1 text-sm text-(--muted)">{{ unit_price }} {{ "за лицензию"|tr }}</p>
     {% if demo || test %}<p class="mt-4 rounded-lg bg-blue-50 p-3 text-sm text-blue-950">{{ "Это тестовый заказ. Списаний и доступа к платным файлам не будет."|tr }}</p>{% endif %}
     {% if smoke %}<p class="mt-4 text-sm text-(--muted)">{{ "Закрытая проверка. Оплата настоящая, к оплате"|tr }} {{ unit_price }}.</p>{% endif %}
     {% if !smoke && !single_card && !discounts.is_empty() %}
-    <ul class="mt-4 space-y-1 text-sm text-slate-600">
+    <ul class="mt-4 space-y-1 text-sm text-(--muted)">
       {% for discount in discounts %}<li>{{ "От"|tr }} {{ discount.min_qty }} {{ "лицензий · скидка"|tr }} {{ discount.discount_percent }}%</li>{% endfor %}
     </ul>
     {% endif %}
@@ -30,11 +30,11 @@
       <fieldset class="space-y-3 rounded-lg border border-(--border) p-3.5" data-domain-fieldset>
         <legend class="px-1 text-sm font-semibold">{{ "Где будет работать модуль"|tr }}</legend>
         {% if allow_deferred_domains %}
-        <label class="flex cursor-pointer items-start gap-2.5 rounded-md bg-slate-50 p-2.5 text-sm">
+        <label class="flex cursor-pointer items-start gap-2.5 rounded-md bg-(--surface-warm) p-2.5 text-sm">
           <input type="checkbox" name="deferred_activation" value="1" class="mt-0.5 h-4 w-4" data-deferred-toggle>
           <span>
-            <strong class="block font-medium text-slate-900">{{ "Укажу домены после покупки"|tr }}</strong>
-            <span class="mt-0.5 block text-xs text-slate-600">{{ "После оплаты привяжите магазин в личном кабинете."|tr }}</span>
+            <strong class="block font-medium text-(--ink)">{{ "Укажу домены после покупки"|tr }}</strong>
+            <span class="mt-0.5 block text-xs text-(--muted)">{{ "После оплаты привяжите магазин в личном кабинете."|tr }}</span>
           </span>
         </label>
         {% endif %}
@@ -98,7 +98,7 @@
       {% if b.items.len()>1 %}<p class="text-sm leading-6 text-(--muted)">{{ "На каждый модуль оформляется отдельный заказ. Цена за одну лицензию."|tr }}</p>{% endif %}
       {% for item in b.items %}
       {% if item.slug==slug %}<div class="rounded-xl bg-blue-50 p-4 text-blue-900"><strong>{{ title }}</strong><div class="mt-2 text-xl font-bold">{{ unit_price }}</div></div>
-      {% else %}<a class="flex min-h-11 items-center justify-between gap-3 text-sm hover:text-blue-700" href="{{ ""|locale_prefix }}/checkout/{{ item.slug }}"><span class="wrap-anywhere">{{ item.title }}</span><strong class="whitespace-nowrap">{{ item.price }}</strong></a>{% endif %}
+      {% else %}<a class="flex min-h-11 items-center justify-between gap-3 text-sm hover:text-(--accent)" href="{{ ""|locale_prefix }}/checkout/{{ item.slug }}"><span class="wrap-anywhere">{{ item.title }}</span><strong class="whitespace-nowrap">{{ item.price }}</strong></a>{% endif %}
       {% endfor %}
       {% if b.items.len()>1 %}<div class="flex items-center justify-between border-t border-(--border) pt-4"><span>{{ "Все товары по одной лицензии"|tr }}</span><strong>{{ b.total }}</strong></div>{% endif %}
       <button type="button" class="admin-link min-h-11" aria-label="{{ "Удалить"|tr }} · {{ title }}" data-remove="{{ slug }}" data-cart="{{ ""|locale_prefix }}/cart">{{ "Убрать из корзины"|tr }}</button>

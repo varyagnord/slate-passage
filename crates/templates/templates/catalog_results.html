@@ -23,9 +23,52 @@
   <div id="catalog-feedback" role="status"></div>
   {% if featured_modules.is_empty() %}
   <p class="text-(--ink-secondary)">{% if search_query.is_empty() %}{{ "В каталоге пока нет модулей."|tr }}{% else %}{{ "По этому запросу ничего не найдено."|tr }}{% endif %}</p>
-  {% if !search_query.is_empty() %}<div data-growth-miss class="flex flex-wrap gap-5">
-    <a class="admin-link" href="{{ ""|locale_prefix }}/forum/new">{{ "Создать тему"|tr }} →</a>
-    <a class="admin-link" href="{{ ""|locale_prefix }}/exchange">{{ "Найти разработчика"|tr }} →</a>
+  {% if !search_query.is_empty() %}<div data-growth-miss class="space-y-4">
+    <div class="flex flex-wrap gap-5">
+      <a class="admin-link" href="{{ ""|locale_prefix }}/forum/new">{{ "Создать тему"|tr }} →</a>
+      <a class="admin-link" href="{{ ""|locale_prefix }}/exchange/new">{{ "Найти разработчика"|tr }} →</a>
+    </div>
+    <form method="post" action="/demand/watch" hx-post="/demand/watch" hx-target="#demand-watch-status" hx-swap="innerMorph transition:true" hx-sync="this:drop" hx-disable="find button" hx-status:4xx="target:#demand-watch-status swap:innerHTML" hx-status:5xx="target:#demand-watch-status swap:innerHTML"
+          class="rounded-xl border border-(--border) bg-(--surface-warm) p-4 space-y-3 max-w-xl">
+      <p class="text-sm font-semibold text-(--ink)">{{ "Сообщить один раз, когда появится решение"|tr }}</p>
+      <p class="text-xs text-(--muted)">{{ "Пришлём письмо и уведомление в кабинет. Авторы увидят только общую статистику спроса."|tr }}</p>
+      <div class="grid gap-2.5 sm:grid-cols-2">
+        <label class="block text-xs font-medium text-(--ink)">{{ "Категория задачи"|tr }}
+          <select name="topic_slug" class="field-input mt-1" required>
+            <option value="" {% if demand_topic_suggestion.is_empty() %}selected{% endif %} disabled>{{ "Выберите категорию"|tr }}</option>
+            <option value="Доставка" {% if demand_topic_suggestion == "Доставка" %}selected{% endif %}>{{ "Доставка"|tr }}</option>
+            <option value="Оплата" {% if demand_topic_suggestion == "Оплата" %}selected{% endif %}>{{ "Оплата"|tr }}</option>
+            <option value="1С" {% if demand_topic_suggestion == "1С" %}selected{% endif %}>{{ "1С"|tr }}</option>
+            <option value="SEO" {% if demand_topic_suggestion == "SEO" %}selected{% endif %}>{{ "SEO"|tr }}</option>
+            <option value="Фильтры" {% if demand_topic_suggestion == "Фильтры" %}selected{% endif %}>{{ "Фильтры"|tr }}</option>
+            <option value="Импорт" {% if demand_topic_suggestion == "Импорт" %}selected{% endif %}>{{ "Импорт"|tr }}</option>
+            <option value="Экспорт" {% if demand_topic_suggestion == "Экспорт" %}selected{% endif %}>{{ "Экспорт"|tr }}</option>
+            <option value="Ozon" {% if demand_topic_suggestion == "Ozon" %}selected{% endif %}>{{ "Ozon"|tr }}</option>
+            <option value="Wildberries" {% if demand_topic_suggestion == "Wildberries" %}selected{% endif %}>{{ "Wildberries"|tr }}</option>
+            <option value="Telegram" {% if demand_topic_suggestion == "Telegram" %}selected{% endif %}>{{ "Telegram"|tr }}</option>
+            <option value="WhatsApp" {% if demand_topic_suggestion == "WhatsApp" %}selected{% endif %}>{{ "WhatsApp"|tr }}</option>
+            <option value="CRM" {% if demand_topic_suggestion == "CRM" %}selected{% endif %}>{{ "CRM"|tr }}</option>
+            <option value="Онлайн-кассы" {% if demand_topic_suggestion == "Онлайн-кассы" %}selected{% endif %}>{{ "Онлайн-кассы"|tr }}</option>
+            <option value="Программы лояльности" {% if demand_topic_suggestion == "Программы лояльности" %}selected{% endif %}>{{ "Программы лояльности"|tr }}</option>
+          </select>
+        </label>
+        <label class="block text-xs font-medium text-(--ink)">{{ "Версия магазина"|tr }}
+          <select name="oc_version_hint" class="field-input mt-1">
+            <option value="">{{ "Все версии"|tr }}</option>
+            <option value="OpenCart 4" {% if active_preset == "oc4" %}selected{% endif %}>OpenCart 4</option>
+            <option value="ocStore 3" {% if active_preset == "ocstore3" %}selected{% endif %}>ocStore 3</option>
+            <option value="OpenCart 3">OpenCart 3</option>
+            <option value="OpenCart 2.3">OpenCart 2.3</option>
+          </select>
+        </label>
+      </div>
+      <label class="flex items-start gap-2 text-xs text-(--ink-secondary)">
+        <input type="checkbox" name="consent" value="1" required class="mt-0.5 size-4 shrink-0">
+        <span>{{ "Согласен на обработку данных для одного уведомления о выходе модуля (152-ФЗ)."|tr }}</span>
+      </label>
+      <button type="submit" class="primary-button min-h-11 text-sm">{{ "Сообщить о выходе модуля"|tr }}</button>
+      <div id="demand-watch-status" role="status" aria-live="polite" aria-atomic="true"></div>
+    </form>
   </div>{% endif %}
   {% else %}
   {{ cards::module_cards(featured_modules, false, true) }}

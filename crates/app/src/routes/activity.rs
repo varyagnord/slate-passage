@@ -113,7 +113,38 @@ async fn report(
     } else {
         "Мои модули".to_owned()
     };
-    let raw:Vec<(Uuid,String,String,bool,i64,i64,i64,i64,Option<String>,i64,i64,i64,i64,i64)>=sqlx::query_as(
+    let seller_username: String = sqlx::query_scalar(
+        "SELECT coalesce(username, '') FROM users WHERE id = $1",
+    )
+    .bind(owner)
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or_default();
+    let launch_cfg: (String,i32,i64,i16) = sqlx::query_as(
+        "SELECT CASE WHEN (CASE WHEN p.starts_on_first_publish THEN p.first_published_at ELSE p.started_at END)
+                          + make_interval(days=>p.promo_zero_days)>now() THEN p.promo_zero_scope ELSE 'disabled' END,
+                coalesce(p.promo_zero_sales_limit,0),coalesce(p.promo_zero_gmv_cap_kopecks,0),
+                coalesce(p.direct_traffic_fee_bps,d.direct_traffic_fee_bps)
+         FROM author_fee_policy d LEFT JOIN author_launch_program p ON p.seller_id=$1 AND p.status='active'
+         WHERE d.singleton"
+    ).bind(owner).fetch_one(&mut *tx).await?;
+    let direct_pct = super::growth_program::pct_input(launch_cfg.3);
+    let mut launch_program_banner = format!("По вашей прямой ссылке или авторскому промокоду ставка — {direct_pct}%, если она выгоднее текущего тарифа.");
+    let mut lifetime_usage = std::collections::HashMap::new();
+    if launch_cfg.0 != "disabled" && launch_cfg.1>0 && launch_cfg.2>0 {
+        launch_program_banner.push_str(" До оплаты квота временно резервируется. Просроченный резерв освобождается.");
+        let usage: Vec<(Uuid,i64,i64,i64)> = sqlx::query_as(
+            "SELECT module_id,count(*),sum(line_total_kopecks)::bigint,count(*) FILTER (WHERE NOT paid)
+             FROM author_quota_items WHERE seller_id=$1 GROUP BY module_id"
+        ).bind(owner).fetch_all(&mut *tx).await?;
+        for (mid, count, gross, reserved) in usage { lifetime_usage.insert(mid, (count,gross,reserved)); }
+    }
+    let seller_total_sales: i64 = lifetime_usage.values().map(|v| v.0).sum();
+    let seller_total_gmv: i64 = lifetime_usage.values().map(|v| v.1).sum();
+    let seller_reserved: i64 = lifetime_usage.values().map(|v| v.2).sum();
+    let origin = s.config.primary_origin.as_str().trim_end_matches('/');
+
+    let raw:Vec<(Uuid,String,String,String,bool,i64,i64,i64,i64,Option<String>,i64,i64,i64,i64,i64)>=sqlx::query_as(
         "WITH downloads AS (
            SELECT module_id,sum(total)::bigint n FROM module_issue_days
            WHERE seller_id=$1 AND ($4::uuid IS NULL OR module_id=$4) AND day BETWEEN $2::text::date AND $3::text::date GROUP BY module_id),
@@ -124,34 +155,72 @@ async fn report(
              AND at>=($2::text::date::timestamp AT TIME ZONE 'Europe/Moscow')
              AND at<(($3::text::date+1)::timestamp AT TIME ZONE 'Europe/Moscow')
            GROUP BY GROUPING SETS ((module_id),()))
-         SELECT m.id,m.title,m.status,m.is_free,coalesce(d.n,0),coalesce(t.orders,0),coalesce(t.qty,0),coalesce(t.gross,0),m.cover_url,
+         SELECT m.id,m.slug,m.title,m.status,m.is_free,coalesce(d.n,0),coalesce(t.orders,0),coalesce(t.qty,0),coalesce(t.gross,0),m.cover_url,
                 total.orders,coalesce(total.qty,0),coalesce(total.gross,0),coalesce(total.refunds,0),coalesce(total.credit,0)
          FROM modules m LEFT JOIN downloads d ON d.module_id=m.id LEFT JOIN trade t ON t.module_id=m.id
          CROSS JOIN trade total WHERE total.module_id IS NULL AND m.seller_id=$1 AND ($4::uuid IS NULL OR m.id=$4)
          ORDER BY m.updated_at DESC,m.id DESC")
         .bind(owner).bind(&start).bind(&end).bind(id).fetch_all(&mut *tx).await?;
-    let (orders,qty,gross,refunds,credit)=raw.first().map(|r|(r.9,r.10,r.11,r.12,r.13)).unwrap_or_default();
+    let (orders,qty,gross,refunds,credit)=raw.first().map(|r|(r.10,r.11,r.12,r.13,r.14)).unwrap_or_default();
     let rows: Vec<_> = raw
         .into_iter()
         .map(
-            |(id, title, status, free, downloads, orders, qty, gross,cover,..)| ModuleRow {
-                cover: super::cloud_checkout::cover_path(cover),
-                code:status.clone(),
-                id: id.to_string(),
-                title,
-                status: match status.as_str() {
-                    "published" => "Опубликован",
-                    "archived" => "В архиве",
-                    "draft" => "Черновик",
-                    "pending_review" => "На модерации",
-                    _ => "Отклонён",
+            |(mid, slug, title, status, free, downloads, orders, qty, gross, cover, ..)| {
+                let (scope, sales_lim, gmv_cap, _) = &launch_cfg;
+                let promo_zero_label = if free {
+                    String::new()
+                } else if scope != "disabled"
+                    && *sales_lim > 0
+                    && *gmv_cap > 0
+                {
+                    let (used_s, used_g, reserved) = if scope == "per_module" {
+                        lifetime_usage.get(&mid).copied().unwrap_or((0, 0, 0))
+                    } else {
+                        (seller_total_sales, seller_total_gmv, seller_reserved)
+                    };
+                    if reserved > 0 {
+                        format!("0% · оплачено {} из {sales_lim} · в резерве {reserved} · занято {} из {} ₽", used_s - reserved, used_g / 100, gmv_cap / 100)
+                    } else if used_s < i64::from(*sales_lim) && used_g < *gmv_cap {
+                        format!(
+                            "0% квота: {}/{} продаж · {} / {} ₽",
+                            used_s,
+                            sales_lim,
+                            used_g / 100,
+                            gmv_cap / 100
+                        )
+                    } else {
+                        "0% квота выбрана → ступень тарифа".to_owned()
+                    }
+                } else {
+                    String::new()
+                };
+                let direct_ref_url = if !free && !seller_username.is_empty() && status == "published" {
+                    format!("{origin}/module/{slug}?ref=author-{seller_username}")
+                } else {
+                    String::new()
+                };
+                ModuleRow {
+                    cover: super::cloud_checkout::cover_path(cover),
+                    code: status.clone(),
+                    id: mid.to_string(),
+                    slug,
+                    title,
+                    status: match status.as_str() {
+                        "published" => "Опубликован",
+                        "archived" => "В архиве",
+                        "draft" => "Черновик",
+                        "pending_review" => "На модерации",
+                        _ => "Отклонён",
+                    }
+                    .into(),
+                    free,
+                    downloads,
+                    orders,
+                    qty,
+                    gross: money(gross),
+                    promo_zero_label,
+                    direct_ref_url,
                 }
-                .into(),
-                free,
-                downloads,
-                orders,
-                qty,
-                gross: money(gross),
             },
         )
         .collect();
@@ -247,6 +316,7 @@ async fn report(
         operations,
         next,
         prev,
+        launch_program_banner,
     };
     let mut response = if crate::delivery::hx_target_is(&h,"section","author-report")
     {

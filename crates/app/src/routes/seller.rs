@@ -173,7 +173,7 @@ pub async fn finance_dashboard(State(state): State<AppState>,headers:HeaderMap) 
     let global_bps_fut = async {
         sqlx::query_scalar::<_, i16>(
             "SELECT fee_bps
-             FROM commission_schedules
+             FROM live_commission_schedules
              WHERE scope_kind = 'global' AND effective_period @> now()
              ORDER BY scope_priority ASC
              LIMIT 1",

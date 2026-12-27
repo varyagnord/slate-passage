@@ -213,7 +213,7 @@
             <td class="py-2.5">
               {% if row.state == "failed" || row.state == "skipped" %}
               <form method="post" action="/admin/notifications/outbox/{{ row.id }}/retry"
-                    hx-post="/admin/notifications/outbox/{{ row.id }}/retry" hx-target="closest td" hx-swap="innerHTML" hx-disable="find button">
+                    hx-post="/admin/notifications/outbox/{{ row.id }}/retry" hx-target="closest td" hx-swap="innerMorph transition:true" hx-disable="find button">
                 <button type="submit" class="secondary-button text-xs whitespace-nowrap">Повторить</button>
               </form>
               {% else %}—{% endif %}

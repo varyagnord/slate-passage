@@ -5,7 +5,7 @@ use axum::{
     response::{Redirect, Response},
 };
 use miropencart_templates::{
-    IntegrationConfig, IntegrationDelivery, IntegrationText, IntegrationToken,
+    ForensicCheckRow, IntegrationConfig, IntegrationDelivery, IntegrationText, IntegrationToken,
     SellerIntegrationTemplate,
 };
 use serde::Deserialize;
@@ -38,74 +38,49 @@ async fn view(
             .fetch_optional(&state.db)
             .await?
             .ok_or(AppError::NotFound)?;
-    let config: Option<(String,bool,bool,bool,bool,bool,bool,String,bool)> = sqlx::query_as(
-        "SELECT endpoint,enabled,send_amounts,send_domains,collect_domains,collect_test_domains,send_subscription_events,reply_template,
-                secret_ciphertext IS NOT NULL FROM seller_module_integrations WHERE module_id=$1",
-    ).bind(module).fetch_optional(&state.db).await?;
-    let (endpoint, enabled, amounts, domains, collect, test_domains, subscription_events, reply, has_secret) = config
-        .unwrap_or_else(|| {
-            (
-                String::new(),
-                false,
-                true,
-                true,
-                false,
-                false,
-                true,
-                String::new(),
-                false,
-            )
-        });
-    let deliveries = sqlx::query_as::<_,(Uuid,String,String,i32,String,String,String,Option<i32>,String)>(
-        "SELECT d.id,d.event_type,d.status,d.attempts,
-                to_char(d.occurred_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),
-                CASE WHEN d.status='queued' THEN to_char(d.next_attempt AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') ELSE '' END,
-                coalesce(a.result,''),a.http_status,
-                coalesce((SELECT string_agg(concat(x.attempt,' · ',to_char(x.started_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),
-                    ' · ',x.result,CASE WHEN x.http_status IS NULL THEN '' ELSE ' · HTTP '||x.http_status END),
-                    E'\\n' ORDER BY x.attempt DESC)
-                  FROM (SELECT attempt, started_at, result, http_status FROM seller_webhook_attempts WHERE delivery_id=d.id ORDER BY attempt DESC LIMIT 20) x),'')
-         FROM seller_webhook_deliveries d LEFT JOIN seller_webhook_attempts a ON a.delivery_id=d.id AND a.attempt=d.attempts
-         WHERE d.module_id=$1 AND d.seller_id=$2 ORDER BY d.occurred_at DESC LIMIT 25"
-    ).bind(module).bind(owner).fetch_all(&state.db).await?.into_iter()
-        .map(|(id,event,status,count,at,next,result,http,log)| IntegrationDelivery {
-            id:id.to_string(),event,retryable:matches!(status.as_str(),"queued"|"failed"),status,count,at,next,result,http:http.map_or(String::new(),|code|code.to_string()),log
-        }).collect();
-    let tokens = sqlx::query_as::<_,(Uuid,String,bool,bool,bool,String,bool)>(
-        "SELECT id,label,allow_edit,allow_releases,allow_messages,
-         to_char(expires_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),revoked_at IS NULL AND expires_at>now()
-         FROM seller_api_tokens WHERE module_id=$1 AND seller_id=$2 ORDER BY created_at DESC LIMIT 24",
-    ).bind(module).bind(owner).fetch_all(&state.db).await?.into_iter()
-        .map(|(id,label,edit,releases,messages,expiry,active)|IntegrationToken{id:id.to_string(),label,edit,releases,messages,expiry,active})
-        .collect();
-    let origin = state.config.primary_origin.as_str().trim_end_matches('/');
-    let resource = format!("{origin}/api/v1/seller/modules/{module}");
-    let command = format!(
-        r#"curl -fsS -D headers.txt -H "Authorization: Bearer $MIROPENCART_TOKEN" '{resource}'
-ETAG=$(awk 'tolower($1)=="etag:" {{gsub(/\r/,"",$2); print $2}}' headers.txt)
-curl -fsS -X PATCH '{resource}' \
-  -H "Authorization: Bearer $MIROPENCART_TOKEN" -H "If-Match: $ETAG" \
-  -H "Idempotency-Key: change-001" -H "Content-Type: application/json" \
-  -D headers.txt --data '{{"price_kopecks":90000}}'
-ETAG=$(awk 'tolower($1)=="etag:" {{gsub(/\r/,"",$2); print $2}}' headers.txt)
-
-curl -fsS '{resource}/releases' \
-  -H "Authorization: Bearer $MIROPENCART_TOKEN" -H "If-Match: $ETAG" \
-  -H "Idempotency-Key: release-2.0.0" \
-  -F 'version=2.0.0' -F 'label=OpenCart 3' -F 'file=@module.zip' \
-  -F 'changes={{"make_current":true,"price_kopecks":90000}}'
-
-curl -fsS '{resource}/purchases/ITEM_ID/messages' \
-  -H "Authorization: Bearer $MIROPENCART_TOKEN" \
-  -H "Idempotency-Key: license-001" -H "Content-Type: application/json" \
-  --data '{{"message":"Activation key: EXAMPLE","lang":"en"}}'"#
-    );
-    let sample=serde_json::to_string_pretty(&json!({
-        "id":"00000000-0000-7000-8000-000000000003","type":"webhook.test","occurred_at":"2026-12-07T12:00:00Z",
-        "test":true,"version":1,"data":hooks::sample(module,amounts,domains)
-    })).map_err(anyhow::Error::from)?;
-    let text = IntegrationText::for_lang(&lang);
-    let plans = sqlx::query_as::<_, (String,String,String,i64,String,bool,bool,String,i64,Vec<String>)>(
+    let config_fut = async {
+        let row: Option<(String,bool,bool,bool,bool,bool,bool,String,bool)> = sqlx::query_as(
+            "SELECT endpoint,enabled,send_amounts,send_domains,collect_domains,collect_test_domains,send_subscription_events,reply_template,
+                    secret_ciphertext IS NOT NULL FROM seller_module_integrations WHERE module_id=$1",
+        )
+        .bind(module)
+        .fetch_optional(&state.db)
+        .await?;
+        Ok::<_, AppError>(row)
+    };
+    let deliveries_fut = async {
+        let rows = sqlx::query_as::<_,(Uuid,String,String,i32,String,String,String,Option<i32>,String)>(
+            "SELECT d.id,d.event_type,d.status,d.attempts,
+                    to_char(d.occurred_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),
+                    CASE WHEN d.status='queued' THEN to_char(d.next_attempt AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') ELSE '' END,
+                    coalesce(a.result,''),a.http_status,
+                    coalesce((SELECT string_agg(concat(x.attempt,' · ',to_char(x.started_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),
+                        ' · ',x.result,CASE WHEN x.http_status IS NULL THEN '' ELSE ' · HTTP '||x.http_status END),
+                        E'\\n' ORDER BY x.attempt DESC)
+                      FROM (SELECT attempt, started_at, result, http_status FROM seller_webhook_attempts WHERE delivery_id=d.id ORDER BY attempt DESC LIMIT 20) x),'')
+             FROM seller_webhook_deliveries d LEFT JOIN seller_webhook_attempts a ON a.delivery_id=d.id AND a.attempt=d.attempts
+             WHERE d.module_id=$1 AND d.seller_id=$2 ORDER BY d.occurred_at DESC LIMIT 25",
+        )
+        .bind(module)
+        .bind(owner)
+        .fetch_all(&state.db)
+        .await?;
+        Ok::<_, AppError>(rows)
+    };
+    let tokens_fut = async {
+        let rows = sqlx::query_as::<_,(Uuid,String,bool,bool,bool,String,bool)>(
+            "SELECT id,label,allow_edit,allow_releases,allow_messages,
+             to_char(expires_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),revoked_at IS NULL AND expires_at>now()
+             FROM seller_api_tokens WHERE module_id=$1 AND seller_id=$2 ORDER BY created_at DESC LIMIT 24",
+        )
+        .bind(module)
+        .bind(owner)
+        .fetch_all(&state.db)
+        .await?;
+        Ok::<_, AppError>(rows)
+    };
+    let plans_fut = async {
+    let plans: Vec<miropencart_templates::PlanPreview> = sqlx::query_as::<_, (String,String,String,i64,String,bool,bool,String,i64,Vec<String>)>(
         "SELECT p.id::text,p.title,p.code,p.price_kopecks/100,
          CASE p.interval_unit WHEN 'monthly' THEN 'месяц' WHEN 'quarterly' THEN 'квартал' WHEN 'yearly' THEN 'год' ELSE billing_months(p.interval_unit)::text||' мес.' END,
          p.enabled,p.recommended,p.description,
@@ -123,11 +98,150 @@ curl -fsS '{resource}/purchases/ITEM_ID/messages' \
         .into_iter().map(|(id,title,code,amount,interval,enabled,recommended,description,subscribers_count,lines)|miropencart_templates::PlanPreview{
            id,title,code,amount,interval,enabled,recommended,description,subscribers_count,lines
         }).collect();
+        Ok::<_, AppError>(plans)
+    };
+    let wm_fut = async {
+        crate::services::archive_watermark::load_runtime_cached(state).await
+    };
+    let forensic_fut = async {
+        let rows: Vec<(Uuid, String, String, i16, Vec<String>, String, String, String)> = sqlx::query_as(
+            "SELECT c.id, c.uploaded_filename,
+                    to_char(c.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'),
+                    c.confidence_pct, c.matched_channels,
+                    coalesce(u.display_name, ''),
+                    coalesce(w.order_id::text, ''),
+                    coalesce(w.version, '')
+             FROM archive_forensic_checks c
+             LEFT JOIN archive_watermark_issues w ON w.id = c.matched_issue_id
+             LEFT JOIN users u ON u.id = w.buyer_id
+             WHERE c.module_id = $1
+             ORDER BY c.created_at DESC
+             LIMIT 10",
+        )
+        .bind(module)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+        Ok::<_, AppError>(rows)
+    };
+    let autopay_fut = async {
+        Ok::<_, AppError>(crate::services::subscription_billing::load_policy(&state.db).await.autopay_allowed())
+    };
+
+    let (config, raw_deliveries, raw_tokens, plans, wm_rt, raw_forensic, sub_autopay_ready) =
+        tokio::try_join!(
+            config_fut,
+            deliveries_fut,
+            tokens_fut,
+            plans_fut,
+            wm_fut,
+            forensic_fut,
+            autopay_fut
+        )?;
+
+    let (endpoint, enabled, amounts, domains, collect, test_domains, subscription_events, reply, has_secret) = config
+        .unwrap_or_else(|| {
+            (
+                String::new(),
+                false,
+                true,
+                true,
+                false,
+                false,
+                true,
+                String::new(),
+                false,
+            )
+        });
+    let deliveries: Vec<IntegrationDelivery> = raw_deliveries
+        .into_iter()
+        .map(|(id,event,status,count,at,next,result,http,log)| IntegrationDelivery {
+            id:id.to_string(),event,retryable:matches!(status.as_str(),"queued"|"failed"),status,count,at,next,result,http:http.map_or(String::new(),|code|code.to_string()),log
+        })
+        .collect();
+    let tokens: Vec<IntegrationToken> = raw_tokens
+        .into_iter()
+        .map(|(id,label,edit,releases,messages,expiry,active)|IntegrationToken{id:id.to_string(),label,edit,releases,messages,expiry,active})
+        .collect();
+    let origin = state.config.primary_origin.as_str().trim_end_matches('/');
+    let resource = format!("{origin}/api/v1/seller/modules/{module}");
+    let command = format!(
+        r###"# 1. Получить карточку и актуальный ETag
+curl -fsS -D headers.txt -H "Authorization: Bearer $MIROPENCART_TOKEN" '{resource}'
+ETAG=$(awk 'tolower($1)=="etag:" {{gsub(/\r/,"",$2); print $2}}' headers.txt)
+
+# 2. Обновить цену, SEO и список изменений
+curl -fsS -X PATCH '{resource}' \
+  -H "Authorization: Bearer $MIROPENCART_TOKEN" -H "If-Match: $ETAG" \
+  -H "Idempotency-Key: change-001" -H "Content-Type: application/json" \
+  -D headers.txt --data '{{"price_kopecks":90000,"changelog_md":"## 2.0.0\n- Новая версия"}}'
+ETAG=$(awk 'tolower($1)=="etag:" {{gsub(/\r/,"",$2); print $2}}' headers.txt)
+
+# 3. Галерея: загрузить скриншот, переставить/изменить alt, сменить обложку и удалить
+curl -fsS -H "Authorization: Bearer $MIROPENCART_TOKEN" '{resource}/gallery'
+curl -fsS -X POST '{resource}/gallery/images' \
+  -H "Authorization: Bearer $MIROPENCART_TOKEN" -H "If-Match: $ETAG" \
+  -H "Idempotency-Key: img-001" -D headers.txt \
+  -F 'file=@screen-1.png' -F 'alt=Настройки модуля в OpenCart' -F 'position=0' -F 'set_as_cover=true'
+ETAG=$(awk 'tolower($1)=="etag:" {{gsub(/\r/,"",$2); print $2}}' headers.txt)
+
+curl -fsS -X PATCH '{resource}/gallery/images/MEDIA_ID' \
+  -H "Authorization: Bearer $MIROPENCART_TOKEN" -H "If-Match: $ETAG" \
+  -H "Idempotency-Key: img-patch-001" -H "Content-Type: application/json" \
+  -D headers.txt --data '{{"alt":"Обновлённая подпись","position":1}}'
+ETAG=$(awk 'tolower($1)=="etag:" {{gsub(/\r/,"",$2); print $2}}' headers.txt)
+
+curl -fsS -X DELETE '{resource}/gallery/images/MEDIA_ID' \
+  -H "Authorization: Bearer $MIROPENCART_TOKEN" -H "If-Match: $ETAG" \
+  -H "Idempotency-Key: img-del-001" -D headers.txt
+ETAG=$(awk 'tolower($1)=="etag:" {{gsub(/\r/,"",$2); print $2}}' headers.txt)
+
+# 4. Релизы: список, загрузка нового и переключение активной версии (откат)
+curl -fsS -H "Authorization: Bearer $MIROPENCART_TOKEN" '{resource}/releases'
+curl -fsS -X POST '{resource}/releases' \
+  -H "Authorization: Bearer $MIROPENCART_TOKEN" -H "If-Match: $ETAG" \
+  -H "Idempotency-Key: release-2.0.0" -D headers.txt \
+  -F 'version=2.0.0' -F 'label=OpenCart 3' -F 'file=@module.zip' \
+  -F 'changes={{"make_current":true,"price_kopecks":90000}}'
+ETAG=$(awk 'tolower($1)=="etag:" {{gsub(/\r/,"",$2); print $2}}' headers.txt)
+
+curl -fsS -X POST '{resource}/releases/RELEASE_ID/activate' \
+  -H "Authorization: Bearer $MIROPENCART_TOKEN" -H "If-Match: $ETAG" \
+  -H "Idempotency-Key: activate-2.0.0"
+
+# 5. Личное сообщение покупателю по оплаченной позиции
+curl -fsS '{resource}/purchases/ITEM_ID/messages' \
+  -H "Authorization: Bearer $MIROPENCART_TOKEN" \
+  -H "Idempotency-Key: license-001" -H "Content-Type: application/json" \
+  --data '{{"message":"Activation key: EXAMPLE","lang":"en"}}'"###
+    );
+    let sample=serde_json::to_string_pretty(&json!({
+        "id":"00000000-0000-7000-8000-000000000003","type":"webhook.test","occurred_at":"2026-12-07T12:00:00Z",
+        "test":true,"version":1,"data":hooks::sample(module,amounts,domains)
+    })).map_err(anyhow::Error::from)?;
+    let text = IntegrationText::for_lang(&lang);
+    let forensic_checks: Vec<ForensicCheckRow> = raw_forensic
+        .into_iter()
+        .map(|(id, filename, checked_at, confidence_pct, channels, buyer_name, order_id, version)| ForensicCheckRow {
+            id: id.to_string(),
+            filename,
+            checked_at,
+            module_title: String::new(),
+            confidence_pct,
+            channels_count: channels.len(),
+            buyer_name,
+            order_id,
+            version,
+        })
+        .collect();
     Ok(visitor::no_store(HtmlTemplate(SellerIntegrationTemplate {
         plans,
         sub_acquiring_ready: crate::services::subscription_billing::acquiring_ready(&state),
         sub_kassir_ready: crate::services::subscription_billing::kassir_ready(&state),
-        sub_autopay_ready: crate::services::subscription_billing::load_policy(&state.db).await.autopay_allowed(),
+        sub_autopay_ready,
+        watermark_key_ready: wm_rt.active_key.is_some(),
+        watermark_global_enforced: wm_rt.enforce_all_paid,
+        forensic_checks,
         lang,
         module: module.to_string(),
         title,
@@ -235,8 +349,10 @@ pub(super) async fn change(
             if form.builtin.is_some() {
                 crate::services::service_key("LICENSING_MASTER_KEY")?;
             }
-            if form.watermark.is_some() {
-                crate::services::service_key("WATERMARK_MASTER_KEY")?;
+            if form.watermark.is_some() && !crate::services::archive_watermark::is_key_ready(&state.db).await {
+                return Err(AppError::BadRequest(
+                    "Мастер-ключ маркировки ещё не настроен администратором в разделе «Безопасность → Защита архивов».".into(),
+                ));
             }
             let changed=sqlx::query("UPDATE modules SET
                 licensing_mode=CASE WHEN $2 THEN 'builtin_ed25519' WHEN licensing_mode='builtin_ed25519' THEN 'disabled' ELSE licensing_mode END,

@@ -8,12 +8,12 @@
   <header class="flex flex-wrap items-start justify-between gap-4">
     <div>
       <h1 class="text-2xl font-bold">Автопубликатор новостей и событий</h1>
-      <p class="mt-1 text-sm text-slate-600">
+      <p class="mt-1 text-sm text-(--muted)">
         Для отправки новости включите канал, добавьте правило и отметьте площадку в редакторе. Без подходящего правила отправки нет. Лента Дзена работает отдельно.
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
-      <span class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700" data-ap-ws-state>Live WebSocket…</span>
+      <span class="rounded-md border border-(--border) bg-white px-3 py-1.5 text-xs font-medium text-(--ink-secondary)" data-ap-ws-state>Live WebSocket…</span>
       <a href="/admin/autopublish/plan" class="admin-link">План продвижения</a>
       <a class="admin-link" href="/admin/autopublish/vk">Сообщения ВК</a> <a class="admin-link" href="/admin/blog/desk">Новые модули и обновления</a> <a href="/admin/news" class="admin-link">Редактор новостей</a>
       <a href="{{ settings.dzen_feed_url }}" target="_blank" rel="noopener" class="admin-link">Открыть /news/dzen.xml ↗</a>
@@ -41,11 +41,11 @@
       <h2 class="text-lg font-bold">Режим работы, тихие часы (МСК) и Дзен RSS 2.0</h2>
       <form method="post" action="/admin/autopublish/settings" class="space-y-4">
         <div class="grid gap-3 sm:grid-cols-2">
-          <label class="flex items-center gap-2 rounded-lg border border-slate-200 p-3 text-sm font-medium">
+          <label class="flex items-center gap-2 rounded-lg border border-(--border) p-3 text-sm font-medium">
             <input type="checkbox" name="enabled" value="1"{% if settings.enabled %} checked{% endif %}>
             <span>Включить автопубликатор (VK / MAX / Telegram)</span>
           </label>
-          <label class="flex items-center gap-2 rounded-lg border border-slate-200 p-3 text-sm font-medium">
+          <label class="flex items-center gap-2 rounded-lg border border-(--border) p-3 text-sm font-medium">
             <input type="checkbox" name="dzen_feed_enabled" value="1"{% if settings.dzen_feed_enabled %} checked{% endif %}>
             <span>Отдавать ленту Дзен RSS (/news/dzen.xml)</span>
           </label>
@@ -73,7 +73,7 @@
           </label>
         </div>
 
-        <div class="border-t border-slate-200 pt-4 space-y-3">
+        <div class="border-t border-(--border) pt-4 space-y-3">
           <h3 class="text-sm font-semibold">Параметры Дзен RSS 2.0</h3>
           <label class="block text-xs">Заголовок канала Дзен
             <input type="text" name="dzen_feed_title" maxlength="140" value="{{ settings.dzen_feed_title }}" class="field-input mt-1" required>
@@ -100,26 +100,26 @@
 
     <aside class="surface xl:col-span-5 space-y-4">
       <h2 class="text-lg font-bold">Статус Дзен RSS 2.0</h2>
-      <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+      <div class="rounded-lg border border-(--border) bg-(--surface-warm) p-3 space-y-2 text-xs">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-slate-600">Адрес фида:</span>
+          <span class="text-(--muted)">Адрес фида:</span>
           <button type="button" class="admin-link text-xs" data-copy-text="{{ settings.dzen_feed_url }}">Копировать URL</button>
         </div>
-        <code class="block break-all rounded bg-white p-2 text-xs text-slate-800">{{ settings.dzen_feed_url }}{% if settings.dzen_has_token %}?token=ВАШ_ТОКЕН{% endif %}</code>
-        <p class="text-slate-600">
+        <code class="block break-all rounded bg-white p-2 text-xs text-(--ink-secondary)">{{ settings.dzen_feed_url }}{% if settings.dzen_has_token %}?token=ВАШ_ТОКЕН{% endif %}</code>
+        <p class="text-(--muted)">
           Включено публикаций в фид: <strong data-dzen-count>{{ settings.dzen_items_count }}</strong> · Кэшируется в Moka L1 с поддержкой <code>ETag / 304</code>.
         </p>
-        <p class="text-slate-600">
+        <p class="text-(--muted)">
           Последний запрос ленты (включая ручные проверки). Приём статьи проверьте в Студии Дзена.
           <strong data-dzen-last-fetch>{% if settings.dzen_last_fetched_at.is_empty() %}ещё не фиксировался{% else %}{{ settings.dzen_last_fetched_at }} МСК{% endif %}</strong>
           {% if !settings.dzen_last_user_agent.is_empty() %}
-          <span class="block truncate text-slate-500" data-dzen-ua>UA: {{ settings.dzen_last_user_agent }}</span>
+          <span class="block truncate text-(--muted)" data-dzen-ua>UA: {{ settings.dzen_last_user_agent }}</span>
           {% else %}
-          <span class="block truncate text-slate-500" data-dzen-ua></span>
+          <span class="block truncate text-(--muted)" data-dzen-ua></span>
           {% endif %}
         </p>
       </div>
-      <div class="rounded-lg border border-blue-100 bg-blue-50/70 p-3 text-xs text-slate-700 space-y-1.5">
+      <div class="rounded-lg border border-blue-100 bg-blue-50/70 p-3 text-xs text-(--ink-secondary) space-y-1.5">
         <p class="font-semibold text-blue-950">Правила Дзен и SEO:</p>
         <p>• В <code>&lt;link&gt;</code> и <code>&lt;guid&gt;</code> передаётся чистый канонический URL без UTM, чтобы не ломать индексацию.</p>
         <p>• В <code>&lt;content:encoded&gt;</code> попадает полный очищенный HTML (<code>ammonia::clean</code>) + обложка <code>&lt;enclosure&gt;</code>.</p>
@@ -132,18 +132,18 @@
   <section class="surface space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="text-lg font-bold">Подключённые каналы (VK / MAX / Telegram)</h2>
-      <span class="text-xs text-slate-500">Токены ботов шифруются AES-256-GCM (AUTH_SETTINGS_KEY) и не выводятся повторно</span>
+      <span class="text-xs text-(--muted)">Токены ботов шифруются AES-256-GCM (AUTH_SETTINGS_KEY) и не выводятся повторно</span>
     </div>
 
     {% if !channels.is_empty() %}
     <div class="grid gap-4 lg:grid-cols-2">
       {% for ch in channels %}
-      <article class="rounded-lg border border-slate-200 p-4 space-y-3">
+      <article class="rounded-lg border border-(--border) p-4 space-y-3">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <span class="text-xs font-semibold uppercase tracking-wide text-blue-700">{{ ch.provider_label }}</span>
+            <span class="text-xs font-semibold uppercase tracking-wide text-(--accent)">{{ ch.provider_label }}</span>
             <h3 class="text-base font-bold">{{ ch.label }}</h3>
-            <p class="text-xs text-slate-500 font-mono">target: {{ ch.target_ref }} · utm_source: {% if ch.utm_source.is_empty() %}{{ ch.provider }}{% else %}{{ ch.utm_source }}{% endif %}</p>
+            <p class="text-xs text-(--muted) font-mono">target: {{ ch.target_ref }} · utm_source: {% if ch.utm_source.is_empty() %}{{ ch.provider }}{% else %}{{ ch.utm_source }}{% endif %}</p>
           </div>
           <div id="channel-toggle-{{ ch.id }}" class="flex items-center gap-3">
             <span class="text-xs">{% if ch.enabled %}<strong class="text-emerald-700">Активен</strong>{% else %}<strong class="text-amber-700">Приостановлен</strong>{% endif %}</span>
@@ -157,7 +157,7 @@
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-(--muted)">
           <span>Токен: <strong>{% if ch.has_token %}зашифрован{% else %}не задан{% endif %}</strong></span>
           <span>Отправлено: <strong>{{ ch.sent_count }}</strong></span>
           <span>Ошибок: <strong>{{ ch.fail_count }}</strong></span>
@@ -182,8 +182,8 @@
           </form>
           {% endif %}
           <details class="w-full pt-2">
-            <summary class="cursor-pointer text-xs font-medium text-blue-700">Редактировать шаблон, токен или удалить</summary>
-            <form method="post" action="/admin/autopublish/channels" class="mt-3 space-y-3 border-t border-slate-100 pt-3" data-ap-template-form>
+            <summary class="cursor-pointer text-xs font-medium text-(--accent)">Редактировать шаблон, токен или удалить</summary>
+            <form method="post" action="/admin/autopublish/channels" class="mt-3 space-y-3 border-t border-(--border) pt-3" data-ap-template-form>
               <input type="hidden" name="id" value="{{ ch.id }}">
               <input type="hidden" name="provider" value="{{ ch.provider }}">
               <div class="grid gap-3 sm:grid-cols-2">
@@ -197,12 +197,12 @@
               <label class="block text-xs">Шаблон поста (<code>&#123;&#123;title&#125;&#125;</code>, <code>&#123;&#123;excerpt&#125;&#125;</code>, <code>&#123;&#123;url&#125;&#125;</code>, <code>&#123;&#123;tags&#125;&#125;</code>)
                 <textarea name="template_body" rows="3" maxlength="2000" class="field-input mt-1" data-ap-template-input>{{ ch.template_body }}</textarea>
               </label>
-              <div class="rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs space-y-1">
-                <div class="flex items-center justify-between gap-2 text-slate-500">
+              <div class="rounded-md border border-(--border) bg-(--surface-warm) p-2.5 text-xs space-y-1">
+                <div class="flex items-center justify-between gap-2 text-(--muted)">
                   <span class="font-medium">Предпросмотр поста</span>
                   <span class="tabular-nums" data-ap-template-counter>0 симв.</span>
                 </div>
-                <pre class="whitespace-pre-wrap break-words font-sans text-xs text-slate-800" data-ap-template-preview></pre>
+                <pre class="whitespace-pre-wrap break-words font-sans text-xs text-(--ink-secondary)" data-ap-template-preview></pre>
               </div>
               <div class="grid gap-3 sm:grid-cols-3 items-center">
                 <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="attach_cover" value="1"{% if ch.attach_cover %} checked{% endif %} data-ap-attach-cover>Прикреплять обложку</label>
@@ -214,8 +214,8 @@
                 <button type="submit" class="primary-button text-xs">Сохранить канал</button>
               </div>
             </form>
-            <form method="post" action="/admin/autopublish/channels/{{ ch.id }}/delete" class="mt-3 border-t border-slate-100 pt-2.5 flex items-center justify-between gap-2">
-              <span class="text-xs text-slate-500">Канал с историей отправок можно только отключить.</span>
+            <form method="post" action="/admin/autopublish/channels/{{ ch.id }}/delete" class="mt-3 border-t border-(--border) pt-2.5 flex items-center justify-between gap-2">
+              <span class="text-xs text-(--muted)">Канал с историей отправок можно только отключить.</span>
               <button type="submit" class="secondary-button text-xs text-rose-700" data-confirm-delete="Удалить канал «{{ ch.label }}» и его правила маршрутизации?">Удалить канал</button>
             </form>
           </details>
@@ -224,10 +224,10 @@
       {% endfor %}
     </div>
     {% else %}
-    <p class="text-sm text-slate-600">Пока нет подключённых каналов. Добавьте сообщество VK или канал ниже.</p>
+    <p class="text-sm text-(--muted)">Пока нет подключённых каналов. Добавьте сообщество VK или канал ниже.</p>
     {% endif %}
 
-    <details class="rounded-lg border border-slate-200 bg-slate-50/70 p-4"{% if channels.is_empty() %} open{% endif %}>
+    <details class="rounded-lg border border-(--border) bg-(--surface-warm)/70 p-4"{% if channels.is_empty() %} open{% endif %}>
       <summary class="cursor-pointer font-semibold text-sm">+ Добавить канал автопубликации</summary>
       <form method="post" action="/admin/autopublish/channels" class="mt-4 space-y-3" data-ap-template-form>
         <div class="grid gap-3 sm:grid-cols-3">
@@ -260,12 +260,12 @@
 
 &#123;&#123;tags&#125;&#125;</textarea>
         </label>
-        <div class="rounded-md border border-slate-200 bg-white p-2.5 text-xs space-y-1">
-          <div class="flex items-center justify-between gap-2 text-slate-500">
+        <div class="rounded-md border border-(--border) bg-white p-2.5 text-xs space-y-1">
+          <div class="flex items-center justify-between gap-2 text-(--muted)">
             <span class="font-medium">Предпросмотр поста</span>
             <span class="tabular-nums" data-ap-template-counter>0 симв.</span>
           </div>
-          <pre class="whitespace-pre-wrap break-words font-sans text-xs text-slate-800" data-ap-template-preview></pre>
+          <pre class="whitespace-pre-wrap break-words font-sans text-xs text-(--ink-secondary)" data-ap-template-preview></pre>
         </div>
         <div class="grid gap-3 sm:grid-cols-3 items-center">
           <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="attach_cover" value="1" checked data-ap-attach-cover>Прикреплять обложку</label>
@@ -282,14 +282,14 @@
   <section class="surface space-y-4">
     <div>
       <h2 class="text-lg font-bold">Правила публикации</h2>
-      <p class="text-xs text-slate-600">Для новостей выберите «Любая категория». Можно отложить отправку или отключить отдельное правило.</p>
+      <p class="text-xs text-(--muted)">Для новостей выберите «Любая категория». Можно отложить отправку или отключить отдельное правило.</p>
     </div>
 
     {% if !routes.is_empty() %}
     <div class="overflow-x-auto">
       <table class="w-full text-left text-xs border-collapse">
         <thead>
-          <tr class="border-b border-slate-200 text-slate-500">
+          <tr class="border-b border-(--border) text-(--muted)">
             <th class="py-2 pr-3">Источник</th>
             <th class="py-2 pr-3">Категория</th>
             <th class="py-2 pr-3">Канал</th>
@@ -299,7 +299,7 @@
             <th class="py-2"></th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-slate-100">
+        <tbody class="divide-y divide-(--border)">
           {% for rt in routes %}
           <tr>
             <td class="py-2 pr-3 font-medium">{{ rt.source_label }}</td>
@@ -321,7 +321,7 @@
     {% endif %}
 
     {% if !channels.is_empty() %}
-    <form method="post" action="/admin/autopublish/routes" class="grid gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-6 items-end">
+    <form method="post" action="/admin/autopublish/routes" class="grid gap-3 rounded-lg border border-(--border) bg-(--surface-warm)/70 p-4 sm:grid-cols-6 items-end">
       <label class="block text-xs">Событие
         <select name="source_kind" class="field-input mt-1">
           <option value="news">Новости сайта</option>
@@ -370,11 +370,11 @@
     {% block outbox_rows %}
     <div id="autopublish-outbox-rows" class="overflow-x-auto">
       {% if outbox.is_empty() %}
-      <p class="py-4 text-sm text-slate-500">Очередь автопубликаций пока пуста.</p>
+      <p class="py-4 text-sm text-(--muted)">Очередь автопубликаций пока пуста.</p>
       {% else %}
       <table class="w-full text-left text-xs border-collapse">
         <thead>
-          <tr class="border-b border-slate-200 text-slate-500">
+          <tr class="border-b border-(--border) text-(--muted)">
             <th class="py-2 pr-3">Канал</th>
             <th class="py-2 pr-3">Тип</th>
             <th class="py-2 pr-3">Статус</th>
@@ -384,7 +384,7 @@
             <th class="py-2"></th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-slate-100">
+        <tbody class="divide-y divide-(--border)">
           {% for row in outbox %}
           <tr>
             <td class="py-2 pr-3 font-medium">{{ row.channel_label }}</td>
@@ -398,7 +398,7 @@
             <td class="py-2 pr-3 tabular-nums">{% if !row.published_at.is_empty() %}{{ row.published_at }}{% else %}{{ row.next_run_at }}{% endif %}</td>
             <td class="py-2 pr-3 max-w-xs truncate">
               {% if !row.external_url.is_empty() %}
-              <a href="{{ row.external_url }}" target="_blank" rel="noopener" class="text-blue-700 underline">Открыть пост ↗</a>
+              <a href="{{ row.external_url }}" target="_blank" rel="noopener" class="text-(--accent) underline">Открыть пост ↗</a>
               {% else if !row.last_error.is_empty() %}
               <span class="text-rose-700" title="{{ row.last_error }}">{{ row.last_error }}</span>
               {% else %}—{% endif %}

@@ -32,7 +32,7 @@
           <td class="p-3 text-right tabular-nums font-medium whitespace-nowrap">{{ inv.amount_rub }}</td>
           <td class="p-3 whitespace-nowrap">{{ inv.status_label }}</td>
           <td class="p-3 text-xs">
-            <form method="post" action="/admin/b2b/{{ inv.id }}/upd" hx-post="/admin/b2b/{{ inv.id }}/upd" hx-target="#b2b-table-wrap" hx-select="#b2b-table-wrap" hx-swap="outerMorph" hx-disabled-elt="find button" class="flex flex-wrap gap-1 items-center">
+            <form method="post" action="/admin/b2b/{{ inv.id }}/upd" hx-post="/admin/b2b/{{ inv.id }}/upd" hx-target="#b2b-table-wrap" hx-select="#b2b-table-wrap" hx-swap="outerMorph" hx-disable="find button" class="flex flex-wrap gap-1 items-center">
               <select class="field-input text-xs py-1" name="upd_status" aria-label="Статус УПД">
                 <option value="pending" {% if inv.upd_status == "pending" %}selected{% endif %}>Готовится</option>
                 <option value="sent_diadoc" {% if inv.upd_status == "sent_diadoc" %}selected{% endif %}>Диадок</option>
@@ -42,7 +42,7 @@
               <button type="submit" class="btn text-[11px] py-1 px-2 whitespace-nowrap">Сохранить</button>
             </form>
           </td>
-          <td class="p-3">{% if inv.status == "issued" %}<form method="post" action="/admin/b2b/{{ inv.id }}/paid" hx-post="/admin/b2b/{{ inv.id }}/paid" hx-target="#b2b-table-wrap" hx-select="#b2b-table-wrap" hx-swap="outerMorph" hx-disabled-elt="find button"><button type="submit" class="btn text-xs whitespace-nowrap">Отметить оплату</button></form>{% else %}—{% endif %}</td>
+          <td class="p-3">{% if inv.status == "issued" %}<form method="post" action="/admin/b2b/{{ inv.id }}/paid" hx-post="/admin/b2b/{{ inv.id }}/paid" hx-target="#b2b-table-wrap" hx-select="#b2b-table-wrap" hx-swap="outerMorph" hx-disable="find button"><button type="submit" class="btn text-xs whitespace-nowrap">Отметить оплату</button></form>{% else %}—{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>

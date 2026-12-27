@@ -7,7 +7,7 @@
     <div>
       <h1 class="text-2xl font-bold">Источники и обзоры</h1>
     </div>
-    <form method="post" action="/admin/newsroom" hx-post="/admin/newsroom" hx-swap="none" hx-disabled-elt="find button" class="desk-actions">
+    <form method="post" action="/admin/newsroom" hx-post="/admin/newsroom" hx-swap="none" hx-disable="find button" class="desk-actions">
       <input id="nr-revision-actions" type="hidden" name="revision" value="{{ revision }}">
       <button name="action" value="preview" class="btn" title="Проверит ленты и ссылки без генерации статьи">Проверить ленты</button>
       <button name="action" value="digest" class="btn" title="Соберёт 4–7 главных событий недели в один черновик">Собрать дайджест недели</button>
@@ -27,7 +27,7 @@
     </div>
 
     <div class="desk-inspector">
-      <form method="post" action="/admin/newsroom" hx-post="/admin/newsroom" hx-swap="none" hx-disabled-elt="find button" class="space-y-4 nr-settings-form" data-newsroom-form>
+      <form method="post" action="/admin/newsroom" hx-post="/admin/newsroom" hx-swap="none" hx-disable="find button" class="space-y-4 nr-settings-form" data-newsroom-form>
         <input id="nr-revision-settings" type="hidden" name="revision" value="{{ revision }}">
         <h2>Настройки выпуска</h2>
 

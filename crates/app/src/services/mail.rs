@@ -654,3 +654,57 @@ pub async fn send_dm_notification(
         .await?;
     Ok(())
 }
+
+/// SMTP retries keep the delivery id. A timeout after acceptance by the server
+/// cannot guarantee exactly-once delivery, even with a stable Message-ID.
+pub async fn send_demand_notice(
+    origin: &Url,
+    address: &str,
+    delivery_id: uuid::Uuid,
+    topic: &str,
+    title: &str,
+    slug: &str,
+    unsubscribe_path: &str,
+    lang: &str,
+) -> anyhow::Result<()> {
+    let tr = |text: &str| miropencart_templates::locale::translate(lang, text).to_owned();
+    let address = email_address(address).context("Invalid demand recipient")?;
+    let (transport, sender, reply_to) = transport(origin)?;
+    let link = origin.join(&format!("/module/{slug}"))?;
+    let unsubscribe = origin.join(unsubscribe_path)?;
+    ensure!(link.origin() == origin.origin() && unsubscribe.origin() == origin.origin());
+    let mut message = Message::builder()
+        .from(sender)
+        .to(address.parse()?)
+        .subject(format!(
+            "{} «{}» · Мир OpenCart",
+            tr("Появился модуль по теме"),
+            tr(topic)
+        ))
+        .message_id(Some(format!(
+            "<demand-{delivery_id}@{}>",
+            origin.host_str().context("Нет домена отправителя")?
+        )))
+        .header(ListUnsubscribe(format!("<{unsubscribe}>")))
+        .header(ListUnsubscribePost);
+    if let Some(reply) = reply_to {
+        message = message.reply_to(reply);
+    }
+    let title: String = title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    let body = format!(
+        "{} «{title}».\r\n{link}\r\n\r\n{}\r\n{} {unsubscribe}",
+        tr("В каталоге появился модуль"),
+        tr(
+            "Вы просили сообщить о появлении решения один раз. Новых писем по этой заявке не будет."
+        ),
+        tr("Управление заявкой")
+    );
+    transport.send(message.body(body)?).await?;
+    Ok(())
+}

@@ -321,6 +321,7 @@ pub struct AdminAuditTemplate {
 }
 
 pub struct LabReview {
+    pub evidence_tier_label:String, pub network_isolation_label:String, pub outbound_warning:String,
     pub id:String,
     pub module_id:String,
     pub title:String,

@@ -223,10 +223,26 @@ pub async fn download(
     } else {
         safe_filename.as_str()
     };
+    let wm_active_key = if method != axum::http::Method::HEAD && !free && buyer.is_some() {
+        let rt = crate::services::archive_watermark::load_runtime_cached(&state).await?;
+        if watermark_enabled || rt.enforce_all_paid {
+            if rt.active_key.is_none() {
+                tracing::error!(module = %module, "required watermark key unavailable");
+                return Err(AppError::Classified(axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    "Сейчас не удалось подготовить защищённую копию. Повторите скачивание позже.",
+                    "watermark_unavailable"));
+            }
+            rt.active_key
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut content_len = file.size;
     let body = if method == axum::http::Method::HEAD {
         Body::empty()
-    } else if !free && watermark_enabled && let Some(buyer_id) = buyer {
+    } else if let (Some(buyer_id), Some(active_key)) = (buyer, wm_active_key) {
         static LIMIT:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(2);
         let permit=LIMIT.acquire().await.map_err(anyhow::Error::from)?;
         if file.size > MAX_UPLOAD as i64 {return Err(missing())}
@@ -235,7 +251,7 @@ pub async fn download(
             .ok_or_else(missing)?;
         let (final_bytes, meta) = tokio::task::spawn_blocking(move || {
             let _permit=permit;
-            crate::services::archive_watermark::watermark_zip_bytes(&raw_bytes, module)
+            crate::services::archive_watermark::watermark_zip_bytes_with_key(&raw_bytes, module, &active_key)
         }).await.map_err(anyhow::Error::from)??;
         content_len = final_bytes.len() as i64;
         let mut tx = state.db.begin().await?;

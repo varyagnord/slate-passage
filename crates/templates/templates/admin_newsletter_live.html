@@ -58,7 +58,7 @@
             <div class="flex flex-wrap items-center gap-2 text-xs text-(--muted)">
               <span class="font-semibold text-(--accent)">{{ issue.kind_label }}</span>
               <span>·</span>
-              <span class="font-semibold {% if issue.status == "sent" %}text-emerald-700{% else if issue.status == "sending" %}text-blue-700{% else if issue.status == "cancelled" %}text-slate-500{% else %}text-amber-700{% endif %}">{{ issue.status_label }}</span>
+              <span class="font-semibold {% if issue.status == "sent" %}text-emerald-700{% else if issue.status == "sending" %}text-(--accent){% else if issue.status == "cancelled" %}text-(--muted){% else %}text-amber-700{% endif %}">{{ issue.status_label }}</span>
               <span>·</span>
               <time class="tabular-nums">{{ issue.created_at }}</time>
               <span>·</span>
@@ -75,7 +75,7 @@
                   hx-post="/admin/newsletter/issues/{{ issue.id }}/test"
                   hx-target="#nl-live-region"
                   hx-swap="outerMorph"
-                  hx-disabled-elt="find button">
+                  hx-disable="find button">
               <button type="submit" class="btn text-xs">Тест себе</button>
             </form>
             {% if issue.status == "draft" || issue.status == "scheduled" %}
@@ -83,7 +83,7 @@
                   hx-post="/admin/newsletter/issues/{{ issue.id }}/send"
                   hx-target="#nl-live-region"
                   hx-swap="outerMorph"
-                  hx-disabled-elt="find button">
+                  hx-disable="find button">
               <button type="submit" class="primary-button text-xs">Отправить подписчикам</button>
             </form>
             {% endif %}
@@ -92,7 +92,7 @@
                   hx-post="/admin/newsletter/issues/{{ issue.id }}/cancel"
                   hx-target="#nl-live-region"
                   hx-swap="outerMorph"
-                  hx-disabled-elt="find button">
+                  hx-disable="find button">
               <button type="submit" class="btn text-xs text-red-700">Отменить</button>
             </form>
             {% endif %}
@@ -105,7 +105,7 @@
             <span>Доставлено: <strong class="text-(--ink)">{{ issue.sent_count }}</strong> из {{ issue.target_count }}{% if issue.failed_count > 0 %} · Ошибок: {{ issue.failed_count }}{% endif %}{% if issue.skipped_count > 0 %} · Пропущено: {{ issue.skipped_count }}{% endif %}</span>
             <span>{{ issue.progress_pct }}%</span>
           </div>
-          <div class="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+          <div class="h-2 w-full overflow-hidden rounded-full bg-(--surface-subtle)">
             <div class="h-full rounded-full bg-[#1D4ED8] transition-all" style="width: {{ issue.progress_pct }}%"></div>
           </div>
         </div>
@@ -114,7 +114,7 @@
         {% if !issue.preview_items.is_empty() %}
         <details class="text-xs text-(--muted)">
           <summary class="cursor-pointer font-medium text-(--ink) hover:text-(--accent)">Предпросмотр материалов выпуска ({{ issue.preview_items.len() }})</summary>
-          <ul class="mt-2 space-y-1.5 border-l-2 border-slate-200 pl-3">
+          <ul class="mt-2 space-y-1.5 border-l-2 border-(--border) pl-3">
             {% for it in issue.preview_items %}
             <li>
               <span class="font-semibold text-(--accent)">[{{ it.kind_label }}]</span>
@@ -169,7 +169,7 @@
           <tr>
             <td class="py-2.5 pr-3 font-mono text-(--ink)">
               {{ sub.email }}
-              {% if sub.has_account %}<span class="ml-1 rounded bg-blue-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-blue-700">ЛК</span>{% endif %}
+              {% if sub.has_account %}<span class="ml-1 rounded bg-blue-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-(--accent)">ЛК</span>{% endif %}
             </td>
             <td class="py-2.5 pr-3 font-semibold">{{ sub.status_label }}</td>
             <td class="py-2.5 pr-3 text-(--muted)">{{ sub.topics_label }} · {{ sub.cadence_label }}</td>

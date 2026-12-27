@@ -160,6 +160,13 @@ pub async fn set_cover(
     Ok(Redirect::to("/admin/media"))
 }
 
+/// Only commercial listings use the marketplace link rules. Editorial
+/// sources, private messages and technical documentation keep their own policies.
+pub(super) fn clean_listing_html(html: &str) -> String {
+    let safe = clean_editor_html(html);
+    crate::services::import_enrichment::strip_foreign_marketplace_links(&safe).0
+}
+
 pub fn clean_editor_html(html: &str) -> String {
     ammonia::Builder::default()
         .rm_tag_attributes("img", &["srcset"])

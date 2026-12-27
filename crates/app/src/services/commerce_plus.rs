@@ -415,7 +415,10 @@ pub async fn accrue_partner_reward_tx(
          JOIN studio_partner_profiles sp ON sp.user_id = o.referral_user_id
          WHERE o.id = $1
            AND sp.status = 'active'
-           AND sp.user_id <> $2",
+           AND sp.user_id <> $2 AND o.buyer_id=$2 AND o.status='paid'
+           AND NOT EXISTS (SELECT FROM cloudpayments_orders c WHERE c.order_id=o.id AND (c.is_test OR c.smoke))
+           AND NOT EXISTS (SELECT FROM business_orders b WHERE b.order_id=o.id AND b.is_test)
+         FOR UPDATE OF o",
     )
     .bind(order_id)
     .bind(buyer_id)
@@ -433,7 +436,18 @@ pub async fn accrue_partner_reward_tx(
     if already {
         return Ok(false);
     }
-    let reward = (order_total_kopecks * i64::from(comm_bps.clamp(0, 3000))) / 10_000;
+    // Each seller's cap is fixed at checkout, never recomputed using today's tariff.
+    // Avoid overflow and never use another line's margin to fund a zero-fee sale.
+    let reward: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(least(
+            trunc(i.line_total_kopecks::numeric * $2::integer / 10000),
+            trunc(i.platform_fee_kopecks::numeric *
+                CASE WHEN i.referral_payout_capped THEN i.partner_cap_bps ELSE 10000 END / 10000)
+         )),0)::bigint FROM order_items i WHERE i.order_id=$1 AND i.refunded_by IS NULL
+           AND i.seller_id<>$3 AND i.sale_legal_model<>'direct_platform'
+           AND i.line_total_kopecks>0 AND i.platform_fee_kopecks>0"
+    ).bind(order_id).bind(i32::from(comm_bps.clamp(0,3000))).bind(partner_id)
+     .fetch_one(&mut **tx).await?;
     if reward <= 0 {
         return Ok(false);
     }

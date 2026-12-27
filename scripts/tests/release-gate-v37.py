@@ -182,7 +182,7 @@ def test_htmx4_sse_ws_frontend_and_zero_lost_controls() -> None:
     assert '{% include "admin_newsroom_live.html" %}' in main_html, "Must include single-source partial"
     for tok in (
         'hx-post="/admin/newsroom"',
-        'hx-disabled-elt="find button"',
+        'hx-disable="find button"',
         'data-sse-url="/admin/newsroom/stream"',
         'id="nr-live-region"',
         'id="nr-revision-actions"',

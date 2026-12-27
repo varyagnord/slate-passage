@@ -7,7 +7,7 @@
       <h1 class="text-2xl font-bold tracking-tight text-(--ink)">Статус сервисов Мир OpenCart</h1>
       <p class="mt-1 text-sm text-(--muted)">Доступность витрины, скачиваний, лицензий и резервного копирования.</p>
     </div>
-    <button type="button" class="btn text-xs whitespace-nowrap" hx-get="/status" hx-target="#status-panel" hx-select="#status-panel" hx-swap="outerMorph" hx-disabled-elt="this">Обновить</button>
+    <button type="button" class="btn text-xs whitespace-nowrap" hx-get="/status" hx-target="#status-panel" hx-select="#status-panel" hx-swap="outerMorph" hx-disable="this">Обновить</button>
   </div>
   <div class="rounded-xl border border-(--line) bg-white p-5">
     {% if overall == "operational" %}

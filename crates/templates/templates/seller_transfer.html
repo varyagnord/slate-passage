@@ -286,6 +286,15 @@
       <div id="import-history-fragment" class="space-y-3" data-history-batches></div>
     </section>
   </div>
+  <section id="listing-quality-policy" aria-labelledby="quality-policy-title" class="mt-6 border-t border-(--border) pt-5">
+    <h2 id="quality-policy-title" class="text-lg font-bold text-(--ink)">{{ "Что проверить перед публикацией"|tr }}</h2>
+    <ul class="mt-3 list-disc space-y-2 pl-5 text-sm text-(--ink-secondary)">
+      <li>{{ "Просмотрите описание. Ссылки на чужие витрины, сокращатели и файлообменники удаляются. Ссылки на документацию, GitHub и docs.miropencart.ru можно оставить."|tr }}</li>
+      <li>{{ "Для подтверждённых авторов совпадение с собственным исходным текстом само по себе не снижает место в поиске."|tr }}</li>
+      <li>{{ "Если описание отличается от исходного на 70% или больше, документация открыта, а релиз вышел не более 90 дней назад, вес карточки в поиске повышается на 30%."|tr }}</li>
+      <li>{{ "Чтобы получать обновления из репозитория после переноса, подключите GitHub / GitLab в разделе интеграций."|tr }}</li>
+    </ul>
+  </section>
   <script src="{{ "/static/js/draft-import.js"|asset }}" defer></script>
 </section>
 {% endblock %}

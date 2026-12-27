@@ -2,6 +2,98 @@
 {% block title %}Бренд и тема — Мир OpenCart{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight">Бренд и тема</h1>
+
+<section id="brand-ai-studio" class="surface brand-ai-studio mt-6" data-ai-ready="{{ ai_ready }}" data-ai-model="{{ ai_image_model }}" data-active-custom-url="{{ brand.custom_url }}">
+  <div class="brand-ai-head">
+    <div>
+      <h2 class="text-xl font-bold">ИИ-студия праздничных логотипов</h2>
+      <p class="mt-1 text-sm text-(--muted)">Сгенерируйте праздничную версию «Живой Земли» по своему промпту, оцените её в предпросмотре и решите: удалить без сохранения, оставить на будущее или сразу установить на сайте.</p>
+    </div>
+    <span class="brand-ai-model-tag">Модель: {{ ai_image_model }}</span>
+  </div>
+
+  {% if !ai_ready %}
+  <p class="brand-ai-notice mt-3 text-sm">Для генерации нужен ключ EasyTokens — подключите его в разделе <a class="admin-link" href="/admin/ai">Модели ИИ →</a></p>
+  {% endif %}
+
+  <div class="brand-ai-presets mt-4" role="group" aria-label="Быстрые идеи праздников">
+    <button type="button" class="brand-ai-chip" data-ai-preset-title="Новый год" data-ai-preset-prompt="Красный новогодний колпак с белой пушистой опушкой, золотой помпон и лёгкие снежинки вокруг орбиты">Новый год</button>
+    <button type="button" class="brand-ai-chip" data-ai-preset-title="8 Марта" data-ai-preset-prompt="Весенний венок из нежных розовых тюльпанов, мимозы и свежих зелёных листочков вокруг планеты">8 Марта</button>
+    <button type="button" class="brand-ai-chip" data-ai-preset-title="День космонавтики" data-ai-preset-prompt="Маленькая серебристая ракета на золотой орбите и россыпь ярких звёзд вокруг планеты">День космонавтики</button>
+    <button type="button" class="brand-ai-chip" data-ai-preset-title="Чёрная пятница" data-ai-preset-prompt="Стильный тёмно-графитовый ценник скидки и золотая искра на орбите с корзинкой">Чёрная пятница</button>
+    <button type="button" class="brand-ai-chip" data-ai-preset-title="День рождения магазина" data-ai-preset-prompt="Праздничный полосатый колпак и разноцветное конфетти вокруг планеты">День рождения</button>
+  </div>
+
+  <div class="brand-ai-form mt-4">
+    <label class="block text-sm font-medium" for="brand-ai-prompt">Ваш промпт к празднику
+      <textarea id="brand-ai-prompt" name="ai_prompt" rows="2" maxlength="400" class="field-input mt-1" placeholder="Например: добавь новогодний красный колпак с белой опушкой и золотые снежинки вокруг орбиты"></textarea>
+    </label>
+    <div class="brand-ai-controls mt-3">
+      <label class="block text-sm font-medium flex-1 min-w-0" for="brand-ai-title">Название для коллекции (необязательно)
+        <input id="brand-ai-title" name="ai_title" type="text" maxlength="80" class="field-input mt-1" placeholder="Например: Новый год 2027">
+      </label>
+      <button type="button" class="primary-button brand-ai-gen-btn" data-ai-generate>Сгенерировать логотип</button>
+    </div>
+    <p class="mt-2 text-sm" data-ai-status role="status" aria-live="polite"></p>
+  </div>
+
+  <div class="brand-ai-draft mt-4" data-ai-preview hidden>
+    <div class="brand-ai-draft-visuals">
+      <div class="brand-ai-stage">
+        <img data-ai-draft-img alt="Предпросмотр сгенерированного логотипа">
+      </div>
+      <div class="brand-ai-mini-stack">
+        <div class="brand-ai-mini-light">
+          <img data-ai-draft-light alt="">
+          <strong>Мир OpenCart</strong>
+        </div>
+        <div class="brand-ai-mini-dark">
+          <img data-ai-draft-dark alt="">
+          <span>Тёмный фон</span>
+        </div>
+      </div>
+    </div>
+    <div class="brand-ai-draft-meta">
+      <p class="text-sm font-semibold">Временный предпросмотр — ещё не сохранён и не установлен на сайте</p>
+      <p class="text-xs text-(--muted) mt-1" data-ai-draft-prompt></p>
+      <div class="brand-ai-draft-actions mt-3">
+        <button type="button" class="primary-button" data-ai-save-apply>Сохранить и установить на сайте</button>
+        <button type="button" class="admin-link" data-ai-save-future>Сохранить на будущее</button>
+        <button type="button" class="admin-link brand-ai-danger" data-ai-discard>Удалить без сохранения</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="brand-ai-saved mt-5">
+    <div class="brand-ai-saved-head">
+      <h3 class="text-base font-bold">Сохранённые логотипы на будущее</h3>
+      <span class="text-xs text-(--muted)" data-saved-count>{{ saved_logos.len() }} шт.</span>
+    </div>
+    <p class="text-sm text-(--muted) mt-2" data-saved-empty{% if !saved_logos.is_empty() %} hidden{% endif %}>Пока нет сохранённых ИИ-логотипов. Сгенерируйте праздничный знак выше и нажмите «Сохранить на будущее» или «Сохранить и установить на сайте».</p>
+    <div class="brand-saved-grid mt-3" data-saved-logos>
+      {% for item in saved_logos %}
+      <article class="brand-saved-card{% if brand.logo == "custom" && brand.custom_url == item.media_url %} is-active{% endif %}" data-saved-id="{{ item.id }}" data-saved-url="{{ item.media_url }}">
+        <div class="brand-saved-thumb">
+          <img src="{{ item.media_url }}" alt="{{ item.title }}" loading="lazy">
+        </div>
+        <div class="brand-saved-body">
+          <div class="brand-saved-title-row">
+            <strong class="brand-saved-title">{{ item.title }}</strong>
+            {% if brand.logo == "custom" && brand.custom_url == item.media_url %}<span class="brand-saved-badge" data-active-badge>На сайте</span>{% endif %}
+          </div>
+          <p class="brand-saved-prompt">{{ item.prompt }}</p>
+          <span class="brand-saved-date">{{ item.created_at }}</span>
+          <div class="brand-saved-actions">
+            <button type="button" class="admin-link" data-saved-apply="{{ item.id }}">Установить на сайте</button>
+            <button type="button" class="admin-link brand-ai-danger" data-saved-delete="{{ item.id }}" aria-label="Удалить логотип {{ item.title }}">Удалить</button>
+          </div>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
 <form id="brand-editor" class="brand-editor mt-6" data-revision="{{ revision }}" data-theme="{{ brand|json }}">
   <div class="space-y-7 min-w-0">
     <fieldset><legend>Палитра витрины</legend>

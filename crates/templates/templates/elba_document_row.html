@@ -6,7 +6,7 @@
   <form method="post" action="/admin/elba/documents/{{ item.id }}"
         hx-post="/admin/elba/documents/{{ item.id }}"
         hx-target="#elba-status"
-        hx-swap="innerHTML"
+        hx-swap="innerMorph transition:true"
         hx-disable="find button"
         hx-status:4xx="target:#elba-status swap:innerHTML"
         hx-status:5xx="target:#elba-status swap:innerHTML">
@@ -17,7 +17,7 @@
   <form method="post" action="/admin/elba/documents/{{ item.id }}"
         hx-post="/admin/elba/documents/{{ item.id }}"
         hx-target="#elba-status"
-        hx-swap="innerHTML"
+        hx-swap="innerMorph transition:true"
         hx-disable="find button"
         hx-status:4xx="target:#elba-status swap:innerHTML"
         hx-status:5xx="target:#elba-status swap:innerHTML"
@@ -28,7 +28,7 @@
   <form method="post" action="/admin/elba/documents/{{ item.id }}"
         hx-post="/admin/elba/documents/{{ item.id }}"
         hx-target="#elba-status"
-        hx-swap="innerHTML"
+        hx-swap="innerMorph transition:true"
         hx-disable="find button"
         hx-status:4xx="target:#elba-status swap:innerHTML"
         hx-status:5xx="target:#elba-status swap:innerHTML">
@@ -44,7 +44,7 @@
   <form method="post" action="/admin/elba/documents/{{ item.id }}/cancel"
         hx-post="/admin/elba/documents/{{ item.id }}/cancel"
         hx-target="#elba-status"
-        hx-swap="innerHTML"
+        hx-swap="innerMorph transition:true"
         hx-disable="find button"
         hx-status:4xx="target:#elba-status swap:innerHTML"
         hx-status:5xx="target:#elba-status swap:innerHTML">

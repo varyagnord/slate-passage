@@ -28,7 +28,7 @@
           {% if !a.changelog_md.is_empty() %}<p class="text-sm text-(--muted) whitespace-pre-wrap">{{ a.changelog_md }}</p>{% endif %}
         </div>
         {% if !a.is_read %}
-        <form method="post" action="/account/updates/{{ a.id }}/read" hx-post="/account/updates/{{ a.id }}/read" hx-target="#updates-list" hx-select="#updates-list" hx-swap="outerMorph" hx-disabled-elt="find button">
+        <form method="post" action="/account/updates/{{ a.id }}/read" hx-post="/account/updates/{{ a.id }}/read" hx-target="#updates-list" hx-select="#updates-list" hx-swap="outerMorph" hx-disable="find button">
           <button type="submit" class="btn text-xs whitespace-nowrap">Прочитано</button>
         </form>
         {% else %}

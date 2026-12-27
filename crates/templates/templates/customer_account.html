@@ -19,7 +19,7 @@
       </span>
       <h2 class="mt-2 font-bold sm:text-xl">{{ pay.title }}</h2>
       <p class="text-sm text-(--ink-secondary)">{{ pay.domains }}{% if !pay.checking %} {% if !pay.domains.is_empty() %}· {% endif %}{{ "до"|tr }} {{ pay.until }} МСК{% endif %}</p>
-      <a class="inline-block py-2 font-medium text-blue-700" href="{{ ""|locale_prefix }}/account/orders/{{ pay.id }}">{{ "Детали заказа"|tr }} →</a>
+      <a class="inline-block py-2 font-medium text-(--accent)" href="{{ ""|locale_prefix }}/account/orders/{{ pay.id }}">{{ "Детали заказа"|tr }} →</a>
     </div>
     {% if !pay.checking %}<a class="primary-button w-full sm:w-auto" data-continue="{{ pay.id }}" href="{{ ""|locale_prefix }}/account/orders/{{ pay.id }}">{{ "Оплатить"|tr }} {{ pay.total }}</a>{% else %}<strong>{{ pay.total }}</strong>{% endif %}
   </article>
@@ -45,9 +45,9 @@
       <div class="min-w-0 flex-1 basis-36">
         <strong>{% if item.page %}<a href="{{ ""|locale_prefix }}/module/{{ item.slug }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}</strong>
         <p class="text-sm text-(--ink-secondary)">{{ item.status|tr }} · v{{ item.version }}</p>
-        {% if !item.order.is_empty() %}<a class="text-sm text-blue-700" href="{{ ""|locale_prefix }}/account/orders/{{ item.order }}">{{ "Открыть заказ"|tr }}</a>{% endif %}
+        {% if !item.order.is_empty() %}<a class="text-sm text-(--accent)" href="{{ ""|locale_prefix }}/account/orders/{{ item.order }}">{{ "Открыть заказ"|tr }}</a>{% endif %}
       </div>
-      <div class="flex flex-wrap items-center gap-x-4 text-sm font-medium text-blue-700">
+      <div class="flex flex-wrap items-center gap-x-4 text-sm font-medium text-(--accent)">
         {% if !item.docs.is_empty() %}<a class="py-3" href="{{ item.docs }}">{{ "Документация"|tr }} ↗</a>{% endif %}
         {% if item.files.len()==1 %}{% for f in item.files %}<a class="rounded-xl border border-blue-200 p-3" href="{{ f.href }}">↓ {{ "Скачать"|tr }} · {{ f.version }}</a>{% endfor %}
         {% else if !item.files.is_empty() %}<details><summary class="admin-link cursor-pointer">{{ "Выбрать сборку"|tr }}</summary>{% for f in item.files %}<a class="admin-link" href="{{ f.href }}">{{ f.label }} · {{ f.version }} · {{ f.size }}</a>{% endfor %}</details>{% endif %}
@@ -57,11 +57,11 @@
 
   <section class="surface" id="orders">
     <h2 class="text-lg font-bold">{{ "Мои заказы"|tr }}</h2>
-    <ul class="mt-2 divide-y divide-slate-200">
+    <ul class="mt-2 divide-y divide-(--border)">
       {% for (id,title,status,sandbox,total,date) in purchases %}
       <li><a href="{{ ""|locale_prefix }}/account/orders/{{ id }}" hx-preload="mousedown" class="flex flex-wrap justify-between items-center gap-3 py-4 hover:underline">
         <span class="flex-1 basis-48"><strong>{{ title }}</strong><small class="block text-(--ink-secondary)">{{ date }} МСК · № {{ id }}</small></span>
-        <span class="text-sm text-slate-600">{{ status|tr }}{% if *sandbox %} {{ "· тест"|tr }}{% endif %}</span><strong>{{ total }} →</strong></a></li>
+        <span class="text-sm text-(--muted)">{{ status|tr }}{% if *sandbox %} {{ "· тест"|tr }}{% endif %}</span><strong>{{ total }} →</strong></a></li>
       {% else %}<li class="py-4">{{ "Заказов пока нет"|tr }}</li>
       {% endfor %}
     </ul>
@@ -72,15 +72,15 @@
     <h2 class="text-lg font-bold">{{ "Мои лицензии и домены"|tr }}</h2>
     {% let in_account = true %}
     {% include "domain_pairs.html" %}
-    <ul class="divide-y divide-slate-200">
+    <ul class="divide-y divide-(--border)">
       {% for lic in licenses %}
       <li class="py-4 space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <a href="{{ ""|locale_prefix }}/module/{{ lic.module_slug }}" class="font-semibold hover:underline">{{ lic.module_title }}</a>
-            <span class="ml-2 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs">{{ lic.status_label|tr }}</span>
+            <span class="ml-2 rounded border border-(--border) bg-(--surface-warm) px-2 py-0.5 text-xs">{{ lic.status_label|tr }}</span>
           </div>
-          <code class="rounded bg-slate-100 px-2 py-0.5 text-xs font-mono">{{ lic.license_key }}</code>
+          <code class="rounded bg-(--surface-subtle) px-2 py-0.5 text-xs font-mono">{{ lic.license_key }}</code>
         </div>
         {% if lic.status == "pending_domain" %}
         <form method="post"
@@ -98,16 +98,16 @@
           <button type="submit" class="primary-button text-xs">{{ "Активировать домен"|tr }}</button>
         </form>
         {% else %}
-        <div class="text-sm text-slate-700 flex flex-wrap gap-x-4 gap-y-1">
+        <div class="text-sm text-(--ink-secondary) flex flex-wrap gap-x-4 gap-y-1">
           <span>{{ "Основной:"|tr }} <strong class="font-mono">{{ lic.main_domain }}</strong></span>
           {% if !lic.test_domain.is_empty() %}
           <span>{{ "Тестовый:"|tr }} <strong class="font-mono">{{ lic.test_domain }}</strong></span>
           {% endif %}
-          <span class="text-xs text-slate-500">{{ "Переносов:"|tr }} {{ lic.domain_changes_used }} / {{ lic.max_domain_changes }}</span>
+          <span class="text-xs text-(--muted)">{{ "Переносов:"|tr }} {{ lic.domain_changes_used }} / {{ lic.max_domain_changes }}</span>
         </div>
         <details class="text-xs">
           <summary class="cursor-pointer admin-link inline-block">{{ "Перенести домен"|tr }}</summary>
-          <form method="post" action="/account/licenses/{{ lic.id }}/transfer" class="mt-2 grid gap-2 sm:grid-cols-3 items-end rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <form method="post" action="/account/licenses/{{ lic.id }}/transfer" class="mt-2 grid gap-2 sm:grid-cols-3 items-end rounded-lg border border-(--border) bg-(--surface-warm) p-3">
             <label class="block">{{ "Новый основной домен"|tr }}
               <input type="text" name="new_main_domain" placeholder="new-shop.ru" required class="field-input mt-1">
             </label>
@@ -173,9 +173,9 @@
           </div>
         </div>
         {% if !sub.invoices.is_empty() %}
-        <details class="border-t border-slate-100 pt-2.5">
+        <details class="border-t border-(--border) pt-2.5">
           <summary class="cursor-pointer text-xs font-medium text-(--ink-secondary) hover:text-(--accent)">{{ "Счета и чеки 54-ФЗ"|tr }} ({{ sub.invoices.len() }})</summary>
-          <ul class="mt-2 divide-y divide-slate-100 text-xs">
+          <ul class="mt-2 divide-y divide-(--border) text-xs">
             {% for inv in sub.invoices %}
             <li class="flex flex-wrap items-center justify-between gap-2 py-2">
               <div>
@@ -200,7 +200,7 @@
   <section class="surface space-y-3">
     <h2 class="text-lg font-bold">{{ "Почта аккаунта"|tr }}</h2>
     {% if verified %}
-    <p class="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-slate-700"><span class="break-all font-medium">{{ email }}</span><span class="identity-status identity-status-connected">{{ "Почта подтверждена"|tr }}</span></p>
+    <p class="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-(--ink-secondary)"><span class="break-all font-medium">{{ email }}</span><span class="identity-status identity-status-connected">{{ "Почта подтверждена"|tr }}</span></p>
     {% if !has_password %}
     <form method="post" action="/auth/forgot">
       <input type="hidden" name="email" value="{{ email }}" />
@@ -213,18 +213,18 @@
           hx-swap="none"
           hx-sync="this:replace"
           hx-disable="find button"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
-      <label class="flex items-start gap-2.5 text-sm text-slate-800">
+          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-(--border) bg-(--surface-warm)/70 p-3">
+      <label class="flex items-start gap-2.5 text-sm text-(--ink-secondary)">
         <input type="checkbox" name="dm_email_notifications" value="1" class="mt-1"{% if dm_email_notifications %} checked{% endif %}>
         <span>
           <strong>{{ "Уведомления о личных сообщениях на почту"|tr }}</strong>
-          <span class="block text-xs text-slate-600">{{ "Когда автор ответит в диалоге по модулю, вы получите письмо и сможете ответить прямо на него."|tr }}</span>
+          <span class="block text-xs text-(--muted)">{{ "Когда автор ответит в диалоге по модулю, вы получите письмо и сможете ответить прямо на него."|tr }}</span>
         </span>
       </label>
       <button type="submit" class="secondary-button whitespace-nowrap shrink-0">{{ "Сохранить"|tr }}</button>
     </form>
     {% else %}
-    <p class="text-sm text-slate-700">{{ "Подтвердите email, чтобы также входить с паролем."|tr }}</p>
+    <p class="text-sm text-(--ink-secondary)">{{ "Подтвердите email, чтобы также входить с паролем."|tr }}</p>
     {% if fresh %}
     <form method="post" action="/account/email" class="flex flex-wrap items-end gap-3">
       <label class="block text-sm font-medium">Email

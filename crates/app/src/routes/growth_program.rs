@@ -321,22 +321,35 @@ pub async fn admin_program50(
         return Err(AppError::Forbidden);
     }
 
-    let raw_slots: Vec<(
-        Uuid,
-        i16,
-        Uuid,
-        String,
-        String,
-        i16,
-        i16,
-        i16,
-        String,
-        String,
-        bool,
-        bool,
-        i64,
-        i64,
-    )> = sqlx::query_as(
+    #[derive(sqlx::FromRow)]
+    struct Program50RawRow {
+        id: Uuid,
+        slot_number: i16,
+        seller_id: Uuid,
+        seller_name: String,
+        status: String,
+        stage1_fee_bps: i16,
+        stage2_fee_bps: i16,
+        referral_cap_bps: i16,
+        promo_zero_scope: String,
+        promo_zero_sales_limit: i32,
+        promo_zero_gmv_cap_kopecks: i64,
+        promo_zero_days: i32,
+        stage1_days: i32,
+        stage2_days: i32,
+        direct_traffic_fee_bps: Option<i16>,
+        stage1_ends: String,
+        stage2_ends: String,
+        in_stage1: bool,
+        in_stage2: bool,
+        paid_orders: i64,
+        gross_kopecks: i64,
+    }
+
+    let direct_default: i16 = sqlx::query_scalar(
+        "SELECT direct_traffic_fee_bps FROM author_fee_policy WHERE singleton"
+    ).fetch_one(&state.db).await?;
+    let raw_slots: Vec<Program50RawRow> = sqlx::query_as(
         "SELECT p.id,
                 p.slot_number,
                 p.seller_id,
@@ -345,12 +358,19 @@ pub async fn admin_program50(
                 p.stage1_fee_bps,
                 p.stage2_fee_bps,
                 p.referral_cap_bps,
-                to_char(p.stage1_ends_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY'),
-                to_char(p.stage2_ends_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY'),
+                p.promo_zero_scope,
+                p.promo_zero_sales_limit,
+                p.promo_zero_gmv_cap_kopecks,
+                p.promo_zero_days,
+                p.stage1_days,
+                p.stage2_days,
+                p.direct_traffic_fee_bps,
+                to_char(p.stage1_ends_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY') AS stage1_ends,
+                to_char(p.stage2_ends_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY') AS stage2_ends,
                 (now() < p.stage1_ends_at) AS in_stage1,
                 (now() >= p.stage1_ends_at AND now() < p.stage2_ends_at) AS in_stage2,
-                coalesce(s.paid_orders, 0)::bigint,
-                coalesce(s.gross_kopecks, 0)::bigint
+                coalesce(s.paid_orders, 0)::bigint AS paid_orders,
+                coalesce(s.gross_kopecks, 0)::bigint AS gross_kopecks
          FROM author_launch_program p
          JOIN users u ON u.id = p.seller_id
          LEFT JOIN LATERAL (
@@ -367,62 +387,64 @@ pub async fn admin_program50(
     .fetch_all(&state.db)
     .await?;
 
-    let used_slots = raw_slots
-        .iter()
-        .filter(|r| matches!(r.4.as_str(), "invited" | "active" | "completed"))
-        .count() as i64;
+    let used_slots = raw_slots.len() as i64;
     let remaining_slots = (50 - used_slots).max(0);
 
     let slots = raw_slots
         .into_iter()
-        .map(
-            |(
-                id,
-                slot_number,
-                seller_id,
-                seller_name,
-                status,
-                s1_bps,
-                s2_bps,
-                ref_cap_bps,
-                stage1_ends,
-                stage2_ends,
-                in_s1,
-                in_s2,
-                paid_orders,
-                gross,
-            )| {
-                let (stage_label, current_fee_pct) = if status != "active" {
-                    (status.clone(), "базовый".to_owned())
-                } else if in_s1 {
-                    (
-                        "Этап 1 (первые 90 дн.)".to_owned(),
-                        format!("{:.1}%", s1_bps as f64 / 100.0),
-                    )
-                } else if in_s2 {
-                    (
-                        "Этап 2 (след. 9 мес.)".to_owned(),
-                        format!("{:.1}%", s2_bps as f64 / 100.0),
-                    )
-                } else {
-                    ("Завершён → базовый".to_owned(), "15.0%".to_owned())
-                };
-                Program50SlotRow {
-                    id: id.to_string(),
-                    slot_number,
-                    seller_id: seller_id.to_string(),
-                    seller_name,
-                    status,
-                    stage_label,
-                    current_fee_pct,
-                    referral_cap_pct: format!("{:.0}%", ref_cap_bps as f64 / 100.0),
-                    stage1_ends,
-                    stage2_ends,
-                    paid_orders,
-                    gross_rub: fmt_rub(gross),
+        .map(|r| {
+            let (stage_label, current_fee_pct) = if r.status != "active" {
+                (r.status.clone(), "базовый".to_owned())
+            } else if r.in_stage1 {
+                (
+                    format!("Этап 1 ({} дн.)", r.stage1_days),
+                    format!("{}%", pct_input(r.stage1_fee_bps)),
+                )
+            } else if r.in_stage2 {
+                (
+                    format!("Этап 2 ({} дн.)", r.stage2_days),
+                    format!("{}%", pct_input(r.stage2_fee_bps)),
+                )
+            } else {
+                ("Завершён → базовый".to_owned(), "Базовый".to_owned())
+            };
+            let gmv_rub = r.promo_zero_gmv_cap_kopecks / 100;
+            let promo_zero_summary = match r.promo_zero_scope.as_str() {
+                "per_module" if r.promo_zero_sales_limit > 0 => {
+                    format!("0%: {} продаж / {} ₽ на каждый модуль ({} дн.)", r.promo_zero_sales_limit, gmv_rub, r.promo_zero_days)
                 }
-            },
-        )
+                "per_seller" if r.promo_zero_sales_limit > 0 => {
+                    format!("0%: {} продаж / {} ₽ на автора ({} дн.)", r.promo_zero_sales_limit, gmv_rub, r.promo_zero_days)
+                }
+                _ => "Без 0%-квоты".to_owned(),
+            };
+            Program50SlotRow {
+                id: r.id.to_string(),
+                slot_number: r.slot_number,
+                seller_id: r.seller_id.to_string(),
+                seller_name: r.seller_name,
+                status: r.status,
+                stage_label,
+                current_fee_pct,
+                referral_cap_pct: format!("{}%", pct_input(r.referral_cap_bps)),
+                promo_zero_summary,
+                direct_traffic_pct: format!("{}%", pct_input(r.direct_traffic_fee_bps.unwrap_or(direct_default))),
+                promo_zero_scope: r.promo_zero_scope,
+                promo_zero_sales_limit: r.promo_zero_sales_limit,
+                promo_zero_gmv_cap_rub: gmv_rub,
+                promo_zero_days: r.promo_zero_days,
+                stage1_fee_input: pct_input(r.stage1_fee_bps),
+                stage1_days: r.stage1_days,
+                stage2_fee_input: pct_input(r.stage2_fee_bps),
+                stage2_days: r.stage2_days,
+                direct_override_pct: r.direct_traffic_fee_bps.map(pct_input).unwrap_or_default(),
+                referral_cap_input: pct_input(r.referral_cap_bps),
+                stage1_ends: r.stage1_ends,
+                stage2_ends: r.stage2_ends,
+                paid_orders: r.paid_orders,
+                gross_rub: fmt_rub(r.gross_kopecks),
+            }
+        })
         .collect();
 
     let candidate_sellers: Vec<(String, String)> = sqlx::query_as(
@@ -478,6 +500,7 @@ pub async fn admin_program50(
         .collect();
 
     Ok(no_store(HtmlTemplate(AdminProgram50Template {
+        direct_default_pct: pct_input(direct_default),
         used_slots,
         remaining_slots,
         slots,
@@ -491,18 +514,193 @@ pub async fn admin_program50(
 #[derive(Deserialize)]
 pub struct EnrollProgram50Form {
     seller_id: Uuid,
+    #[serde(default)]
+    preset: String,
+    #[serde(default = "default_promo_scope")]
+    promo_zero_scope: String,
+    #[serde(default = "default_zero_sales")]
+    promo_zero_sales_limit: i32,
+    #[serde(default = "default_zero_gmv_rub")]
+    promo_zero_gmv_cap_rub: i64,
+    #[serde(default = "default_zero_days")]
+    promo_zero_days: i32,
+    #[serde(default = "default_stage1_bps")]
+    stage1_fee_bps: i16,
+    #[serde(default)]
+    stage1_fee_input: String,
+    #[serde(default = "default_stage1_days")]
+    stage1_days: i32,
+    #[serde(default = "default_stage2_bps")]
+    stage2_fee_bps: i16,
+    #[serde(default)]
+    stage2_fee_input: String,
+    #[serde(default = "default_stage2_days")]
+    stage2_days: i32,
+    #[serde(default)]
+    direct_traffic_fee_bps: String,
     #[serde(default = "default_ref_cap")]
     referral_cap_bps: i16,
+    #[serde(default)]
+    referral_cap_input: String,
     #[serde(default)]
     notes: String,
 }
 
-fn default_ref_cap() -> i16 {
-    5000
+fn default_promo_scope() -> String { "per_module".to_owned() }
+fn default_zero_sales() -> i32 { 10 }
+fn default_zero_gmv_rub() -> i64 { 30_000 }
+fn default_zero_days() -> i32 { 180 }
+fn default_stage1_bps() -> i16 { 500 }
+fn default_stage1_days() -> i32 { 90 }
+fn default_stage2_bps() -> i16 { 1000 }
+fn default_stage2_days() -> i32 { 270 }
+
+pub(super) fn pct_input(bps: i16) -> String {
+    format!("{}.{:02}", bps/100, bps%100).trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// Atomically assigns the next slot (1..=50) and registers both non-overlapping temporal
-/// commission schedules (5% for 90d, 10% for next 270d) in `commission_schedules`.
+fn parse_direct_pct(raw: &str) -> Result<Option<i16>, AppError> {
+    parse_pct(raw,50)
+}
+
+fn parse_pct(raw: &str, max: i16) -> Result<Option<i16>, AppError> {
+    let value = raw.trim();
+    if value.is_empty() { return Ok(None); }
+    let invalid = || AppError::BadRequest(format!("Укажите значение от 0 до {max}% с точностью до сотых."));
+    let (whole, digits) = value.split_once(['.', ',']).unwrap_or((value,""));
+    if digits.len() > 2 || !whole.bytes().chain(digits.bytes()).all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let pct: i16 = whole.parse().map_err(|_| invalid())?;
+    if pct > max { return Err(invalid()); }
+    let rate = pct * 100 + digits.bytes().zip([10,1]).map(|(c, p)| i16::from(c-b'0') * p).sum::<i16>();
+    if rate > max * 100 { return Err(invalid()); }
+    Ok(Some(rate))
+}
+
+#[derive(Deserialize)]
+pub struct DirectPolicyForm { direct_pct: String }
+
+pub async fn update_direct_policy(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(form): Form<DirectPolicyForm>,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&state, &headers)?;
+    let rate = parse_direct_pct(&form.direct_pct)?
+        .ok_or_else(|| AppError::BadRequest("Укажите общую ставку.".into()))?;
+    let mut tx = admin_access::management(&state, admin).await?;
+    sqlx::query("UPDATE author_fee_policy SET direct_traffic_fee_bps=$1, updated_by=$2, updated_at=now() WHERE singleton RETURNING singleton")
+        .bind(rate).bind(admin.user_id).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/authors/program50?notice=direct_updated"))
+}
+
+#[cfg(test)]
+mod fee_tests {
+    use super::*;
+    #[test]
+    fn direct_rates_are_exact_and_blank_inherits() {
+        for rate in 0..=5000 {
+            assert_eq!(parse_direct_pct(&pct_input(rate)).unwrap(), Some(rate));
+        }
+        assert_eq!(parse_direct_pct("").unwrap(), None);
+        assert_eq!(parse_direct_pct("7,01").unwrap(), Some(701));
+        for value in ["-3", "50.01", "0.001", "8000", "7e0", "NaN"] {
+            assert!(parse_direct_pct(value).is_err());
+        }
+    }
+}
+
+fn default_ref_cap() -> i16 { 5000 }
+
+struct ResolvedProgramTerms {
+    promo_zero_scope: String,
+    promo_zero_sales_limit: i32,
+    promo_zero_gmv_cap_kopecks: i64,
+    promo_zero_days: i32,
+    stage1_fee_bps: i16,
+    stage1_days: i32,
+    stage2_fee_bps: i16,
+    stage2_days: i32,
+    direct_traffic_fee_bps: Option<i16>,
+    referral_cap_bps: i16,
+}
+
+fn resolve_terms(
+    preset: &str,
+    scope: &str,
+    sales_limit: i32,
+    gmv_rub: i64,
+    zero_days: i32,
+    s1_bps: i16,
+    s1_days: i32,
+    s2_bps: i16,
+    s2_days: i32,
+    direct_bps: Option<i16>,
+    ref_cap: i16,
+) -> ResolvedProgramTerms {
+    match preset {
+        "catalog_launch" => ResolvedProgramTerms {
+            promo_zero_scope: "per_module".to_owned(),
+            promo_zero_sales_limit: 10,
+            promo_zero_gmv_cap_kopecks: 3_000_000,
+            promo_zero_days: 180,
+            stage1_fee_bps: 500,
+            stage1_days: 90,
+            stage2_fee_bps: 1000,
+            stage2_days: 270,
+            direct_traffic_fee_bps: direct_bps,
+            referral_cap_bps: 5000,
+        },
+        "big_migration" => ResolvedProgramTerms {
+            promo_zero_scope: "per_module".to_owned(),
+            promo_zero_sales_limit: 20,
+            promo_zero_gmv_cap_kopecks: 6_000_000,
+            promo_zero_days: 180,
+            stage1_fee_bps: 500,
+            stage1_days: 180,
+            stage2_fee_bps: 1000,
+            stage2_days: 180,
+            direct_traffic_fee_bps: direct_bps,
+            referral_cap_bps: 5000,
+        },
+        "classic_5_10" => ResolvedProgramTerms {
+            promo_zero_scope: "disabled".to_owned(),
+            promo_zero_sales_limit: 0,
+            promo_zero_gmv_cap_kopecks: 0,
+            promo_zero_days: 0,
+            stage1_fee_bps: 500,
+            stage1_days: 90,
+            stage2_fee_bps: 1000,
+            stage2_days: 270,
+            direct_traffic_fee_bps: direct_bps,
+            referral_cap_bps: 5000,
+        },
+        _ => {
+            let clean_scope = match scope {
+                "per_module" | "per_seller" | "disabled" => scope.to_owned(),
+                _ => "per_module".to_owned(),
+            };
+            ResolvedProgramTerms {
+                promo_zero_scope: clean_scope,
+                promo_zero_sales_limit: sales_limit.clamp(0, 500),
+                promo_zero_gmv_cap_kopecks: gmv_rub.clamp(0, 1_000_000) * 100,
+                promo_zero_days: zero_days.clamp(0, 1095),
+                stage1_fee_bps: s1_bps.clamp(0, 5000),
+                stage1_days: s1_days.clamp(1, 1095),
+                stage2_fee_bps: s2_bps.clamp(0, 5000),
+                stage2_days: s2_days.clamp(1, 1095),
+                direct_traffic_fee_bps: direct_bps,
+                referral_cap_bps: ref_cap.clamp(0, 10_000),
+            }
+        }
+    }
+}
+
+/// Atomically assigns the next slot (1..=50) with flexible 0% launch quota (default 10 sales / 30 000 RUB per module),
+/// configurable Stage 1 & Stage 2 commission schedules, and Direct Author Traffic (default 5%).
 pub async fn enroll_program50(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminSession>,
@@ -512,16 +710,27 @@ pub async fn enroll_program50(
     require_same_origin(&state, &headers)?;
     let mut tx = admin_access::management(&state, admin).await?;
 
-    let ref_cap = form.referral_cap_bps.clamp(0, 10_000);
+    let terms = resolve_terms(
+        form.preset.trim(),
+        form.promo_zero_scope.trim(),
+        form.promo_zero_sales_limit,
+        form.promo_zero_gmv_cap_rub,
+        form.promo_zero_days,
+        parse_pct(&form.stage1_fee_input, 50)?.unwrap_or(form.stage1_fee_bps),
+        form.stage1_days,
+        parse_pct(&form.stage2_fee_input, 50)?.unwrap_or(form.stage2_fee_bps),
+        form.stage2_days,
+        parse_direct_pct(&form.direct_traffic_fee_bps)?,
+        parse_pct(&form.referral_cap_input, 100)?.unwrap_or(form.referral_cap_bps),
+    );
     let notes: String = form.notes.trim().chars().take(500).collect();
 
-    // Serialize slot allocation across concurrent requests via advisory xact lock
     sqlx::query("SELECT pg_advisory_xact_lock(50502026)")
         .execute(&mut *tx)
         .await?;
 
     let next_slot: i16 = sqlx::query_scalar(
-        "SELECT coalesce(max(slot_number), 0)::smallint + 1 FROM author_launch_program",
+        "SELECT (coalesce(max(slot_number), 0) + 1)::smallint FROM author_launch_program",
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -545,14 +754,16 @@ pub async fn enroll_program50(
     }
 
     let invite_code = format!("FIRST50-{:02}-{}", next_slot, &Uuid::now_v7().simple().to_string()[..8].to_uppercase());
+    let total_days = terms.stage1_days + terms.stage2_days;
 
-    // Insert Stage 1 (5% for 90 days) and Stage 2 (10% for next 270 days) into temporal commission_schedules
     let stage1_id: Uuid = sqlx::query_scalar(
         "INSERT INTO commission_schedules (scope_kind, scope_id, fee_bps, effective_period, consent_policy, reason, created_by)
-         VALUES ('seller', $1, 500, tstzrange(now(), now() + interval '90 days', '[)'), 'none', 'Программа первых 50 авторов — этап 1 (5%)', $2)
+         VALUES ('seller', $1, $2, tstzrange(now(), now() + make_interval(days => $3), '[)'), 'none', 'Программа роста авторов — этап 1', $4)
          RETURNING id",
     )
     .bind(form.seller_id)
+    .bind(terms.stage1_fee_bps)
+    .bind(terms.stage1_days)
     .bind(admin.user_id)
     .fetch_one(&mut *tx)
     .await
@@ -560,10 +771,13 @@ pub async fn enroll_program50(
 
     let stage2_id: Uuid = sqlx::query_scalar(
         "INSERT INTO commission_schedules (scope_kind, scope_id, fee_bps, effective_period, consent_policy, reason, created_by)
-         VALUES ('seller', $1, 1000, tstzrange(now() + interval '90 days', now() + interval '360 days', '[)'), 'none', 'Программа первых 50 авторов — этап 2 (10%)', $2)
+         VALUES ('seller', $1, $2, tstzrange(now() + make_interval(days => $3), now() + make_interval(days => $4), '[)'), 'none', 'Программа роста авторов — этап 2', $5)
          RETURNING id",
     )
     .bind(form.seller_id)
+    .bind(terms.stage2_fee_bps)
+    .bind(terms.stage1_days)
+    .bind(total_days)
     .bind(admin.user_id)
     .fetch_one(&mut *tx)
     .await
@@ -573,27 +787,167 @@ pub async fn enroll_program50(
         "INSERT INTO author_launch_program (
             slot_number, seller_id, status, invite_code, referral_cap_bps,
             stage1_fee_bps, stage2_fee_bps, started_at, stage1_ends_at, stage2_ends_at,
-            stage1_schedule_id, stage2_schedule_id, enrolled_by, notes
+            stage1_schedule_id, stage2_schedule_id, enrolled_by, notes,
+            promo_zero_scope, promo_zero_sales_limit, promo_zero_gmv_cap_kopecks,
+            promo_zero_days, stage1_days, stage2_days, direct_traffic_fee_bps, starts_on_first_publish, first_published_at
          )
          VALUES (
             $1, $2, 'active', $3, $4,
-            500, 1000, now(), now() + interval '90 days', now() + interval '360 days',
-            $5, $6, $7, $8
+            $5, $6, now(), now() + make_interval(days => $7), now() + make_interval(days => $8),
+            $9, $10, $11, $12,
+            $13, $14, $15, $16, $7, $17, $18, true,
+            CASE WHEN EXISTS (SELECT FROM modules WHERE seller_id=$2 AND status='published' AND NOT is_demo) THEN now() END
          )",
     )
     .bind(next_slot)
     .bind(form.seller_id)
     .bind(invite_code)
-    .bind(ref_cap)
+    .bind(terms.referral_cap_bps)
+    .bind(terms.stage1_fee_bps)
+    .bind(terms.stage2_fee_bps)
+    .bind(terms.stage1_days)
+    .bind(total_days)
     .bind(stage1_id)
     .bind(stage2_id)
     .bind(admin.user_id)
     .bind(notes)
+    .bind(&terms.promo_zero_scope)
+    .bind(terms.promo_zero_sales_limit)
+    .bind(terms.promo_zero_gmv_cap_kopecks)
+    .bind(terms.promo_zero_days)
+    .bind(terms.stage2_days)
+    .bind(terms.direct_traffic_fee_bps)
     .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;
     Ok(Redirect::to("/admin/authors/program50?notice=enrolled"))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateProgram50TermsForm {
+    #[serde(default = "default_promo_scope")]
+    promo_zero_scope: String,
+    #[serde(default = "default_zero_sales")]
+    promo_zero_sales_limit: i32,
+    #[serde(default = "default_zero_gmv_rub")]
+    promo_zero_gmv_cap_rub: i64,
+    #[serde(default = "default_zero_days")]
+    promo_zero_days: i32,
+    #[serde(default = "default_stage1_bps")]
+    stage1_fee_bps: i16,
+    #[serde(default)]
+    stage1_fee_input: String,
+    #[serde(default = "default_stage1_days")]
+    stage1_days: i32,
+    #[serde(default = "default_stage2_bps")]
+    stage2_fee_bps: i16,
+    #[serde(default)]
+    stage2_fee_input: String,
+    #[serde(default = "default_stage2_days")]
+    stage2_days: i32,
+    #[serde(default)]
+    direct_traffic_fee_bps: String,
+    #[serde(default = "default_ref_cap")]
+    referral_cap_bps: i16,
+    #[serde(default)]
+    referral_cap_input: String,
+}
+
+/// Updates an existing enrolled author's flexible commission constructor parameters.
+pub async fn update_program50_terms(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminSession>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Form(form): Form<UpdateProgram50TermsForm>,
+) -> Result<Redirect, AppError> {
+    require_same_origin(&state, &headers)?;
+    let mut tx = admin_access::management(&state, admin).await?;
+
+    let terms = resolve_terms(
+        "custom",
+        form.promo_zero_scope.trim(),
+        form.promo_zero_sales_limit,
+        form.promo_zero_gmv_cap_rub,
+        form.promo_zero_days,
+        parse_pct(&form.stage1_fee_input, 50)?.unwrap_or(form.stage1_fee_bps),
+        form.stage1_days,
+        parse_pct(&form.stage2_fee_input, 50)?.unwrap_or(form.stage2_fee_bps),
+        form.stage2_days,
+        parse_direct_pct(&form.direct_traffic_fee_bps)?,
+        parse_pct(&form.referral_cap_input, 100)?.unwrap_or(form.referral_cap_bps),
+    );
+
+    let existing: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT stage1_schedule_id, stage2_schedule_id FROM author_launch_program WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((s1_id, s2_id)) = existing else {
+        return Err(AppError::NotFound);
+    };
+
+    let total_days = terms.stage1_days + terms.stage2_days;
+    let (Some(s1), Some(s2)) = (s1_id, s2_id) else {
+        return Err(AppError::BadRequest("Не найдены оба тарифных периода автора.".into()));
+    };
+    // Update the shrinking side first so the immediate WITHOUT OVERLAPS constraint
+    // remains true even at the intermediate statement boundary.
+    let extend_first: bool = sqlx::query_scalar(
+        "SELECT started_at + make_interval(days => $2) > stage1_ends_at FROM author_launch_program WHERE id=$1"
+    ).bind(id).bind(terms.stage1_days).fetch_one(&mut *tx).await?;
+    let mut steps = [(s1, 0, terms.stage1_days, terms.stage1_fee_bps),
+                     (s2, terms.stage1_days, total_days, terms.stage2_fee_bps)];
+    if extend_first { steps.reverse(); }
+    for (sid, from_day, until_day, rate) in steps {
+        sqlx::query("UPDATE commission_schedules c SET fee_bps=$2, effective_period=tstzrange(
+                       p.started_at + make_interval(days => $3), p.started_at + make_interval(days => $4), '[)')
+                     FROM author_launch_program p
+                     WHERE c.id=$1 AND c.scope_kind='seller' AND c.scope_id=p.seller_id AND p.id=$5 RETURNING c.id")
+            .bind(sid).bind(rate).bind(from_day).bind(until_day).bind(id)
+            .fetch_one(&mut *tx).await.map_err(|e| match e {
+                sqlx::Error::Database(ref db) if matches!(db.code().as_deref(), Some("23P01" | "23505")) =>
+                    AppError::BadRequest("Периоды пересекаются с другим тарифом автора.".into()),
+                other => other.into()
+            })?;
+    }
+
+    sqlx::query(
+        "UPDATE author_launch_program
+         SET promo_zero_scope = $2,
+             promo_zero_sales_limit = $3,
+             promo_zero_gmv_cap_kopecks = $4,
+             promo_zero_days = $5,
+             stage1_fee_bps = $6,
+             stage1_days = $7,
+             stage2_fee_bps = $8,
+             stage2_days = $9,
+             stage1_ends_at = started_at + make_interval(days => $7),
+             stage2_ends_at = started_at + make_interval(days => $10),
+             direct_traffic_fee_bps = $11,
+             referral_cap_bps = $12,
+             updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&terms.promo_zero_scope)
+    .bind(terms.promo_zero_sales_limit)
+    .bind(terms.promo_zero_gmv_cap_kopecks)
+    .bind(terms.promo_zero_days)
+    .bind(terms.stage1_fee_bps)
+    .bind(terms.stage1_days)
+    .bind(terms.stage2_fee_bps)
+    .bind(terms.stage2_days)
+    .bind(total_days)
+    .bind(terms.direct_traffic_fee_bps)
+    .bind(terms.referral_cap_bps)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/authors/program50?notice=terms_updated"))
 }
 
 #[derive(Deserialize)]

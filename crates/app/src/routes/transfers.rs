@@ -1,7 +1,7 @@
 // Import jobs can only create unpublished drafts. Never accept an owner or publication state.
 use super::{
     auth::{AdminSession, require_same_origin},
-    media::{clean_editor_html, seller_id},
+    media::{clean_listing_html as clean_editor_html, seller_id},
     seller_products::{ProductForm, persist},
 };
 use crate::{

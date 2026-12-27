@@ -27,8 +27,8 @@ pub async fn desk(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let seller = owner(&state, &headers).await?;
-    let rows:Vec<(Uuid,Uuid,String,String,String,String,String,Value,Value,Vec<String>,Value)>=sqlx::query_as(
- "SELECT c.id,c.module_id,m.title,c.previous_version,c.version,CASE
+    let rows:Vec<(Uuid,Uuid,String,String,String,String,String,String,String,Value,Value,Vec<String>,Value)>=sqlx::query_as(
+ "SELECT c.id,c.module_id,m.title,c.previous_version,c.version,c.lab_profile,c.evidence_tier,CASE
  WHEN c.state='published' AND c.background='queued' AND release_lab_mode(m.id) IN ('off','pause') THEN 'published_paused'
  WHEN c.state='published' AND c.background IS NOT NULL THEN 'published_'||c.background
  WHEN c.state IN ('queued','review','approved','failed') AND release_lab_mode(m.id)='off' THEN 'off'
@@ -43,7 +43,7 @@ pub async fn desk(
  FROM release_candidates c JOIN modules m ON m.id=c.module_id AND m.seller_id=c.seller_id
  WHERE c.seller_id=$1 ORDER BY c.created_at DESC LIMIT 15").bind(seller).fetch_all(&state.db).await?;
     let mut reviews = Vec::new();
-    for (id, module, title, previous, version, phase, updated, report, manifest, screens, old) in
+    for (id, module, title, previous, version, lab_profile, evidence_tier, phase, updated, report, manifest, screens, old) in
         rows
     {
         let status = match phase.as_str() {
@@ -102,6 +102,29 @@ pub async fn desk(
                 p["markdown"].as_str().unwrap_or("").into(),
             ));
         }
+        let evidence_tier_label = match evidence_tier.as_str() {
+            "verified_deep" => "Глубокий протокол RED (установка + сценарии + снимки)".to_owned(),
+            "generic_smoke" => "Универсальный стенд RED (установка → логи PHP/OCMOD → витрина → удаление)".to_owned(),
+            _ => "Неприменимо".to_owned(),
+        };
+        let net_iso = report["network_isolation"].as_str().unwrap_or("unverified");
+        let network_isolation_label = if net_iso == "loopback_only" {
+            "Офлайн-песочница: внешняя сеть отключена (только loopback)".to_owned()
+        } else {
+            "Изоляция сети не подтверждена".to_owned()
+        };
+        let outbound_count: usize = report["runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r["outbound_attempts"].as_array())
+            .map(Vec::len)
+            .sum();
+        let outbound_warning = if outbound_count > 0 {
+            format!("Зафиксированы попытки внешнего сетевого запроса или системного вызова ({outbound_count}) — заблокированы песочницей.")
+        } else {
+            String::new()
+        };
         reviews.push(LabReview {
             id: id.to_string(),
             module_id: module.to_string(),
@@ -110,6 +133,10 @@ pub async fn desk(
             version,
             phase,
             status,
+            lab_profile,
+            evidence_tier_label,
+            network_isolation_label,
+            outbound_warning,
             runs,
             screens,
             pages,

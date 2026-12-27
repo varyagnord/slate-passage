@@ -170,7 +170,7 @@ pub async fn login(
 
 // Only internal destinations. Never redirect directly to a query or cookie value.
 fn exchange_return(path: &str) -> Option<(&str,String)> {
-    if path=="/exchange" {return Some(("new","/exchange#new-task".into()))}
+    if path=="/exchange" || path=="/exchange/new" {return Some(("new","/exchange/new".into()))}
     let slug=path.strip_prefix("/exchange/tasks/")?;
     (!slug.is_empty() && slug.len()<=80 && slug.bytes().all(|b|b.is_ascii_lowercase() || b.is_ascii_digit() || b==b'-') && slug!="new")
         .then(||(slug,format!("/exchange/tasks/{slug}#bid-submit-form")))
@@ -179,6 +179,7 @@ fn exchange_return(path: &str) -> Option<(&str,String)> {
 #[test]
 fn exchange_navigation_only_allows_local_tasks(){
     assert!(exchange_return("/exchange").is_some());
+    assert!(exchange_return("/exchange/new").is_some());
     assert!(exchange_return("/exchange/tasks/task-123").is_some());
     for path in ["//example.com","/exchange/tasks/..","/exchange/tasks/new","/exchange/tasks/abc?next=evil","/exchange/tasks/x/y"] {
         assert!(exchange_return(path).is_none());

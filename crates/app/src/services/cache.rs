@@ -1245,6 +1245,12 @@ pub fn page_scope(on_docs: bool, path: &str, query: Option<&str>) -> Option<Page
         && !path.contains("/download/")
         && !path.ends_with("/reviews")
     {
+        // The handler verifies the seller and sets a private attribution cookie.
+        // Never normalize this visit into an anonymous cache hit.
+        if query.is_some_and(|raw| url::form_urlencoded::parse(raw.as_bytes())
+            .any(|(key, value)| key == "ref" && value.starts_with("author-"))) {
+            return None;
+        }
         return Some(PageScope::Module);
     }
     if path == "/authors" || (path.starts_with("/authors/") && path != "/authors/apply") {
@@ -1515,6 +1521,10 @@ mod tests {
     fn blocks_private_routes_from_guest_page_cache() {
         assert_eq!(page_scope(false, "/", None), Some(PageScope::Home));
         assert_eq!(page_scope(false, "/module/strizh", None), Some(PageScope::Module));
+        for query in ["ref=author-name", "build=oc4&%72ef=author%2Dname"] {
+            assert_eq!(page_scope(false, "/module/strizh", Some(query)), None);
+        }
+        assert_eq!(page_scope(false, "/module/strizh", Some("ref=partner")), Some(PageScope::Module));
         assert_eq!(page_scope(false, "/module/strizh/download/file.zip", None), None);
         assert_eq!(page_scope(false, "/admin/health", None), None);
         assert_eq!(page_scope(false, "/seller/modules", None), None);

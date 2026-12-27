@@ -11,7 +11,7 @@
     <input type="hidden" name="revision" value="{{ email_domains_revision }}">
     <label for="email-domains" class="block text-sm font-medium">Разрешённые почтовые домены</label>
     <textarea id="email-domains" name="domains" rows="8" class="field-input font-mono" maxlength="15000" spellcheck="false" aria-describedby="email-domains-help">{{ email_domains }}</textarea>
-    <p id="email-domains-help" class="text-sm text-slate-600">Указывайте по одному домену на строку, например yandex.ru. Очистите список, чтобы выключить вход по ссылке.</p>
+    <p id="email-domains-help" class="text-sm text-(--muted)">Указывайте по одному домену на строку, например yandex.ru. Очистите список, чтобы выключить вход по ссылке.</p>
     <button class="primary-button">Сохранить список</button>
   </form>
 </section>
@@ -20,12 +20,12 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
       <h2 class="text-lg font-bold">Сертификаты НУЦ Минцифры РФ (автообновление для Сбер ID)</h2>
-      <p class="mt-1 text-xs text-slate-600">
+      <p class="mt-1 text-xs text-(--muted)">
         Сбер ID использует отдельное mTLS-подключение. Сертификаты сверяются по закреплённым SHA-256 и обновляются раз в сутки.
       </p>
     </div>
     <form method="post" action="/admin/auth/russian-ca/refresh">
-      <button class="admin-link border border-slate-300">Проверить и обновить сертификаты сейчас</button>
+      <button class="admin-link border border-(--border)">Проверить и обновить сертификаты сейчас</button>
     </form>
   </div>
   {% if ca_certs.is_empty() %}
@@ -33,10 +33,10 @@
   {% else %}
   <div class="grid gap-3 md:grid-cols-2">
     {% for cert in ca_certs %}
-    <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
-      <div class="font-semibold text-slate-900">{{ cert.common_name }}</div>
-      <div class="font-mono text-slate-600">SHA-256: {{ cert.sha256_short }}…</div>
-      <div class="text-slate-600">Проверено: {{ cert.last_checked_at }} МСК · Обновлено: {{ cert.updated_at }} МСК</div>
+    <div class="rounded-lg border border-(--border) bg-(--surface-warm) p-3 text-xs space-y-1">
+      <div class="font-semibold text-(--ink)">{{ cert.common_name }}</div>
+      <div class="font-mono text-(--muted)">SHA-256: {{ cert.sha256_short }}…</div>
+      <div class="text-(--muted)">Проверено: {{ cert.last_checked_at }} МСК · Обновлено: {{ cert.updated_at }} МСК</div>
     </div>
     {% endfor %}
   </div>
@@ -48,7 +48,7 @@
   {% if let Some((fingerprint, expiry, valid)) = sber_certificate %}
   <p class="text-sm">{% if *valid %}Загружен{% else %}Истёк{% endif %} · SHA-256 {{ fingerprint }}… · действует до {{ expiry }} МСК</p>
   {% endif %}
-  <p class="text-sm text-slate-600">{% if sber_ready %}mTLS настроен.{% else %}Для включения входа нужен сертификат Сбер ID и настроенная цепочка доверия.{% endif %}</p>
+  <p class="text-sm text-(--muted)">{% if sber_ready %}mTLS настроен.{% else %}Для включения входа нужен сертификат Сбер ID и настроенная цепочка доверия.{% endif %}</p>
   <form method="post" action="/admin/auth/sber/certificate" enctype="multipart/form-data" class="grid gap-3 md:grid-cols-2">
     <label class="text-sm">Файл .p12, .pfx или .pem
       <input class="field-input mt-1 block" name="certificate" type="file" accept=".p12,.pfx,.pem" required>
@@ -56,7 +56,7 @@
     <label class="text-sm">Пароль контейнера .p12 или .pfx
       <input class="field-input mt-1" name="passphrase" type="password" maxlength="512" autocomplete="off">
     </label>
-    <p class="text-xs text-slate-600 md:col-span-2">Сначала сохраните Client ID приложения. Файл до 256 КБ. Для загрузки подтвердите вход администратора ключом доступа.</p>
+    <p class="text-xs text-(--muted) md:col-span-2">Сначала сохраните Client ID приложения. Файл до 256 КБ. Для загрузки подтвердите вход администратора ключом доступа.</p>
     <button class="primary-button w-fit">Сохранить сертификат</button>
   </form>
 </section>
@@ -74,7 +74,7 @@
         <input class="field-input mt-1" name="secret" type="password" maxlength="512" autocomplete="new-password"
           placeholder="{% if p.secret_set %}Секрет сохранён (AES-256-GCM){% else %}Вставьте секрет из кабинета провайдера{% endif %}" />
       </label>
-      {% if !key_ready %}<p class="text-xs text-slate-600">Для хранения секрета задайте AUTH_SETTINGS_KEY на сервере.</p>{% endif %}
+      {% if !key_ready %}<p class="text-xs text-(--muted)">Для хранения секрета задайте AUTH_SETTINGS_KEY на сервере.</p>{% endif %}
       {% endif %}
       {% if p.code == "sber" %}
       <label class="block text-sm font-medium">Пакет прав (Scopes Сбер ID)
@@ -89,7 +89,7 @@
         <label for="callback-{{ p.code }}" class="block text-sm font-medium">Callback URL</label>
         <div class="mt-1 flex flex-wrap gap-2">
           <input id="callback-{{ p.code }}" class="field-input min-w-0 flex-1 text-xs" value="{{ p.callback }}" readonly />
-          <button type="button" class="admin-link border border-slate-200" data-copy="callback-{{ p.code }}">Копировать</button>
+          <button type="button" class="admin-link border border-(--border)" data-copy="callback-{{ p.code }}">Копировать</button>
         </div>
       </div>
       <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="enabled" {% if p.enabled %}checked{% endif %}> Разрешить вход</label>
@@ -103,11 +103,11 @@
       <label class="flex min-h-10 items-center gap-3 text-sm"><input type="checkbox" class="size-5 accent-blue-700" name="request_inn" {% if p.request_inn %}checked{% endif %}> Запрашивать ИНН для автозаполнения Автора</label>
       {% endif %}
       {% if p.code == "vk" %}
-      <a href="https://id.vk.com/about/business/go" class="block text-sm font-medium text-blue-700 hover:underline">Документация VK ID</a>
+      <a href="https://id.vk.com/about/business/go" class="block text-sm font-medium text-(--accent) hover:underline">Документация VK ID</a>
       {% else if p.code == "sber" %}
-      <a href="https://developers.sber.ru/portal/products/sber-id" class="block text-sm font-medium text-blue-700 hover:underline">Документация Сбер ID (Sber Developers)</a>
+      <a href="https://developers.sber.ru/portal/products/sber-id" class="block text-sm font-medium text-(--accent) hover:underline">Документация Сбер ID (Sber Developers)</a>
       {% else %}
-      <a href="https://yandex.ru/dev/id/doc/ru/register-auth" class="block text-sm font-medium text-blue-700 hover:underline">Документация Яндекс ID</a>
+      <a href="https://yandex.ru/dev/id/doc/ru/register-auth" class="block text-sm font-medium text-(--accent) hover:underline">Документация Яндекс ID</a>
       {% endif %}
       <button class="primary-button">Сохранить</button>
     </form>

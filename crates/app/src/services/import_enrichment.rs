@@ -1332,7 +1332,8 @@ pub async fn rewrite_and_verify_seo(
         req.changelog_md
     );
 
-    let (protected_html, fragments) = extract_protected_fragments(&req.content);
+    let (source_html, _) = strip_foreign_marketplace_links(&sanitize_html(&req.content));
+    let (protected_html, fragments) = extract_protected_fragments(&source_html);
     let truncated_html: String = protected_html.chars().take(14_000).collect();
 
     let rewrite_system = "Ты старший технический SEO-редактор каталога расширений OpenCart. \
@@ -1413,7 +1414,7 @@ pub async fn rewrite_and_verify_seo(
         .unwrap_or(protected_html.as_str());
 
     let (restored_html, missing_placeholders) = restore_protected_fragments(raw_desc, &fragments);
-    let safe_html = sanitize_html(&restored_html);
+    let (safe_html, _) = strip_foreign_marketplace_links(&sanitize_html(&restored_html));
 
     let seo_title_hint = parsed["seo_title_hint"]
         .as_str()
@@ -1683,4 +1684,28 @@ mod tests {
         assert!(warn2.iter().any(|w| w.contains("50%")), "{warn2:?}");
     }
 
+}
+
+
+/// v54: Strip third-party marketplace HTML/Markdown/bare URLs while preserving safe anchor text
+/// and legitimate GitHub / docs.miropencart.ru links.
+pub fn strip_foreign_marketplace_links(text: &str) -> (String, usize) {
+    let res = crate::services::link_policy::strip_disallowed_links(text);
+    (res.cleaned, res.removed_count)
+}
+
+/// v54: Ranking tier for catalog sorting & author incentives (no silent scraping of competitors).
+pub fn compute_listing_freshness_tier(
+    days_since_update: i64,
+    uniqueness_pct: u8,
+    foreign_hits: usize,
+    has_docs: bool,
+) -> &'static str {
+    if foreign_hits > 0 || uniqueness_pct < 35 {
+        return "demoted_copy";
+    }
+    if days_since_update <= 90 && uniqueness_pct >= 70 && has_docs {
+        return "boost";
+    }
+    "standard"
 }

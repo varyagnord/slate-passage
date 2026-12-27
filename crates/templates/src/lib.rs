@@ -381,10 +381,28 @@ pub struct HomeForumTopic {
     pub has_solution: bool,
 }
 
+#[derive(Clone)]
+pub struct HomeBlogItem {
+    pub cover: String,
+    pub slug: String,
+    pub title: String,
+    pub excerpt: String,
+    pub date: String,
+    pub read_minutes: i32,
+}
+
+#[derive(Clone)]
+pub struct HomeNewsItem {
+    pub slug: String,
+    pub title: String,
+    pub date: String,
+}
+
 #[derive(Template)]
 #[template(path = "home.html")]
 pub struct HomeTemplate {
     pub first_images: String,
+    pub demand_topic_suggestion: String,
     pub lang: String,
     pub is_catalog: bool,
     pub advisor: bool,
@@ -398,6 +416,8 @@ pub struct HomeTemplate {
     pub featured_modules: Vec<ModuleCardView>,
     pub newest_modules: Vec<ModuleCardView>,
     pub forum_topics: Vec<HomeForumTopic>,
+    pub blog_posts: Vec<HomeBlogItem>,
+    pub news_items: Vec<HomeNewsItem>,
     pub hub_links: Vec<HubLink>,
     pub collection_json: String,
 }
@@ -406,6 +426,7 @@ pub struct HomeTemplate {
 #[template(path = "catalog_results.html")]
 pub struct CatalogResultsBlockTemplate {
     pub search_query: String,
+    pub demand_topic_suggestion: String,
     pub active_preset: String,
     pub previous: Option<String>,
     pub next: Option<String>,
@@ -578,6 +599,9 @@ pub struct ModuleDetailTemplate {
     pub reviews: Vec<ReviewView>,
     pub related_posts: Vec<(String, String)>,
     pub related_topics: Vec<(String, String, i32)>,
+    pub lab_badge_tier: String,
+    pub lab_badge_label: String,
+    pub lab_verified_matrix: Vec<String>,
 }
 
 #[derive(Template)]
@@ -1271,6 +1295,9 @@ pub struct BrandTemplate {
     pub presets: &'static [brand::Preset],
     pub looks: &'static [(&'static str,&'static str)],
     pub master: String,
+    pub saved_logos: Vec<brand::SavedBrandLogoView>,
+    pub ai_ready: bool,
+    pub ai_image_model: String,
 }
 
 #[derive(Template)]
@@ -1310,6 +1337,7 @@ pub struct AiSettingsView {
     pub docs_voice_dictation: bool,
     pub audio_model: String,
     pub audio_realtime_model: String,
+    pub image_model: String,
 }
 
 #[derive(Template)]
@@ -1416,6 +1444,7 @@ pub struct SellerTransferTemplate {
 
 #[derive(Default)]
 pub struct SellerProduct {
+    pub demand_topics: Vec<String>,
     pub search_title: String,
     pub search_description: String,
     pub faq: Vec<(String, String)>,
@@ -1453,6 +1482,7 @@ pub struct PriceRuleView {
 #[derive(Template)]
 #[template(path = "seller_product.html")]
 pub struct SellerProductTemplate {
+    pub demand_topic_options: Vec<String>,
     pub specs:Vec<SpecGroup>,
     pub test_copy: bool,
     pub extra_categories: Vec<String>,
@@ -1610,6 +1640,77 @@ pub struct PlanPreview {
     pub lines: Vec<String>,
 }
 
+pub struct ForensicCheckRow {
+    pub id: String,
+    pub filename: String,
+    pub checked_at: String,
+    pub module_title: String,
+    pub confidence_pct: i16,
+    pub channels_count: usize,
+    pub buyer_name: String,
+    pub order_id: String,
+    pub version: String,
+}
+
+pub struct WatermarkKeyHistoryRow {
+    pub generation: i32,
+    pub fingerprint: String,
+    pub created_at: String,
+    pub is_active: bool,
+}
+
+#[derive(Template)]
+#[template(path = "watermark_inspect_result.html")]
+pub struct WatermarkInspectResultTemplate {
+    pub filename: String,
+    pub uploaded_sha256: String,
+    pub confidence_pct: i16,
+    pub matched_via: String,
+    pub found: bool,
+    pub buyer_name: String,
+    pub buyer_id: String,
+    pub order_id: String,
+    pub module_title: String,
+    pub module_slug: String,
+    pub version: String,
+    pub issued_at: String,
+    pub issue_id: String,
+    pub layer1_extra: bool,
+    pub layer2_lehmer: bool,
+    pub layer3_tardos: bool,
+    pub layer4_xml_eocd: bool,
+    pub layer4_xml_only: bool,
+    pub layer4_eocd_only: bool,
+    pub detected_token_hex: String,
+    pub extracted_dos_bits_hex: String,
+    pub extracted_order_signature_hex: String,
+    pub error_message: String,
+    pub is_admin_global: bool,
+}
+
+#[derive(Template)]
+#[template(path = "admin_watermark.html")]
+pub struct AdminWatermarkTemplate {
+    pub lang: String,
+    pub key_ready: bool,
+    pub key_source: String,
+    pub key_fingerprint: String,
+    pub key_generation: i32,
+    pub updated_at: String,
+    pub auth_settings_ready: bool,
+    pub enforce_all_paid: bool,
+    pub default_new_modules: bool,
+    pub paid_modules_total: i64,
+    pub paid_modules_marked: i64,
+    pub issues_total: i64,
+    pub checks_total: i64,
+    pub generated_key_once: String,
+    pub notice: String,
+    pub error: String,
+    pub key_history: Vec<WatermarkKeyHistoryRow>,
+    pub recent_checks: Vec<ForensicCheckRow>,
+}
+
 #[derive(Template)]
 #[template(path = "seller_integrations.html")]
 pub struct SellerIntegrationTemplate {
@@ -1617,6 +1718,9 @@ pub struct SellerIntegrationTemplate {
     pub sub_acquiring_ready: bool,
     pub sub_kassir_ready: bool,
     pub sub_autopay_ready: bool,
+    pub watermark_key_ready: bool,
+    pub watermark_global_enforced: bool,
+    pub forensic_checks: Vec<ForensicCheckRow>,
     pub lang: String,
     pub prefix: String,
     pub module: String,
@@ -1799,6 +1903,7 @@ mod gallery_editor_tests {
     fn gallery_forms_submit_to_the_author_or_admin_route() {
         for prefix in ["/seller/modules", "/admin/modules"] {
             let editor = SellerProductTemplate { specs:vec![],
+            demand_topic_options: Vec::new(),
                 test_copy: true,
                 lang: "ru".into(),
                 item: SellerProduct { id: "example".into(), ..Default::default() },
@@ -2432,6 +2537,10 @@ pub struct LabReview {
     pub previous:String,
     pub phase:String,
     pub status:String,
+    pub lab_profile:String,
+    pub evidence_tier_label:String,
+    pub network_isolation_label:String,
+    pub outbound_warning:String,
     pub runs:Vec<String>,
     pub screens:Vec<String>,
     pub draft:String,

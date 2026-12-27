@@ -1,0 +1,241 @@
+{% extends "admin_shell.html" %}
+{% block title %}Защита архивов и водяные знаки — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="space-y-6">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <p class="text-xs font-semibold uppercase tracking-wide text-(--muted)">Безопасность площадки</p>
+      <h1 class="text-3xl font-bold tracking-tight">Защита архивов (4-слойные водяные знаки)</h1>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <a class="admin-link" href="/admin/security">← Безопасность</a>
+      <a class="admin-link" href="/admin/security/releases">Правила публикации</a>
+    </div>
+  </div>
+
+  <p class="text-sm text-(--muted) max-w-3xl">
+    При скачивании платного ZIP-архива сервер добавляет метки без персональных данных покупателя. Для проверки ранее выданных архивов сохраняются предыдущие ключи.
+  </p>
+
+  {% if !notice.is_empty() %}
+  <div class="wm-banner wm-banner-ok" role="status">{{ notice }}</div>
+  {% endif %}
+  {% if !error.is_empty() %}
+  <div class="wm-banner wm-banner-err" role="alert">{{ error }}</div>
+  {% endif %}
+
+  {% if !generated_key_once.is_empty() %}
+  <section class="wm-card wm-card-warn space-y-3" role="status">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <span class="wm-badge wm-badge-warn">Показывается один раз</span>
+        <h2 class="wm-title">Сохраните резервную копию мастер-ключа</h2>
+      </div>
+    </div>
+    <p class="text-sm text-(--ink-secondary)">
+      Ключ уже зашифрован и активирован в базе данных. Скопируйте его в надёжный менеджер паролей — повторно посмотреть исходный ключ в интерфейсе будет невозможно.
+    </p>
+    <div class="flex flex-wrap items-center gap-2">
+      <input type="text" readonly value="{{ generated_key_once }}" autocomplete="off" class="field-input font-mono text-xs flex-1 min-w-64" id="wm-once-key-input" data-copy-focus>
+      <button type="button" class="primary-button text-xs" data-copy-target="wm-once-key-input">Копировать ключ</button>
+    </div>
+  </section>
+  {% endif %}
+
+  <div class="wm-kpi-grid">
+    <div class="surface wm-kpi">
+      <div class="wm-kpi-label">Статус мастер-ключа</div>
+      <div class="wm-kpi-val">
+        {% if key_ready %}
+        <span class="wm-badge wm-badge-hit">Активен</span>
+        {% else %}
+        <span class="wm-badge wm-badge-err">Не создан</span>
+        {% endif %}
+      </div>
+      <div class="wm-kpi-sub">
+        {% if key_source == "env" %}Источник: .env (WATERMARK_MASTER_KEY) · отпечаток <code>{{ key_fingerprint }}</code>
+        {% else if key_source == "db_sealed" %}Хранилище БД (поколение #{{ key_generation }}) · отпечаток <code>{{ key_fingerprint }}</code>
+        {% else %}Сгенерируйте ключ в 1 клик ниже{% endif %}
+      </div>
+    </div>
+
+    <div class="surface wm-kpi">
+      <div class="wm-kpi-label">Защищённые платные модули</div>
+      <div class="wm-kpi-val">{% if enforce_all_paid && key_ready %}{{ paid_modules_total }} / {{ paid_modules_total }}{% else %}{{ paid_modules_marked }} / {{ paid_modules_total }}{% endif %}</div>
+      <div class="wm-kpi-sub">{% if enforce_all_paid && key_ready %}Включён глобальный режим для всех платных модулей{% else %}По индивидуальной настройке модулей{% endif %}</div>
+    </div>
+
+    <div class="surface wm-kpi">
+      <div class="wm-kpi-label">Промаркировано выдач</div>
+      <div class="wm-kpi-val">{{ issues_total }}</div>
+      <div class="wm-kpi-sub">Записей атрибуции в <code>archive_watermark_issues</code></div>
+    </div>
+
+    <div class="surface wm-kpi">
+      <div class="wm-kpi-label">Проверок сливов</div>
+      <div class="wm-kpi-val">{{ checks_total }}</div>
+      <div class="wm-kpi-sub">Проведено авторами и администраторами</div>
+    </div>
+  </div>
+
+  <div class="grid gap-6 lg:grid-cols-2">
+    <section class="surface space-y-4">
+      <h2 class="text-xl font-bold">1. Управление мастер-ключом</h2>
+      {% if key_source == "env" %}
+      <p class="text-sm text-(--muted)">
+        Сейчас активен ключ из переменной окружения <code>WATERMARK_MASTER_KEY</code> (отпечаток <code>{{ key_fingerprint }}</code>). Переменная среды имеет приоритет над ключом в базе данных.
+      </p>
+      {% else if !auth_settings_ready %}
+      <div class="wm-banner wm-banner-err">
+        На сервере не задан <code>AUTH_SETTINGS_KEY</code> — без него невозможно безопасно зашифровать ключ в базе данных. Добавьте <code>AUTH_SETTINGS_KEY</code> в <code>.env</code> или задайте <code>WATERMARK_MASTER_KEY</code> напрямую.
+      </div>
+      {% else %}
+      <p class="text-sm text-(--muted)">
+        {% if key_ready %}
+        Мастер-ключ поколения <strong>#{{ key_generation }}</strong> (отпечаток <code>{{ key_fingerprint }}</code>) создан и зашифрован в БД{% if !updated_at.is_empty() %} · {{ updated_at }} мск{% endif %}.
+        {% else %}
+        Нажмите кнопку ниже — сервер создаст криптостойкий 256-битный ключ, зашифрует его через <code>AUTH_SETTINGS_KEY</code> и сразу включит маркировку архивов без доступа по SSH.
+        {% endif %}
+      </p>
+
+      <form method="post" action="/admin/security/watermark/generate" class="space-y-3">
+        {% if key_ready %}
+        <label class="flex items-start gap-2 text-xs text-(--ink-secondary)">
+          <input type="checkbox" name="confirm_rotate" value="1" required class="mt-0.5">
+          <span>Подтверждаю выпуск нового ключа. Предыдущий ключ останется в зашифрованной истории, чтобы ранее выданные архивы по-прежнему расшифровывались.</span>
+        </label>
+        <button type="submit" class="secondary-button">Выпустить новое поколение ключа</button>
+        {% else %}
+        <button type="submit" class="primary-button">Сгенерировать мастер-ключ и сохранить в БД</button>
+        {% endif %}
+      </form>
+
+      <details class="border-t border-(--border) pt-3">
+        <summary class="cursor-pointer text-sm font-semibold">Импортировать существующий ключ из резервной копии (Base64)</summary>
+        <form method="post" action="/admin/security/watermark/import" class="mt-3 space-y-3">
+          <label class="block text-xs font-medium">Ключ Base64 (ровно 32 байта / 44 символа)
+            <input type="password" name="raw_key_b64" autocomplete="off" required minlength="40" maxlength="80" class="field-input mt-1 font-mono" placeholder="Вставьте резервный ключ Base64">
+          </label>
+          {% if key_ready %}
+          <label class="flex items-start gap-2 text-xs text-(--ink-secondary)">
+            <input type="checkbox" name="confirm_rotate" value="1" required class="mt-0.5">
+            <span>Заменить активный ключ импортированным (предыдущий сохранится в истории для проверки старых архивов).</span>
+          </label>
+          {% endif %}
+          <button type="submit" class="secondary-button text-xs">Импортировать и зашифровать ключ</button>
+        </form>
+      </details>
+      {% endif %}
+
+      {% if !key_history.is_empty() %}
+      <div class="border-t border-(--border) pt-3 space-y-2">
+        <h3 class="text-sm font-semibold">История ключей для расшифровки старых архивов</h3>
+        <ul class="space-y-1.5 text-xs">
+          {% for h in key_history %}
+          <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--border) px-3 py-2">
+            <span><strong>Поколение #{{ h.generation }}</strong> · <code>{{ h.fingerprint }}</code></span>
+            <span class="text-(--muted)">{{ h.created_at }} мск {% if h.is_active %}<span class="wm-badge wm-badge-hit ml-1">Активный</span>{% endif %}</span>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="surface space-y-4">
+      <h2 class="text-xl font-bold">2. Политика маркировки каталога</h2>
+      <p class="text-sm text-(--muted)">
+        Маркировка не зависит от сервера лицензий Ed25519: можно автоматически помечать любые платные ZIP-архивы каталога при каждом скачивании покупателем.
+      </p>
+      <form method="post" action="/admin/security/watermark/policy" class="space-y-3 text-sm">
+        <label class="flex items-start gap-2.5">
+          <input type="checkbox" name="enforce_all_paid" value="1" {% if enforce_all_paid %}checked{% endif %} class="mt-1">
+          <span>
+            <strong>Маркировать ВСЕ платные модули каталога автоматически</strong>
+            <span class="block text-xs text-(--muted)">Каждое скачивание любого платного модуля получает 4 слоя водяного знака, даже если автор не включал лицензирование и не заходил в раздел «Интеграции».</span>
+          </span>
+        </label>
+        <label class="flex items-start gap-2.5">
+          <input type="checkbox" name="default_new_modules" value="1" {% if default_new_modules %}checked{% endif %} class="mt-1">
+          <span>
+            <strong>Включать галочку маркировки по умолчанию для новых платных модулей</strong>
+            <span class="block text-xs text-(--muted)">При создании нового платного модуля галочка защиты архива будет сразу активна.</span>
+          </span>
+        </label>
+        <button type="submit" class="primary-button">Сохранить политику</button>
+      </form>
+
+      {% if key_ready && paid_modules_marked < paid_modules_total %}
+      <form method="post" action="/admin/security/watermark/enable-all" class="border-t border-(--border) pt-3 flex flex-wrap items-center justify-between gap-3">
+        <span class="text-xs text-(--muted)">Включить флаг <code>watermark_enabled</code> на всех {{ paid_modules_total }} существующих платных модулях:</span>
+        <button type="submit" class="secondary-button text-xs">Включить на всех платных модулях</button>
+      </form>
+      {% endif %}
+    </section>
+  </div>
+
+  <section id="admin-watermark-inspector" class="surface space-y-4">
+    <div>
+      <h2 class="text-xl font-bold">3. Глобальный инспектор слитых архивов (по всему каталогу)</h2>
+      <p class="text-sm text-(--muted) mt-1">
+        Загрузите любой подозрительный <code>.zip</code> до 32 МиБ — система автоматически определит модуль, автора, заказ и покупателя по всем 4 слоям, используя активный ключ и всю историю прошлых ключей.
+      </p>
+    </div>
+
+    <form method="post"
+          action="/admin/security/watermark/inspect"
+          hx-post="/admin/security/watermark/inspect"
+          hx-encoding="multipart/form-data"
+          hx-target="#admin-wm-inspect-result"
+          hx-swap="innerMorph transition:true"
+          hx-sync="this:drop"
+          hx-indicator="#admin-wm-spinner"
+          hx-disable="find button[type=submit]"
+          enctype="multipart/form-data"
+          class="flex flex-wrap items-end gap-3">
+      <label class="block text-sm flex-1 min-w-64">Подозрительный .zip архив (до 32 МиБ)
+        <input class="field-input mt-1" type="file" name="archive" accept=".zip,application/zip" required>
+      </label>
+      <button type="submit" class="primary-button">Проверить архив по 4 слоям</button>
+      <span id="admin-wm-spinner" class="htmx-indicator text-xs text-(--muted)">Анализируем ZIP и 4 слоя меток…</span>
+    </form>
+
+    <div id="admin-wm-inspect-result"></div>
+  </section>
+
+  {% if !recent_checks.is_empty() %}
+  <section class="surface space-y-3">
+    <h2 class="text-lg font-bold">Последние проверки архивов</h2>
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs">
+        <thead class="border-b border-(--border) text-(--muted)">
+          <tr>
+            <th class="py-2 pr-3">Дата (мск)</th>
+            <th class="py-2 pr-3">Модуль</th>
+            <th class="py-2 pr-3">Файл</th>
+            <th class="py-2 pr-3">Результат</th>
+            <th class="py-2 pr-3">Покупатель / Заказ</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-(--border)">
+          {% for c in recent_checks %}
+          <tr>
+            <td class="py-2 pr-3 whitespace-nowrap">{{ c.checked_at }}</td>
+            <td class="py-2 pr-3">{% if c.module_title.is_empty() %}—{% else %}{{ c.module_title }}{% endif %}</td>
+            <td class="py-2 pr-3 font-mono">{{ c.filename }}</td>
+            <td class="py-2 pr-3 whitespace-nowrap">
+              {% if c.confidence_pct >= 90 %}<span class="wm-badge wm-badge-hit">{{ c.confidence_pct }}% ({{ c.channels_count }} сл.)</span>
+              {% else if c.confidence_pct > 0 %}<span class="wm-badge wm-badge-warn">{{ c.confidence_pct }}% ({{ c.channels_count }} сл.)</span>
+              {% else %}<span class="wm-badge wm-badge-miss">Не найден</span>{% endif %}
+            </td>
+            <td class="py-2 pr-3">{% if c.buyer_name.is_empty() %}—{% else %}<strong>{{ c.buyer_name }}</strong>{% if !c.version.is_empty() %} · v{{ c.version }}{% endif %}{% if !c.order_id.is_empty() %} · <code>{{ c.order_id }}</code>{% endif %}{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+</div>
+<script src="{{ "/static/js/integration-view.js"|asset }}" defer></script>
+{% endblock %}

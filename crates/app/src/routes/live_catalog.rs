@@ -1,7 +1,7 @@
 // Public pages only, fixed HTTPS allowlist, no redirects, cookies or marketplace credentials.
 use super::{
     auth::require_same_origin,
-    media::{clean_editor_html, seller_id},
+    media::{clean_listing_html as clean_editor_html, seller_id},
 };
 use crate::{error::AppError, state::AppState};
 use axum::{

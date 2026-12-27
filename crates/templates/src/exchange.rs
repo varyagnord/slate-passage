@@ -8,6 +8,7 @@ pub struct ExchangeTaskView {
     pub summary: String,
     pub buyer_photo:String,
     pub buyer_name: String,
+    pub buyer_initials: String,
     pub category: String,
     pub oc_version: String,
     pub php_version: String,
@@ -30,6 +31,7 @@ pub struct ExchangeFixedServiceView {
     pub module_title: String,
     pub author_photo:String,
     pub author_name: String,
+    pub author_initials: String,
     pub title: String,
     pub description: String,
     pub oc_versions: String,
@@ -47,6 +49,9 @@ pub struct ExchangeIndexTemplate {
     pub suggest: bool,
     pub b2b: bool,
     pub active_category: String,
+    pub active_query: String,
+    pub active_sort: String,
+    pub total_tasks_count: usize,
     pub from_forum_slug: String,
     pub prefill_module_slug: String,
     pub prefill_module_title: String,
@@ -61,6 +66,32 @@ pub struct ExchangeIndexTemplate {
     pub tasks: Vec<ExchangeTaskView>,
     pub services: Vec<ExchangeFixedServiceView>,
 }
+
+#[derive(Template)]
+#[template(path = "exchange_new.html")]
+pub struct ExchangeNewTemplate {
+    pub lang: String,
+    pub enabled: bool,
+    pub suggest: bool,
+    pub b2b: bool,
+    pub active_category: String,
+    pub active_template: String,
+    pub from_forum_slug: String,
+    pub prefill_module_slug: String,
+    pub prefill_module_title: String,
+    pub prefill_title: String,
+    pub prefill_summary: String,
+    pub prefill_oc_version: String,
+    pub prefill_budget_min: String,
+    pub prefill_budget_max: String,
+    pub prefill_deadline_days: String,
+    pub signed_in: bool,
+    pub viewer_is_pro: bool,
+    pub fee_standard_pct: String,
+    pub fee_pro_pct: String,
+    pub fee_friendly_pct: String,
+}
+
 
 #[derive(Debug, Clone)]
 pub struct ExchangeBidView {
@@ -89,6 +120,7 @@ pub struct ExchangeTaskDetailTemplate {
     pub summary: String,
     pub buyer_photo:String,
     pub buyer_name: String,
+    pub buyer_initials: String,
     pub category: String,
     pub oc_version: String,
     pub php_version: String,
@@ -143,6 +175,7 @@ pub struct ExchangeDealTemplate {
     pub title: String,
     pub buyer_photo:String,
     pub buyer_name: String,
+    pub buyer_initials: String,
     pub executor_photo:String,
     pub executor_name: String,
     pub is_buyer: bool,

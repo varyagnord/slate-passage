@@ -3,9 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 db=$(docker run --rm -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture postgres:19-bookworm)
-trap 'docker rm -fv "$db" >/dev/null' EXIT
+trap 'docker stop -t 1 "$db" >/dev/null' EXIT
 export PRIMARY_ORIGIN=http://localhost:18587 DOCS_ORIGIN=http://docs.localhost:18587
-export RENEWAL_FIXTURE=1 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0
+export RENEWAL_FIXTURE=1
+export CLOUDPAYMENTS_MODE=test CLOUDPAYMENTS_LIVE_SCOPE=public CLOUDPAYMENTS_PUBLIC_ID=test_fixture CLOUDPAYMENTS_API_SECRET=mock-only CLOUDKASSIR_API_SECRET=mock-only
 DATABASE_URL="postgres://postgres:fixture@$(docker port "$db" 5432)/postgres"
 AUTH_SETTINGS_KEY=$(openssl rand -base64 32 | tr '/+' '_-' | cut -c1-43)
 export DATABASE_URL AUTH_SETTINGS_KEY
@@ -14,12 +15,22 @@ for i in {1..45};do
   sleep 1
 done
 docker exec "$db" pg_isready -U postgres -h 127.0.0.1
-cargo run --locked -j6 --bin miropencart-app -- migrate
+scripts/miro-cargo run --locked --bin miropencart-app -- migrate
+docker exec -i "$db" psql -U postgres -X -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO seller_profiles(user_id,public_brand_name,tax_regime,legal_type,legal_name,verified_at,selling_state,inn)
+ SELECT seller_id,'Fixture','usn_no_vat','ooo','Fixture',now(),'active',issuer_inn FROM modules CROSS JOIN platform_fiscal_config LIMIT 1
+ ON CONFLICT (user_id) DO UPDATE SET inn=excluded.inn;
+SQL
+docker exec -i "$db" psql -U postgres -X -v ON_ERROR_STOP=1 < scripts/tests/author-fees-v44.sql
+docker cp scripts/tests/lab-matrix-v44.sql "$db":/tmp/lab-matrix.sql
+docker cp lab/systemd/production.sql "$db":/tmp/production.sql
+docker exec "$db" sed -i "s|../../lab/systemd/production.sql|production.sql|" /tmp/lab-matrix.sql
+docker exec "$db" psql -U postgres -X -v ON_ERROR_STOP=1 -f /tmp/lab-matrix.sql
 for name in commerce npd-eligibility exchange-funding;do
   docker exec -i "$db" psql -U postgres -X -v ON_ERROR_STOP=1 <"scripts/check-$name.sql"
 done
-for name in renewal_races recurring_roundtrip npd_http_roundtrip;do
-  result=$(cargo test --locked -j6 --bin miropencart-app "$name" -- --ignored) || { echo "$result"; exit 1; }
+for name in one_refunded_license_keeps_sibling one_refunded_license_mixed_sellers checkout_roundtrip unlimited_requests_still_enforce_the_shared_token_budget renewal_races recurring_roundtrip npd_http_roundtrip;do
+  result=$(scripts/miro-cargo test --locked --bin miropencart-app "$name" -- --ignored) || { echo "$result"; exit 1; }
   echo "$result"
   grep -q "test result: ok. 1 passed" <<<"$result"
 done

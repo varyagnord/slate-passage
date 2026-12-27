@@ -194,7 +194,14 @@ pub async fn home(
     );
     let st_forum = state.clone();
     let lang_forum = lang.clone();
-    let (cards_pair, chat_enabled, forum_topics) = tokio::try_join!(
+    let editorial_key = format!(
+        "home:editorial:{lang}:{}:{}",
+        state.cache.content_epoch(),
+        state.cache.locale_epoch()
+    );
+    let st_ed = state.clone();
+    let lang_ed = lang.clone();
+    let (cards_pair, chat_enabled, forum_topics, editorial_pair) = tokio::try_join!(
         state.cache.get_or_load::<(Vec<ModuleCardView>, Vec<ModuleCardView>), _, _>(
             cards_key,
             |(f, n)| ((f.len() + n.len()) * 1024 + 256) as u32,
@@ -227,7 +234,13 @@ pub async fn home(
             |items| (items.len() * 256 + 128) as u32,
             move || async move { load_home_forum_topics(&st_forum, &lang_forum).await },
         ),
+        state.cache.get_or_load::<(Vec<miropencart_templates::HomeBlogItem>, Vec<miropencart_templates::HomeNewsItem>), _, _>(
+            editorial_key,
+            |(b, n)| ((b.len() + n.len()) * 256 + 128) as u32,
+            move || async move { load_home_editorial(&st_ed, &lang_ed).await },
+        ),
     )?;
+    let (blog_posts, news_items) = (editorial_pair.0.clone(), editorial_pair.1.clone());
     let (featured_modules, newest_modules) = (cards_pair.0.clone(), cards_pair.1.clone());
     let first_images = blocks.iter().find(|block| match block.id.as_str() {
         "featured" => !featured_modules.is_empty(),
@@ -249,9 +262,68 @@ pub async fn home(
         featured_modules,
         previous: None, next: None, newest_modules,
         forum_topics: (*forum_topics).clone(),
+        blog_posts,
+        news_items,
         hub_links,
         collection_json: String::new(),
+        demand_topic_suggestion: String::new(),
     }))
+}
+
+async fn load_home_editorial(
+    state: &AppState,
+    lang: &str,
+) -> Result<(Vec<miropencart_templates::HomeBlogItem>, Vec<miropencart_templates::HomeNewsItem>), AppError> {
+    let (blog_rows, news_rows): (
+        Vec<(String, String, String, String, i32, String)>,
+        Vec<(String, String, String)>,
+    ) = tokio::try_join!(
+        sqlx::query_as(
+            "SELECT p.slug,
+                    coalesce(t_req.title, t_src.title),
+                    coalesce(t_req.summary, t_src.excerpt),
+                    to_char(p.published_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY'),
+                    greatest(1, (char_length(coalesce(t_req.body_html, t_src.content_html)) + 1199) / 1200)::int, coalesce(p.cover_url, '')
+             FROM blog_posts p
+             JOIN blog_post_translations t_src ON t_src.post_id = p.id AND t_src.lang = p.source_lang
+             LEFT JOIN public_locale_ready t_req ON NOT t_req.on_docs AND t_req.path = '/blog/' || p.slug AND t_req.lang = $1
+             WHERE p.is_published AND p.published_at <= now()
+               AND ($1 = 'ru' OR p.source_lang = $1 OR t_req.lang IS NOT NULL)
+             ORDER BY p.published_at DESC, p.slug
+             LIMIT 2",
+        )
+        .bind(lang)
+        .fetch_all(&state.db),
+        sqlx::query_as(
+            "SELECT n.slug,
+                    coalesce(t.title, n.title),
+                    to_char(n.published_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY')
+             FROM site_news n
+             LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path = '/news/' || n.slug AND t.lang = $1
+             WHERE n.published_at <= now()
+               AND ($1 = 'ru' OR t.lang IS NOT NULL)
+             ORDER BY n.published_at DESC, n.id DESC
+             LIMIT 4",
+        )
+        .bind(lang)
+        .fetch_all(&state.db),
+    )?;
+    let blogs = blog_rows
+        .into_iter()
+        .map(|(slug, title, excerpt, date, read_minutes, cover)| miropencart_templates::HomeBlogItem {
+            slug,
+            title,
+            excerpt,
+            date,
+            read_minutes,
+            cover,
+        })
+        .collect();
+    let news = news_rows
+        .into_iter()
+        .map(|(slug, title, date)| miropencart_templates::HomeNewsItem { slug, title, date })
+        .collect();
+    Ok((blogs, news))
 }
 
 async fn load_home_forum_topics(
@@ -356,11 +428,15 @@ pub async fn catalog_list(
     let previous = (page > 1).then(||page_link(page-1));
     let next = (items.len()>24).then(||page_link(page+1));
     items.truncate(24);
+    let demand_topic_suggestion = super::ecosystem::normalize_demand_topic(&search_query)
+        .unwrap_or_default()
+        .to_owned();
     if headers.contains_key("hx-request") {
         let mut response = HtmlTemplate(CatalogResultsBlockTemplate {
             search_query,
             active_preset,
             previous, next, featured_modules: items,
+            demand_topic_suggestion,
         })
         .into_response();
         crate::delivery::vary_hx_request(&mut response);
@@ -415,8 +491,11 @@ pub async fn catalog_list(
         featured_modules: items,
         previous, next, newest_modules: Vec::new(),
         forum_topics: Vec::new(),
+        blog_posts: Vec::new(),
+        news_items: Vec::new(),
         hub_links,
         collection_json,
+        demand_topic_suggestion,
     })
     .into_response();
     crate::delivery::vary_hx_request(&mut response);
@@ -709,6 +788,7 @@ struct ModuleDetailRow {
     title: String,
     short_summary: String,
     description_html: String,
+    blocked_links: Vec<Vec<u8>>,
     changelog_md: String,
     translated_history: String,
     translated_copy: serde_json::Value,
@@ -743,7 +823,7 @@ struct ModuleDetailRow {
 }
 
 #[derive(Deserialize)]
-pub struct ArchiveFilter { build: Option<String> }
+pub struct ArchiveFilter { build: Option<String>, #[serde(rename = "ref", default)] author_ref: Option<String> }
 
 fn static_stage_width(name: &str) -> Option<u32> {
     match name {
@@ -772,9 +852,10 @@ pub async fn module_detail(
         mod_cache_key,
         |row| row.as_ref().map_or(128, |m| (m.description_html.len() + m.changelog_md.len() + 2048).min(u32::MAX as usize) as u32),
         move || async move {
-            let row: Option<ModuleDetailRow> = sqlx::query_as(
+            let mut row: Option<ModuleDetailRow> = sqlx::query_as(
                 "SELECT m.status='archived' AS archived,m.id, coalesce(t.title,m.title) AS title, coalesce(t.summary,m.short_summary) AS short_summary,
                         coalesce(t.body_html,m.description_html) AS description_html, m.changelog_md,
+                        coalesce(lp.blocked,ARRAY[]::bytea[]) AS blocked_links,
                         coalesce(copy.body_html,'') AS translated_history, coalesce(copy.fields,'{}') AS translated_copy,m.source_lang,
                         coalesce(ct.title,c.name_ru) AS category, m.cover_url, m.is_free, m.is_demo, m.price_kopecks,
                         module_public_unit_price(m.id,m.price_kopecks) AS public_price,m.gallery_media,coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos,
@@ -805,6 +886,7 @@ pub async fn module_detail(
                             FROM module_volume_discounts d WHERE d.module_id = m.id
                         ), '[]'::jsonb) AS volume_discounts
                  FROM modules m JOIN users u ON u.id = m.seller_id
+                 LEFT JOIN listing_policy lp ON lp.module_id=m.id
                  JOIN categories c ON c.id = m.category_id
                  LEFT JOIN media_images mi ON m.cover_url='/media/images/'||mi.id::text||'.'||mi.extension
                  LEFT JOIN public_locale_ready t ON m.source_lang<>$2 AND NOT t.on_docs AND t.path='/module/'||m.slug AND t.lang=$2
@@ -818,6 +900,17 @@ pub async fn module_detail(
             .bind(&lang_q)
             .fetch_optional(&db_mod)
             .await?;
+            // Parse the source once per locale/catalog epoch, outside DB connections.
+            if let Some(item) = row.as_mut() {
+                let (description, localized) = crate::services::video_embed::description(&item.description_html);
+                item.description_videos.extend(localized);
+                item.description_html = if item.blocked_links.is_empty() {
+                    crate::services::link_policy::sanitize_html_outbound_links(&description)
+                } else {
+                    crate::services::link_policy::render_with_policy(&description, &item.blocked_links)
+                };
+                item.blocked_links = Vec::new();
+            }
             Ok(row)
         },
     ).await?;
@@ -906,7 +999,16 @@ pub async fn module_detail(
                 rel_key,
                 |rows| (rows.len() * 256 + 128) as u32,
                 move || async move {
-                    let rows = sqlx::query_as("SELECT slug,title,kind,note FROM catalog_relations($1,$2)")
+                    let rows = sqlx::query_as("WITH explicit AS MATERIALIZED (SELECT slug,title,kind,note FROM catalog_relations($1,$2)),
+                        suggestions AS (
+                            SELECT g.slug,coalesce(t.title,g.title) AS title,g.hop_depth,g.shared_topics_count,g.active_watchers
+                            FROM demand_ecosystem_graph_for_module($1,8) g
+                            LEFT JOIN module_translations t ON t.module_id=g.module_id AND t.lang=$2
+                            WHERE NOT EXISTS (SELECT FROM explicit x WHERE x.slug=g.slug)
+                            ORDER BY g.hop_depth,g.shared_topics_count DESC,g.active_watchers DESC,g.slug LIMIT 4
+                        )
+                        SELECT slug,title,kind,note FROM explicit
+                        UNION ALL SELECT slug,title,'suggested','' FROM suggestions")
                         .bind(id)
                         .bind(&lang_rel)
                         .fetch_all(&db_rel)
@@ -1053,9 +1155,7 @@ pub async fn module_detail(
         (url.starts_with("/static/products/") || media::image_location(url).is_some()) && seen.insert(*url)
     }).collect();
     let media_ids: Vec<_> = frames.iter().filter_map(|(url, _)| media::image_location(url).map(|(id, _)| id)).collect();
-    let (description, localized) = crate::services::video_embed::description(&module.description_html);
-    let mut inline = module.description_videos;
-    inline.extend(localized);
+    let inline = module.description_videos;
     let mut videos = gallery_videos(&module.gallery_media, &inline);
 
     let need_admin_check = !module.is_demo && !reviews_rows.is_empty() && buyer != Some(module.seller_id);
@@ -1285,8 +1385,7 @@ pub async fn module_detail(
             .find(|block| block.id != "history" || !changelog.is_empty())
             .map_or_else(|| "overview".to_owned(), |block| block.id)
     });
-    let clean_description = ammonia::clean(&description);
-    let (description_html, toc_items) = crate::services::docs_markup::prepare_headings(&clean_description, "product-");
+    let (description_html, toc_items) = crate::services::docs_markup::prepare_headings(&module.description_html, "product-");
     let subscription_plans: Vec<miropencart_templates::ModuleSubscriptionPlanView> = {
         use crate::services::subscription_billing as sb;
         let sub_policy = sb::load_policy(&state.db).await;
@@ -1374,6 +1473,34 @@ pub async fn module_detail(
             _ => String::new(),
         }
     };
+    let lab_rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT cms_version, php_version, evidence_tier
+         FROM current_lab_evidence
+         WHERE module_id = $1
+           AND network_isolation = 'loopback_only'
+         ORDER BY tested_at DESC, cms_version, php_version
+         LIMIT 6",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    let lab_badge_tier = if lab_rows.iter().any(|(_, _, t)| t == "verified_deep") {
+        "verified_deep".to_owned()
+    } else if !lab_rows.is_empty() {
+        "generic_smoke".to_owned()
+    } else {
+        String::new()
+    };
+    let lab_badge_label = match lab_badge_tier.as_str() {
+        "verified_deep" => "Проверено в офлайн-лаборатории RED · глубокий прогон".to_owned(),
+        "generic_smoke" => "Проверено в офлайн-лаборатории RED · базовая проверка".to_owned(),
+        _ => String::new(),
+    };
+    let lab_verified_matrix: Vec<String> = lab_rows
+        .into_iter()
+        .map(|(cms, php, _)| format!("OpenCart {cms} · PHP {php}"))
+        .collect();
     let template = HtmlTemplate(ModuleDetailTemplate {
         seller_response_label,
         subscription_plans,
@@ -1451,8 +1578,39 @@ pub async fn module_detail(
             .collect(),
         related_posts,
         related_topics,
+        lab_badge_tier,
+        lab_badge_label,
+        lab_verified_matrix,
     });
-    Ok(template.into_response())
+    let mut response = template.into_response();
+    let speculative = ["sec-purpose", "purpose"].iter().any(|key| {
+        headers.get(*key).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("prefetch"))
+    });
+    if !speculative && let Some(raw_ref) = filter.author_ref.as_deref()
+        && let Some(author_code) = raw_ref.strip_prefix("author-")
+        && (2..=64).contains(&author_code.len())
+        && author_code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && let Some(key) = sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT referral_cookie_key FROM author_fee_policy WHERE singleton
+             AND EXISTS (SELECT FROM users WHERE id=$1 AND lower(username)=lower($2))"
+        ).bind(module.seller_id).bind(author_code).fetch_optional(&state.db).await?
+        && let Some(signed) = super::cloud_checkout::sign_author_cookie(
+            &key, module.seller_id, author_code, time::OffsetDateTime::now_utc().unix_timestamp())
+    {
+        let secure = if state.config.primary_origin.scheme() == "https" {
+            "; Secure"
+        } else {
+            ""
+        };
+        let cookie = format!(
+            "miro_author_ref={signed}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax{secure}"
+        );
+        if let Ok(val) = axum::http::HeaderValue::from_str(&cookie) {
+            response.headers_mut().append(axum::http::header::SET_COOKIE, val);
+            response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("private, no-store"));
+        }
+    }
+    Ok(response)
 }
 
 pub async fn watch_review(
@@ -1846,7 +2004,24 @@ async fn load_module_cards_uncached(
     // Fast path: RU listing without search query avoids public_locale_ready VIEWs and catalog_search_matches() entirely.
     let rows: Vec<ModuleCardRow> = if locale == "ru" && terms.is_none() {
         sqlx::query_as(
-            "SELECT m.slug, m.title, m.short_summary,
+            "WITH page AS MATERIALIZED (
+                 SELECT m.id, array_position($6,m.id) AS position, coalesce((SELECT weight FROM listing_policy lp WHERE lp.module_id=m.id),100) AS weight
+                 FROM modules m
+                 WHERE m.status = 'published' AND ($1::bool IS NULL OR m.is_featured = $1)
+               AND ($3::text IS NULL OR $3=ANY(m.compatible_builds))
+               AND ($4::text IS NULL OR $4=ANY(m.compatible_php))
+               AND (NOT $5::boolean OR m.is_free)
+               AND ($6::uuid[] IS NULL OR m.id=ANY($6))
+               AND catalog_search_preset(m.compatible_builds,m.is_free,$7)
+               AND ($8::uuid IS NULL OR m.category_id=$8 OR EXISTS(
+                 SELECT 1 FROM module_extra_categories a WHERE a.module_id=m.id AND a.category_id=$8))
+               AND ($10::text[] IS NULL OR m.compatible_builds && $10)
+               AND ($11::text IS NULL OR EXISTS(
+                 SELECT 1 FROM module_match_profiles p
+                 WHERE p.module_id=m.id AND (p.match_slug=$11 OR p.task=$11)))
+             ORDER BY position NULLS LAST, weight DESC, m.created_at DESC, m.slug LIMIT $2 OFFSET $9
+             )
+             SELECT m.slug, m.title, m.short_summary,
                     coalesce(LEAST(m.price_kopecks, COALESCE(td.fixed_unit_kopecks, m.price_kopecks - trunc(m.price_kopecks::numeric * td.discount_percent / 100)::bigint)), m.price_kopecks) AS price_kopecks,
                     m.cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
                     m.compatible_builds AS builds,
@@ -1854,7 +2029,7 @@ async fn load_module_cards_uncached(
                     m.reviews_count, m.sales_count,
                     fd.slug AS chapter,
                     coalesce(u.photo_id::text,'') AS photo, CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
-             FROM modules m JOIN users u ON u.id = m.seller_id
+             FROM page JOIN modules m ON m.id=page.id JOIN users u ON u.id = m.seller_id
              JOIN categories c ON c.id = m.category_id
              LEFT JOIN LATERAL (
                  SELECT d.fixed_unit_kopecks, d.discount_percent
@@ -1869,19 +2044,7 @@ async fn load_module_cards_uncached(
                  ORDER BY d.sort_order, d.slug
                  LIMIT 1
              ) fd ON true
-             WHERE m.status = 'published' AND ($1::bool IS NULL OR m.is_featured = $1)
-               AND ($3::text IS NULL OR $3=ANY(m.compatible_builds))
-               AND ($4::text IS NULL OR $4=ANY(m.compatible_php))
-               AND (NOT $5::boolean OR m.is_free)
-               AND ($6::uuid[] IS NULL OR m.id=ANY($6))
-               AND catalog_search_preset(m.compatible_builds,m.is_free,$7)
-               AND ($8::uuid IS NULL OR m.category_id=$8 OR EXISTS(
-                 SELECT 1 FROM module_extra_categories a WHERE a.module_id=m.id AND a.category_id=$8))
-               AND ($10::text[] IS NULL OR m.compatible_builds && $10)
-               AND ($11::text IS NULL OR EXISTS(
-                 SELECT 1 FROM module_match_profiles p
-                 WHERE p.module_id=m.id AND (p.match_slug=$11 OR p.task=$11)))
-             ORDER BY array_position($6,m.id) NULLS LAST, m.created_at DESC, m.slug LIMIT $2 OFFSET $9",
+             ORDER BY page.position NULLS LAST, page.weight DESC, m.created_at DESC, m.slug",
         )
         .bind(featured)
         .bind(limit as i32)
@@ -1908,6 +2071,7 @@ async fn load_module_cards_uncached(
                     fd.slug AS chapter,
                     coalesce(u.photo_id::text,'') AS photo, CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
              FROM modules m JOIN users u ON u.id = m.seller_id
+             LEFT JOIN listing_policy lp ON lp.module_id=m.id
              JOIN categories c ON c.id = m.category_id
              LEFT JOIN module_translations t ON t.module_id=m.id AND t.lang=$3
              LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path='/module/'||m.slug AND l.lang=$3
@@ -1940,7 +2104,7 @@ async fn load_module_cards_uncached(
                AND ($12::text IS NULL OR EXISTS(
                  SELECT 1 FROM module_match_profiles p
                  WHERE p.module_id=m.id AND (p.match_slug=$12 OR p.task=$12)))
-             ORDER BY array_position($7,m.id) NULLS LAST, m.created_at DESC, m.slug LIMIT $2 OFFSET $10",
+             ORDER BY array_position($7,m.id) NULLS LAST, coalesce(lp.weight,100) DESC, m.created_at DESC, m.slug LIMIT $2 OFFSET $10",
         )
         .bind(featured)
         .bind(limit as i32)
@@ -1967,6 +2131,7 @@ async fn load_module_cards_uncached(
                     fd.slug AS chapter,
                     coalesce(u.photo_id::text,'') AS photo, CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author
              FROM modules m JOIN users u ON u.id = m.seller_id
+             LEFT JOIN listing_policy lp ON lp.module_id=m.id
              JOIN categories c ON c.id = m.category_id
              LEFT JOIN module_translations t ON $4<>'ru' AND t.module_id=m.id AND t.lang=$4
              LEFT JOIN public_locale_ready l ON $4<>'ru' AND NOT l.on_docs AND l.path='/module/'||m.slug AND l.lang=$4
@@ -2005,8 +2170,8 @@ async fn load_module_cards_uncached(
                AND ($13::text IS NULL OR EXISTS(
                  SELECT 1 FROM module_match_profiles p
                  WHERE p.module_id=m.id AND (p.match_slug=$13 OR p.task=$13)))
-             ORDER BY hit.rank DESC NULLS LAST, array_position($8,m.id) NULLS LAST,
-                m.created_at DESC, m.slug LIMIT $3 OFFSET $11",
+             ORDER BY hit.rank * coalesce(lp.weight,100) / 100.0 DESC NULLS LAST, array_position($8,m.id) NULLS LAST,
+                coalesce(lp.weight,100) DESC, m.created_at DESC, m.slug LIMIT $3 OFFSET $11",
         )
         .bind(featured)
         .bind(terms)

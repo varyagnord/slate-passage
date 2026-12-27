@@ -61,6 +61,7 @@
 - `docs/agents/05-devops-docker-domains.md` — Docker Compose, multi-stage Dockerfile, Caddy (`miropencart.ru`, 301 с `миропенкарт.рф`, `docs.miropencart.ru`), S3-бэкапы, 152-ФЗ РФ-хостинг и переносимость.
 - `docs/agents/12-elba-and-native-checkout.md` — собственные продажи, счета и закрывающие документы, сервисы активации и разделы каталога.
 - `docs/agents/10-seller-integrations.md` — вебхуки продаж, API автора, PHP-библиотека и фоновые доставки.
+- `docs/agents/27-seller-api-gallery-v47.md` — расширение API продавца v47: галерея (загрузка/удаление/порядок/обложка/видео), список и активация релизов, SEO и changelog.
 - `docs/agents/06-i18n-multilingual-ai.md` — 12 языков (Запад + СНГ), автоопределение языка, автоперевод чата, ЛС и статей блога во все языки.
 - `docs/agents/07-docs-portal-subdomain.md` — портал `docs.miropencart.ru`, host-based роутинг в Axum, редактор документации в кабинете автора, красивая интеграция в карточку модуля.
 - `docs/agents/08-storefront-operations.md` — управление витриной, EasyTokens, pgvector, обработка AVIF и проверка публичного HTTP/3.
@@ -215,3 +216,13 @@ miropencart/
 При каждом изменении интерфейса обязательно применяйте [.agents/skills/accessibility](.agents/skills/accessibility/SKILL.md) и [.agents/skills/core-web-vitals](.agents/skills/core-web-vitals/SKILL.md) вместе с существующими правилами. Проверьте доступные имена, клавиатуру, видимость фокуса, размеры целей, перенос длинных данных, стабильность загрузки и отклик на основные действия. Для админки используйте локальные сценарии без передачи данных внешним сервисам. Различайте лабораторные наблюдения и полевые метрики.
 
 При работе с релизами SPB, миграциями, спросом и оповещениями следуйте [регламенту выпуска после RED](docs/agents/23-spb-demand.md). Запускайте комплексную проверку v43 и предварительную проверку места через штатный image-zstd.py.
+- `docs/agents/24-red-universal-demand-growth-v44.md` — Универсальная офлайн-песочница RED (`generic_ocmod`, GR-10), замкнутый цикл спроса с отпиской в 1 клик (GR-07) и гибкий конструктор комиссий 0% (10 продаж / 30 000 ₽ на модуль) + 7% по умолчанию за свой трафик (GR-05).
+- `docs/agents/28-audit-perf-htmx4-brandbook-v48.md` — v48 full-stack audit (HTMX 4, Moka 0.12 L1, Tokio `try_join!`, PG19 indexes & recursive graph, brandbook tokens)
+- `docs/agents/29-hero-architectural-v49.md` — релиз v49: архитектурный Hero (Вариант A: тёплая сцена `#FCFBF9`, единый составной поиск, де-блю категорий, правая карточка «Стандарт площадки» `01`–`04`), фикс пустой 4-й карточки (`cv-auto-card`) и компактная `.consent-bar`.
+- `docs/agents/30-header-palette-editorial-v50.md` — релиз v50: одноуровневая шапка + Command Palette поиска (`/` / `⌘K`) с результатами Блога, редакционная полка «Блог и новости» на главной и чистый Distraction-Free Checkout (фикс оферты, копеек и блока оплаты).
+- `docs/agents/31-vivid-peach-hero-v51.md` — Vivid Peach brandbook v1.3.0 tokens, `/admin/brand` preset update, buyer-clear Hero check #01 (no RED-lab jargon), and branded orbital Hero backdrop.
+- `docs/agents/32-exchange-ux-v52.md` — v52 Enterprise Exchange split (`/exchange` feed vs `/exchange/new` composer, vivid peach-cobalt hero, search/sort, explicit CMS/PHP labels).
+- `docs/agents/33-visual-media-v53.md` — v53 cookie badge photo & blog editorial cover artwork.
+- `docs/agents/34-uniqueness-freshness-v54.md` — v54 Listing Quality Index, foreign link stripping, freshness ranking tiers, and GitHub/GitLab release digest incentives.
+
+- `docs/agents/35-link-policy-guard-v55.md` — 5-layer zero-overhead outbound link policy guard, SSRF-safe HEAD probe cache (migration 218), and CI template audit (v55).

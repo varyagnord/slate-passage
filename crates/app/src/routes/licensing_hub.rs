@@ -3,21 +3,27 @@
 
 use axum::{
     Form, Json,
-    extract::{Extension, Multipart, Path, State},
+    extract::{Extension, Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
+};
+use miropencart_templates::{
+    AdminWatermarkTemplate, ForensicCheckRow, WatermarkInspectResultTemplate,
+    WatermarkKeyHistoryRow,
 };
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
 use super::{
+    admin_access::OWNER,
     auth::{AdminSession, require_same_origin},
-    customer, seller_products,
+    customer, seller_products, session, visitor,
 };
 use crate::{
-    error::AppError,
-    services::{archive_watermark, licensing_hub},
+    error::{AppError, HtmlTemplate},
+    i18n::ActiveLang,
+    services::{archive_watermark, licensing_hub, ops},
     state::AppState,
 };
 
@@ -287,16 +293,154 @@ pub async fn seller_download_php_sdk(
         .into_response())
 }
 
+fn build_inspect_template(
+    filename: String,
+    uploaded_sha256: String,
+    inspection: &archive_watermark::ForensicInspectionResult,
+    matched_via: &str,
+    attribution: Option<(Uuid, Uuid, Option<Uuid>, String, String, String, String, String)>,
+    is_admin_global: bool,
+) -> WatermarkInspectResultTemplate {
+    let has = |name: &str| inspection.matched_channels.iter().any(|c| c == name);
+    let layer1_extra = has("zip_extra_0x4d43");
+    let layer2_lehmer = has("lehmer_cd_permutation");
+    let layer3_tardos = has("dos_timestamp_tardos_lsb");
+    let layer4_xml_only = has("xml_manifest_ast_marker");
+    let layer4_eocd_only = has("eocd_build_tag");
+    let layer4_xml_eocd = layer4_xml_only || layer4_eocd_only;
+
+    if let Some((issue_id, buyer_id, order_id, version, buyer_name, issued_at, module_title, module_slug)) = attribution {
+        WatermarkInspectResultTemplate {
+            filename,
+            uploaded_sha256,
+            confidence_pct: inspection.confidence_pct,
+            matched_via: matched_via.to_owned(),
+            found: true,
+            buyer_name,
+            buyer_id: buyer_id.to_string(),
+            order_id: order_id.map_or_else(String::new, |id| id.to_string()),
+            module_title,
+            module_slug,
+            version,
+            issued_at,
+            issue_id: issue_id.to_string(),
+            layer1_extra,
+            layer2_lehmer,
+            layer3_tardos,
+            layer4_xml_eocd,
+            layer4_xml_only,
+            layer4_eocd_only,
+            detected_token_hex: inspection.detected_token_hex.clone().unwrap_or_default(),
+            extracted_dos_bits_hex: inspection.extracted_dos_bits_hex.clone(),
+            extracted_order_signature_hex: inspection.extracted_order_signature_hex.clone(),
+            error_message: String::new(),
+            is_admin_global,
+        }
+    } else {
+        WatermarkInspectResultTemplate {
+            filename,
+            uploaded_sha256,
+            confidence_pct: inspection.confidence_pct,
+            matched_via: String::new(),
+            found: false,
+            buyer_name: String::new(),
+            buyer_id: String::new(),
+            order_id: String::new(),
+            module_title: String::new(),
+            module_slug: String::new(),
+            version: String::new(),
+            issued_at: String::new(),
+            issue_id: String::new(),
+            layer1_extra,
+            layer2_lehmer,
+            layer3_tardos,
+            layer4_xml_eocd,
+            layer4_xml_only,
+            layer4_eocd_only,
+            detected_token_hex: inspection.detected_token_hex.clone().unwrap_or_default(),
+            extracted_dos_bits_hex: inspection.extracted_dos_bits_hex.clone(),
+            extracted_order_signature_hex: inspection.extracted_order_signature_hex.clone(),
+            error_message: String::new(),
+            is_admin_global,
+        }
+    }
+}
+
+fn inspect_error_response(is_hx: bool, message: &str) -> Result<Response, AppError> {
+    if is_hx {
+        return Ok(visitor::no_store(HtmlTemplate(WatermarkInspectResultTemplate {
+            filename: String::new(),
+            uploaded_sha256: String::new(),
+            confidence_pct: 0,
+            matched_via: String::new(),
+            found: false,
+            buyer_name: String::new(),
+            buyer_id: String::new(),
+            order_id: String::new(),
+            module_title: String::new(),
+            module_slug: String::new(),
+            version: String::new(),
+            issued_at: String::new(),
+            issue_id: String::new(),
+            layer1_extra: false,
+            layer2_lehmer: false,
+            layer3_tardos: false,
+            layer4_xml_eocd: false,
+            layer4_xml_only: false,
+            layer4_eocd_only: false,
+            detected_token_hex: String::new(),
+            extracted_dos_bits_hex: String::new(),
+            extracted_order_signature_hex: String::new(),
+            error_message: message.to_owned(),
+            is_admin_global: false,
+        })));
+    }
+    Err(AppError::BadRequest(message.to_owned()))
+}
+
+async fn read_uploaded_zip(mut multipart: Multipart) -> Result<(String, Vec<u8>), String> {
+    let mut filename = String::from("leaked.zip");
+    let mut bytes = Vec::new();
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| "Некорректная форма загрузки файла".to_owned())?
+    {
+        if field.name() == Some("archive") {
+            if let Some(n) = field.file_name() {
+                filename = n.chars().filter(|c| !c.is_control()).take(120).collect();
+            }
+            let data = field
+                .bytes()
+                .await
+                .map_err(|_| "Не удалось прочитать загруженный файл".to_owned())?;
+            if data.len() > super::downloads::MAX_UPLOAD || !data.starts_with(b"PK\x03\x04") {
+                return Err("Загрузите корректный ZIP-архив размером до 32 МиБ.".to_owned());
+            }
+            bytes = data.to_vec();
+            break;
+        }
+    }
+    if bytes.is_empty() {
+        return Err("Прикрепите ZIP-архив для проверки.".to_owned());
+    }
+    if filename.trim().is_empty() {
+        filename = "leaked.zip".to_owned();
+    }
+    Ok((filename, bytes))
+}
+
 /// Forensic Leak Inspector: seller/admin uploads a suspected leaked `.zip` archive (<= 32 MiB)
-/// and receives exact multi-layer watermark attribution (zero PII stored inside the archive itself).
+/// and receives exact multi-layer watermark attribution (HTMX 4 rich card in browser, JSON for API).
 pub async fn seller_inspect_watermark(
     State(state): State<AppState>,
     Path(module_id): Path<Uuid>,
     headers: HeaderMap,
     admin: Option<Extension<AdminSession>>,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
+    let is_hx = headers.contains_key("hx-request");
     let (owner, _prefix) = seller_products::actor(&state, &headers, admin.clone()).await?;
     let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM modules WHERE id = $1 AND seller_id = $2)")
         .bind(module_id)
@@ -307,26 +451,13 @@ pub async fn seller_inspect_watermark(
         return Err(AppError::NotFound);
     }
 
-    let mut filename = String::from("leaked.zip");
-    let mut bytes = Vec::new();
-    while let Some(field) = multipart.next_field().await.map_err(|_| AppError::BadRequest("Некорректный файл".into()))? {
-        if field.name() == Some("archive") {
-            if let Some(n) = field.file_name() {
-                filename = n.chars().take(120).collect();
-            }
-            let data = field.bytes().await.map_err(|_| AppError::BadRequest("Ошибка чтения файла".into()))?;
-            if data.len() > super::downloads::MAX_UPLOAD || !data.starts_with(b"PK\x03\x04") {
-                return Err(AppError::BadRequest("Загрузите ZIP-архив до 32 МиБ".into()));
-            }
-            bytes = data.to_vec();
-            break;
-        }
-    }
-    if bytes.is_empty() {
-        return Err(AppError::BadRequest("Прикрепите ZIP-архив в поле archive".into()));
-    }
+    let (filename, bytes) = match read_uploaded_zip(multipart).await {
+        Ok(pair) => pair,
+        Err(msg) => return inspect_error_response(is_hx, &msg),
+    };
 
-    let mut inspection = archive_watermark::inspect_leaked_zip(&bytes);
+    let wm_rt = archive_watermark::load_runtime(&state.db).await?;
+    let mut inspection = archive_watermark::inspect_leaked_zip_with_keys(&bytes, &wm_rt.all_keys);
     let uploaded_sha: String = {
         use sha2::{Digest, Sha256};
         Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -334,12 +465,15 @@ pub async fn seller_inspect_watermark(
 
     // 1. Primary exact match via AES-256-GCM decrypted opaque token (Channel 1 / Channel 4)
     let mut matched_via = "opaque_token";
-    let mut matched_issue: Option<(Uuid, Uuid, Option<Uuid>, String, String)> =
+    let mut matched_issue: Option<(Uuid, Uuid, Option<Uuid>, String, String, String, String, String)> =
         if let Some(ref tok) = inspection.detected_token_hex {
             sqlx::query_as(
-                "SELECT w.id, w.buyer_id, w.order_id, w.version, u.display_name
+                "SELECT w.id, w.buyer_id, w.order_id, w.version, u.display_name,
+                        to_char(w.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'),
+                        m.title, m.slug
                  FROM archive_watermark_issues w
                  JOIN users u ON u.id = w.buyer_id
+                 JOIN modules m ON m.id = w.module_id
                  WHERE w.issue_token_hex = $1 AND w.module_id = $2",
             )
             .bind(tok)
@@ -356,10 +490,13 @@ pub async fn seller_inspect_watermark(
         && let Ok(cand_bits) = u64::from_str_radix(&inspection.extracted_dos_bits_hex, 16)
         && cand_bits != 0
     {
-        let candidates: Vec<(Uuid, Uuid, Option<Uuid>, String, String, String)> = sqlx::query_as(
-            "SELECT w.id, w.buyer_id, w.order_id, w.version, u.display_name, w.tardos_codeword_hex
+        let candidates: Vec<(Uuid, Uuid, Option<Uuid>, String, String, String, String, String, String)> = sqlx::query_as(
+            "SELECT w.id, w.buyer_id, w.order_id, w.version, u.display_name,
+                    to_char(w.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'),
+                    m.title, m.slug, w.tardos_codeword_hex
              FROM archive_watermark_issues w
              JOIN users u ON u.id = w.buyer_id
+             JOIN modules m ON m.id = w.module_id
              WHERE w.module_id = $1
              ORDER BY w.created_at DESC
              LIMIT 2000",
@@ -368,12 +505,12 @@ pub async fn seller_inspect_watermark(
         .fetch_all(&state.db)
         .await?;
 
-        let mut best: Option<(u32, (Uuid, Uuid, Option<Uuid>, String, String))> = None;
-        for (id, buyer_id, order_id, ver, name, cw_hex) in candidates {
+        let mut best: Option<(u32, (Uuid, Uuid, Option<Uuid>, String, String, String, String, String))> = None;
+        for (id, buyer_id, order_id, ver, name, issued_at, m_title, m_slug, cw_hex) in candidates {
             if let Ok(issue_bits) = u64::from_str_radix(&cw_hex, 16) {
                 let dist = (cand_bits ^ issue_bits).count_ones();
                 if dist <= 12 && best.as_ref().is_none_or(|(d, _)| dist < *d) {
-                    best = Some((dist, (id, buyer_id, order_id, ver, name)));
+                    best = Some((dist, (id, buyer_id, order_id, ver, name, issued_at, m_title, m_slug)));
                 }
             }
         }
@@ -389,12 +526,13 @@ pub async fn seller_inspect_watermark(
 
     let _ = sqlx::query(
         "INSERT INTO archive_forensic_checks
-            (module_id, checked_by_user_id, uploaded_filename, uploaded_sha256,
+            (module_id, checked_by_user_id, checked_by_admin_id, uploaded_filename, uploaded_sha256,
              matched_issue_id, matched_channels, confidence_pct)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(module_id)
     .bind(owner)
+    .bind(admin.as_ref().map(|a| a.user_id))
     .bind(&filename)
     .bind(&uploaded_sha)
     .bind(matched_issue.as_ref().map(|m| m.0))
@@ -403,15 +541,496 @@ pub async fn seller_inspect_watermark(
     .execute(&state.db)
     .await;
 
+    if is_hx {
+        let tpl = build_inspect_template(
+            filename,
+            uploaded_sha,
+            &inspection,
+            matched_via,
+            matched_issue,
+            false,
+        );
+        return Ok(visitor::no_store(HtmlTemplate(tpl)));
+    }
+
     Ok(Json(json!({
         "inspection": inspection,
         "matched_via": matched_issue.as_ref().map(|_| matched_via),
-        "attribution": matched_issue.map(|(issue_id, buyer_id, order_id, version, buyer_name)| json!({
+        "attribution": matched_issue.map(|(issue_id, buyer_id, order_id, version, buyer_name, issued_at, _, _)| json!({
             "issue_id": issue_id,
             "buyer_id": buyer_id,
             "buyer_name": buyer_name,
             "order_id": order_id,
             "version": version,
+            "issued_at": issued_at,
+        })),
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize, Default)]
+pub struct AdminWatermarkQuery {
+    #[serde(default)]
+    notice: String,
+    #[serde(default)]
+    error: String,
+}
+
+#[derive(Deserialize)]
+pub struct AdminWatermarkGenerateForm {
+    #[serde(default)]
+    confirm_rotate: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AdminWatermarkImportForm {
+    raw_key_b64: String,
+    #[serde(default)]
+    confirm_rotate: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AdminWatermarkPolicyForm {
+    #[serde(default)]
+    enforce_all_paid: Option<String>,
+    #[serde(default)]
+    default_new_modules: Option<String>,
+}
+
+async fn render_admin_watermark(
+    state: &AppState,
+    lang: String,
+    generated_key_once: String,
+    notice: String,
+    error: String,
+) -> Result<Response, AppError> {
+    let rt_fut = async { archive_watermark::load_runtime_cached(state).await };
+    let updated_fut = async {
+        let val: Option<String> = sqlx::query_scalar(
+            "SELECT coalesce(to_char(updated_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'), '')
+             FROM site_watermark_settings
+             WHERE id = 1",
+        )
+        .fetch_optional(&state.db)
+        .await?;
+        Ok::<_, AppError>(val.unwrap_or_default())
+    };
+    let modules_fut = async {
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE NOT is_free),
+                    count(*) FILTER (WHERE NOT is_free AND watermark_enabled)
+             FROM modules",
+        )
+        .fetch_one(&state.db)
+        .await?;
+        Ok::<_, AppError>(counts)
+    };
+    let issues_fut = async {
+        let cnt: i64 = sqlx::query_scalar("SELECT count(*) FROM archive_watermark_issues")
+            .fetch_one(&state.db)
+            .await?;
+        Ok::<_, AppError>(cnt)
+    };
+    let checks_fut = async {
+        let cnt: i64 = sqlx::query_scalar("SELECT count(*) FROM archive_forensic_checks")
+            .fetch_one(&state.db)
+            .await?;
+        Ok::<_, AppError>(cnt)
+    };
+    let history_fut = async {
+        let rows: Vec<(i32, String, String)> = sqlx::query_as(
+            "SELECT generation, key_fingerprint,
+                    to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI')
+             FROM site_watermark_key_history
+             ORDER BY generation DESC, created_at DESC
+             LIMIT 16",
+        )
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+        Ok::<_, AppError>(rows)
+    };
+    let recent_fut = async {
+        let rows: Vec<(Uuid, String, String, String, i16, Vec<String>, String, String, String)> = sqlx::query_as(
+            "SELECT c.id, c.uploaded_filename,
+                    to_char(c.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'),
+                    coalesce(m.title, ''),
+                    c.confidence_pct, c.matched_channels,
+                    coalesce(u.display_name, ''),
+                    coalesce(w.order_id::text, ''),
+                    coalesce(w.version, '')
+             FROM archive_forensic_checks c
+             LEFT JOIN modules m ON m.id = c.module_id
+             LEFT JOIN archive_watermark_issues w ON w.id = c.matched_issue_id
+             LEFT JOIN users u ON u.id = w.buyer_id
+             ORDER BY c.created_at DESC
+             LIMIT 20",
+        )
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+        Ok::<_, AppError>(rows)
+    };
+
+    let (
+        rt,
+        updated_at,
+        (paid_modules_total, paid_modules_marked),
+        issues_total,
+        checks_total,
+        raw_history,
+        raw_recent,
+    ) = tokio::try_join!(
+        rt_fut,
+        updated_fut,
+        modules_fut,
+        issues_fut,
+        checks_fut,
+        history_fut,
+        recent_fut
+    )?;
+
+    let key_history: Vec<WatermarkKeyHistoryRow> = raw_history
+        .into_iter()
+        .map(|(generation, fingerprint, created_at)| WatermarkKeyHistoryRow {
+            is_active: rt.key_fingerprint == fingerprint,
+            generation,
+            fingerprint,
+            created_at,
+        })
+        .collect();
+
+    let recent_checks: Vec<ForensicCheckRow> = raw_recent
+        .into_iter()
+        .map(|(id, filename, checked_at, module_title, confidence_pct, channels, buyer_name, order_id, version)| ForensicCheckRow {
+            id: id.to_string(),
+            filename,
+            checked_at,
+            module_title,
+            confidence_pct,
+            channels_count: channels.len(),
+            buyer_name,
+            order_id,
+            version,
+        })
+        .collect();
+
+    Ok(session::no_store(HtmlTemplate(AdminWatermarkTemplate {
+        lang,
+        key_ready: rt.active_key.is_some(),
+        key_source: rt.source.to_owned(),
+        key_fingerprint: rt.key_fingerprint,
+        key_generation: rt.key_generation,
+        updated_at,
+        auth_settings_ready: rt.auth_settings_ready,
+        enforce_all_paid: rt.enforce_all_paid,
+        default_new_modules: rt.default_new_modules,
+        paid_modules_total,
+        paid_modules_marked,
+        issues_total,
+        checks_total,
+        generated_key_once,
+        notice,
+        error,
+        key_history,
+        recent_checks,
+    })))
+}
+
+/// `GET /admin/security/watermark`
+pub async fn admin_watermark_desk(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AdminSession>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Query(q): Query<AdminWatermarkQuery>,
+) -> Result<Response, AppError> {
+    if actor.user_id != OWNER {
+        return Err(AppError::Forbidden);
+    }
+    let notice = match q.notice.as_str() {
+        "imported" => "Ключ успешно импортирован, зашифрован и активирован.".to_owned(),
+        "policy_saved" => "Политика маркировки каталога сохранена.".to_owned(),
+        "enabled_all" => "Маркировка включена для всех существующих платных модулей.".to_owned(),
+        _ => String::new(),
+    };
+    let error = match q.error.as_str() {
+        "key_missing" => "Сначала сгенерируйте или импортируйте мастер-ключ маркировки.".to_owned(),
+        _ => String::new(),
+    };
+    render_admin_watermark(&state, lang, String::new(), notice, error).await
+}
+
+/// `POST /admin/security/watermark/generate`
+pub async fn admin_watermark_generate(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AdminSession>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(form): Form<AdminWatermarkGenerateForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    if actor.user_id != OWNER {
+        return Err(AppError::Forbidden);
+    }
+    let confirm_rotate = form.confirm_rotate.as_deref() == Some("1");
+    match archive_watermark::generate_and_seal_key(&state.db, actor.user_id, confirm_rotate).await {
+        Ok((b64_once, fp, generation)) => {
+            state.cache.bump_licensing();
+            ops::record_audit(
+                &state.db,
+                Some(actor.user_id),
+                "owner",
+                "security",
+                "watermark_key_generated",
+                "site_watermark_settings",
+                &fp,
+                &format!("Выпущен мастер-ключ маркировки поколения #{generation} (отпечаток {fp})"),
+                json!({ "generation": generation, "fingerprint": fp }),
+            )
+            .await;
+            render_admin_watermark(
+                &state,
+                lang,
+                b64_once,
+                format!("Мастер-ключ поколения #{generation} создан, зашифрован в БД и активирован."),
+                String::new(),
+            )
+            .await
+        }
+        Err(err) => {
+            render_admin_watermark(&state, lang, String::new(), String::new(), err.to_string()).await
+        }
+    }
+}
+
+/// `POST /admin/security/watermark/import`
+pub async fn admin_watermark_import(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AdminSession>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(form): Form<AdminWatermarkImportForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    if actor.user_id != OWNER {
+        return Err(AppError::Forbidden);
+    }
+    let confirm_rotate = form.confirm_rotate.as_deref() == Some("1");
+    match archive_watermark::import_and_seal_key(&state.db, actor.user_id, &form.raw_key_b64, confirm_rotate).await {
+        Ok((fp, generation)) => {
+            state.cache.bump_licensing();
+            ops::record_audit(
+                &state.db,
+                Some(actor.user_id),
+                "owner",
+                "security",
+                "watermark_key_imported",
+                "site_watermark_settings",
+                &fp,
+                &format!("Импортирован мастер-ключ маркировки поколения #{generation} (отпечаток {fp})"),
+                json!({ "generation": generation, "fingerprint": fp }),
+            )
+            .await;
+            Ok(Redirect::to("/admin/security/watermark?notice=imported").into_response())
+        }
+        Err(err) => {
+            render_admin_watermark(&state, lang, String::new(), String::new(), err.to_string()).await
+        }
+    }
+}
+
+/// `POST /admin/security/watermark/policy`
+pub async fn admin_watermark_policy(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(form): Form<AdminWatermarkPolicyForm>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    if actor.user_id != OWNER {
+        return Err(AppError::Forbidden);
+    }
+    let enforce_all_paid = form.enforce_all_paid.as_deref() == Some("1");
+    let default_new_modules = form.default_new_modules.as_deref() == Some("1");
+    if enforce_all_paid && !archive_watermark::is_key_ready(&state.db).await {
+        return Err(AppError::BadRequest("Сначала создайте или импортируйте ключ маркировки.".into()));
+    }
+    archive_watermark::save_policy(&state.db, actor.user_id, enforce_all_paid, default_new_modules).await?;
+    state.cache.bump_licensing();
+    ops::record_audit(
+        &state.db,
+        Some(actor.user_id),
+        "owner",
+        "security",
+        "watermark_policy_updated",
+        "site_watermark_settings",
+        "1",
+        &format!("Политика маркировки: enforce_all_paid={enforce_all_paid}, default_new_modules={default_new_modules}"),
+        json!({ "enforce_all_paid": enforce_all_paid, "default_new_modules": default_new_modules }),
+    )
+    .await;
+    Ok(Redirect::to("/admin/security/watermark?notice=policy_saved").into_response())
+}
+
+/// `POST /admin/security/watermark/enable-all`
+pub async fn admin_watermark_enable_all(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AdminSession>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    if actor.user_id != OWNER {
+        return Err(AppError::Forbidden);
+    }
+    if !archive_watermark::is_key_ready(&state.db).await {
+        return Ok(Redirect::to("/admin/security/watermark?error=key_missing").into_response());
+    }
+    let res = sqlx::query("UPDATE modules SET watermark_enabled = true, updated_at = now() WHERE NOT is_free AND NOT watermark_enabled")
+        .execute(&state.db)
+        .await?;
+    state.cache.bump_licensing();
+    state.cache.bump_catalog();
+    ops::record_audit(
+        &state.db,
+        Some(actor.user_id),
+        "owner",
+        "security",
+        "watermark_enable_all_paid",
+        "modules",
+        "all_paid",
+        &format!("Маркировка включена на {} платных модулях", res.rows_affected()),
+        json!({ "updated_modules": res.rows_affected() }),
+    )
+    .await;
+    Ok(Redirect::to("/admin/security/watermark?notice=enabled_all").into_response())
+}
+
+/// `POST /admin/security/watermark/inspect` — Global catalog forensic leak inspector for admin.
+pub async fn admin_watermark_inspect_global(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AdminSession>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    if actor.user_id != OWNER {
+        return Err(AppError::Forbidden);
+    }
+    let is_hx = headers.contains_key("hx-request");
+    let (filename, bytes) = match read_uploaded_zip(multipart).await {
+        Ok(pair) => pair,
+        Err(msg) => return inspect_error_response(is_hx, &msg),
+    };
+
+    let wm_rt = archive_watermark::load_runtime(&state.db).await?;
+    let mut inspection = archive_watermark::inspect_leaked_zip_with_keys(&bytes, &wm_rt.all_keys);
+    let uploaded_sha: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect()
+    };
+
+    let mut matched_via = "opaque_token";
+    let mut matched_module_id: Option<Uuid> = inspection.detected_module_id;
+    let mut matched_issue: Option<(Uuid, Uuid, Option<Uuid>, String, String, String, String, String)> =
+        if let Some(ref tok) = inspection.detected_token_hex {
+            let row: Option<(Uuid, Uuid, Uuid, Option<Uuid>, String, String, String, String, String)> = sqlx::query_as(
+                "SELECT w.id, w.module_id, w.buyer_id, w.order_id, w.version, u.display_name,
+                        to_char(w.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'),
+                        m.title, m.slug
+                 FROM archive_watermark_issues w
+                 JOIN users u ON u.id = w.buyer_id
+                 JOIN modules m ON m.id = w.module_id
+                 WHERE w.issue_token_hex = $1",
+            )
+            .bind(tok)
+            .fetch_optional(&state.db)
+            .await?;
+            row.map(|(id, mod_id, buyer_id, order_id, ver, name, issued_at, m_title, m_slug)| {
+                matched_module_id = Some(mod_id);
+                (id, buyer_id, order_id, ver, name, issued_at, m_title, m_slug)
+            })
+        } else {
+            None
+        };
+
+    // Global Tardos fallback across the most recent 4000 watermarked downloads catalog-wide
+    if matched_issue.is_none()
+        && let Ok(cand_bits) = u64::from_str_radix(&inspection.extracted_dos_bits_hex, 16)
+        && cand_bits != 0
+    {
+        let candidates: Vec<(Uuid, Uuid, Uuid, Option<Uuid>, String, String, String, String, String, String)> = sqlx::query_as(
+            "SELECT w.id, w.module_id, w.buyer_id, w.order_id, w.version, u.display_name,
+                    to_char(w.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'),
+                    m.title, m.slug, w.tardos_codeword_hex
+             FROM archive_watermark_issues w
+             JOIN users u ON u.id = w.buyer_id
+             JOIN modules m ON m.id = w.module_id
+             ORDER BY w.created_at DESC
+             LIMIT 4000",
+        )
+        .fetch_all(&state.db)
+        .await?;
+
+        let mut best: Option<(u32, Uuid, (Uuid, Uuid, Option<Uuid>, String, String, String, String, String))> = None;
+        for (id, mod_id, buyer_id, order_id, ver, name, issued_at, m_title, m_slug, cw_hex) in candidates {
+            if let Ok(issue_bits) = u64::from_str_radix(&cw_hex, 16) {
+                let dist = (cand_bits ^ issue_bits).count_ones();
+                if dist <= 12 && best.as_ref().is_none_or(|(d, _, _)| dist < *d) {
+                    best = Some((dist, mod_id, (id, buyer_id, order_id, ver, name, issued_at, m_title, m_slug)));
+                }
+            }
+        }
+        if let Some((dist, mod_id, hit)) = best {
+            matched_via = "tardos_dos_lsb_fallback";
+            matched_module_id = Some(mod_id);
+            if !inspection.matched_channels.iter().any(|c| c == "dos_timestamp_tardos_lsb") {
+                inspection.matched_channels.push("dos_timestamp_tardos_lsb".into());
+            }
+            inspection.confidence_pct = ((64 - dist) * 100 / 64).min(96) as i16;
+            matched_issue = Some(hit);
+        }
+    }
+
+    let _ = sqlx::query(
+        "INSERT INTO archive_forensic_checks
+            (module_id, checked_by_admin_id, uploaded_filename, uploaded_sha256,
+             matched_issue_id, matched_channels, confidence_pct)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(matched_module_id)
+    .bind(actor.user_id)
+    .bind(&filename)
+    .bind(&uploaded_sha)
+    .bind(matched_issue.as_ref().map(|m| m.0))
+    .bind(&inspection.matched_channels)
+    .bind(inspection.confidence_pct)
+    .execute(&state.db)
+    .await;
+
+    if is_hx {
+        let tpl = build_inspect_template(
+            filename,
+            uploaded_sha,
+            &inspection,
+            matched_via,
+            matched_issue,
+            true,
+        );
+        return Ok(session::no_store(HtmlTemplate(tpl)));
+    }
+
+    Ok(Json(json!({
+        "inspection": inspection,
+        "matched_via": matched_issue.as_ref().map(|_| matched_via),
+        "attribution": matched_issue.map(|(issue_id, buyer_id, order_id, version, buyer_name, issued_at, module_title, module_slug)| json!({
+            "issue_id": issue_id,
+            "buyer_id": buyer_id,
+            "buyer_name": buyer_name,
+            "order_id": order_id,
+            "version": version,
+            "issued_at": issued_at,
+            "module_title": module_title,
+            "module_slug": module_slug,
         })),
     }))
     .into_response())

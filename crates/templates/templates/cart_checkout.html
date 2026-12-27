@@ -47,7 +47,7 @@
 {% if line.domains %}<p class="mt-2 text-sm text-(--muted)">{% if line.test %}В стоимость входит один магазин и его тестовая копия. Для второго магазина нужна отдельная лицензия.{% else %}Одна лицензия на один магазин.{% endif %}</p>{% endif %}
 </article>{% endfor %}
 </section>
-<section class="surface space-y-3"><h2 class="text-xl font-bold">Оплата</h2><p class="rounded-xl border border-blue-200 bg-blue-50 p-4 font-semibold">Банковская карта · CloudPayments</p>
+<section class="surface space-y-3"><h2 class="text-xl font-bold">Оплата</h2><div class="checkout-pay-method"><strong>Банковская карта · СБП · CloudPayments</strong><span>Мгновенная активация лицензий и чек 54-ФЗ сразу после оплаты</span></div>
 <p class="text-sm text-(--muted)">Электронный чек отправим на <strong class="wrap-anywhere">{{ email }}</strong></p></section>
 </div>
 <aside class="surface min-w-0 space-y-5 lg:sticky lg:top-24">
@@ -57,7 +57,7 @@
 <noscript>Включите JavaScript для настройки лицензий.</noscript>
 <div hidden role="alert" data-cart-error tabindex="-1" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-950"></div>
 <button class="primary-button min-h-12 w-full" disabled data-pay>К оплате</button>
-<p class="text-sm text-(--muted)">Продолжая, вы принимаете <a class="admin-link" href="{{ ""|locale_prefix }}/legal/offer" target="_blank" rel="noopener">публичную оферту</a>. После оплаты лицензии появятся в кабинете.</p>
+<p class="text-sm text-(--muted)">Продолжая, вы принимаете <a class="inline-legal-link" href="{{ ""|locale_prefix }}/legal/offer" target="_blank" rel="noopener">публичную оферту</a>. После оплаты лицензии появятся в кабинете.</p>
 <details class="text-sm"><summary class="cursor-pointer font-semibold">Промокод или счёт для компании</summary>
 <p class="my-2 text-(--muted)">Выберите модуль для отдельного оформления.</p>
 {% for line in lines %}<a class="admin-link block py-2" href="{{ ""|locale_prefix }}/checkout/{{ line.product.slug }}">{{ line.product.title }}</a>{% endfor %}

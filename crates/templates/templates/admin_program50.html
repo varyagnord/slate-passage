@@ -5,9 +5,9 @@
   <header class="flex flex-wrap items-start justify-between gap-4 border-b border-(--border) pb-4">
     <div>
       <a href="/admin/growth" class="text-xs font-medium text-(--accent) hover:underline">← Рост маркетплейса</a>
-      <h1 class="mt-1 text-3xl font-bold tracking-tight text-(--ink)">Программа первых 50 авторов (GR-05)</h1>
+      <h1 class="mt-1 text-3xl font-bold tracking-tight text-(--ink)">Тарифы и программа первых 50 авторов</h1>
       <p class="mt-1.5 text-sm text-(--muted)">
-        Занято слотов: <span class="font-mono tabular-nums font-semibold text-(--ink)">{{ used_slots }}</span> · Осталось: <span class="font-mono tabular-nums font-semibold text-(--ink)">{{ remaining_slots }}</span> · Ступени комиссии: 5% (90 дн.) → 10% (9 мес.) → базовый тариф
+        Занято слотов: <span class="font-mono tabular-nums font-semibold text-(--ink)">{{ used_slots }}</span> · Осталось: <span class="font-mono tabular-nums font-semibold text-(--ink)">{{ remaining_slots }}</span>
       </p>
     </div>
     <form method="post" action="/admin/autopublish/test-rollout">
@@ -17,9 +17,21 @@
     </form>
   </header>
 
+  <form method="post" action="/admin/authors/program50/direct" class="flex flex-wrap items-end gap-4 border-b border-(--border) pb-6">
+    <div class="flex-1 min-w-60">
+      <h2 class="text-xl font-semibold">Привёл своего клиента</h2>
+      <p class="mt-1 text-sm text-(--muted)">Для всех авторов без индивидуальной ставки. По прямой ссылке или собственному промокоду автора применяется меньшая комиссия. Уже оформленные заказы сохраняют свой тариф.</p>
+    </div>
+    <label class="text-sm font-medium">Комиссия, %
+      <input type="number" name="direct_pct" required min="0" max="50" step="0.01" value="{{ direct_default_pct }}" class="block mt-1 min-h-11 w-28 rounded-lg border border-(--border) bg-(--surface) px-3 tabular-nums">
+    </label>
+    <button class="primary-button min-h-11" type="submit">Сохранить ставку</button>
+  </form>
   {% if !notice.is_empty() %}
   <div class="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-950" role="status">
-    {% if notice == "enrolled" %}Автор включён в программу первых 50, ступени 5% и 10% записаны в расписание комиссий.
+    {% if notice == "direct_updated" %}Общая ставка сохранена.
+    {% else if notice == "enrolled" %}Автор включён в программу роста, квота 0% и тарифные ступени активированы.
+    {% else if notice == "terms_updated" %}Параметры комиссии и квоты 0% обновлены.
     {% else if notice == "status_updated" %}Статус слота обновлён.
     {% else if notice == "test_rollout_requested" %}Запрошена проверка. Статус доставки появится в журнале после ответа сервиса.
     {% else %}{{ notice }}
@@ -33,7 +45,7 @@
     <p class="text-sm text-(--muted)">Все одобренные авторы уже участвуют в программе или пока нет новых заявок.</p>
     {% else %}
     <form method="post" action="/admin/authors/program50/enroll" class="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-      <div class="md:col-span-5">
+      <div class="md:col-span-4">
         <label for="seller_id" class="block text-xs font-medium text-(--muted) mb-1">Одобренный автор</label>
         <select id="seller_id" name="seller_id" required class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
           {% for (sid, sname) in candidate_sellers %}
@@ -41,16 +53,66 @@
           {% endfor %}
         </select>
       </div>
-      <div class="md:col-span-3">
-        <label for="referral_cap_bps" class="block text-xs font-medium text-(--muted) mb-1">Потолок реферала (bps)</label>
-        <input id="referral_cap_bps" name="referral_cap_bps" type="number" min="0" max="10000" value="5000" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      <div class="md:col-span-4">
+        <label for="preset" class="block text-xs font-medium text-(--muted) mb-1">Пресет конструктора</label>
+        <select id="preset" name="preset" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+          <option value="custom" selected>Гибкая настройка (значения ниже)</option>
+          <option value="catalog_launch">Старт каталога: 0% (10 продаж / 30 000 ₽ на модуль) → 5% → 10%</option>
+          <option value="big_migration">Миграция автора: 0% (20 продаж / 60 000 ₽ на модуль) → 5% (180 дн.) → 10%</option>
+          <option value="classic_5_10">Классический: без 0% → 5% (90 дн.) → 10% (270 дн.)</option>
+        </select>
       </div>
       <div class="md:col-span-4">
-        <label for="notes" class="block text-xs font-medium text-(--muted) mb-1">Основание / заметка</label>
-        <input id="notes" name="notes" type="text" maxlength="500" placeholder="Личное приглашение, перенос 10+ модулей" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+        <label for="promo_zero_scope" class="block text-xs font-medium text-(--muted) mb-1">Область 0%-квоты</label>
+        <select id="promo_zero_scope" name="promo_zero_scope" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+          <option value="per_module" selected>На каждый модуль отдельно</option>
+          <option value="per_seller">Суммарно на всего автора</option>
+          <option value="disabled">Отключить 0%-квоту</option>
+        </select>
       </div>
-      <div class="md:col-span-12 flex justify-end">
-        <button type="submit" class="home-cta-primary whitespace-nowrap shrink-0">Выдать слот и активировать 5% / 10%</button>
+      <div class="md:col-span-2">
+        <label for="promo_zero_sales_limit" class="block text-xs font-medium text-(--muted) mb-1">0% продаж</label>
+        <input id="promo_zero_sales_limit" name="promo_zero_sales_limit" type="number" min="0" max="500" value="10" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="md:col-span-2">
+        <label for="promo_zero_gmv_cap_rub" class="block text-xs font-medium text-(--muted) mb-1">Потолок 0% (₽)</label>
+        <input id="promo_zero_gmv_cap_rub" name="promo_zero_gmv_cap_rub" type="number" min="0" max="1000000" step="1000" value="30000" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="md:col-span-2">
+        <label for="promo_zero_days" class="block text-xs font-medium text-(--muted) mb-1">Окно 0% (дн.)</label>
+        <input id="promo_zero_days" name="promo_zero_days" type="number" min="0" max="1095" value="180" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="md:col-span-2">
+        <label for="stage1_fee_input" class="block text-xs font-medium text-(--muted) mb-1">Этап 1, %</label>
+        <input id="stage1_fee_input" name="stage1_fee_input" type="number" min="0" max="50" step="0.01" value="5" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="md:col-span-2">
+        <label for="stage1_days" class="block text-xs font-medium text-(--muted) mb-1">Этап 1 (дн.)</label>
+        <input id="stage1_days" name="stage1_days" type="number" min="1" max="1095" value="90" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="md:col-span-2">
+        <label for="stage2_fee_input" class="block text-xs font-medium text-(--muted) mb-1">Этап 2, %</label>
+        <input id="stage2_fee_input" name="stage2_fee_input" type="number" min="0" max="50" step="0.01" value="10" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="md:col-span-2">
+        <label for="stage2_days" class="block text-xs font-medium text-(--muted) mb-1">Этап 2 (дн.)</label>
+        <input id="stage2_days" name="stage2_days" type="number" min="1" max="1095" value="270" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="md:col-span-2">
+        <label for="direct_traffic_fee_bps" class="block text-xs font-medium text-(--muted) mb-1">Свой клиент, % · пусто для общей ставки</label>
+        <input id="direct_traffic_fee_bps" name="direct_traffic_fee_bps" type="number" min="0" max="50" step="0.01" placeholder="{{ direct_default_pct }}" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="md:col-span-2">
+        <label for="referral_cap_input" class="block text-xs font-medium text-(--muted) mb-1">Предел вознаграждения, %</label>
+        <input id="referral_cap_input" name="referral_cap_input" type="number" min="0" max="100" step="0.01" value="50" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm font-mono tabular-nums">
+      </div>
+      <div class="md:col-span-6">
+        <label for="notes" class="block text-xs font-medium text-(--muted) mb-1">Основание / заметка</label>
+        <input id="notes" name="notes" type="text" maxlength="500" placeholder="Личное приглашение, перенос каталога модулей" class="w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-sm">
+      </div>
+      <div class="md:col-span-12 flex flex-wrap items-center justify-between gap-2">
+        <p class="text-xs text-(--muted)">На заказах с комиссией &lt; 10% реферальный кэшбэк автоматически ограничивается, чтобы площадка не уходила в минус. Всегда применяется самая выгодная для автора ставка (§2.1).</p>
+        <button type="submit" class="home-cta-primary whitespace-nowrap shrink-0">Выдать слот и активировать тариф</button>
       </div>
     </form>
     {% endif %}
@@ -69,10 +131,11 @@
           <tr class="border-b border-(--border) text-left text-xs text-(--muted)">
             <th class="px-4 py-2.5 font-medium">Слот</th>
             <th class="px-4 py-2.5 font-medium">Автор</th>
+            <th class="px-4 py-2.5 font-medium">Квота 0% / Свой клиент</th>
             <th class="px-4 py-2.5 font-medium">Этап</th>
             <th class="px-4 py-2.5 font-medium text-right">Ставка</th>
             <th class="px-4 py-2.5 font-medium text-right">Потолок реф.</th>
-            <th class="px-4 py-2.5 font-medium">Границы (5% / 10%)</th>
+            <th class="px-4 py-2.5 font-medium">Окончание этапов</th>
             <th class="px-4 py-2.5 font-medium text-right">Заказы</th>
             <th class="px-4 py-2.5 font-medium text-right">Оборот</th>
             <th class="px-4 py-2.5 font-medium text-right">Управление</th>
@@ -83,6 +146,7 @@
           <tr>
             <td class="px-4 py-2.5 font-mono tabular-nums font-semibold">#{{ s.slot_number }}</td>
             <td class="px-4 py-2.5 font-medium">{{ s.seller_name }}</td>
+            <td class="px-4 py-2.5 text-xs"><div class="font-medium">{{ s.promo_zero_summary }}</div><div class="text-(--muted)">Свой клиент: {{ s.direct_traffic_pct }}</div></td>
             <td class="px-4 py-2.5">{{ s.stage_label }}</td>
             <td class="px-4 py-2.5 font-mono tabular-nums text-right font-semibold">{{ s.current_fee_pct }}</td>
             <td class="px-4 py-2.5 font-mono tabular-nums text-right">{{ s.referral_cap_pct }}</td>
@@ -99,6 +163,28 @@
                 <button type="submit" class="text-xs font-medium text-emerald-800 hover:underline">Активировать</button>
                 {% endif %}
               </form>
+              <details class="mt-1 text-left">
+                <summary class="cursor-pointer text-xs text-(--accent) hover:underline">Настроить тариф</summary>
+                <form method="post" action="/admin/authors/program50/{{ s.id }}/update" class="mt-2 grid grid-cols-2 gap-2 p-2.5 rounded border border-(--border) bg-(--surface) text-xs min-w-64">
+                  <label class="col-span-2">Область 0%
+                    <select name="promo_zero_scope" class="w-full rounded border border-(--border) px-2 py-1 mt-0.5">
+                      <option value="per_module" {% if s.promo_zero_scope == "per_module" %}selected{% endif %}>На каждый модуль</option>
+                      <option value="per_seller" {% if s.promo_zero_scope == "per_seller" %}selected{% endif %}>На всего автора</option>
+                      <option value="disabled" {% if s.promo_zero_scope == "disabled" %}selected{% endif %}>Отключено</option>
+                    </select>
+                  </label>
+                  <label>0% продаж<input name="promo_zero_sales_limit" type="number" min="0" max="500" value="{{ s.promo_zero_sales_limit }}" class="w-full rounded border border-(--border) px-2 py-1 mt-0.5 font-mono"></label>
+                  <label>Потолок 0% ₽<input name="promo_zero_gmv_cap_rub" type="number" min="0" max="1000000" value="{{ s.promo_zero_gmv_cap_rub }}" class="w-full rounded border border-(--border) px-2 py-1 mt-0.5 font-mono"></label>
+                  <label>Этап 1, %<input name="stage1_fee_input" type="number" min="0" max="50" step="0.01" value="{{ s.stage1_fee_input }}" class="w-full rounded border border-(--border) px-2 py-1 mt-0.5 font-mono"></label>
+                  <label>Этап 1 дн.<input name="stage1_days" type="number" min="1" max="1095" value="{{ s.stage1_days }}" class="w-full rounded border border-(--border) px-2 py-1 mt-0.5 font-mono"></label>
+                  <label>Этап 2, %<input name="stage2_fee_input" type="number" min="0" max="50" step="0.01" value="{{ s.stage2_fee_input }}" class="w-full rounded border border-(--border) px-2 py-1 mt-0.5 font-mono"></label>
+                  <label>Этап 2 дн.<input name="stage2_days" type="number" min="1" max="1095" value="{{ s.stage2_days }}" class="w-full rounded border border-(--border) px-2 py-1 mt-0.5 font-mono"></label>
+                  <label>Свой клиент, %<input name="direct_traffic_fee_bps" type="number" min="0" max="50" step="0.01" placeholder="Общая · {{ direct_default_pct }}%" value="{{ s.direct_override_pct }}" class="w-full rounded border border-(--border) px-2 py-1 mt-0.5 font-mono"></label>
+                  <label>Предел вознаграждения, %<input name="referral_cap_input" type="number" min="0" max="100" step="0.01" value="{{ s.referral_cap_input }}" class="w-full rounded border border-(--border) px-2 py-1 mt-0.5 font-mono"></label>
+                  <label>Срок 0%, дней<input type="number" min="0" max="1095" name="promo_zero_days" value="{{ s.promo_zero_days }}" class="w-full rounded border border-(--border) px-2 py-1 mt-0.5 font-mono"></label>
+                  <button type="submit" class="col-span-2 rounded bg-(--accent) text-white px-2.5 py-1.5 font-medium">Сохранить</button>
+                </form>
+              </details>
             </td>
           </tr>
           {% endfor %}

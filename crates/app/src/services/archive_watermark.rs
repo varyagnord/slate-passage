@@ -14,13 +14,18 @@
 //!      IEEE CRC-32; NEVER touches `.php` or ionCube/SourceGuardian binaries) so attribution survives
 //!      even a full `unzip && zip -r` repackaging!
 
-use std::io::{Read, Write};
+use std::{
+    io::{Read, Write},
+};
 
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use hmac::{Hmac, Mac};
 use serde::Serialize;
@@ -29,6 +34,7 @@ use uuid::Uuid;
 
 const WM_EXTRA_TAG: u16 = 0x4D43; // "MC" private ZIP extra field header ID
 const WM_AAD: &[u8] = b"miropencart/archive-wm/v2";
+const WM_KEY_VAULT_AAD: &str = "miropencart/watermark-master-key/v1";
 const XML_MARKER_PREFIX: &str = "<!-- ocmod-meta:";
 const MAX_ZIP_ENTRIES: usize = 4096;
 const MAX_XML_INFLATE: usize = 512 * 1024;
@@ -45,6 +51,8 @@ pub struct WatermarkIssueMeta {
 #[derive(Clone, Debug, Serialize)]
 pub struct ForensicInspectionResult {
     pub detected_token_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected_module_id: Option<Uuid>,
     pub matched_channels: Vec<String>,
     pub confidence_pct: i16,
     pub extracted_dos_bits_hex: String,
@@ -52,8 +60,254 @@ pub struct ForensicInspectionResult {
     pub ast_marker_found: bool,
 }
 
-fn wm_master_key() -> anyhow::Result<[u8;32]> {
+#[derive(Clone)]
+pub struct WatermarkRuntime {
+    pub active_key: Option<[u8; 32]>,
+    pub all_keys: Vec<[u8; 32]>,
+    pub source: &'static str,
+    pub key_fingerprint: String,
+    pub key_generation: i32,
+    pub enforce_all_paid: bool,
+    pub default_new_modules: bool,
+    pub auth_settings_ready: bool,
+}
+
+pub fn key_fingerprint(key: &[u8; 32]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"miro-wm-fp:");
+    hasher.update(key);
+    to_hex(&hasher.finalize()[..8])
+}
+
+pub(crate) fn env_master_key() -> Option<[u8; 32]> {
+    let raw = std::env::var("WATERMARK_MASTER_KEY").ok()?;
+    let decoded = STANDARD.decode(raw.trim()).ok()?;
+    if decoded.len() != 32 || !decoded.iter().any(|b| *b != 0) {
+        return None;
+    }
+    decoded.try_into().ok()
+}
+
+fn wm_master_key() -> anyhow::Result<[u8; 32]> {
     super::service_key("WATERMARK_MASTER_KEY")
+}
+
+/// Keep only the epoch-scoped cache. Never cache a failed policy read.
+pub async fn load_runtime(db: &sqlx::PgPool) -> Result<WatermarkRuntime,crate::error::AppError> {
+    let auth_settings_ready = super::oauth_secret::configured();
+    let settings_fut = async {
+        sqlx::query_as::<_, (Option<Vec<u8>>, String, i32, bool, bool)>(
+            "SELECT active_key_enc, active_key_fingerprint, key_generation, enforce_all_paid, default_new_modules
+             FROM site_watermark_settings
+             WHERE id = 1",
+        )
+        .fetch_optional(db)
+        .await
+    };
+    let history_fut = async {
+        if !auth_settings_ready {
+            return Ok::<_,sqlx::Error>(Vec::new());
+        }
+        sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT key_enc FROM site_watermark_key_history ORDER BY generation DESC, created_at DESC LIMIT 32",
+        )
+        .fetch_all(db)
+        .await
+    };
+    let (row, history_blobs) = tokio::join!(settings_fut, history_fut);
+
+    let (active_enc, db_fp, key_generation, enforce_all_paid, default_new_modules) =
+        row?.unwrap_or((None, String::new(), 0, false, true));
+
+    let mut all_keys: Vec<[u8; 32]> = Vec::new();
+    let env_key = env_master_key();
+    if let Some(ek) = env_key {
+        all_keys.push(ek);
+    }
+
+    let db_key: Option<[u8; 32]> = active_enc.as_deref().and_then(|blob| {
+        let plain = super::oauth_secret::open(blob, WM_KEY_VAULT_AAD).ok()?;
+        let key: [u8; 32] = plain.try_into().ok()?;
+        key.iter().any(|b| *b != 0).then_some(key)
+    });
+    if let Some(dk) = db_key
+        && !all_keys.contains(&dk)
+    {
+        all_keys.push(dk);
+    }
+
+    if auth_settings_ready {
+        for blob in history_blobs? {
+            if let Ok(plain) = super::oauth_secret::open(&blob, WM_KEY_VAULT_AAD)
+                && let Ok(key) = <[u8; 32]>::try_from(plain)
+                && key.iter().any(|b| *b != 0)
+                && !all_keys.contains(&key)
+            {
+                all_keys.push(key);
+            }
+        }
+    }
+
+    let (active_key, source, key_fingerprint_val) = if let Some(ek) = env_key {
+        (Some(ek), "env", key_fingerprint(&ek))
+    } else if let Some(dk) = db_key {
+        let fp = if db_fp.is_empty() { key_fingerprint(&dk) } else { db_fp };
+        (Some(dk), "db_sealed", fp)
+    } else {
+        (None, "unconfigured", String::new())
+    };
+
+    let runtime = WatermarkRuntime {
+        active_key,
+        all_keys,
+        source,
+        key_fingerprint: key_fingerprint_val,
+        key_generation,
+        enforce_all_paid,
+        default_new_modules,
+        auth_settings_ready,
+    };
+
+    Ok(runtime)
+}
+
+/// Moka 0.12 L1 singleflight-cached watermark runtime, synchronized across horizontally scaled
+/// replicas via `licensing_epoch()` (`pg_notify('miro_cache_epochs')`).
+pub async fn load_runtime_cached(state: &crate::state::AppState) -> Result<WatermarkRuntime,crate::error::AppError> {
+    let key = format!("wm:runtime:v1:{}", state.cache.licensing_epoch());
+    let rt = state
+        .cache
+        .get_or_load(
+            key,
+            |rt: &WatermarkRuntime| (256 + rt.all_keys.len() * 32) as u32,
+            || load_runtime(&state.db),
+        )
+        .await?;
+    Ok((*rt).clone())
+}
+
+pub async fn is_key_ready(db: &sqlx::PgPool) -> bool {
+    load_runtime(db).await.is_ok_and(|rt| rt.active_key.is_some())
+}
+
+pub async fn generate_and_seal_key(
+    db: &sqlx::PgPool,
+    actor_id: Uuid,
+    confirm_rotate: bool,
+) -> anyhow::Result<(String, String, i32)> {
+    anyhow::ensure!(
+        env_master_key().is_none(),
+        "Ключ уже задан через переменную среды WATERMARK_MASTER_KEY в .env"
+    );
+    anyhow::ensure!(
+        super::oauth_secret::configured(),
+        "Для хранения зашифрованного ключа в БД на сервере должен быть задан AUTH_SETTINGS_KEY"
+    );
+    let mut raw = [0u8; 32];
+    getrandom::fill(&mut raw).map_err(|_| anyhow::anyhow!("Не удалось получить криптостойкую энтропию"))?;
+    let b64 = STANDARD.encode(raw);
+    let (fp, generation) = save_sealed_key(db, actor_id, &raw, confirm_rotate).await?;
+    Ok((b64, fp, generation))
+}
+
+pub async fn import_and_seal_key(
+    db: &sqlx::PgPool,
+    actor_id: Uuid,
+    raw_b64: &str,
+    confirm_rotate: bool,
+) -> anyhow::Result<(String, i32)> {
+    anyhow::ensure!(
+        env_master_key().is_none(),
+        "Ключ уже задан через переменную среды WATERMARK_MASTER_KEY в .env"
+    );
+    anyhow::ensure!(
+        super::oauth_secret::configured(),
+        "Для хранения зашифрованного ключа в БД на сервере должен быть задан AUTH_SETTINGS_KEY"
+    );
+    let decoded = STANDARD
+        .decode(raw_b64.trim())
+        .map_err(|_| anyhow::anyhow!("Некорректный формат Base64: ожидается 32-байтный ключ"))?;
+    anyhow::ensure!(
+        decoded.len() == 32 && decoded.iter().any(|b| *b != 0),
+        "Ключ должен быть ровно 32 ненулевых байта в Base64 (44 символа)"
+    );
+    let key: [u8; 32] = decoded.try_into().map_err(|_| anyhow::anyhow!("Неверная длина ключа"))?;
+    save_sealed_key(db, actor_id, &key, confirm_rotate).await
+}
+
+async fn save_sealed_key(
+    db: &sqlx::PgPool,
+    actor_id: Uuid,
+    key: &[u8; 32],
+    confirm_rotate: bool,
+) -> anyhow::Result<(String, i32)> {
+    let sealed = super::oauth_secret::seal(key, WM_KEY_VAULT_AAD)?;
+    let fp = key_fingerprint(key);
+    let mut tx = db.begin().await?;
+    let (has_existing, current_gen): (bool, i32) = sqlx::query_as(
+        "SELECT active_key_enc IS NOT NULL, key_generation
+         FROM site_watermark_settings
+         WHERE id = 1
+         FOR UPDATE",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_existing && !confirm_rotate {
+        anyhow::bail!(
+            "Активный ключ уже существует. Чтобы создать новый ключ с сохранением старого в истории, подтвердите ротацию галочкой."
+        );
+    }
+    let next_gen = current_gen + 1;
+    sqlx::query(
+        "UPDATE site_watermark_settings
+         SET active_key_enc = $1,
+             active_key_fingerprint = $2,
+             key_generation = $3,
+             updated_at = now(),
+             updated_by = $4
+         WHERE id = 1",
+    )
+    .bind(&sealed)
+    .bind(&fp)
+    .bind(next_gen)
+    .bind(actor_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO site_watermark_key_history (generation, key_enc, key_fingerprint, created_by)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (key_fingerprint) DO NOTHING",
+    )
+    .bind(next_gen)
+    .bind(&sealed)
+    .bind(&fp)
+    .bind(actor_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((fp, next_gen))
+}
+
+pub async fn save_policy(
+    db: &sqlx::PgPool,
+    actor_id: Uuid,
+    enforce_all_paid: bool,
+    default_new_modules: bool,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE site_watermark_settings
+         SET enforce_all_paid = $1,
+             default_new_modules = $2,
+             updated_at = now(),
+             updated_by = $3
+         WHERE id = 1",
+    )
+    .bind(enforce_all_paid)
+    .bind(default_new_modules)
+    .bind(actor_id)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 fn crc32_ieee(data: &[u8]) -> u32 {
@@ -68,8 +322,8 @@ fn crc32_ieee(data: &[u8]) -> u32 {
     !crc
 }
 
-fn seal_token(issue_token: &[u8; 16], module_id: Uuid) -> anyhow::Result<Vec<u8>> {
-    let cipher = Aes256Gcm::new_from_slice(&wm_master_key()?)
+fn seal_token_with_key(issue_token: &[u8; 16], module_id: Uuid, key: &[u8; 32]) -> anyhow::Result<Vec<u8>> {
+    let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|_| anyhow::anyhow!("wm cipher init failed"))?;
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|_| anyhow::anyhow!("entropy failed"))?;
@@ -91,31 +345,37 @@ fn seal_token(issue_token: &[u8; 16], module_id: Uuid) -> anyhow::Result<Vec<u8>
     Ok(out)
 }
 
-fn open_token(blob: &[u8]) -> Option<([u8; 16], Uuid)> {
+fn open_token_with_keys(blob: &[u8], keys: &[[u8; 32]]) -> Option<([u8; 16], Uuid)> {
     let (nonce, ct) = blob.split_at_checked(12)?;
     let nonce: [u8; 12] = nonce.try_into().ok()?;
-    let cipher = Aes256Gcm::new_from_slice(&wm_master_key().ok()?).ok()?;
-    let plain = cipher
-        .decrypt(
+    for key in keys {
+        let Ok(cipher) = Aes256Gcm::new_from_slice(key) else {
+            continue;
+        };
+        if let Ok(plain) = cipher.decrypt(
             Nonce::from(nonce).as_ref(),
             Payload {
                 msg: ct,
                 aad: WM_AAD,
             },
-        )
-        .ok()?;
-    if plain.len() != 32 {
-        return None;
+        ) && plain.len() == 32
+            && let Ok(mod_id) = Uuid::from_slice(&plain[16..32])
+        {
+            let mut tok = [0u8; 16];
+            tok.copy_from_slice(&plain[..16]);
+            return Some((tok, mod_id));
+        }
     }
-    let mut tok = [0u8; 16];
-    tok.copy_from_slice(&plain[..16]);
-    let mod_id = Uuid::from_slice(&plain[16..32]).ok()?;
-    Some((tok, mod_id))
+    None
 }
 
 /// Derives a deterministic 64-bit Tardos-style collusion-resistant codeword for a buyer/issue.
-pub fn derive_tardos_codeword(issue_token: &[u8; 16], module_id: Uuid) -> anyhow::Result<[u8; 8]> {
-    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&wm_master_key()?)
+pub fn derive_tardos_codeword_with_key(
+    issue_token: &[u8; 16],
+    module_id: Uuid,
+    key: &[u8; 32],
+) -> anyhow::Result<[u8; 8]> {
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
         .expect("HMAC accepts 32-byte key");
     mac.update(b"tardos-v1:");
     mac.update(issue_token);
@@ -124,6 +384,10 @@ pub fn derive_tardos_codeword(issue_token: &[u8; 16], module_id: Uuid) -> anyhow
     let mut cw = [0u8; 8];
     cw.copy_from_slice(&out[..8]);
     Ok(cw)
+}
+
+pub fn derive_tardos_codeword(issue_token: &[u8; 16], module_id: Uuid) -> anyhow::Result<[u8; 8]> {
+    derive_tardos_codeword_with_key(issue_token, module_id, &wm_master_key()?)
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -255,7 +519,13 @@ fn try_embed_xml_channel(
     Some(new_local)
 }
 
-fn scan_xml_marker_in_zip(candidate_zip: &[u8], cd_offset: usize, cd_size: usize, cd_count: usize) -> Option<[u8; 16]> {
+fn scan_xml_marker_in_zip_with_keys(
+    candidate_zip: &[u8],
+    cd_offset: usize,
+    cd_size: usize,
+    cd_count: usize,
+    keys: &[[u8; 32]],
+) -> Option<([u8; 16], Uuid)> {
     let mut pos = cd_offset;
     for _ in 0..cd_count {
         if pos + 46 > cd_offset + cd_size || &candidate_zip[pos..pos + 4] != b"PK\x01\x02" {
@@ -302,9 +572,9 @@ fn scan_xml_marker_in_zip(candidate_zip: &[u8], cd_offset: usize, cd_size: usize
                     let tail = &text[idx + XML_MARKER_PREFIX.len()..];
                     if let Some(end_tag) = tail.find("-->")
                         && let Ok(blob) = URL_SAFE_NO_PAD.decode(tail[..end_tag].trim())
-                        && let Some((tok, _)) = open_token(&blob)
+                        && let Some((tok, mod_id)) = open_token_with_keys(&blob, keys)
                     {
-                        return Some(tok);
+                        return Some((tok, mod_id));
                     }
                 }
             }
@@ -318,6 +588,15 @@ fn scan_xml_marker_in_zip(candidate_zip: &[u8], cd_offset: usize, cd_size: usize
 pub fn watermark_zip_bytes(
     original_zip: &[u8],
     module_id: Uuid,
+) -> anyhow::Result<(Vec<u8>, WatermarkIssueMeta)> {
+    watermark_zip_bytes_with_key(original_zip, module_id, &wm_master_key()?)
+}
+
+/// Applies 4-layer watermarking using an explicit master key (env or sealed DB vault).
+pub fn watermark_zip_bytes_with_key(
+    original_zip: &[u8],
+    module_id: Uuid,
+    master_key: &[u8; 32],
 ) -> anyhow::Result<(Vec<u8>, WatermarkIssueMeta)> {
     if !original_zip.starts_with(b"PK\x03\x04") {
         anyhow::bail!("Not a valid ZIP archive");
@@ -351,8 +630,8 @@ pub fn watermark_zip_bytes(
     let mut chaff_seed = [0u8; 8];
     getrandom::fill(&mut issue_token).map_err(|_| anyhow::anyhow!("entropy failed"))?;
     getrandom::fill(&mut chaff_seed).map_err(|_| anyhow::anyhow!("entropy failed"))?;
-    let tardos = derive_tardos_codeword(&issue_token, module_id)?;
-    let sealed_blob = seal_token(&issue_token, module_id)?;
+    let tardos = derive_tardos_codeword_with_key(&issue_token, module_id, master_key)?;
+    let sealed_blob = seal_token_with_key(&issue_token, module_id, master_key)?;
 
     let mut entries: Vec<Vec<u8>> = Vec::with_capacity(cd_entries_count);
     let mut pos = cd_offset;
@@ -459,8 +738,18 @@ pub fn watermark_zip_bytes(
 
 /// Forensic inspector: analyzes a suspected leaked `.zip` archive across all 4 steganographic channels.
 pub fn inspect_leaked_zip(candidate_zip: &[u8]) -> ForensicInspectionResult {
+    let keys: Vec<[u8; 32]> = wm_master_key().into_iter().collect();
+    inspect_leaked_zip_with_keys(candidate_zip, &keys)
+}
+
+/// Multi-key forensic inspector: tries active and historical keys so rotated archives remain attributable.
+pub fn inspect_leaked_zip_with_keys(
+    candidate_zip: &[u8],
+    keys: &[[u8; 32]],
+) -> ForensicInspectionResult {
     let mut matched_channels = Vec::new();
     let mut detected_token: Option<[u8; 16]> = None;
+    let mut detected_module_id: Option<Uuid> = None;
     let mut dos_bits = [0u8; 8];
     let mut order_hasher = Sha256::new();
     let mut ast_marker_found = false;
@@ -472,9 +761,10 @@ pub fn inspect_leaked_zip(candidate_zip: &[u8]) -> ForensicInspectionResult {
             if let Ok(comm) = std::str::from_utf8(&candidate_zip[eocd_off + 22..])
                 && let Some(b64) = comm.strip_prefix("ocmod-build-")
                 && let Ok(blob) = URL_SAFE_NO_PAD.decode(b64.trim())
-                && let Some((tok, _)) = open_token(&blob)
+                && let Some((tok, mod_id)) = open_token_with_keys(&blob, keys)
             {
                 detected_token = Some(tok);
+                detected_module_id = Some(mod_id);
                 matched_channels.push("eocd_build_tag".into());
             }
         }
@@ -495,8 +785,11 @@ pub fn inspect_leaked_zip(candidate_zip: &[u8]) -> ForensicInspectionResult {
 
         if cd_count <= MAX_ZIP_ENTRIES && cd_offset.saturating_add(cd_size) <= eocd_off {
             // Channel 4a: AST-safe `install.xml` marker (survives full `unzip && zip -r`)
-            if let Some(xml_tok) = scan_xml_marker_in_zip(candidate_zip, cd_offset, cd_size, cd_count) {
+            if let Some((xml_tok, mod_id)) =
+                scan_xml_marker_in_zip_with_keys(candidate_zip, cd_offset, cd_size, cd_count, keys)
+            {
                 detected_token = Some(xml_tok);
+                detected_module_id = Some(mod_id);
                 ast_marker_found = true;
                 matched_channels.push("xml_manifest_ast_marker".into());
             }
@@ -532,9 +825,10 @@ pub fn inspect_leaked_zip(candidate_zip: &[u8]) -> ForensicInspectionResult {
                         break;
                     }
                     if tag == WM_EXTRA_TAG
-                        && let Some((tok, _)) = open_token(&extra[epos + 4..epos + 4 + sz])
+                        && let Some((tok, mod_id)) = open_token_with_keys(&extra[epos + 4..epos + 4 + sz], keys)
                     {
                         detected_token = Some(tok);
+                        detected_module_id = Some(mod_id);
                         if !matched_channels.iter().any(|c| c == "zip_extra_0x4d43") {
                             matched_channels.push("zip_extra_0x4d43".into());
                         }
@@ -560,6 +854,7 @@ pub fn inspect_leaked_zip(candidate_zip: &[u8]) -> ForensicInspectionResult {
 
     ForensicInspectionResult {
         detected_token_hex: detected_token.map(|t| to_hex(&t)),
+        detected_module_id,
         matched_channels,
         confidence_pct,
         extracted_dos_bits_hex: to_hex(&dos_bits),
@@ -644,5 +939,20 @@ mod tests {
         assert!(inspected.matched_channels.contains(&"zip_extra_0x4d43".to_owned()));
         assert!(inspected.matched_channels.contains(&"xml_manifest_ast_marker".to_owned()));
         assert!(inspected.matched_channels.contains(&"lehmer_cd_permutation".to_owned()));
+        assert_eq!(inspected.detected_module_id, Some(module_id));
+    }
+
+    #[test]
+    fn key_rotation_preserves_old_archive_attribution_via_key_history() {
+        let zip = build_minimal_zip(&["install.xml", "upload/a.php", "upload/b.php", "upload/c.php", "upload/d.php"]);
+        let module_id = Uuid::now_v7();
+        let old_key = [0x42u8; 32];
+        let new_key = [0x99u8; 32];
+        let (watermarked, meta) = watermark_zip_bytes_with_key(&zip, module_id, &old_key).unwrap();
+        let inspected = inspect_leaked_zip_with_keys(&watermarked, &[new_key, old_key]);
+        assert_eq!(inspected.detected_token_hex.as_deref(), Some(meta.issue_token_hex.as_str()));
+        assert_eq!(inspected.detected_module_id, Some(module_id));
+        assert_eq!(inspected.confidence_pct, 100);
+        assert_ne!(key_fingerprint(&old_key), key_fingerprint(&new_key));
     }
 }

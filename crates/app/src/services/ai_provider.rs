@@ -31,6 +31,7 @@ pub struct Settings {
     pub docs_voice_mode: DocsVoiceMode,
     pub audio_model: String,
     pub audio_realtime_model: String,
+    pub image_model: String,
     pub drafts: bool,
     pub writing: bool,
     pub translation: bool,
@@ -74,6 +75,7 @@ impl Default for Settings {
             docs_voice_mode: DocsVoiceMode::default(),
             audio_model: "gigaam_v3_transcribe".into(),
             audio_realtime_model: "gpt-live-transcribe".into(),
+            image_model: "gpt-image-1".into(),
             drafts: false,
             writing: false,
             translation: false,
@@ -267,18 +269,94 @@ impl Provider {
             .collect())
     }
 
-    pub(super) async fn response(mut response: reqwest::Response) -> anyhow::Result<Value> {
+    pub(super) async fn response(response: reqwest::Response) -> anyhow::Result<Value> {
+        Self::response_with_limit(response, 2 * 1024 * 1024).await
+    }
+
+    async fn response_with_limit(
+        mut response: reqwest::Response,
+        max_bytes: usize,
+    ) -> anyhow::Result<Value> {
         let status = response.status();
         anyhow::ensure!(status.is_success(), "EasyTokens HTTP {}", status.as_u16());
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             anyhow::ensure!(
-                bytes.len() + chunk.len() <= 2 * 1024 * 1024,
+                bytes.len() + chunk.len() <= max_bytes,
                 "EasyTokens response exceeds limit"
             );
             bytes.extend_from_slice(&chunk);
         }
         Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// Generate a normalized 512x512 RGBA PNG holiday emblem based on the brand mascot.
+    pub async fn generate_brand_logo(
+        &self,
+        user_prompt: &str,
+        model_override: Option<&str>,
+    ) -> anyhow::Result<Vec<u8>> {
+        let model = model_override
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| {
+                let configured = self.settings.image_model.trim();
+                if configured.is_empty() {
+                    "gpt-image-1"
+                } else {
+                    configured
+                }
+            });
+        let full_prompt = build_brand_logo_prompt(user_prompt);
+        let url = format!("{}/images/generations", self.origin);
+
+        let mut response = self
+            .client
+            .post(&url)
+            .bearer_auth(&self.key)
+            .timeout(Duration::from_secs(90))
+            .json(&json!({
+                "model": model,
+                "prompt": full_prompt,
+                "size": "1024x1024",
+                "n": 1,
+                "response_format": "b64_json",
+            }))
+            .send()
+            .await?;
+
+        if matches!(response.status().as_u16(), 400 | 422) {
+            // Some OpenAI-compatible image gateways (e.g. gpt-image-1) reject response_format
+            // and return b64_json by default. Retry once without response_format.
+            response = self
+                .client
+                .post(&url)
+                .bearer_auth(&self.key)
+                .timeout(Duration::from_secs(90))
+                .json(&json!({
+                    "model": model,
+                    "prompt": full_prompt,
+                    "size": "1024x1024",
+                    "n": 1,
+                }))
+                .send()
+                .await?;
+        }
+
+        let payload = Self::response_with_limit(response, 16 * 1024 * 1024).await?;
+        let raw_bytes = if let Some(b64) = payload["data"][0]["b64_json"].as_str() {
+            use base64::engine::general_purpose::STANDARD;
+            anyhow::ensure!(b64.len() <= 16 * 1024 * 1024, "Generated image is too large");
+            STANDARD
+                .decode(b64.trim())
+                .map_err(|_| anyhow::anyhow!("Invalid base64 image from AI provider"))?
+        } else if let Some(image_url) = payload["data"][0]["url"].as_str() {
+            fetch_public_image_url(image_url).await?
+        } else {
+            anyhow::bail!("AI provider did not return image data");
+        };
+
+        tokio::task::spawn_blocking(move || normalize_brand_logo_png(&raw_bytes)).await?
     }
 
     pub async fn complete(&self, key: &str, system: &str, input: &str) -> anyhow::Result<String> {
@@ -346,6 +424,162 @@ impl Provider {
     }
 }
 
+pub fn build_brand_logo_prompt(user_prompt: &str) -> String {
+    let cleaned: String = user_prompt
+        .chars()
+        .map(|ch| if ch == '\n' || ch == '\r' || ch == '\t' { ' ' } else { ch })
+        .filter(|ch| !ch.is_control())
+        .collect::<String>();
+    let idea = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!(
+        "Square centered holiday logo emblem for the Russian OpenCart marketplace mascot 'Living Earth': friendly blue ocean planet (#2563EB) with vibrant green continents (#22C55E), thin golden orbital ring (#FACC15) and tiny golden shopping cart accent, decorated with: {idea}. Style: Warm Tech Editorial Vector illustration, crisp graphite outlines, clean flat shading, centered with generous padding on a pure solid white background, readable at 48x48px header size. Strictly NO text, NO letters, NO numbers, NO watermarks, NO border frame."
+    )
+}
+
+pub(crate) fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            let cgnat = oct[0] == 100 && (oct[1] & 0b1100_0000) == 64;
+            let benchmark = oct[0] == 198 && (oct[1] == 18 || oct[1] == 19);
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || oct[0] == 0
+                || cgnat
+                || benchmark)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_public_ip(std::net::IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            let unique_local = (seg0 & 0xfe00) == 0xfc00;
+            let link_local = (seg0 & 0xffc0) == 0xfe80;
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || unique_local
+                || link_local)
+        }
+    }
+}
+
+async fn fetch_public_image_url(raw_url: &str) -> anyhow::Result<Vec<u8>> {
+    let parsed = url::Url::parse(raw_url.trim())
+        .map_err(|_| anyhow::anyhow!("Invalid image URL from AI provider"))?;
+    anyhow::ensure!(parsed.scheme() == "https", "Only HTTPS image URLs are allowed");
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("Image URL host is missing"))?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    anyhow::ensure!(port == 443 && parsed.username().is_empty() && parsed.password().is_none(), "Unsupported image origin");
+    let addresses: Vec<_> = tokio::time::timeout(Duration::from_secs(5),
+        tokio::net::lookup_host((host, port))).await??.collect();
+    anyhow::ensure!(!addresses.is_empty() && addresses.iter().all(|a| is_public_ip(a.ip())),
+        "Blocked non-public image host address");
+    let client = reqwest::Client::builder().no_proxy().https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &addresses).build()?;
+    let mut resp = client
+        .get(parsed)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await?;
+    anyhow::ensure!(
+        resp.status().is_success(),
+        "Image download failed: HTTP {}",
+        resp.status().as_u16()
+    );
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        anyhow::ensure!(
+            out.len() + chunk.len() <= 12 * 1024 * 1024,
+            "Generated image exceeds 12 MB limit"
+        );
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+pub(crate) fn normalize_brand_logo_png(raw: &[u8]) -> anyhow::Result<Vec<u8>> {
+    use image::{DynamicImage, ImageFormat, ImageReader};
+    use std::collections::VecDeque;
+
+    let format = image::guess_format(raw)
+        .map_err(|_| anyhow::anyhow!("Unsupported image format from AI provider"))?;
+    anyhow::ensure!(
+        matches!(format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP),
+        "Unsupported image format from AI provider"
+    );
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 << 20);
+    let mut reader = ImageReader::with_format(std::io::Cursor::new(raw), format);
+    reader.limits(limits);
+    let decoded = reader.decode()?;
+    let resized = decoded.resize(512, 512, image::imageops::FilterType::Lanczos3);
+    let mut rgba = resized.into_rgba8();
+
+    // If the generated emblem sits on an opaque near-white background, peel only the
+    // outer border-connected white background to transparent so it looks clean on light & dark headers.
+    let (w, h) = rgba.dimensions();
+    if w >= 8 && h >= 8 {
+        let is_bg = |p: &image::Rgba<u8>| p[3] > 240 && p[0] >= 244 && p[1] >= 244 && p[2] >= 244;
+        let corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)];
+        if corners.iter().all(|&(x, y)| is_bg(rgba.get_pixel(x, y))) {
+            let mut visited = vec![false; (w as usize) * (h as usize)];
+            let mut queue = VecDeque::new();
+            for x in 0..w {
+                for y in [0, h - 1] {
+                    let idx = (y as usize) * (w as usize) + (x as usize);
+                    if !visited[idx] && is_bg(rgba.get_pixel(x, y)) {
+                        visited[idx] = true;
+                        queue.push_back((x, y));
+                    }
+                }
+            }
+            for y in 0..h {
+                for x in [0, w - 1] {
+                    let idx = (y as usize) * (w as usize) + (x as usize);
+                    if !visited[idx] && is_bg(rgba.get_pixel(x, y)) {
+                        visited[idx] = true;
+                        queue.push_back((x, y));
+                    }
+                }
+            }
+            while let Some((x, y)) = queue.pop_front() {
+                rgba.put_pixel(x, y, image::Rgba([255, 255, 255, 0]));
+                let neighbors = [
+                    (x.wrapping_sub(1), y, x > 0),
+                    (x + 1, y, x + 1 < w),
+                    (x, y.wrapping_sub(1), y > 0),
+                    (x, y + 1, y + 1 < h),
+                ];
+                for (nx, ny, ok) in neighbors {
+                    if !ok {
+                        continue;
+                    }
+                    let idx = (ny as usize) * (w as usize) + (nx as usize);
+                    if !visited[idx] && is_bg(rgba.get_pixel(nx, ny)) {
+                        visited[idx] = true;
+                        queue.push_back((nx, ny));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut png_bytes = Vec::new();
+    DynamicImage::ImageRgba8(rgba).write_to(&mut std::io::Cursor::new(&mut png_bytes), ImageFormat::Png)?;
+    Ok(png_bytes)
+}
+
 static SHARED_AI_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
 
 pub fn client() -> reqwest::Result<reqwest::Client> {
@@ -400,6 +634,68 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    #[test]
+    fn brand_logo_prompt_wraps_holiday_idea_and_forbids_text() {
+        let prompt = build_brand_logo_prompt("Новый год\nс красным колпаком");
+        assert!(prompt.contains("Living Earth"));
+        assert!(prompt.contains("Новый год с красным колпаком"));
+        assert!(prompt.contains("NO text"));
+    }
+
+    #[test]
+    fn ssrf_guard_rejects_private_loopback_and_metadata_ips() {
+        assert!(!is_public_ip("127.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("10.0.0.5".parse().unwrap()));
+        assert!(!is_public_ip("172.16.1.1".parse().unwrap()));
+        assert!(!is_public_ip("192.168.1.10".parse().unwrap()));
+        assert!(!is_public_ip("169.254.169.254".parse().unwrap()));
+        assert!(!is_public_ip("100.64.0.1".parse().unwrap()));
+        assert!(!is_public_ip("::1".parse().unwrap()));
+        assert!(!is_public_ip("fc00::1".parse().unwrap()));
+        assert!(is_public_ip("93.184.216.34".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn generate_brand_logo_decodes_b64_json_and_normalizes_png() {
+        use base64::engine::general_purpose::STANDARD;
+        let mut tiny_png = Vec::new();
+        let img = image::RgbaImage::from_pixel(16, 16, image::Rgba([37, 99, 235, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut tiny_png), image::ImageFormat::Png)
+            .unwrap();
+        let encoded = STANDARD.encode(&tiny_png);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let encoded_clone = encoded.clone();
+        let app = Router::new().route(
+            "/v1/images/generations",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let encoded_inner = encoded_clone.clone();
+                async move {
+                    assert_eq!(headers["authorization"], "Bearer logo-key");
+                    assert_eq!(body["model"], "gpt-image-1");
+                    assert!(body["prompt"].as_str().unwrap().contains("8 Марта"));
+                    Json(json!({"data": [{"b64_json": encoded_inner}]}))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let provider = Provider {
+            settings: Settings::default(),
+            key: "logo-key".into(),
+            client: client().unwrap(),
+            external: None,
+            origin: format!("http://{address}/v1"),
+        };
+        let png = provider
+            .generate_brand_logo("8 Марта весенние цветы", None)
+            .await
+            .unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        server.abort();
+    }
+
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL; uses only a connection-local temporary table"]
@@ -755,4 +1051,5 @@ impl Provider {
         }
         anyhow::bail!("EasyTokens stream ended early")
     }
+
 }

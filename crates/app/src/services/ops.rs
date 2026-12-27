@@ -383,6 +383,187 @@ async fn send_owner_tg_alert(title: &str, detail: &str) {
     }
 }
 
+static DEMAND_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+// The unique generation fence covers retries and competing workers. The inbox,
+// push outbox and the mail job are committed in one statement, before any SMTP.
+const ENQUEUE_DEMAND: &str = "
+    WITH matched AS (
+        SELECT w.id, w.generation, w.user_id, w.topic_slug, hit.module_id
+        FROM developer_demand_watches w
+        JOIN users u ON u.id = w.user_id AND NOT u.is_anonymized
+            AND u.email_verified_at IS NOT NULL AND u.email IS NOT NULL
+        JOIN LATERAL (
+            SELECT offer.module_id FROM demand_offers offer
+            WHERE offer.topic_slug=w.topic_slug AND offer.version_hint=w.oc_version_hint
+              AND offer.available_at >= w.consent_given_at
+            ORDER BY offer.available_at,offer.module_id LIMIT 1
+        ) hit ON true
+        WHERE w.notified_at IS NULL AND w.unsubscribed_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM demand_watch_deliveries d
+                          WHERE d.watch_id = w.id AND d.generation = w.generation)
+        ORDER BY w.consent_given_at, w.id LIMIT 64 FOR UPDATE OF w SKIP LOCKED
+    ), jobs AS (
+        INSERT INTO demand_watch_deliveries(watch_id,generation,user_id,module_id,topic_slug)
+        SELECT id,generation,user_id,module_id,topic_slug FROM matched
+        ON CONFLICT (watch_id,generation) DO NOTHING
+        RETURNING id,user_id,module_id,topic_slug
+    ), bell AS (
+        INSERT INTO user_notifications(id,user_id,category,severity,title,body,href,dedupe_key)
+        SELECT uuidv7(), j.user_id, 'module_updates','info',
+               'Появился модуль по теме «'||j.topic_slug||'»', left(m.title,200),
+               '/module/'||m.slug, 'demand-watch:'||j.id
+        FROM jobs j JOIN modules m ON m.id=j.module_id
+        RETURNING user_id,category,title,body,href,dedupe_key
+    ), pushes AS (
+        INSERT INTO web_push_outbox(id,subscription_id,user_id,category,urgency,title,body,url,tag)
+        SELECT uuidv7(),s.id,b.user_id,b.category,'normal',b.title,b.body,b.href,b.dedupe_key
+        FROM bell b JOIN web_push_subscriptions s ON s.user_id=b.user_id
+        WHERE s.revoked_at IS NULL AND push_allowed(b.user_id,b.category)
+    )
+    SELECT user_id,title,href FROM bell";
+
+const CLAIM_DEMAND: &str = "
+    WITH picked AS (
+        SELECT d.id
+        FROM demand_watch_deliveries d
+        JOIN developer_demand_watches w ON w.id=d.watch_id AND w.generation=d.generation
+        JOIN users u ON u.id=d.user_id
+        JOIN modules m ON m.id=d.module_id
+        WHERE d.email_sent_at IS NULL AND d.cancelled_at IS NULL AND d.attempts<8
+          AND d.next_attempt<=now() AND w.unsubscribed_at IS NULL AND w.notified_at IS NULL
+          AND u.email_verified_at IS NOT NULL AND NOT u.is_anonymized AND u.email IS NOT NULL
+          AND m.status='published' AND NOT m.is_demo
+          AND EXISTS (SELECT FROM demand_offers o WHERE o.module_id=d.module_id
+                      AND o.topic_slug=w.topic_slug AND o.version_hint=w.oc_version_hint)
+        ORDER BY d.next_attempt,d.id LIMIT 4 FOR UPDATE OF d SKIP LOCKED
+    )
+    UPDATE demand_watch_deliveries d SET claim=gen_random_uuid(),
+        attempts=attempts+1,next_attempt=now()+interval '3 minutes'
+    FROM picked WHERE d.id=picked.id RETURNING d.id,d.claim";
+
+const DEMAND_RECIPIENT: &str = "
+    SELECT u.email,w.unsubscribe_token,w.topic_slug,m.title,m.slug,u.preferred_lang
+    FROM demand_watch_deliveries d
+    JOIN developer_demand_watches w ON w.id=d.watch_id AND w.generation=d.generation
+    JOIN users u ON u.id=d.user_id
+    JOIN modules m ON m.id=d.module_id
+    WHERE d.id=$1 AND d.claim=$2 AND d.cancelled_at IS NULL
+      AND w.unsubscribed_at IS NULL AND w.notified_at IS NULL
+      AND u.email_verified_at IS NOT NULL AND NOT u.is_anonymized AND u.email IS NOT NULL
+      AND m.status='published' AND NOT m.is_demo
+          AND EXISTS (SELECT FROM demand_offers o WHERE o.module_id=d.module_id
+                      AND o.topic_slug=w.topic_slug AND o.version_hint=w.oc_version_hint)";
+
+const FINISH_DEMAND: &str = "
+    WITH locked AS (
+        SELECT w.id FROM developer_demand_watches w
+        JOIN demand_watch_deliveries d ON d.watch_id=w.id AND d.generation=w.generation
+        WHERE d.id=$1 AND d.claim=$2 AND w.unsubscribed_at IS NULL FOR UPDATE OF w
+    ), completed AS (
+        UPDATE demand_watch_deliveries SET claim=NULL,
+            email_sent_at=CASE WHEN $3 THEN now() END,
+            channel=CASE WHEN $3 THEN 'email_and_bell' ELSE 'bell_only' END,
+            next_attempt=now()+make_interval(mins => 1 << attempts)
+        WHERE id=$1 AND claim=$2 AND cancelled_at IS NULL AND watch_id IN (SELECT id FROM locked)
+        RETURNING watch_id,generation
+    )
+    UPDATE developer_demand_watches w SET notified_at=now()
+    FROM completed c WHERE $3 AND w.id=c.watch_id AND w.generation=c.generation
+      AND w.unsubscribed_at IS NULL";
+
+async fn deliver_demand(state: &AppState, id: Uuid, claim: Uuid) -> Result<(), sqlx::Error> {
+    let Some((email, token, topic, title, slug, lang)) =
+        sqlx::query_as::<_, (String, Uuid, String, String, String, String)>(DEMAND_RECIPIENT)
+            .bind(id)
+            .bind(claim)
+            .fetch_optional(&state.db)
+            .await?
+    else {
+        return Ok(());
+    };
+    let unsub_path = format!("/demand/unsubscribe/{token}");
+    let sent = matches!(
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            mail::send_demand_notice(
+                &state.config.primary_origin,
+                &email,
+                id,
+                &topic,
+                &title,
+                &slug,
+                &unsub_path,
+                &lang
+            ),
+        )
+        .await,
+        Ok(Ok(()))
+    );
+    if !sent {
+        tracing::warn!(%id, "demand email delivery failed");
+    }
+    sqlx::query(FINISH_DEMAND)
+        .bind(id)
+        .bind(claim)
+        .bind(sent)
+        .execute(&state.db)
+        .await?;
+    Ok(())
+}
+
+async fn dispatch_demand_watch_alerts(state: &AppState) -> Result<(), sqlx::Error> {
+    let recipients = sqlx::query_as::<_, (Uuid, String, String)>(ENQUEUE_DEMAND)
+        .fetch_all(&state.db)
+        .await?;
+    if !recipients.is_empty() {
+        crate::services::web_push::wake_worker();
+        for (user, title, href) in recipients {
+            crate::services::dm_bridge::push_user_unread_counters(state, user).await;
+            state.chat_hub.publish_user_live(
+                user,
+                crate::services::chat_hub::UserLiveEvent::ToastNotice {
+                    kind: "info".to_owned(),
+                    title,
+                    href,
+                },
+            );
+        }
+    }
+    // Bound the number of mail transports and avoid rescanning the whole watch
+    // table on every four-item lease when a large cohort matches one release.
+    for _ in 0..16 {
+        let due = sqlx::query_as::<_, (Uuid, Uuid)>(CLAIM_DEMAND)
+            .fetch_all(&state.db)
+            .await?;
+        let exhausted = due.len() < 4;
+        let mut sends = tokio::task::JoinSet::new();
+        for (id, claim) in due {
+            let state = state.clone();
+            sends.spawn(async move { deliver_demand(&state, id, claim).await });
+        }
+        while let Some(outcome) = sends.join_next().await {
+            if !matches!(outcome, Ok(Ok(()))) {
+                tracing::warn!("demand worker interrupted, job lease will expire");
+            }
+        }
+        if exhausted {
+            return Ok(());
+        }
+    }
+    DEMAND_WAKE.notify_one();
+    Ok(())
+}
+
+async fn demand_worker(state: &AppState) {
+    loop {
+        if let Err(e) = dispatch_demand_watch_alerts(state).await {
+            tracing::warn!(%e, "demand watch queue error");
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(60), DEMAND_WAKE.notified()).await;
+    }
+}
+
 /// Dispatches pending buyer release emails claimed with `FOR UPDATE SKIP LOCKED`.
 async fn dispatch_pending_release_emails(state: &AppState) {
     let claim = Uuid::now_v7();
@@ -462,18 +643,22 @@ fn disk_alert_boundaries() {
 /// Background worker: auto-escalates overdue 48h SLA tickets, sends release emails,
 /// and dispatches deduplicated owner health alerts.
 pub async fn worker(state: AppState) {
-    let _ = load_read_only_cached(&state).await;
+    tokio::join!(demand_worker(&state), monitor_worker(&state));
+}
+
+async fn monitor_worker(state: &AppState) {
+    let _ = load_read_only_cached(state).await;
     let mut interval = tokio::time::interval(Duration::from_secs(120));
     loop {
         interval.tick().await;
-        monitor_storage(&state).await;
+        monitor_storage(state).await;
         if let Err(e) = sqlx::query("DELETE FROM catalog_miss_topics WHERE last_seen < now() - interval '30 days'")
             .execute(&state.db).await {
             tracing::warn!(%e, "catalog topic retention");
         }
         let _ = crate::services::support_sla::auto_escalate_overdue(&state.db).await;
-        dispatch_pending_release_emails(&state).await;
-        let probe = collect_health_snapshot(&state).await;
+        dispatch_pending_release_emails(state).await;
+        let probe = collect_health_snapshot(state).await;
         let alerts = [
             (
                 "kkt_stuck",
@@ -517,8 +702,10 @@ pub async fn live_listener(state: AppState) {
     loop {
         if let Ok(mut listener) = PgListener::connect(&state.config.database_url).await
             && listener.listen("miro_ops_live").await.is_ok()
+            && listener.listen("miro_demand_available").await.is_ok()
         {
             while let Ok(note) = listener.recv().await {
+                if note.channel()=="miro_demand_available" { DEMAND_WAKE.notify_one(); continue; }
                 let parsed: Value = serde_json::from_str(note.payload()).unwrap_or(Value::Null);
                 let source = parsed
                     .get("table")

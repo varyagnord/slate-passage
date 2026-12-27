@@ -50,13 +50,18 @@
     <span role="status" class="text-sm text-(--muted)"></span>
   </div>
   {% endif %}
+  {% if !launch_program_banner.is_empty() %}
+  <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-950">
+    {{ launch_program_banner }}
+  </div>
+  {% endif %}
   <div class="author-table">
     <div class="author-line author-heading" aria-hidden="true"><span>{{ "Модуль"|tr }}</span><span>{{ "Скачивания"|tr }}</span><span>{{ "Заказы"|tr }}</span><span>{{ "Продажи"|tr }}</span></div>
     {% for row in rows %}
     <article class="author-line" data-phase="{{ row.code }}">
       <div class="flex items-center gap-3">
         {% if !row.cover.is_empty() %}<img width="48" height="48" src="{{ row.cover }}" loading="lazy" class="size-12 shrink-0 rounded-xl object-cover" alt="">{% endif %}
-        <div><h2 class="font-semibold">{{ row.title }}</h2><span class="author-status">{{ row.status|tr }}</span></div>
+        <div><h2 class="font-semibold">{{ row.title }}</h2><span class="author-status">{{ row.status|tr }}</span>{% if !row.promo_zero_label.is_empty() %}<p class="mt-1 text-xs font-medium text-emerald-800">{{ row.promo_zero_label }}</p>{% endif %}{% if !row.direct_ref_url.is_empty() %}<p class="mt-0.5 text-[11px] text-(--muted)">Прямая ссылка автора <code class="select-all">{{ row.direct_ref_url }}</code></p>{% endif %}</div>
       </div>
       <div><small>{{ "Скачивания"|tr }}</small>{{ row.downloads }}</div>
       <div><small>{{ "Заказы"|tr }}</small>{{ row.orders }}{% if row.qty!=row.orders %}<span class="block text-xs text-(--muted)">{{ "Лицензии"|tr }} · {{ row.qty }}</span>{% endif %}</div>

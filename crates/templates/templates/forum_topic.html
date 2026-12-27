@@ -36,7 +36,7 @@
         {% let action = "{}{}/subscribe"|format(""|locale_prefix, t.path) %}
         {% let subscribed = t.subscribed %}
         {% include "forum_subscribe_btn.html" %}
-        <a href="{{ ""|locale_prefix }}/exchange?from_forum={{ t.slug }}" class="secondary-button whitespace-nowrap shrink-0">{{ "Заказать доработку на Бирже →"|tr }}</a>
+        <a href="{{ ""|locale_prefix }}/exchange/new?from_forum={{ t.slug }}" class="secondary-button whitespace-nowrap shrink-0">{{ "Заказать доработку на Бирже →"|tr }}</a>
       </div>
     </header>
 

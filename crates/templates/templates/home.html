@@ -39,10 +39,12 @@
 {% for block in "home"|site_blocks %}
 {% if block.id == "hero" %}
 <section id="home-hero" data-home-hero class="growth-hero">
+  <img src="{{ "/static/brand/hero-peach-backdrop.avif"|asset }}" alt="" aria-hidden="true" class="growth-hero-backdrop" loading="eager" decoding="async">
   <div class="growth-hero-grid">
     <div class="growth-hero-inner">
+      <p class="hero-eyebrow tabular-nums">OpenCart 2.3–4.1 · ocStore 2.3–3.0 · PHP 7.4–8.4</p>
       <h1>{{ "Что нужно вашему магазину?"|tr }}</h1>
-      <p class="growth-hero-lead">{{ "Проверенные модули и инструкции для OpenCart и ocStore"|tr }}</p>
+      <p class="growth-hero-lead">{{ "Проверенные модули с открытой документацией — без скрытого кода и сюрпризов при установке."|tr }}</p>
       <div class="task-search">
         <label for="hero-build-select" class="sr-only">{{ "Версия OpenCart или ocStore"|tr }}</label>
         <select id="hero-build-select" name="build" form="task-form" class="task-build-select">
@@ -54,32 +56,58 @@
           <option value="ocstore23">ocStore 2.3</option>
           <option value="oc23">OpenCart 2.3</option>
         </select>
+        <span class="task-search-divider" aria-hidden="true"></span>
         {{ tasks::module_search(marketplace, "task-query", false) }}
-        <button class="primary-button" type="submit" form="task-form">{{ "Найти"|tr }}</button>
+        <button class="primary-button task-search-submit" type="submit" form="task-form">{{ "Найти"|tr }}</button>
       </div>
       {% let hero_sections = ""|catalog_navigation %}
       {% if !hero_sections.is_empty() %}
       <nav class="tasks" aria-label="{{ "Категории каталога"|tr }}">
         {% for (slug, title) in hero_sections.iter().take(6) %}
+        {% if !loop.first %}<span class="tasks-sep" aria-hidden="true">·</span>{% endif %}
         <a href="{{ ""|locale_prefix }}/catalog/{{ slug }}" hx-preload="mousedown">{{ title }}</a>
         {% endfor %}
       </nav>
       {% endif %}
       {% if "exchange"|page_enabled %}
-      <p class="hero-exchange-note">{{ "Нужна индивидуальная доработка?"|tr }} <a href="{{ ""|locale_prefix }}/exchange" hx-preload="mousedown">{{ "Заказать доработку на Бирже →"|tr }}</a></p>
+      <p class="hero-exchange-note">{{ "Нужна индивидуальная доработка?"|tr }} <a href="{{ ""|locale_prefix }}/exchange" hx-preload="mousedown">{{ "Заказать на Бирже с защитой оплаты →"|tr }}</a></p>
       {% endif %}
     </div>
-    <aside class="hero-aside" aria-label="{{ "Гарантии площадки"|tr }}">
-      <h2 class="hero-aside-title">{{ "Площадка с проверкой"|tr }}</h2>
-      <ul class="hero-trust-list">
-        <li>{{ "Автоматическая проверка архивов OCMOD"|tr }}</li>
-        <li>{{ "Инструкция доступна до покупки"|tr }}</li>
-        <li>{{ "Чеки 54-ФЗ и счета для ИП/ООО"|tr }}</li>
-        <li>{{ "Прямая поддержка от авторов"|tr }}</li>
-      </ul>
-      <div class="hero-aside-links">
-        <a href="{{ ""|locale_prefix }}/authors/apply" hx-preload="mousedown">{{ "Разместить или перенести модули →"|tr }}</a>
+    <aside class="hero-aside" aria-label="{{ "Стандарт площадки"|tr }}">
+      <div class="hero-aside-head">
+        <h2 class="hero-aside-title">{{ "Стандарт площадки"|tr }}</h2>
+        <span class="hero-aside-meta tabular-nums">{{ "4 проверки"|tr }}</span>
       </div>
+      <ol class="hero-trust-list">
+        <li>
+          <span class="hero-trust-num" aria-hidden="true">01</span>
+          <div>
+            <strong>{{ "Проверяем модули, устанавливая на стенды"|tr }}</strong>
+            <span>{{ "Тестируем OCMOD, работу витрины и логи PHP до публикации"|tr }}</span>
+          </div>
+        </li>
+        <li>
+          <span class="hero-trust-num" aria-hidden="true">02</span>
+          <div>
+            <strong>{{ "Инструкция до покупки"|tr }}</strong>
+            <span>{{ "Документация, требования и скриншоты открыты до оплаты"|tr }}</span>
+          </div>
+        </li>
+        <li>
+          <span class="hero-trust-num" aria-hidden="true">03</span>
+          <div>
+            <strong>{{ "Чеки 54-ФЗ и счета ИП/ООО"|tr }}</strong>
+            <span>{{ "Официальные закрывающие документы для бухгалтерии"|tr }}</span>
+          </div>
+        </li>
+        <li>
+          <span class="hero-trust-num" aria-hidden="true">04</span>
+          <div>
+            <strong>{{ "Прямая поддержка автора"|tr }}</strong>
+            <span>{{ "Ответ разработчика модуля и прозрачная история версий"|tr }}</span>
+          </div>
+        </li>
+      </ol>
     </aside>
   </div>
 </section>
@@ -106,6 +134,60 @@
     </li>
     {% endfor %}
   </ul>
+</section>
+{% endif %}
+{% if (!blog_posts.is_empty() && "blog"|page_enabled) || (!news_items.is_empty() && "news"|page_enabled) %}
+<section aria-labelledby="home-editorial-heading" class="home-editorial-shelf">
+  <div class="mb-5 flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
+    <h2 id="home-editorial-heading" class="text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Блог и новости"|tr }}</h2>
+    <div class="home-editorial-links">
+      {% if "blog"|page_enabled %}<a href="{{ ""|locale_prefix }}/blog" hx-preload="mousedown">{{ "Все статьи блога →"|tr }}</a>{% endif %}
+      {% if "blog"|page_enabled && "news"|page_enabled %}<span aria-hidden="true" class="home-editorial-sep">·</span>{% endif %}
+      {% if "news"|page_enabled %}<a href="{{ ""|locale_prefix }}/news" hx-preload="mousedown">{{ "Все новости →"|tr }}</a>{% endif %}
+    </div>
+  </div>
+  <div class="home-editorial-grid{% if blog_posts.is_empty() || news_items.is_empty() %} home-editorial-grid--single{% endif %}">
+    {% if !blog_posts.is_empty() && "blog"|page_enabled %}
+    <article class="home-blog-feature" data-blog-media="true">
+      {% for post in blog_posts %}
+      {% if loop.first %}
+      <a href="{{ ""|locale_prefix }}/blog/{{ post.slug }}" class="home-blog-cover-link" aria-label="{{ post.title }}" hx-preload="mousedown"><img src="{% if !post.cover.is_empty() %}{{ post.cover }}{% else %}{{ "/static/brand/blog-cover-php-avif.avif"|asset }}{% endif %}" alt="{{ post.title }}" width="640" height="360" loading="lazy" class="home-blog-cover"></a>
+      <div class="home-blog-body">
+        <p class="home-editorial-meta tabular-nums">{{ "Блог"|tr }} · {{ post.date }} · {{ post.read_minutes }} {{ "мин чтения"|tr }}</p>
+        <h3 class="home-blog-title">
+          <a href="{{ ""|locale_prefix }}/blog/{{ post.slug }}" hx-preload="mousedown">{{ post.title }}</a>
+        </h3>
+        {% if !post.excerpt.is_empty() %}<p class="home-blog-excerpt">{{ post.excerpt }}</p>{% endif %}
+      {% else %}
+        <a href="{{ ""|locale_prefix }}/blog/{{ post.slug }}" class="home-blog-secondary home-blog-secondary--media" hx-preload="mousedown">
+          <img src="{% if !post.cover.is_empty() %}{{ post.cover }}{% else %}{{ "/static/brand/blog-cover-54fz-agency.avif"|asset }}{% endif %}" alt="" width="80" height="56" loading="lazy" class="home-blog-thumb">
+          <span class="home-blog-secondary-text">
+            <span class="home-editorial-date tabular-nums">{{ post.date }}</span>
+            <span class="home-blog-secondary-title">{{ post.title }}</span>
+          </span>
+        </a>
+      {% endif %}
+      {% endfor %}
+      </div>
+    </article>
+    {% endif %}
+    {% if !news_items.is_empty() && "news"|page_enabled %}
+    <div class="home-news-panel">
+      <div class="home-news-head">
+        <h3>{{ "Новости площадки"|tr }}</h3>
+        <a href="{{ ""|locale_prefix }}/news" hx-preload="mousedown">{{ "Лента →"|tr }}</a>
+      </div>
+      <ul class="home-news-list">
+        {% for item in news_items %}
+        <li>
+          <time class="home-editorial-date tabular-nums">{{ item.date }}</time>
+          <a href="{{ ""|locale_prefix }}/news/{{ item.slug }}" hx-preload="mousedown">{{ item.title }}</a>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </div>
 </section>
 {% endif %}
 {% if chat_enabled %}

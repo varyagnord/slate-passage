@@ -2,7 +2,7 @@
 {% let previews = ""|card_previews %}
 <ul class="grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-3">
   {% for m in modules %}
-  <li {% if previews %}data-card-preview{% endif %} class="{% if loop.index > 3 %}cv-auto-card {% endif %}group relative flex min-w-0 flex-col overflow-hidden rounded-(--brand-radius) border border-(--border) {% if warm %}bg-(--surface-warm){% else %}bg-white{% endif %} focus-within:border-(--accent)">
+  <li {% if previews %}data-card-preview{% endif %} class="{% if is_catalog && loop.index > 9 %}cv-auto-card {% endif %}group relative flex min-w-0 flex-col overflow-hidden rounded-(--brand-radius) border border-(--border) {% if warm %}bg-(--surface-warm){% else %}bg-white{% endif %} focus-within:border-(--accent)">
     <div data-card-picture class="card-media-frame relative z-[4] aspect-[4/3] overflow-hidden border-b border-(--border)">
     <button type="button" class="fav-heart fav-cover" data-fav="{{ m.slug }}" aria-label="{{ "В избранное"|tr }} · {{ m.title }}" aria-pressed="false"></button>
     <a data-cover-link href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" aria-label="{{ m.title }}" class="block h-full w-full">

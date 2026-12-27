@@ -76,6 +76,7 @@ fn settings_view(settings: Settings) -> miropencart_templates::AiSettingsView {
         docs_voice_dictation: settings.docs_voice_mode == ai_provider::DocsVoiceMode::Dictate,
         audio_model: settings.audio_model,
         audio_realtime_model: settings.audio_realtime_model,
+        image_model: settings.image_model,
         drafts: settings.drafts,
         writing: settings.writing,
         translation: settings.translation,
@@ -103,6 +104,8 @@ pub struct Change {
     audio_model: String,
     #[serde(default)]
     audio_realtime_model: String,
+    #[serde(default)]
+    image_model: String,
     drafts: Option<String>,
     writing: Option<String>,
     translation: Option<String>,
@@ -148,6 +151,11 @@ pub async fn save(
         } else {
             form.audio_realtime_model.trim().into()
         },
+        image_model: if form.image_model.trim().is_empty() {
+            Settings::default().image_model
+        } else {
+            form.image_model.trim().into()
+        },
         drafts: form.drafts.is_some(),
         writing: form.writing.is_some(),
         translation: form.translation.is_some(),
@@ -175,6 +183,7 @@ pub async fn save(
     if !model_ok(&settings.model)
         || !model_ok(&settings.audio_model)
         || !model_ok(&settings.audio_realtime_model)
+        || !model_ok(&settings.image_model)
         || !model_ok(&settings.embedding_model)
         || (enabled && settings.model.is_empty())
         || (settings.vector && settings.embedding_model.is_empty())

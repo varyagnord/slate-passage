@@ -561,8 +561,34 @@ pub async fn create_studio(
     Ok(Redirect::to("/account/stores?notice=studio_created"))
 }
 
+/// Controlled vocabulary of buyer demand topics (zero free-text PII stored).
+pub const DEMAND_TOPICS: &[&str] = &[
+    "Доставка",
+    "Оплата",
+    "1С",
+    "SEO",
+    "Фильтры",
+    "Импорт",
+    "Экспорт",
+    "Ozon",
+    "Wildberries",
+    "Telegram",
+    "WhatsApp",
+    "CRM",
+    "Онлайн-кассы",
+    "Программы лояльности",
+];
+
+pub fn normalize_demand_topic(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if let Some(&exact) = DEMAND_TOPICS.iter().find(|t| t.eq_ignore_ascii_case(trimmed) || t.to_lowercase() == trimmed.to_lowercase()) {
+        return Some(exact);
+    }
+    missing_topic(trimmed)
+}
+
 // Keep only known product categories, even when a query contains private data.
-fn missing_topic(query: &str) -> Option<&'static str> {
+pub(crate) fn missing_topic(query: &str) -> Option<&'static str> {
     for word in query.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
         let topic = match word {
             "доставка" | "доставки" | "delivery" | "сдэк" | "cdek" => "Доставка",
@@ -619,45 +645,74 @@ pub async fn seller_demand(
         return Err(AppError::Forbidden);
     }
 
-    let raw_topics: Vec<(String, i64, i64, String)> = sqlx::query_as(
-        "WITH interest AS (
-            SELECT lower(topic_slug) AS topic, user_id, false AS missed, topic_slug AS label
-            FROM developer_demand_watches WHERE created_at >= now()-interval '30 days'
-            UNION ALL
-            SELECT lower(topic), user_id, true, topic FROM catalog_miss_topics
-            WHERE last_seen >= now()-interval '30 days'
-        ), ranked AS (
-            SELECT topic, coalesce(max(label) FILTER (WHERE missed), min(label)) AS label,
-                   count(DISTINCT user_id) AS people
-            FROM interest GROUP BY topic HAVING count(DISTINCT user_id) >= 5
-            ORDER BY people DESC, topic LIMIT 40
+    // Shared, privacy-thresholded (>= 5 unique users) 30-day demand snapshot cached in Moka L1
+    // with 60-second buckets + instant catalog_epoch invalidation, fetched in parallel with
+    // the seller's personal support_kb_drafts counter.
+    let bucket_min = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 60)
+        .unwrap_or(0);
+    let topics_cache_key = format!(
+        "demand:topics:v1:{}:{bucket_min}",
+        state.cache.catalog_epoch()
+    );
+    let topics_fut = state.cache.get_or_load(
+        topics_cache_key,
+        |rows: &Vec<DemandTopicRow>| (128 + rows.len() * 128) as u32,
+        || async {
+            let raw_topics: Vec<(String, i64, i64, i64, String)> = sqlx::query_as(
+                "WITH interest AS (
+                    SELECT lower(topic_slug) AS topic, user_id, false AS missed, topic_slug AS label
+                    FROM developer_demand_watches
+                    WHERE consent_given_at >= now()-interval '30 days' AND unsubscribed_at IS NULL
+                      AND topic_slug=ANY($1)
+                    UNION ALL
+                    SELECT lower(topic), user_id, true, topic FROM catalog_miss_topics
+                    WHERE topic=ANY($1) AND last_seen >= now()-interval '30 days'
+                ), ranked AS (
+                    SELECT topic, coalesce(max(label) FILTER (WHERE missed), min(label)) AS label,
+                           count(DISTINCT user_id) AS people
+                    FROM interest GROUP BY topic HAVING count(DISTINCT user_id) >= 5
+                    ORDER BY people DESC, topic LIMIT 40
+                )
+                SELECT r.label, r.people,
+                       count(w.user_id) FILTER (WHERE w.notified_at IS NULL AND w.unsubscribed_at IS NULL),
+                       count(w.user_id) FILTER (WHERE w.notified_at IS NOT NULL),
+                       CASE WHEN count(DISTINCT w.user_id) FILTER (WHERE w.oc_version_hint IN ('OpenCart 4','OpenCart 3','OpenCart 2.3','ocStore 3')) >= 5
+                            THEN coalesce(mode() WITHIN GROUP (ORDER BY w.oc_version_hint) FILTER (WHERE w.oc_version_hint IN ('OpenCart 4','OpenCart 3','OpenCart 2.3','ocStore 3')), '—')
+                            ELSE '—' END
+                FROM ranked r LEFT JOIN developer_demand_watches w ON lower(w.topic_slug)=r.topic
+                   AND w.consent_given_at >= now()-interval '30 days' AND w.unsubscribed_at IS NULL
+                GROUP BY r.topic,r.label,r.people ORDER BY r.people DESC,r.topic",
+            )
+            .bind(DEMAND_TOPICS)
+            .fetch_all(&state.db)
+            .await?;
+
+            let rows: Vec<DemandTopicRow> = raw_topics
+                .into_iter()
+                .map(|(topic, unique_sessions, watchers, notified, oc_version_hint)| DemandTopicRow {
+                    topic: topic.trim_start_matches("search.miss.").to_owned(),
+                    unique_sessions,
+                    watchers,
+                    notified,
+                    oc_version_hint,
+                })
+                .collect();
+            Ok(rows)
+        },
+    );
+    let kb_fut = async {
+        let cnt: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM support_kb_drafts WHERE seller_id = $1 AND status = 'draft'",
         )
-        SELECT r.label, r.people, count(w.user_id) FILTER (WHERE w.notified_at IS NULL),
-               CASE WHEN count(DISTINCT w.user_id) >= 5
-                    THEN coalesce(mode() WITHIN GROUP (ORDER BY nullif(w.oc_version_hint,'')), '—')
-                    ELSE '—' END
-        FROM ranked r LEFT JOIN developer_demand_watches w ON lower(w.topic_slug)=r.topic
-        GROUP BY r.topic,r.label,r.people ORDER BY r.people DESC,r.topic",
-    )
-    .fetch_all(&state.db)
-    .await?;
-
-    let topics = raw_topics
-        .into_iter()
-        .map(|(topic, unique_sessions, watchers, oc_version_hint)| DemandTopicRow {
-            topic: topic.trim_start_matches("search.miss.").to_owned(),
-            unique_sessions,
-            watchers,
-            oc_version_hint,
-        })
-        .collect();
-
-    let kb_pending_count: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM support_kb_drafts WHERE seller_id = $1 AND status = 'draft'",
-    )
-    .bind(user.id)
-    .fetch_one(&state.db)
-    .await?;
+        .bind(user.id)
+        .fetch_one(&state.db)
+        .await?;
+        Ok::<_, AppError>(cnt)
+    };
+    let (topics_arc, kb_pending_count) = tokio::try_join!(topics_fut, kb_fut)?;
+    let topics = (*topics_arc).clone();
 
     Ok(no_store(HtmlTemplate(SellerDemandTemplate {
         lang,
@@ -675,7 +730,78 @@ pub struct DemandWatchPayload {
     consent: bool,
 }
 
-/// GR-07: One-shot buyer notification watch for missing catalog solutions (explicit consent required).
+fn demand_version(raw: &str) -> Option<&'static str> {
+    match raw.trim() {
+        "" => Some(""),
+        "OpenCart 4" | "oc4" | "oc40" | "oc41" => Some("OpenCart 4"),
+        "OpenCart 3" | "oc30" => Some("OpenCart 3"),
+        "ocStore 3" | "ocstore30" => Some("ocStore 3"),
+        "OpenCart 2.3" | "oc23" => Some("OpenCart 2.3"),
+        _ => None,
+    }
+}
+
+#[test]
+fn demand_version_is_not_free_text() {
+    assert_eq!(demand_version("ocstore30"), Some("ocStore 3"));
+    assert_eq!(demand_version("oc41"), Some("OpenCart 4"));
+    assert_eq!(demand_version(""), Some(""));
+    assert_eq!(demand_version("example@example.org"), None);
+}
+
+// Retransmitting the same active consent leaves the token and time unchanged.
+// A changed build, renewed or previously fulfilled watch gets a fresh token.
+// Old links can never unsubscribe a new generation of the same watch.
+const WATCH_UPSERT: &str = "
+    INSERT INTO developer_demand_watches AS w (user_id,topic_slug,oc_version_hint)
+    VALUES ($1,$2,$3)
+    ON CONFLICT (user_id,topic_slug) DO UPDATE SET
+        (generation,unsubscribe_token,consent_given_at,unsubscribed_at,notified_at,oc_version_hint) =
+        (SELECT w.generation+1,gen_random_uuid(),now(),NULL::timestamptz,NULL::timestamptz,EXCLUDED.oc_version_hint)
+    WHERE w.oc_version_hint<>EXCLUDED.oc_version_hint OR w.unsubscribed_at IS NOT NULL OR w.notified_at IS NOT NULL
+    RETURNING id,generation,unsubscribe_token";
+
+const CANCEL_DEMAND: &str = "
+    WITH cancelled AS (
+        UPDATE demand_watch_deliveries SET cancelled_at=now(), claim=NULL
+        WHERE watch_id=$1 AND generation<$2 AND cancelled_at IS NULL
+        RETURNING id,user_id
+    )
+    UPDATE web_push_outbox o SET state='skipped'
+    FROM cancelled c WHERE o.user_id=c.user_id AND o.tag='demand-watch:'||c.id
+        AND o.state IN ('pending','failed')";
+
+async fn subscribe_demand(
+    state: &AppState,
+    user: Uuid,
+    topic: &str,
+    version: &str,
+) -> Result<Uuid, AppError> {
+    let mut tx = state.db.begin().await?;
+    let changed = sqlx::query_as::<_, (Uuid, i64, Uuid)>(WATCH_UPSERT)
+        .bind(user)
+        .bind(topic)
+        .bind(version)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let token = if let Some((id, generation, token)) = changed {
+        if generation > 1 {
+            sqlx::query(CANCEL_DEMAND)
+                .bind(id)
+                .bind(generation)
+                .execute(&mut *tx)
+                .await?;
+        }
+        token
+    } else {
+        // The ON CONFLICT WHERE clause holds a row lock until commit.
+        sqlx::query_scalar("SELECT unsubscribe_token FROM developer_demand_watches WHERE user_id=$1 AND topic_slug=$2")
+            .bind(user).bind(topic).fetch_one(&mut *tx).await?
+    };
+    tx.commit().await?;
+    Ok(token)
+}
+
 pub async fn api_demand_watch(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -684,35 +810,153 @@ pub async fn api_demand_watch(
     require_same_origin(&state, &headers)?;
     if !body.consent {
         return Err(AppError::BadRequest(
-            "Требуется явное согласие на однократное уведомление.".into(),
+            "Подтвердите согласие на одно уведомление.".into(),
         ));
     }
     let user = customer::current(&state, &headers)
         .await?
         .ok_or(AppError::Unauthorized)?;
-    let slug: String = body.topic_slug.trim().chars().take(80).collect();
-    if slug.len() < 2 {
-        return Err(AppError::BadRequest("Укажите тему запроса.".into()));
+    if !user.email_verified {
+        return Err(AppError::Forbidden);
     }
-    let hint: String = body.oc_version_hint.trim().chars().take(24).collect();
+    let topic = normalize_demand_topic(&body.topic_slug)
+        .ok_or_else(|| AppError::BadRequest("Выберите категорию из списка.".into()))?;
+    let version = demand_version(&body.oc_version_hint)
+        .ok_or_else(|| AppError::BadRequest("Выберите версию магазина из списка.".into()))?;
+    let unsub = subscribe_demand(&state, user.id, topic, version).await?;
+    Ok(no_store(Json(serde_json::json!({
+        "subscribed": true, "topic": topic, "oc_version_hint": version,
+        "unsubscribe_token": unsub, "unsubscribe_url": format!("/demand/unsubscribe/{unsub}")
+    }))))
+}
 
-    let unsub: Uuid = sqlx::query_scalar(
-        "INSERT INTO developer_demand_watches (user_id, topic_slug, oc_version_hint)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (user_id, topic_slug)
-         DO UPDATE SET oc_version_hint = EXCLUDED.oc_version_hint
-         RETURNING unsubscribe_token",
+#[derive(Deserialize)]
+pub struct DemandWatchForm {
+    topic_slug: String,
+    #[serde(default)]
+    oc_version_hint: String,
+    #[serde(default)]
+    consent: Option<String>,
+}
+
+fn demand_text(lang: &str, label: &str) -> String {
+    crate::services::commerce_plus::escape_html(miropencart_templates::locale::translate(
+        lang, label,
+    ))
+}
+
+pub async fn demand_watch_form(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(form): Form<DemandWatchForm>,
+) -> Result<impl IntoResponse, AppError> {
+    require_same_origin(&state, &headers)?;
+    let html = |text: String| no_store(axum::response::Html(text));
+    let tr = |label: &str| demand_text(&lang, label);
+    let error = |message: &str| {
+        html(format!(
+            r#"<p class="text-sm text-red-700">{}</p>"#,
+            tr(message)
+        ))
+    };
+    if !matches!(form.consent.as_deref(), Some("1" | "on")) {
+        return Ok(error("Подтвердите согласие на одно уведомление."));
+    }
+    let Some(user) = customer::current(&state, &headers).await? else {
+        return Ok(html(format!(
+            r#"<a class="admin-link underline" href="/auth/login?next=/catalog">{}</a>"#,
+            tr("Войдите в аккаунт, чтобы получать уведомления")
+        )));
+    };
+    if !user.email_verified {
+        return Ok(error("Сначала подтвердите электронную почту в кабинете."));
+    }
+    let (Some(topic), Some(version)) = (
+        normalize_demand_topic(&form.topic_slug),
+        demand_version(&form.oc_version_hint),
+    ) else {
+        return Ok(error("Выберите категорию и версию магазина из списка."));
+    };
+    let unsub = subscribe_demand(&state, user.id, topic, version).await?;
+    Ok(html(format!(
+        r#"<p class="text-sm">{} «{}». <a class="underline font-medium" href="/demand/unsubscribe/{unsub}">{}</a></p>"#,
+        tr("Сообщим о появлении модуля по теме"),
+        tr(topic),
+        tr("Отменить заявку")
+    )))
+}
+
+fn unsubscribe_page(lang: &str, token: Option<Uuid>) -> axum::response::Response {
+    let tr = |label: &str| demand_text(lang, label);
+    let style = miropencart_templates::asset_url("/static/css/app.generated.css");
+    let title = if token.is_some() {
+        tr("Отменить уведомление?")
+    } else {
+        tr("Уведомление отменено или ссылка уже недействительна")
+    };
+    let action = token.map_or_else(String::new,|id| format!(
+        r#"<form method="post" action="/demand/unsubscribe/{id}"><button type="submit" class="primary-button min-h-11" name="confirm" value="1">{}</button></form>"#,
+        tr("Отменить уведомление")
+    ));
+    let page = format!(
+        r#"<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin"><meta name="robots" content="noindex,nofollow"><link rel="stylesheet" href="{style}"><title>{title} — Мир OpenCart</title></head>
+        <body><main class="mx-auto max-w-xl px-5 py-12 space-y-6"><strong>Мир OpenCart</strong><h1 class="text-2xl font-bold">{title}</h1>
+        {action}<a class="admin-link" href="/catalog">{}</a></main></body></html>"#,
+        tr("Вернуться в каталог")
+    );
+    no_store(axum::response::Html(page))
+}
+
+// Mail scanners prefetch GET/HEAD. Only a form POST may cancel the current consent.
+pub async fn demand_unsubscribe_get(
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Path(token): Path<Uuid>,
+) -> impl IntoResponse {
+    unsubscribe_page(&lang, Some(token))
+}
+
+#[derive(Deserialize)]
+pub struct UnsubscribeForm {
+    confirm: Option<String>,
+    #[serde(rename = "List-Unsubscribe")]
+    one_click: Option<String>,
+}
+
+pub async fn demand_unsubscribe_post(
+    State(state): State<AppState>,
+    Path(token): Path<Uuid>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    headers: HeaderMap,
+    Form(form): Form<UnsubscribeForm>,
+) -> Result<impl IntoResponse, AppError> {
+    let one_click = form.one_click.as_deref() == Some("One-Click");
+    if !one_click {
+        require_same_origin(&state, &headers)?;
+        if form.confirm.as_deref() != Some("1") {
+            return Err(AppError::Forbidden);
+        }
+    }
+    let mut tx = state.db.begin().await?;
+    if let Some((id, generation)) = sqlx::query_as::<_, (Uuid, i64)>(
+        "UPDATE developer_demand_watches SET unsubscribed_at=now()
+         WHERE unsubscribe_token=$1 AND unsubscribed_at IS NULL RETURNING id,generation",
     )
-    .bind(user.id)
-    .bind(&slug)
-    .bind(&hint)
-    .fetch_one(&state.db)
-    .await?;
-
-    Ok(Json(serde_json::json!({
-        "subscribed": true,
-        "unsubscribe_token": unsub
-    })))
+    .bind(token)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        sqlx::query(CANCEL_DEMAND)
+            .bind(id)
+            .bind(generation + 1)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    if one_click {
+        return Ok(no_store(StatusCode::OK));
+    }
+    Ok(unsubscribe_page(&lang, None))
 }
 
 /// GR-15: Explicit seller approval before an anonymized support Q&A draft enters the public KB.

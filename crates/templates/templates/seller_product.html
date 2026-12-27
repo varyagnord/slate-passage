@@ -2,7 +2,7 @@
 {% block title %}Редактор модуля — Мир OpenCart{% endblock %}
 {% block head_scripts %}<link rel="stylesheet" href="{{ "/static/css/product-editor.css"|asset }}">{% endblock %}
 {% macro rule(rule, kind, is_new) %}
-<form method="post" action="{{ prefix }}/{{ item.id }}/rules" class="rounded-lg border border-slate-200 p-4">
+<form method="post" action="{{ prefix }}/{{ item.id }}/rules" class="rounded-lg border border-(--border) p-4">
   <input type="hidden" name="kind" value="{{ kind }}">
   <input type="hidden" name="id" value="{{ rule.id }}">
   <div class="grid gap-3 sm:grid-cols-2">
@@ -110,7 +110,7 @@
       <noscript><p class="pb-3 text-sm">{{ "Для редактирования вопросов включите JavaScript."|tr }}</p></noscript>
     </details>
     <script type="module" src="{{ "/static/js/product-faq.js"|asset }}"></script>
-    <div class="rounded-lg border border-(--border) bg-slate-50 p-3.5 space-y-2.5" data-enrich-box>
+    <div class="rounded-lg border border-(--border) bg-(--surface-warm) p-3.5 space-y-2.5" data-enrich-box>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <strong class="text-sm">Уникальная сводка и FAQ по фактам карточки</strong>
         <label class="flex items-center gap-1.5 text-xs text-(--muted)"><input type="checkbox" data-enrich-ai checked>С ИИ-черновиком (с проверкой версий и путей)</label>
@@ -155,7 +155,7 @@
         </div>
         <div class="hidden space-y-1.5" data-vg-progress-wrap>
           <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200">
-            <div class="h-full bg-blue-600 transition-all duration-200" style="width: 0%" data-vg-progress-bar></div>
+            <div class="h-full bg-(--accent) transition-all duration-200" style="width: 0%" data-vg-progress-bar></div>
           </div>
           <p class="text-xs text-(--muted)" data-vg-status role="status" aria-live="polite"></p>
         </div>
@@ -176,7 +176,7 @@
       <label class="block">Базовая цена (₽)<input class="field-input mt-1" name="price" inputmode="decimal" value="{{ item.price }}" placeholder="0 для бесплатного модуля" maxlength="13" required></label>
 
 <p class="text-sm text-(--muted)">Укажите цену за одну лицензию. Для бесплатного модуля введите 0.</p>
-    <fieldset id="test-copy" class="rounded-xl border border-(--border) bg-slate-50 p-4">
+    <fieldset id="test-copy" class="rounded-xl border border-(--border) bg-(--surface-warm) p-4">
       <legend class="px-1 font-semibold">Тестовая копия магазина</legend>
       <div class="flex flex-wrap gap-x-6 text-sm font-medium">
         <label class="inline-flex min-h-11 items-center gap-2"><input type="radio" name="test_copy" value="true"{% if test_copy %} checked{% endif %}>Включена в лицензию</label>
@@ -198,6 +198,15 @@
         </label>
         {% endif %}
 
+        <fieldset class="rounded-xl border border-(--border) bg-(--surface-warm) p-3.5 space-y-2">
+          <legend class="px-1 text-sm font-semibold">Темы спроса покупателей (до 2 тем)</legend>
+          <p class="text-xs text-(--muted)">После публикации модуля покупатели, подписавшиеся на выбранные темы спроса из <a class="underline" href="/seller/demand">/seller/demand</a>, получат однократное уведомление с отпиской в 1 клик.</p>
+          <input type="text" name="demand_topics" class="field-input text-sm" maxlength="120"
+                 value="{{ item.demand_topics.join(", ") }}"
+                 placeholder="Например: Доставка, Онлайн-кассы"
+                 list="demand-topics-datalist">
+          <datalist id="demand-topics-datalist">{% for opt in demand_topic_options %}<option value="{{ opt }}">{% endfor %}</datalist>
+        </fieldset>
 <div class="pe-snippet" hidden><small>Пример в поиске</small><strong></strong><span></span><p></p></div>
 </section>
 <div class="pe-save"><span role="status"></span>    <button class="primary-button" aria-keyshortcuts="Control+S Meta+S" title="Сохранить · Ctrl + S или ⌘ + S">{% if item.id.is_empty() %}Создать черновик{% else %}Сохранить карточку{% endif %}</button>
@@ -255,8 +264,8 @@
   </section>
   <section data-panel id="pricing" class="surface space-y-5">
     <h2 class="text-xl font-bold">Скидки и промокоды</h2>
-    <p class="text-sm text-slate-600">При оформлении действует самая низкая цена из доступных. Пустая дата оставляет период открытым.</p>
-    <form method="post" action="{{ prefix }}/{{ item.id }}/preview#pricing" class="rounded-lg bg-slate-50 p-4">
+    <p class="text-sm text-(--muted)">При оформлении действует самая низкая цена из доступных. Пустая дата оставляет период открытым.</p>
+    <form method="post" action="{{ prefix }}/{{ item.id }}/preview#pricing" class="rounded-lg bg-(--surface-warm) p-4">
       <h3 class="font-semibold">Предпросмотр цены</h3>
       <div class="mt-3 grid items-end gap-3 sm:grid-cols-3">
         <label class="block text-sm">Лицензий<input class="field-input mt-1" name="quantity" type="number" min="1" max="100" value="1" required></label>
@@ -281,7 +290,7 @@
   </section>
   <section data-panel id="releases" class="surface">
     <h2 class="text-xl font-bold">Файлы для скачивания</h2>
-    <p class="mt-2 text-sm text-slate-600">Добавьте архив для конкретной версии и ветки OpenCart. До 32 МиБ. Используйте латиницу, цифры, дефис, точку или подчёркивание. Пример — module-1.2.zip.</p>
+    <p class="mt-2 text-sm text-(--muted)">Добавьте архив для конкретной версии и ветки OpenCart. До 32 МиБ. Используйте латиницу, цифры, дефис, точку или подчёркивание. Пример — module-1.2.zip.</p>
     <form method="post" action="{{ prefix }}/{{ item.id }}/releases" enctype="multipart/form-data" class="mt-4 space-y-3">
       <label class="block text-sm">Версия<input class="field-input mt-1" name="version" pattern="[a-zA-Z0-9._\-]+" placeholder="1.2.0" maxlength="40" required></label>
       <label class="block text-sm">Вариант сборки<input class="field-input mt-1" name="label" placeholder="Для OpenCart 3.x" maxlength="100" required></label>

@@ -3,7 +3,7 @@
   if (!form) return;
   const rows = [...form.querySelectorAll('[data-product]')];
   const pay = form.querySelector('[data-pay]');
-  const money = n => new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:0}).format(n/100);
+  const money = n => { const f = n % 100 === 0 ? 0 : 2; return new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:f,maximumFractionDigits:f}).format(n/100); };
   const slots = row => row.querySelector('[data-slots]');
   const append = row => {
     const field = row.querySelector('template').content.cloneNode(true);

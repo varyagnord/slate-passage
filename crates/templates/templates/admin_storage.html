@@ -14,7 +14,7 @@
     <p class="mt-1 text-sm text-(--muted)">Гибкое управление местом хранения файлов, источником текущей отдачи и репликацией бэкапов: используйте одно, несколько S3-хранилищ или только локальный диск.</p>
   </div>
   <div class="flex flex-wrap gap-2 text-xs">
-    <span class="rounded-full border px-3 py-1 font-medium {% if policy_enabled %}border-emerald-300 bg-emerald-50 text-emerald-900{% else %}border-slate-300 bg-slate-100 text-slate-800{% endif %}">
+    <span class="rounded-full border px-3 py-1 font-medium {% if policy_enabled %}border-emerald-300 bg-emerald-50 text-emerald-900{% else %}border-(--border) bg-(--surface-subtle) text-(--ink-secondary){% endif %}">
       S3-подсистема: {% if policy_enabled %}включена{% else %}выключена (только локальный диск){% endif %}
     </span>
     <span class="rounded-full border px-3 py-1 font-medium {% if encryption_ready %}border-emerald-300 bg-emerald-50 text-emerald-900{% else %}border-amber-300 bg-amber-50 text-amber-900{% endif %}">
@@ -171,8 +171,8 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h3 class="text-base font-bold">{{ t.title }}</h3>
-            <code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">{{ t.slug }}</code>
-            <span class="rounded border px-2 py-0.5 text-xs font-medium {% if t.enabled %}border-emerald-300 bg-emerald-50 text-emerald-900{% else %}border-slate-300 bg-slate-100 text-slate-700{% endif %}">
+            <code class="rounded bg-(--surface-subtle) px-1.5 py-0.5 text-xs">{{ t.slug }}</code>
+            <span class="rounded border px-2 py-0.5 text-xs font-medium {% if t.enabled %}border-emerald-300 bg-emerald-50 text-emerald-900{% else %}border-(--border) bg-(--surface-subtle) text-(--ink-secondary){% endif %}">
               {% if t.enabled %}Активно{% else %}Отключено{% endif %}
             </span>
             {% if t.is_primary %}<span class="rounded border border-sky-300 bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-900">Основное</span>{% endif %}

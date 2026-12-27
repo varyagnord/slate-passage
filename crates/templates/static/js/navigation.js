@@ -70,13 +70,53 @@ setupSiteTransition();
         document.removeEventListener('keydown', useSearchShortcut);
       }).catch(() => { loading = undefined; });
     };
+    const openSearchPalette = () => {
+      const palette = document.querySelector('dialog[data-search-palette]');
+      if (!palette) return false;
+      loadSearch();
+      if (!palette.open) palette.showModal();
+      const input = palette.querySelector('input[name="q"]');
+      if (input) {
+        input.focus();
+        input.select();
+      }
+      return true;
+    };
+    document.addEventListener('click', (event) => {
+      if (event.target.closest?.('[data-search-open]')) {
+        event.preventDefault();
+        openSearchPalette();
+        return;
+      }
+      const closeBtn = event.target.closest?.('[data-search-palette-close]');
+      if (closeBtn) {
+        closeBtn.closest('dialog[data-search-palette]')?.close();
+        return;
+      }
+      const palette = event.target.matches?.('dialog[data-search-palette]') ? event.target : null;
+      if (palette) palette.close();
+    });
     function prepareSearch(event) {
-      if (event.target.closest?.('[data-module-search]')) loadSearch();
+      if (event.target.closest?.('[data-module-search], [data-search-open]')) loadSearch();
     }
     function useSearchShortcut(event) {
-      if (event.key !== '/' || event.defaultPrevented || event.isComposing || event.repeat ||
-          event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
-          event.target.closest('input, textarea, select, [contenteditable], [role="textbox"], dialog[open]')) return;
+      const isCmdK = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !event.altKey;
+      const isSlash = event.key === '/' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+      if ((!isSlash && !isCmdK) || event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (isSlash && event.target.closest('input, textarea, select, [contenteditable], [role="textbox"], dialog[open]')) return;
+      if (!isCmdK) {
+        const heroForm = document.querySelector('#task-form[data-module-search]');
+        if (heroForm && heroForm.getClientRects().length && heroForm.getBoundingClientRect().top >= 0 && heroForm.getBoundingClientRect().top < window.innerHeight * 0.7) {
+          event.preventDefault();
+          heroForm.elements.q.focus();
+          loadSearch();
+          return;
+        }
+      }
+      if (openSearchPalette()) {
+        event.preventDefault();
+        return;
+      }
       const forms = [...document.querySelectorAll('[data-module-search]')];
       const form = forms.find(item => item.getClientRects().length && !item.closest('[data-hero-visible="1"]'))
         ?? forms.find(item => item.closest('details')?.getClientRects().length);

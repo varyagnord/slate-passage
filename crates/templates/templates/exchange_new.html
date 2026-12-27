@@ -1,0 +1,171 @@
+{% extends "base.html" %}
+{% block title %}{{ "Новая задача — Биржа Мир OpenCart"|tr }}{% endblock %}
+{% block seo %}<meta name="description" content="{{ "Разместите задачу для разработчиков OpenCart и ocStore: выберите шаблон, укажите бюджет, срок и сравните отклики."|tr }}">{% endblock %}
+{% block head_scripts %}<script defer src="{{ "/static/js/exchange-live.js"|asset }}"></script><script type="module" src="{{ "/static/image-editor/exchange-brief.js"|asset }}"></script>{% endblock %}
+{% block content %}
+{% include "exchange_strings.html" %}
+<div class="mx-auto max-w-5xl space-y-6">
+  <header class="space-y-3">
+    <a href="{{ ""|locale_prefix }}/exchange#tasks" class="inline-flex items-center text-xs font-semibold text-(--accent) hover:underline">{{ "← Назад к открытым задачам"|tr }}</a>
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+      <div class="space-y-1">
+        <p class="exchange-eyebrow">{{ "Биржа Мир OpenCart"|tr }}</p>
+        <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-(--ink)">{{ "Новая задача"|tr }}</h1>
+        <p class="text-sm text-(--muted)">{{ "Опишите ожидаемый результат, версию магазина и ориентир бюджета. При публикации деньги не списываются."|tr }}</p>
+      </div>
+    </div>
+    {% if enabled %}
+    <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
+      <span class="text-(--muted) font-medium">{{ "Шаблоны:"|tr }}</span>
+      <a href="{{ ""|locale_prefix }}/exchange/new?template=vat5" class="exchange-template-chip{% if active_template == "vat5" %} is-active{% endif %}">{{ "Настроить чеки"|tr }}</a>
+      <a href="{{ ""|locale_prefix }}/exchange/new?template=cwv" class="exchange-template-chip{% if active_template == "cwv" %} is-active{% endif %}">{{ "Ускорить загрузку"|tr }}</a>
+      <a href="{{ ""|locale_prefix }}/exchange/new?template=1c" class="exchange-template-chip{% if active_template == "1c" %} is-active{% endif %}">{{ "Обмен с 1С"|tr }}</a>
+    </div>
+    {% endif %}
+  </header>
+
+  {% if !enabled %}
+  <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+    {{ "Приём новых задач временно приостановлен. Уже открытые сделки доступны по их ссылкам."|tr }}
+  </div>
+  {% else %}
+  <div class="grid gap-6 lg:grid-cols-12 items-start">
+    <div class="lg:col-span-8 exchange-card p-6 space-y-5">
+      {% if !from_forum_slug.is_empty() %}
+      <p class="rounded-lg border border-(--border) bg-(--surface-subtle) px-3.5 py-2.5 text-xs text-(--ink-secondary)">
+        {{ "Перенос вопроса с форума"|tr }} <code>{{ from_forum_slug }}</code> {{ "в новую задачу."|tr }}
+      </p>
+      {% endif %}
+      {% if !prefill_module_slug.is_empty() %}
+      <div class="rounded-lg border border-(--border) bg-(--surface-warm) px-3.5 py-2.5 text-xs text-(--ink) space-y-1">
+        <p class="font-semibold">{{ "Установка и доработка"|tr }} <a class="underline text-(--accent)" href="{{ ""|locale_prefix }}/module/{{ prefill_module_slug }}">{{ prefill_module_title }}</a></p>
+        <p class="text-(--ink-secondary)">{{ "Укажите шаблон, бюджет и срок — мы уже заполнили описание."|tr }}</p>
+      </div>
+      {% endif %}
+
+      <form id="exchange-create-form" method="post" action="{{ ""|locale_prefix }}/exchange/tasks" class="space-y-4 text-sm">
+        <label class="block space-y-1.5">
+          <span class="font-semibold text-(--ink)">{{ "Категория"|tr }}</span>
+          <select name="category" class="field-input w-full">
+            <option value="custom-dev"{% if active_category == "" || active_category == "custom-dev" %} selected{% endif %}>{{ "Разработка и другие задачи"|tr }}</option>
+            <option value="54fz-payments"{% if active_category == "54fz-payments" %} selected{% endif %}>{{ "Оплата и 54-ФЗ"|tr }}</option>
+            <option value="speed-cwv"{% if active_category == "speed-cwv" %} selected{% endif %}>{{ "Скорость сайта"|tr }}</option>
+            <option value="erp-1c-sync"{% if active_category == "erp-1c-sync" %} selected{% endif %}>{{ "1С / ERP"|tr }}</option>
+          </select>
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="font-semibold text-(--ink)">{{ "Заголовок задачи"|tr }}</span>
+          <input name="title" required minlength="8" maxlength="140" value="{{ prefill_title }}" class="field-input w-full" placeholder="{{ "Настроить чеки 54-ФЗ НДС 5% на ocStore 3"|tr }}">
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="font-semibold text-(--ink)">{{ "Что нужно сделать"|tr }}</span>
+          <textarea name="summary" rows="5" required minlength="20" maxlength="8000" class="field-input w-full" placeholder="{{ "Опишите сборку OpenCart, шаблон и желаемый результат..."|tr }}"
+                    {% if suggest %}hx-post="{{ ""|locale_prefix }}/api/v1/exchange/ai-brief"
+                    hx-trigger="input changed delay:850ms"
+                    hx-include="#exchange-create-form" hx-params="not brief,illustrations"
+                    hx-target="#exchange-ai-brief-panel"
+                    hx-swap="innerHTML"{% endif %}>{{ prefill_summary }}</textarea>
+          <small class="text-xs text-(--muted)">{{ "Описание увидят другие пользователи. Уберите пароли, контакты и данные покупателей."|tr }}</small>
+        </label>
+
+        {% if suggest %}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <button type="button"
+                  class="secondary-button text-xs min-h-9"
+                  hx-post="{{ ""|locale_prefix }}/api/v1/exchange/ai-brief"
+                  hx-include="#exchange-create-form" hx-params="not brief,illustrations"
+                  hx-target="#exchange-ai-brief-panel"
+                  hx-swap="innerHTML">{{ "Подобрать готовые модули"|tr }}</button>
+        </div>
+        <div id="exchange-ai-brief-panel" aria-live="polite"></div>
+        {% endif %}
+
+        <details class="rounded-xl border border-(--border) px-4 py-2">
+          <summary class="cursor-pointer py-2.5 text-sm font-semibold text-(--ink)">{{ "Добавить техническое задание и файлы"|tr }}</summary>
+          <p class="text-xs text-(--muted)">{{ "Текст и страницы будут видны в задаче. Уберите пароли, ключи и данные клиентов."|tr }}</p>
+          <div class="my-3 rounded-xl border border-dashed border-(--border) p-4 space-y-2.5 bg-(--surface-subtle)">
+            <label class="inline-flex cursor-pointer items-center rounded-lg bg-white border border-(--border) px-4 py-2 text-xs font-semibold text-(--accent) hover:border-(--accent) focus-within:ring-2">{{ "Добавить файлы"|tr }}
+              <input type="file" multiple accept=".txt,.md,.docx,.pdf,.png,.jpg,.jpeg,.avif,.webp" data-brief-file data-pdf="{{ "/static/image-editor/pdf.js"|asset }}" data-worker="{{ "/static/image-editor/pdf.worker.js"|asset }}" class="sr-only" aria-describedby="brief-help">
+            </label>
+            <p class="text-xs text-(--muted)" id="brief-help">{{ "TXT, MD, DOCX, PDF, PNG, JPEG, AVIF и WebP — до 8 страниц суммарно, до 12 МБ на файл."|tr }}</p>
+            <p role="status" class="[overflow-wrap:anywhere] text-xs" data-brief-status></p>
+            <div class="grid gap-3 sm:grid-cols-2" data-brief-gallery></div>
+          </div>
+          <label class="block space-y-1"><span class="text-xs font-medium text-(--ink)">{{ "Текст задания"|tr }}</span><textarea name="brief" rows="6" maxlength="24000" class="field-input w-full" placeholder="{{ "Что есть сейчас, ожидаемый результат, ограничения и критерии приёмки"|tr }}"></textarea></label>
+        </details>
+
+        <div class="grid sm:grid-cols-2 gap-3.5">
+          <label class="block space-y-1.5">
+            <span class="font-semibold text-(--ink)">{{ "Версия OpenCart"|tr }}</span>
+            <input name="oc_version" maxlength="80" value="{{ prefill_oc_version }}" placeholder="{{ "Например, ocStore 3"|tr }}" class="field-input w-full">
+          </label>
+          <label class="block space-y-1.5">
+            <span class="font-semibold text-(--ink)">{{ "Версия PHP"|tr }}</span>
+            <input name="php_version" maxlength="40" placeholder="{{ "Например, 8.2"|tr }}" class="field-input w-full">
+          </label>
+        </div>
+
+        <div class="grid sm:grid-cols-3 gap-3.5">
+          <label class="block space-y-1.5">
+            <span class="font-semibold text-(--ink)">{{ "Бюджет от, ₽"|tr }}</span>
+            <input type="number" name="budget_min_rub" min="500" required max="50000000" value="{{ prefill_budget_min }}" placeholder="6 000" class="field-input exchange-num-input w-full tabular-nums">
+          </label>
+          <label class="block space-y-1.5">
+            <span class="font-semibold text-(--ink)">{{ "До, ₽"|tr }}</span>
+            <input type="number" name="budget_max_rub" min="500" required max="50000000" value="{{ prefill_budget_max }}" placeholder="12 000" class="field-input exchange-num-input w-full tabular-nums">
+          </label>
+          <label class="block space-y-1.5">
+            <span class="font-semibold text-(--ink)">{{ "Срок, дней"|tr }}</span>
+            <input type="number" name="deadline_days" min="1" max="180" required value="{{ prefill_deadline_days }}" placeholder="5" class="field-input exchange-num-input w-full tabular-nums">
+          </label>
+        </div>
+
+        <label class="block space-y-1.5">
+          <span class="font-semibold text-(--ink)">{{ "Предпочитаемый способ оплаты"|tr }}</span>
+          <select name="settlement_mode" class="field-input w-full">
+            <option value="agent_transfer">{{ "По счёту для ИП и организаций"|tr }}</option>
+            <option value="b2c_cloudpayments">{{ "Картой — предварительная заявка"|tr }}</option>
+          </select>
+        </label>
+
+        <div class="rounded-lg bg-(--surface-subtle) border border-(--border) px-4 py-3 text-xs text-(--ink-secondary) leading-relaxed">
+          {{ "Оплата по счёту ООО «АЛЬФА - ИТ» с закрывающими документами. При публикации и выборе исполнителя деньги не списываются."|tr }}
+        </div>
+
+        {% if signed_in %}
+        <div class="flex flex-wrap items-center gap-3 pt-1">
+          <button type="submit" class="primary-button min-h-11 px-6">{{ "Опубликовать задачу"|tr }}</button>
+          <a href="{{ ""|locale_prefix }}/exchange#tasks" class="text-xs font-semibold text-(--muted) hover:text-(--ink)">{{ "Отмена"|tr }}</a>
+        </div>
+        {% else %}
+        <div class="flex flex-wrap items-center gap-3 pt-1">
+          <a href="{{ ""|locale_prefix }}/auth/login?next=/exchange/new" class="primary-button min-h-11 px-6">{{ "Войти и опубликовать →"|tr }}</a>
+          <a href="{{ ""|locale_prefix }}/exchange#tasks" class="text-xs font-semibold text-(--muted) hover:text-(--ink)">{{ "Вернуться к задачам"|tr }}</a>
+        </div>
+        {% endif %}
+      </form>
+    </div>
+
+    <aside class="lg:col-span-4 space-y-4">
+      <div class="exchange-aside-subtle">
+        <p class="exchange-eyebrow">{{ "Сначала проверьте каталог"|tr }}</p>
+        <h2 class="text-sm font-bold text-(--ink)">{{ "Готовый модуль быстрее и дешевле"|tr }}</h2>
+        <p class="text-xs text-(--muted) leading-relaxed">{{ "Если задача решается готовым модулем, нажмите «Подобрать готовые модули» — мы найдём варианты из каталога."|tr }}</p>
+        <a href="{{ ""|locale_prefix }}/catalog" class="inline-flex items-center text-xs font-semibold text-(--accent) hover:underline">{{ "Перейти в каталог →"|tr }}</a>
+      </div>
+
+      <div class="exchange-card p-5 space-y-3">
+        <h2 class="text-sm font-bold text-(--ink)">{{ "Чек-лист хорошего ТЗ"|tr }}</h2>
+        <ol class="exchange-mini-steps">
+          <li><span class="exchange-step-num">01</span><span>{{ "Укажите сборку OpenCart/ocStore, версию PHP и шаблон."|tr }}</span></li>
+          <li><span class="exchange-step-num">02</span><span>{{ "Опишите, как именно проверите готовый результат."|tr }}</span></li>
+          <li><span class="exchange-step-num">03</span><span>{{ "Не прикрепляйте пароли, ключи API и данные покупателей."|tr }}</span></li>
+        </ol>
+      </div>
+    </aside>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

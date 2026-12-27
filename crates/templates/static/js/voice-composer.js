@@ -66,25 +66,42 @@ function streamWsUrl(endpoint) {
   return url.href;
 }
 
+const mountedForms = new WeakMap();
+const boundElements = new WeakSet();
+
 export function mountVoiceComposer(form, submit, options = {}) {
+  if (!form) return null;
+  const existing = mountedForms.get(form);
+  if (existing) {
+    existing.update(submit, options);
+    return existing;
+  }
+
+  let activeSubmit = submit;
+  let activeOptions = options;
   const find = name => form.querySelector('[data-composer-' + name + ']');
-  const input = find('input');
-  const frame = form.querySelector('.voice-composer-frame');
-  const mic = find('mic');
-  const send = find('send');
-  const cancel = find('cancel');
-  const busy = find('busy');
-  const clock = find('clock');
-  const wave = find('wave');
-  const liveText = find('live-text');
-  const messages = form.dataset;
-  const canRecord = Boolean(mic && navigator.mediaDevices?.getUserMedia && (window.MediaRecorder || window.AudioContext || window.webkitAudioContext));
-  const canStream = Boolean(options.streamEndpoint && window.WebSocket && (window.AudioContext || window.webkitAudioContext));
+  let input;
+  let frame;
+  let mic;
+  let send;
+  let cancel;
+  let busy;
+  let clock;
+  let wave;
+  let liveText;
+  let messages = form.dataset;
+  let canRecord = false;
+  let canStream = false;
   let current;
   let request;
   let press;
   let suppressClick = false;
   let phase = 'idle';
+  let lastMessage = '';
+  let micObserver;
+  let observedMic;
+  let syncing = false;
+  const lifecycle = new AbortController();
 
   function grow() {
     input.style.height = 'auto';
@@ -122,33 +139,51 @@ export function mountVoiceComposer(form, submit, options = {}) {
   }
 
   function state(next, message = '') {
-    if (phase === 'idle' && next !== 'idle') frame.style.minBlockSize = frame.getBoundingClientRect().height + 'px';
-    phase = next;
-    form.dataset.state = next;
-    const idle = next === 'idle';
-    const recording = next === 'recording';
-    input.hidden = send.hidden = !idle;
-    busy.hidden = idle;
-    wave.hidden = clock.hidden = !recording;
-    if (idle) renderLivePreview('', false);
-    if (mic) {
-      // Keep the pointer target mounted while a hold is waiting for browser permission.
-      mic.hidden = !canRecord || (!idle && !recording && next !== 'permission');
-      mic.setAttribute('aria-disabled', String(next === 'permission'));
-      find('icon-mic').hidden = recording;
-      find('icon-confirm').hidden = !recording;
-      const label = recording ? mic.dataset.stop : mic.dataset.start;
-      mic.setAttribute('aria-label', label);
-      mic.title = label;
-    }
-    find('message').textContent = message;
-    find('live').textContent = message;
-    const feedback = find('feedback');
-    feedback.textContent = idle ? message : '';
-    feedback.hidden = !feedback.textContent;
-    if (idle) {
-      frame.style.removeProperty('min-block-size');
-      grow();
+    syncing = true;
+    try {
+      if (phase === 'idle' && next !== 'idle' && frame) {
+        frame.style.minBlockSize = frame.getBoundingClientRect().height + 'px';
+      }
+      phase = next;
+      lastMessage = message;
+      form.dataset.state = next;
+      const idle = next === 'idle';
+      const recording = next === 'recording';
+      if (input) input.hidden = !idle;
+      if (send) send.hidden = !idle;
+      if (busy) busy.hidden = idle;
+      if (wave) wave.hidden = !recording;
+      if (clock) clock.hidden = !recording;
+      if (idle) renderLivePreview('', false);
+      if (mic) {
+        // Keep the pointer target mounted while a hold is waiting for browser permission.
+        mic.hidden = !canRecord || (!idle && !recording && next !== 'permission');
+        mic.setAttribute('aria-disabled', String(next === 'permission'));
+        const iconMic = find('icon-mic');
+        const iconConfirm = find('icon-confirm');
+        if (iconMic) iconMic.hidden = recording;
+        if (iconConfirm) iconConfirm.hidden = !recording;
+        const label = recording ? mic.dataset.stop : mic.dataset.start;
+        if (label) {
+          mic.setAttribute('aria-label', label);
+          mic.title = label;
+        }
+      }
+      const messageEl = find('message');
+      const liveEl = find('live');
+      if (messageEl) messageEl.textContent = message;
+      if (liveEl) liveEl.textContent = message;
+      const feedback = find('feedback');
+      if (feedback) {
+        feedback.textContent = idle ? message : '';
+        feedback.hidden = !feedback.textContent;
+      }
+      if (idle) {
+        frame?.style.removeProperty('min-block-size');
+        if (input && send) grow();
+      }
+    } finally {
+      syncing = false;
     }
   }
 
@@ -163,7 +198,7 @@ export function mountVoiceComposer(form, submit, options = {}) {
     state('sending', voice ? messages.processing : messages.sending);
     cancel.focus();
     try {
-      await submit(body, type, controller.signal, {
+      await activeSubmit(body, type, controller.signal, {
         setDraft(text, insert = false) {
           if (insert) insertDraft(text);
         },
@@ -453,7 +488,7 @@ export function mountVoiceComposer(form, submit, options = {}) {
       let settled = false;
       let partial = '';
       let doneHandled = false;
-      const ws = new WebSocket(streamWsUrl(options.streamEndpoint));
+      const ws = new WebSocket(streamWsUrl(activeOptions.streamEndpoint));
       ws.binaryType = 'arraybuffer';
       session.ws = ws;
 
@@ -477,14 +512,14 @@ export function mountVoiceComposer(form, submit, options = {}) {
           focusMic();
           return;
         }
-        if (options.dictate) {
+        if (activeOptions.dictate) {
           state('idle');
           insertDraft(transcript);
-          options.onDictated?.(transcript);
+          activeOptions.onDictated?.(transcript);
           input.focus();
           return;
         }
-        options.onInstantTranscript?.(transcript);
+        activeOptions.onInstantTranscript?.(transcript);
         await sendValue(JSON.stringify({question: transcript}), 'application/json');
       };
 
@@ -589,64 +624,163 @@ export function mountVoiceComposer(form, submit, options = {}) {
     }
   }
 
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    const text = input.value.trim();
-    if (phase === 'idle' && text) sendValue(JSON.stringify({question: text}), 'application/json');
-  });
-  form.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && (phase !== 'idle' || press)) {
-      event.preventDefault();
-      event.stopPropagation();
-      abort(true);
+  function settlePress(event, discarded) {
+    if (press?.id !== event.pointerId) return;
+    const held = press.held;
+    clearTimeout(press.timer);
+    press = undefined;
+    if (!held) return;
+    suppressClick = true;
+    if (current?.held && !discarded && phase === 'recording') stop(current);
+    else if (current?.held) abort(true);
+  }
+
+  function bindChildListeners() {
+    if (cancel && !boundElements.has(cancel)) {
+      boundElements.add(cancel);
+      cancel.addEventListener('click', () => abort(true));
     }
-    if (event.isComposing || event.key !== 'Enter' || event.shiftKey) return;
-    if (phase === 'recording' && event.target === mic) {
-      event.preventDefault();
-      if (current) stop(current);
-    } else if (phase === 'idle' && event.target === input) {
-      event.preventDefault();
-      if (!send.disabled) form.requestSubmit();
+    if (input && !boundElements.has(input)) {
+      boundElements.add(input);
+      input.addEventListener('input', grow);
     }
-  });
-  cancel.addEventListener('click', () => abort(true));
-  input.addEventListener('input', grow);
-  window.addEventListener('resize', grow);
-  window.addEventListener('pagehide', () => abort(false));
-  if (canRecord) {
-    mic.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || !event.isPrimary || phase !== 'idle') return;
-      suppressClick = false;
-      const pending = {id: event.pointerId, held: false};
-      press = pending;
-      mic.setPointerCapture(event.pointerId);
-      pending.timer = setTimeout(() => {
-        if (press !== pending) return;
-        pending.held = true;
-        start(true);
-      }, HOLD_MS);
-    });
-    function settlePress(event, discarded) {
-      if (press?.id !== event.pointerId) return;
-      const held = press.held;
-      clearTimeout(press.timer);
-      press = undefined;
-      if (!held) return;
-      suppressClick = true;
-      if (current?.held && !discarded && phase === 'recording') stop(current);
-      else if (current?.held) abort(true);
-    }
-    mic.addEventListener('pointerup', event => settlePress(event, false));
-    mic.addEventListener('pointercancel', event => settlePress(event, true));
-    mic.addEventListener('lostpointercapture', event => settlePress(event, true));
-    mic.addEventListener('click', event => {
-      if (suppressClick && event.detail) {
+    if (canRecord && mic && !boundElements.has(mic)) {
+      boundElements.add(mic);
+      mic.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || !event.isPrimary || phase !== 'idle') return;
         suppressClick = false;
+        const pending = {id: event.pointerId, held: false};
+        press = pending;
+        mic.setPointerCapture(event.pointerId);
+        pending.timer = setTimeout(() => {
+          if (press !== pending) return;
+          pending.held = true;
+          start(true);
+        }, HOLD_MS);
+      });
+      mic.addEventListener('pointerup', event => settlePress(event, false));
+      mic.addEventListener('pointercancel', event => settlePress(event, true));
+      mic.addEventListener('lostpointercapture', event => settlePress(event, true));
+      mic.addEventListener('click', event => {
+        if (suppressClick && event.detail) {
+          suppressClick = false;
+          return;
+        }
+        if (phase === 'idle') start();
+        else if (phase === 'recording' && current) stop(current);
+      });
+    }
+  }
+
+  function destroy() {
+    lifecycle.abort();
+    micObserver?.disconnect();
+    micObserver = undefined;
+    observedMic = undefined;
+    if (current) stop(current, true);
+    if (request) request.abort();
+    mountedForms.delete(form);
+  }
+
+  function observeMic() {
+    if (observedMic === mic) return;
+    micObserver?.disconnect();
+    observedMic = mic;
+    if (!mic || typeof MutationObserver === 'undefined') return;
+    micObserver = new MutationObserver(() => {
+      if (syncing) return;
+      if (!form.isConnected) {
+        destroy();
         return;
       }
-      if (phase === 'idle') start();
-      else if (phase === 'recording' && current) stop(current);
+      const expectedHidden = !canRecord || (phase !== 'idle' && phase !== 'recording' && phase !== 'permission');
+      if (mic.hidden !== expectedHidden || form.dataset.state !== phase) {
+        const msg = phase === 'idle' ? (find('feedback')?.textContent || '') : (find('message')?.textContent || lastMessage);
+        state(phase, msg);
+      }
+    });
+    micObserver.observe(mic, {attributes: true, attributeFilter: ['hidden']});
+  }
+
+  function refreshDom() {
+    input = find('input');
+    frame = form.querySelector('.voice-composer-frame');
+    mic = find('mic');
+    send = find('send');
+    cancel = find('cancel');
+    busy = find('busy');
+    clock = find('clock');
+    wave = find('wave');
+    liveText = find('live-text');
+    messages = form.dataset;
+    canRecord = Boolean(
+      mic &&
+      navigator.mediaDevices?.getUserMedia &&
+      (window.MediaRecorder || window.AudioContext || window.webkitAudioContext)
+    );
+    canStream = Boolean(
+      activeOptions.streamEndpoint &&
+      window.WebSocket &&
+      (window.AudioContext || window.webkitAudioContext)
+    );
+    bindChildListeners();
+    observeMic();
+  }
+
+  if (!boundElements.has(form)) {
+    boundElements.add(form);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const text = input?.value.trim() || '';
+      if (phase === 'idle' && text) sendValue(JSON.stringify({question: text}), 'application/json');
+    });
+    form.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && (phase !== 'idle' || press)) {
+        event.preventDefault();
+        event.stopPropagation();
+        abort(true);
+      }
+      if (event.isComposing || event.key !== 'Enter' || event.shiftKey) return;
+      if (phase === 'recording' && event.target === mic) {
+        event.preventDefault();
+        if (current) stop(current);
+      } else if (phase === 'idle' && event.target === input) {
+        event.preventDefault();
+        if (send && !send.disabled) form.requestSubmit();
+      }
     });
   }
+
+  window.addEventListener('resize', () => {
+    if (!form.isConnected) {
+      destroy();
+      return;
+    }
+    if (input && send) grow();
+  }, {signal: lifecycle.signal});
+  window.addEventListener('pagehide', () => abort(false), {signal: lifecycle.signal});
+
+  const api = {
+    sync() {
+      if (!form.isConnected) {
+        destroy();
+        return;
+      }
+      refreshDom();
+      const msg = phase === 'idle' ? (find('feedback')?.textContent || '') : (find('message')?.textContent || lastMessage);
+      state(phase, msg);
+    },
+    update(nextSubmit, nextOptions = {}) {
+      activeSubmit = nextSubmit;
+      activeOptions = nextOptions;
+      api.sync();
+    },
+    abort,
+    destroy,
+  };
+
+  mountedForms.set(form, api);
+  refreshDom();
   state('idle');
+  return api;
 }

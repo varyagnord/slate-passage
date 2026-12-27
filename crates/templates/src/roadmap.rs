@@ -43,6 +43,18 @@ pub struct Program50SlotRow {
     pub stage_label: String,
     pub current_fee_pct: String,
     pub referral_cap_pct: String,
+    pub promo_zero_summary: String,
+    pub direct_traffic_pct: String,
+    pub promo_zero_scope: String,
+    pub promo_zero_sales_limit: i32,
+    pub promo_zero_gmv_cap_rub: i64,
+    pub promo_zero_days: i32,
+    pub stage1_fee_input: String,
+    pub stage1_days: i32,
+    pub stage2_fee_input: String,
+    pub stage2_days: i32,
+    pub direct_override_pct: String,
+    pub referral_cap_input: String,
     pub stage1_ends: String,
     pub stage2_ends: String,
     pub paid_orders: i64,
@@ -63,6 +75,7 @@ pub struct TestChannelRunRow {
 #[derive(Template)]
 #[template(path = "admin_program50.html")]
 pub struct AdminProgram50Template {
+    pub direct_default_pct: String,
     pub used_slots: i64,
     pub remaining_slots: i64,
     pub slots: Vec<Program50SlotRow>,
@@ -128,6 +141,7 @@ pub struct DemandTopicRow {
     pub topic: String,
     pub unique_sessions: i64,
     pub watchers: i64,
+    pub notified: i64,
     pub oc_version_hint: String,
 }
 

@@ -5,7 +5,7 @@
 <main class="lab">
   <nav><a href="/seller/modules">← Мои модули</a></nav>
   <h1>Лаборатория модулей</h1>
-  <p>Проверяем установку и обновление на отдельных копиях магазина. Тестовые данные удаляются после каждого запуска.</p>
+  <p>Проверяем установку, логи PHP/OCMOD, витрину и удаление в изолированной офлайн-песочнице RED без доступа во внешнюю сеть. Тестовые данные уничтожаются после каждого запуска.</p>
   {% if reviews.is_empty() %}
   <article><h2>Подготовьте первую версию</h2><p>Передайте оба архива и инструкции через API пакета. Здесь появятся результаты, снимки экранов и черновик справки.</p></article>
   {% endif %}
@@ -16,6 +16,8 @@
       <strong data-phase="{{ item.phase }}">{{ item.status }}</strong>
     </header>
     <p>{{ item.summary }}</p>
+    <p><small><strong>Профиль:</strong> {{ item.evidence_tier_label }} · {{ item.network_isolation_label }}</small></p>
+    {% if !item.outbound_warning.is_empty() %}<p><strong>Внимание:</strong> {{ item.outbound_warning }}</p>{% endif %}
     <section><h3>Проверка магазинов</h3>
       {% if item.runs.is_empty() %}<p>Протоколов пока нет. <a href="/seller/lab">Обновить</a></p>{% endif %}
       <ul>{% for run in item.runs %}<li>{{ run }}</li>{% endfor %}</ul>

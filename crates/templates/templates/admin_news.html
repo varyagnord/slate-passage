@@ -8,7 +8,7 @@
     <a href="/admin/news" class="admin-link">Новая новость</a>
     {% for item in items %}
     <a href="/admin/news?id={{ item.id }}" class="block rounded p-2 hover:bg-blue-50">
-      {{ item.title }}<small class="block text-slate-600">{% if item.date.is_empty() %}Черновик{% else %}{{ item.date }}{% endif %}</small>
+      {{ item.title }}<small class="block text-(--muted)">{% if item.date.is_empty() %}Черновик{% else %}{{ item.date }}{% endif %}</small>
     </a>
     {% endfor %}
   </aside>
@@ -22,8 +22,8 @@
       {% let media_action = "/admin/media/upload" %}
       {% let media_insert = "news-markdown" %}
       {% include "media_uploader.html" %}
-      <fieldset class="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-        <legend class="px-1 text-sm font-semibold text-slate-800">Автопубликация и лента Дзен RSS 2.0</legend>
+      <fieldset class="rounded-lg border border-(--border) bg-(--surface-warm)/70 p-4 space-y-3">
+        <legend class="px-1 text-sm font-semibold text-(--ink-secondary)">Автопубликация и лента Дзен RSS 2.0</legend>
         <div class="grid gap-3 sm:grid-cols-3">
           <label class="flex items-center gap-2 text-sm">
             <input type="checkbox" name="publish_tg" value="1"{% if selected.publish_tg %} checked{% endif %}>
@@ -53,9 +53,9 @@
             <input name="tags_csv" value="{{ selected.tags_csv }}" maxlength="240" placeholder="OpenCart, релиз, оплата" class="field-input mt-1">
           </label>
         </div>
-        <p class="text-xs text-slate-600">
+        <p class="text-xs text-(--muted)">
           Каналы, тихие часы, UTM-шаблоны и мониторинг доставки настраиваются в разделе
-          <a href="/admin/autopublish" class="font-medium text-blue-700 underline">Автопубликатор (TG / MAX / Дзен)</a>.
+          <a href="/admin/autopublish" class="font-medium text-(--accent) underline">Автопубликатор (TG / MAX / Дзен)</a>.
         </p>
       </fieldset>
       <div class="flex flex-wrap gap-3">
@@ -66,7 +66,7 @@
     </form>
     {% if !selected.id.is_empty() %}
     <article id="preview" class="surface">
-      <p class="mb-2 text-sm text-slate-600">Предпросмотр сохранённого текста</p>
+      <p class="mb-2 text-sm text-(--muted)">Предпросмотр сохранённого текста</p>
       <h2 class="text-2xl font-bold">{{ selected.title }}</h2>
       <p class="my-3">{{ selected.excerpt }}</p>
       <div class="prose-content">{{ selected.content_html|safe }}</div>

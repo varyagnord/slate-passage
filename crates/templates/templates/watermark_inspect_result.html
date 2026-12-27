@@ -1,0 +1,127 @@
+{% if !error_message.is_empty() %}
+<div class="wm-card wm-card-err" role="alert">
+  <div class="wm-head">
+    <div>
+      <span class="wm-badge wm-badge-err">Ошибка проверки</span>
+      <h3 class="wm-title">Не удалось проверить архив</h3>
+    </div>
+  </div>
+  <p class="wm-sub">{{ error_message }}</p>
+</div>
+{% else %}
+<div class="wm-card {% if found && matched_via == "opaque_token" %}wm-card-hit{% else if found %}wm-card-warn{% else %}wm-card-miss{% endif %}" role="status" aria-live="polite">
+  <div class="wm-head">
+    <div class="min-w-0">
+      <div class="wm-badges">
+        {% if found && matched_via == "opaque_token" %}
+        <span class="wm-badge wm-badge-hit">Источник слива установлен</span>
+        {% else if found %}
+        <span class="wm-badge wm-badge-warn">Совпадение по Tardos-коду (слои 1 и 4 очищены)</span>
+        {% else %}
+        <span class="wm-badge wm-badge-miss">Водяные знаки не обнаружены</span>
+        {% endif %}
+        <span class="wm-file-chip">{{ filename }}</span>
+      </div>
+      <h3 class="wm-title">
+        {% if found %}
+        Атрибуция подтверждена с уверенностью {{ confidence_pct }}%
+        {% else %}
+        В этом архиве нет меток площадки
+        {% endif %}
+      </h3>
+    </div>
+    <div class="wm-score-box" aria-label="Уверенность атрибуции {{ confidence_pct }}%">
+      <div class="wm-score-num">{{ confidence_pct }}%</div>
+      <div class="wm-score-label">уверенность</div>
+    </div>
+  </div>
+
+  <progress class="wm-progress {% if confidence_pct >= 90 %}wm-progress-hit{% else if confidence_pct > 0 %}wm-progress-warn{% else %}wm-progress-miss{% endif %}" value="{{ confidence_pct }}" max="100" aria-label="Уверенность атрибуции {{ confidence_pct }}%">{{ confidence_pct }}%</progress>
+
+  {% if found %}
+  <dl class="wm-attr-grid">
+    <div class="wm-attr-item">
+      <dt>Покупатель</dt>
+      <dd><strong>{{ buyer_name }}</strong><span class="wm-mono-sub">{{ buyer_id }}</span></dd>
+    </div>
+    <div class="wm-attr-item">
+      <dt>Заказ</dt>
+      <dd><code class="wm-code">{% if order_id.is_empty() %}Прямая выдача{% else %}{{ order_id }}{% endif %}</code></dd>
+    </div>
+    {% if is_admin_global && !module_title.is_empty() %}
+    <div class="wm-attr-item">
+      <dt>Модуль</dt>
+      <dd>
+        {% if !module_slug.is_empty() %}
+        <a class="text-(--accent) underline font-semibold" href="/modules/{{ module_slug }}">{{ module_title }}</a>
+        {% else %}
+        <strong>{{ module_title }}</strong>
+        {% endif %}
+      </dd>
+    </div>
+    {% endif %}
+    <div class="wm-attr-item">
+      <dt>Версия и дата выдачи</dt>
+      <dd><strong>v{{ version }}</strong>{% if !issued_at.is_empty() %} · {{ issued_at }} мск{% endif %}</dd>
+    </div>
+    <div class="wm-attr-item">
+      <dt>Способ распознавания</dt>
+      <dd>{% if matched_via == "opaque_token" %}Точная расшифровка AES-256-GCM токена{% else %}Анти-сговор Tardos-код (расстояние Хэмминга){% endif %}</dd>
+    </div>
+  </dl>
+  {% else %}
+  <p class="wm-sub">
+    Возможные причины: архив был скачан до включения маркировки, это оригинальный файл автора, бесплатная сборка или архив относится к другому модулю.
+  </p>
+  {% endif %}
+
+  <div class="wm-layers-grid">
+    <div class="wm-layer {% if layer1_extra %}wm-layer-ok{% else %}wm-layer-no{% endif %}">
+      <div class="wm-layer-top">
+        <span class="wm-layer-num">Слой 1</span>
+        <span class="wm-layer-state">{% if layer1_extra %}Найден{% else %}Нет{% endif %}</span>
+      </div>
+      <div class="wm-layer-name">ZIP Extra Field <code>0x4D43</code></div>
+      <div class="wm-layer-desc">Зашифрованный AES-256-GCM токен в Central Directory</div>
+    </div>
+
+    <div class="wm-layer {% if layer2_lehmer %}wm-layer-ok{% else %}wm-layer-no{% endif %}">
+      <div class="wm-layer-top">
+        <span class="wm-layer-num">Слой 2</span>
+        <span class="wm-layer-state">{% if layer2_lehmer %}Подтверждён{% else %}Нет{% endif %}</span>
+      </div>
+      <div class="wm-layer-name">Перестановка Лемера</div>
+      <div class="wm-layer-desc">Уникальный порядок файлов в каталоге ZIP без изменения байтов кода</div>
+    </div>
+
+    <div class="wm-layer {% if layer3_tardos %}wm-layer-ok{% else %}wm-layer-no{% endif %}">
+      <div class="wm-layer-top">
+        <span class="wm-layer-num">Слой 3</span>
+        <span class="wm-layer-state">{% if layer3_tardos %}Найден{% else %}Нет{% endif %}</span>
+      </div>
+      <div class="wm-layer-name">Tardos-код (DOS mtime)</div>
+      <div class="wm-layer-desc">64-битная метка против сговора в младших битах времени файлов</div>
+    </div>
+
+    <div class="wm-layer {% if layer4_xml_eocd %}wm-layer-ok{% else %}wm-layer-no{% endif %}">
+      <div class="wm-layer-top">
+        <span class="wm-layer-num">Слой 4</span>
+        <span class="wm-layer-state">{% if layer4_xml_only && layer4_eocd_only %}XML + EOCD{% else if layer4_xml_only %}install.xml{% else if layer4_eocd_only %}EOCD{% else %}Нет{% endif %}</span>
+      </div>
+      <div class="wm-layer-name"><code>install.xml</code> + EOCD</div>
+      <div class="wm-layer-desc">Переживает полную перепаковку <code>unzip &amp;&amp; zip -r</code>, не трогая PHP</div>
+    </div>
+  </div>
+
+  <details class="wm-tech">
+    <summary>Технический отпечаток проверки</summary>
+    <dl class="wm-tech-list">
+      <div><dt>SHA-256 файла:</dt><dd><code>{{ uploaded_sha256 }}</code></dd></div>
+      {% if !issue_id.is_empty() %}<div><dt>ID записи выдачи:</dt><dd><code>{{ issue_id }}</code></dd></div>{% endif %}
+      {% if !detected_token_hex.is_empty() %}<div><dt>Токен выдачи:</dt><dd><code>{{ detected_token_hex }}</code></dd></div>{% endif %}
+      <div><dt>Извлечённые DOS-биты:</dt><dd><code>{{ extracted_dos_bits_hex }}</code></dd></div>
+      <div><dt>Сигнатура порядка файлов:</dt><dd><code>{{ extracted_order_signature_hex }}</code></dd></div>
+    </dl>
+  </details>
+</div>
+{% endif %}

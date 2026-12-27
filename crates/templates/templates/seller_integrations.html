@@ -128,7 +128,7 @@
       <input type="hidden" name="action" value="license_settings">
       <label><input type="checkbox" name="builtin" {% if config.builtin %}checked{% endif %}> {{ "Выдавать лицензию на каждую купленную копию"|tr }}</label>
       <label><input type="checkbox" name="deferred" {% if config.deferred %}checked{% endif %}> {{ "Разрешить покупателю указать домен после оплаты"|tr }}</label>
-      <label><input type="checkbox" name="watermark" {% if config.watermark %}checked{% endif %}> {{ "Маркировать платные архивы при скачивании"|tr }}</label>
+      <label><input type="checkbox" name="watermark" {% if config.watermark || watermark_global_enforced %}checked{% endif %} {% if !watermark_key_ready %}disabled{% endif %}> {{ "Маркировать платные архивы при скачивании"|tr }} <span class="text-xs text-(--muted)">(работает для любых платных модулей, даже без сервера лицензий Ed25519{% if watermark_global_enforced %} · сейчас включено глобально для всего каталога{% endif %})</span></label>
       <p class="text-(--muted)">{{ "Условия выдачи лицензий применяются к новым заказам. Для проверки ключа в магазине подключите PHP SDK."|tr }}</p>
       <button type="submit" class="primary-button justify-self-start">{{ "Сохранить настройки лицензирования"|tr }}</button>
     </form>
@@ -173,7 +173,7 @@
       </div>
       {% if !plan.description.is_empty() %}<p class="text-xs text-(--ink-secondary)">{{ plan.description }}</p>{% endif %}
       {% if plan.lines.is_empty() %}<p class="text-xs text-amber-800">Уточните стоимость поддержки перед использованием тарифа.</p>{% endif %}
-      <div class="space-y-1 border-t border-slate-100 pt-2">
+      <div class="space-y-1 border-t border-(--border) pt-2">
         {% for line in plan.lines %}<p class="text-xs text-(--ink-secondary)">{{ line }}</p>{% endfor %}
       </div>
     </article>
@@ -258,17 +258,71 @@
     </form>
   </section>
 
-  <section id="watermark" class="surface mt-4 scroll-mt-24 space-y-3">
-    <h2 class="text-xl font-bold">4-слойный криминалистический инспектор слитых архивов</h2>
+  <section id="watermark" class="surface mt-4 scroll-mt-24 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="text-xl font-bold">4-слойная защита архивов и инспектор сливов</h2>
+      {% if watermark_key_ready && (config.watermark || watermark_global_enforced) %}
+      <span class="wm-badge wm-badge-hit">Маркировка активна{% if watermark_global_enforced %} (глобально){% endif %}</span>
+      {% else if watermark_key_ready %}
+      <span class="wm-badge wm-badge-warn">Маркировка выключена для модуля</span>
+      {% else %}
+      <span class="wm-badge wm-badge-miss">Ожидает активации ключа администратором</span>
+      {% endif %}
+    </div>
     <p class="text-sm text-(--muted)">
-      Каждое скачивание платного архива <code>.ocmod.zip</code> в реальном времени (&lt; 10 мс) получает 4 независимых zero-PII слоя маркировки: ZIP Extra Field <code>0x4D43</code> (AES-256-GCM), перестановку Central Directory по коду Лемера, 64-битный Tardos-код в младших битах DOS mtime и AST-безопасную метку в <code>install.xml</code> + EOCD. Загрузите подозрительный слитый ZIP до 32 МиБ для атрибуции заказа:
+      Работает для <strong>любых платных модулей</strong> (даже без подключения к серверу лицензий Ed25519). Каждое скачивание <code>.zip</code> в реальном времени (&lt; 10 мс) получает 4 независимых zero-PII слоя: ZIP Extra Field <code>0x4D43</code> (AES-256-GCM), перестановку Лемера, 64-битный Tardos-код в DOS mtime и метку в <code>install.xml</code> + EOCD. Загрузите подозрительный слитый ZIP до 32 МиБ — результат появится прямо здесь:
     </p>
-    <form method="post" action="/seller/modules/{{ module }}/watermark-inspect" enctype="multipart/form-data" class="flex flex-wrap items-end gap-3">
-      <label class="block text-sm">Подозрительный .zip архив (до 32 МиБ)
+    <form method="post"
+          action="/seller/modules/{{ module }}/watermark-inspect"
+          hx-post="/seller/modules/{{ module }}/watermark-inspect"
+          hx-encoding="multipart/form-data"
+          hx-target="#watermark-inspect-result"
+          hx-swap="innerMorph transition:true"
+          hx-sync="this:drop"
+          hx-indicator="#seller-wm-spinner"
+          hx-disable="find button[type=submit]"
+          enctype="multipart/form-data"
+          class="flex flex-wrap items-end gap-3">
+      <label class="block text-sm flex-1 min-w-64">Подозрительный .zip архив (до 32 МиБ)
         <input class="field-input mt-1" type="file" name="archive" accept=".zip,application/zip" required>
       </label>
-      <button type="submit" class="secondary-button">Проверить 4 слоя водяного знака</button>
+      <button type="submit" class="primary-button">Проверить 4 слоя водяного знака</button>
+      <span id="seller-wm-spinner" class="htmx-indicator text-xs text-(--muted)">Проверяем архив и 4 слоя меток…</span>
     </form>
+
+    <div id="watermark-inspect-result"></div>
+
+    {% if !forensic_checks.is_empty() %}
+    <div class="border-t border-(--border) pt-4 space-y-2">
+      <h3 class="text-sm font-semibold">Последние проверки этого модуля</h3>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead class="border-b border-(--border) text-(--muted)">
+            <tr>
+              <th class="py-2 pr-3">Дата (мск)</th>
+              <th class="py-2 pr-3">Файл</th>
+              <th class="py-2 pr-3">Уверенность</th>
+              <th class="py-2 pr-3">Покупатель / Заказ</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-(--border)">
+            {% for c in forensic_checks %}
+            <tr>
+              <td class="py-2 pr-3 whitespace-nowrap">{{ c.checked_at }}</td>
+              <td class="py-2 pr-3 font-mono">{{ c.filename }}</td>
+              <td class="py-2 pr-3 whitespace-nowrap">
+                {% if c.confidence_pct >= 90 %}<span class="wm-badge wm-badge-hit">{{ c.confidence_pct }}% ({{ c.channels_count }} сл.)</span>
+                {% else if c.confidence_pct > 0 %}<span class="wm-badge wm-badge-warn">{{ c.confidence_pct }}% ({{ c.channels_count }} сл.)</span>
+                {% else %}<span class="wm-badge wm-badge-miss">Не найден</span>{% endif %}
+              </td>
+              <td class="py-2 pr-3">{% if c.buyer_name.is_empty() %}—{% else %}<strong>{{ c.buyer_name }}</strong>{% if !c.version.is_empty() %} · v{{ c.version }}{% endif %}{% if !c.order_id.is_empty() %} · <code>{{ c.order_id }}</code>{% endif %}{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
   </section>
 
   <section id="help" class="surface mt-4 scroll-mt-24">
@@ -287,8 +341,98 @@ if ($event['type'] === 'order.paid') {
     header('Content-Type: application/json');
     echo \MiroOpenCart\Webhook::message('Activation key: EXAMPLE');
 }</code></pre>
-    <p class="mt-4">{{ text.guide_api }}</p>
-    <pre class="mt-3 overflow-x-auto rounded-md bg-(--surface-subtle) p-3 text-xs"><code>{{ command }}</code></pre>
+    <div class="mt-6 border-t border-(--border) pt-5">
+      <h3 class="text-base font-bold">API продавца: карточка, галерея и релизы</h3>
+      <p class="mt-2 text-sm text-(--muted)">{{ text.guide_api }}</p>
+      <div class="mt-3 overflow-x-auto rounded-md border border-(--border)">
+        <table class="w-full text-left text-xs">
+          <thead class="border-b border-(--border) bg-(--surface-subtle) text-(--muted)">
+            <tr>
+              <th class="px-3 py-2 font-semibold">Метод</th>
+              <th class="px-3 py-2 font-semibold">Путь от <code>/api/v1/seller/modules/{{ module }}</code></th>
+              <th class="px-3 py-2 font-semibold">Право токена</th>
+              <th class="px-3 py-2 font-semibold">Назначение</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-(--border)">
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">GET</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/</td>
+              <td class="px-3 py-2 whitespace-nowrap">Любой</td>
+              <td class="px-3 py-2">Карточка модуля, SEO, <code>changelog_md</code>, <code>gallery_count</code>, <code>card_cover</code> и <code>ETag</code></td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">PATCH</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/</td>
+              <td class="px-3 py-2 whitespace-nowrap"><code>edit</code></td>
+              <td class="px-3 py-2">Обновление полей карточки, цены, видео, <code>changelog_md</code>, <code>search_title</code>, <code>search_description</code></td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">GET</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/gallery</td>
+              <td class="px-3 py-2 whitespace-nowrap">Любой</td>
+              <td class="px-3 py-2">Список всех скриншотов (<code>id</code>, <code>url</code>, <code>alt</code>, <code>position</code>, <code>crop</code>), <code>card_cover</code>, видео и лимитов</td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">POST</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/gallery/images</td>
+              <td class="px-3 py-2 whitespace-nowrap"><code>edit</code></td>
+              <td class="px-3 py-2">Загрузка скриншота (<code>multipart/form-data</code> или <code>image/*</code>, до 20 МиБ) с <code>alt</code>, <code>position</code>, <code>crop</code>, <code>set_as_cover</code></td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">PATCH</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/gallery/images/{media_id}</td>
+              <td class="px-3 py-2 whitespace-nowrap"><code>edit</code></td>
+              <td class="px-3 py-2">Изменение подписи <code>alt</code>, кадрирования <code>crop</code>, позиции <code>position</code> или обложки <code>set_as_cover</code></td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">DELETE</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/gallery/images/{media_id}</td>
+              <td class="px-3 py-2 whitespace-nowrap"><code>edit</code></td>
+              <td class="px-3 py-2">Удаление скриншота из галереи (с автоматическим сбросом обложки, если она указывала на него)</td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">PUT</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/gallery</td>
+              <td class="px-3 py-2 whitespace-nowrap"><code>edit</code></td>
+              <td class="px-3 py-2">Атомарная синхронизация всей галереи: порядок <code>images</code>, <code>card_cover</code>, <code>videos</code> и <code>featured_video</code></td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">PUT / DELETE</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/gallery/cover</td>
+              <td class="px-3 py-2 whitespace-nowrap"><code>edit</code></td>
+              <td class="px-3 py-2">Назначить отдельную обложку карточки (<code>media_id</code> или <code>url</code>) либо сбросить её на первый скриншот</td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">GET</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/releases</td>
+              <td class="px-3 py-2 whitespace-nowrap">Любой</td>
+              <td class="px-3 py-2">Список релизов (статусы проверки, <code>is_current</code>, файлы и SHA-256)</td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">POST</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/releases</td>
+              <td class="px-3 py-2 whitespace-nowrap"><code>releases</code></td>
+              <td class="px-3 py-2">Загрузка архива релиза (<code>version</code>, <code>label</code>, <code>file</code> и опционально <code>changes</code>)</td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">POST</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/releases/{release_id}/activate</td>
+              <td class="px-3 py-2 whitespace-nowrap"><code>releases</code></td>
+              <td class="px-3 py-2">Переключить активную версию на любой одобренный релиз (откат или промоушен из CI/CD)</td>
+            </tr>
+            <tr>
+              <td class="px-3 py-2 font-mono font-semibold whitespace-nowrap">POST</td>
+              <td class="px-3 py-2 font-mono whitespace-nowrap">/purchases/{item}/messages</td>
+              <td class="px-3 py-2 whitespace-nowrap"><code>messages</code></td>
+              <td class="px-3 py-2">Отправка личного сообщения покупателю по оплаченной позиции</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="mt-3 text-xs text-(--muted)">Ограничения галереи: до 12 изображений (до 20 МиБ на файл, автоматическая конвертация в AVIF/WebP), до 12 видеообзоров, подписи до 160 символов. Изменяющие запросы требуют заголовки <code>If-Match</code> и <code>Idempotency-Key</code>.</p>
+      <pre class="mt-3 overflow-x-auto rounded-md bg-(--surface-subtle) p-3 text-xs"><code>{{ command }}</code></pre>
+    </div>
   </section>
 </div>
 <script src="{{ "/static/js/integration-view.js"|asset }}" defer></script>

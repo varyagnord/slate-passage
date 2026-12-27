@@ -8,12 +8,12 @@
   <header class="flex flex-wrap items-start justify-between gap-4">
     <div>
       <h1 class="text-2xl font-bold">ИИ-редакция новостей и номинаций</h1>
-      <p class="mt-1 text-sm text-slate-600">
+      <p class="mt-1 text-sm text-(--muted)">
         Автоподготовка черновиков по фактам из PostgreSQL 19 (топ продаж, прорыв недели, автор месяца, горячие темы форума) с отправкой карточки на согласование в MAX и живой синхронизацией по WebSocket.
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
-      <span class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700" data-editorial-ws-state>MAX Live WebSocket…</span>
+      <span class="rounded-md border border-(--border) bg-white px-3 py-1.5 text-xs font-medium text-(--ink-secondary)" data-editorial-ws-state>MAX Live WebSocket…</span>
       <a href="/admin/autopublish" class="admin-link">Автопубликатор (TG / MAX / Дзен)</a>
       <a href="/admin/news" class="admin-link">Новости сайта</a>
     </div>
@@ -34,7 +34,7 @@
           hx-swap="outerMorph transition:true"
           hx-disable="find button"
           class="grid gap-3 sm:grid-cols-3 items-end">
-      <label class="block text-xs font-medium text-slate-700">
+      <label class="block text-xs font-medium text-(--ink-secondary)">
         Номинация / повод
         <select name="nomination_kind" class="field-input mt-1" required>
           <option value="top_sales_weekly">Топ продаж недели</option>
@@ -45,13 +45,13 @@
           <option value="forum_hot_topic">Горячая тема форума</option>
         </select>
       </label>
-      <label class="block text-xs font-medium text-slate-700">
+      <label class="block text-xs font-medium text-(--ink-secondary)">
         Период (опционально, например 2026-W50)
         <input type="text" name="period_key" maxlength="32" placeholder="Авто по текущей неделе" class="field-input mt-1">
       </label>
       <button type="submit" class="primary-button">Сгенерировать и отправить в MAX</button>
     </form>
-    <p class="text-xs text-slate-500">
+    <p class="text-xs text-(--muted)">
       Генератор собирает подтверждённые цифры из PostgreSQL 19, проверяет все ссылки <code>/module/&lt;slug&gt;</code>, сохраняет черновик со статусом <code>draft</code> и отправляет админу в MAX карточку с inline-кнопками.
     </p>
   </section>
@@ -69,7 +69,7 @@
     </div>
 
     {% if drafts.is_empty() %}
-    <div class="surface text-sm text-slate-600">
+    <div class="surface text-sm text-(--muted)">
       Активных ИИ-черновиков пока нет. Нажмите «Сгенерировать и отправить в MAX» выше или дождитесь планового расписания.
     </div>
     {% else %}
@@ -78,8 +78,8 @@
       <article class="surface space-y-3" data-draft-id="{{ d.id }}">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="space-y-1 min-w-0">
-            <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-              <span class="font-semibold text-slate-900">{{ d.nomination_label }}</span>
+            <div class="flex flex-wrap items-center gap-2 text-xs text-(--muted)">
+              <span class="font-semibold text-(--ink)">{{ d.nomination_label }}</span>
               <span>· {{ d.period_key }}</span>
               <span class="font-mono">v{{ d.draft_version }}</span>
               <span class="rounded border px-2 py-0.5 font-medium {% if d.status == "published" %}border-emerald-200 bg-emerald-50 text-emerald-800{% else if d.status == "scheduled" %}border-blue-200 bg-blue-50 text-blue-800{% else %}border-amber-200 bg-amber-50 text-amber-900{% endif %}">
@@ -92,13 +92,13 @@
               <span>· {{ d.decided_via }}</span>
               {% endif %}
             </div>
-            <h3 class="text-base font-bold text-slate-900 break-words">{{ d.title }}</h3>
+            <h3 class="text-base font-bold text-(--ink) break-words">{{ d.title }}</h3>
           </div>
-          <span class="text-xs text-slate-500 whitespace-nowrap">{{ d.created_at }}</span>
+          <span class="text-xs text-(--muted) whitespace-nowrap">{{ d.created_at }}</span>
         </div>
 
         {% if !d.lead.is_empty() %}
-        <p class="text-sm text-slate-700 leading-relaxed">{{ d.lead }}</p>
+        <p class="text-sm text-(--ink-secondary) leading-relaxed">{{ d.lead }}</p>
         {% endif %}
 
         {% if !d.scheduled_for.is_empty() %}
@@ -106,7 +106,7 @@
         {% endif %}
 
         {% if d.status != "published" %}
-        <div class="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3">
+        <div class="flex flex-wrap items-center gap-2 border-t border-(--border) pt-3">
           <form method="post"
                 action="/admin/editorial/{{ d.id }}/decide"
                 hx-post="/admin/editorial/{{ d.id }}/decide"

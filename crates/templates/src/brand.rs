@@ -36,6 +36,7 @@ pub const LOOKS: &[(&str, &str)] = &[
     ("look-12", "Шопер"),
     ("docs", "С книгой"),
     ("winter", "Зимняя шапка"),
+    ("newyear", "Новогодний · Колпак и снежинки"),
     ("spring", "С цветами"),
     ("release", "Релиз"),
     ("custom", "Свой логотип"),
@@ -55,11 +56,11 @@ impl Default for Colors {
     fn default() -> Self {
         Self {
             accent: "#1D4ED8".into(),
-            accent_warm: "#FACC15".into(),
+            accent_warm: "#FF5E2B".into(),
             accent_earth: "#22C55E".into(),
             canvas: "#FFFFFF".into(),
-            surface_warm: "#FCFBF9".into(),
-            border: "#E7E5E0".into(),
+            surface_warm: "#FFEDE0".into(),
+            border: "#F0DDD1".into(),
         }
     }
 }
@@ -141,11 +142,11 @@ pub struct Brand {
 impl Default for Brand {
     fn default() -> Self {
         Self {
-            preset: "editorial_classic".into(),
+            preset: "cobalt_peach".into(),
             colors: PRESETS
                 .iter()
-                .find(|p| p.id == "editorial_classic")
-                .expect("classic theme")
+                .find(|p| p.id == "cobalt_peach")
+                .expect("vivid peach theme")
                 .tokens
                 .clone(),
             radius: 14,
@@ -309,4 +310,14 @@ mod logo_sizes {
         b.logo_size = 57;
         assert!(!b.valid());
     }
+}
+
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedBrandLogoView {
+    pub id: String,
+    pub title: String,
+    pub prompt: String,
+    pub media_url: String,
+    pub created_at: String,
 }

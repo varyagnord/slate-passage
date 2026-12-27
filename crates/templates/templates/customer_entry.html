@@ -52,7 +52,7 @@
   <a class="admin-link mt-3" href="{{ ""|locale_prefix }}/auth/login">{{ "Вернуться ко входу"|tr }}</a>
   {% else if mode == "email_confirm" %}
   <h1 class="text-2xl font-bold tracking-tight">{{ "Продолжить вход"|tr }}</h1>
-  <p class="mt-4 break-words text-sm text-slate-700">Email <strong>{{ email }}</strong></p>
+  <p class="mt-4 break-words text-sm text-(--ink-secondary)">Email <strong>{{ email }}</strong></p>
   <form method="post" action="/auth/email-confirm" class="mt-5">
     <input type="hidden" name="token" value="{{ token }}" />
     <button class="primary-button w-full">{{ "Войти"|tr }}</button>
@@ -60,7 +60,7 @@
   <a class="admin-link mt-3" href="{{ ""|locale_prefix }}/auth/login">{{ "Вернуться ко входу"|tr }}</a>
   {% else if mode == "email_expired" %}
   <h1 class="text-2xl font-bold tracking-tight">{{ "Вход без пароля"|tr }}</h1>
-  <p class="mt-3 text-slate-700" role="status">{{ note|tr }}</p>
+  <p class="mt-3 text-(--ink-secondary)" role="status">{{ note|tr }}</p>
   <a class="admin-link mt-3" href="{{ ""|locale_prefix }}/auth/email-login">{{ "Запросить новую ссылку"|tr }}</a>
   {% else if mode == "register" %}
   <h1 class="text-2xl font-bold tracking-tight">{{ "Создать аккаунт"|tr }}</h1>
@@ -72,7 +72,7 @@
     <label class="block text-sm font-medium">Email
       <input class="field-input mt-1.5" name="email" type="email" autocomplete="email" maxlength="254" required />
     </label>
-    <p class="text-sm text-slate-600">{{ "Отправим ссылку для подтверждения адреса и создания пароля."|tr }}</p>
+    <p class="text-sm text-(--muted)">{{ "Отправим ссылку для подтверждения адреса и создания пароля."|tr }}</p>
     <button class="primary-button w-full">{{ "Продолжить"|tr }}</button>
   </form>
   <a class="admin-link mt-3" href="{{ ""|locale_prefix }}/auth/login">{{ "Уже есть аккаунт"|tr }}</a>
@@ -104,7 +104,7 @@
   <script src="{{ "/static/js/password-form.js"|asset }}" defer></script>
   {% else %}
   <h1 class="text-2xl font-bold tracking-tight">{{ "Аккаунт"|tr }}</h1>
-  <p class="mt-3 text-slate-700" role="status">{{ note|tr }}</p>
+  <p class="mt-3 text-(--ink-secondary)" role="status">{{ note|tr }}</p>
   <a class="admin-link mt-3" href="{{ ""|locale_prefix }}/auth/login">{{ "Ко входу"|tr }}</a>
   {% endif %}
 

@@ -109,6 +109,7 @@ pub async fn new(
     let categories = categories(&state).await?;
     Ok(super::visitor::no_store(HtmlTemplate(
         SellerProductTemplate {
+            demand_topic_options: super::ecosystem::DEMAND_TOPICS.iter().map(|s| (*s).to_owned()).collect(),
             specs:super::specs::options(&state,None).await?,
             extra_categories: vec![],
             lang,
@@ -222,7 +223,7 @@ async fn editor(
     } else {
         None
     };
-    let ((volume, promotions, coupons), cats, extra_categories) = tokio::try_join!(
+    let ((volume, promotions, coupons), cats, extra_categories, demand_topics) = tokio::try_join!(
         async { rules(state, id).await.map_err(AppError::from) },
         categories(state),
         async {
@@ -234,9 +235,19 @@ async fn editor(
             .await
             .map_err(AppError::from)
         },
+        async {
+            sqlx::query_scalar::<_, Vec<String>>(
+                "SELECT demand_topics FROM modules WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
     )?;
     Ok(super::visitor::no_store(HtmlTemplate(
         SellerProductTemplate {
+            demand_topic_options: super::ecosystem::DEMAND_TOPICS.iter().map(|s| (*s).to_owned()).collect(),
             specs:super::specs::options(&state,Some(id)).await?,
             lang,
             prefix,
@@ -267,6 +278,7 @@ async fn editor(
                 videos: gallery.as_array().into_iter().flatten().filter(|e| e["type"]=="embed").filter_map(|e| Some((e["source_url"].as_str()?.into(), e["title"].as_str().unwrap_or_default().into(),e["in_gallery"].as_bool().unwrap_or(true)))).collect(),
                 price: rubles(price),
                 category_id: category,
+                demand_topics,
             },
             volume,
             promotions,
@@ -492,6 +504,8 @@ pub struct ProductForm {
     pub(super) changelog_md: Option<String>,
     pub(super) featured: Option<bool>,
     pub(super) test_copy: Option<bool>,
+    #[serde(default)]
+    pub(super) demand_topics: Option<String>,
 }
 
 fn parse_faq(input: &str) -> Result<Json<Faq>, AppError> {
@@ -574,7 +588,7 @@ fn validate(form: &ProductForm) -> Result<ValidProduct<'_>, AppError> {
         Some(url)
     };
     let (marked,description_videos) = crate::services::video_embed::description(&form.content);
-    let content = super::media::clean_editor_html(&marked);
+    let content = super::media::clean_listing_html(&marked);
     if content.trim().is_empty() {
         return Err(AppError::BadRequest("Добавьте описание модуля".into()));
     }
@@ -629,8 +643,45 @@ fn parse_extra_categories(input: &str) -> Result<Vec<Uuid>, AppError> {
 pub(super) async fn update_api(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: Uuid, owner: Uuid, form: &ProductForm,
 ) -> Result<(), AppError> {
+    let search_title = form.search_title.as_deref().map(str::trim);
+    let search_description = form.search_description.as_deref().map(str::trim);
+    if search_title.is_some_and(|s| s.chars().count() > 160)
+        || search_description.is_some_and(|s| s.chars().count() > 400)
+    {
+        return Err(AppError::BadRequest("Сократите поисковый заголовок или описание.".into()));
+    }
     ensure_category(tx,form.category_id).await?;
     update_product(&mut **tx,id,Some(owner),validate(form)?).await?;
+    if let Some(raw_changelog) = form.changelog_md.as_deref() {
+        let clean: String = raw_changelog
+            .replace('\0', "")
+            .trim()
+            .chars()
+            .take(32_000)
+            .collect();
+        sqlx::query("UPDATE modules SET changelog_md=$2, updated_at=now() WHERE id=$1 AND seller_id=$3")
+            .bind(id)
+            .bind(&clean)
+            .bind(owner)
+            .execute(&mut **tx)
+            .await?;
+    }
+    if search_title.is_some() || search_description.is_some() {
+        sqlx::query(
+            "INSERT INTO module_editorial(module_id,lang,search_title,search_description,faq)
+             SELECT id,source_lang,coalesce($2,''),coalesce($3,''),'[]'::jsonb FROM modules WHERE id=$1 AND seller_id=$4
+             ON CONFLICT(module_id,lang) DO UPDATE SET
+               search_title=coalesce($2,module_editorial.search_title),
+               search_description=coalesce($3,module_editorial.search_description),
+               updated_at=now()",
+        )
+        .bind(id)
+        .bind(search_title)
+        .bind(search_description)
+        .bind(owner)
+        .execute(&mut **tx)
+        .await?;
+    }
     sqlx::query("DELETE FROM module_extra_categories WHERE module_id=$1 AND category_id=$2")
         .bind(id).bind(form.category_id).execute(&mut **tx).await?;
     Ok(())
@@ -687,12 +738,14 @@ pub(super) async fn persist(
         update_product(&mut **tx, id, owner_filter, product).await?;
         id
     } else {
+        let env_wm_key = crate::services::archive_watermark::env_master_key().is_some();
         sqlx::query_scalar(
-            "INSERT INTO modules(seller_id,category_id,slug,title,short_summary,description_html,price_kopecks,is_free,status,description_videos,gallery_media)
+            "INSERT INTO modules(seller_id,category_id,slug,title,short_summary,description_html,price_kopecks,is_free,status,description_videos,gallery_media,watermark_enabled)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$7::bigint=0,'draft',$9,
-                CASE WHEN $8::text IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(jsonb_build_object('type','embed','source_url',$8::text,'in_gallery',false)) END)
+                CASE WHEN $8::text IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(jsonb_build_object('type','embed','source_url',$8::text,'in_gallery',false)) END,
+                $7::bigint > 0 AND EXISTS(SELECT 1 FROM site_watermark_settings WHERE id=1 AND default_new_modules AND ($10 OR active_key_enc IS NOT NULL)))
              ON CONFLICT (slug) DO NOTHING RETURNING id",
-        ).bind(actor_id).bind(product.category_id).bind(product.slug).bind(product.title).bind(product.summary).bind(&product.content).bind(product.price).bind(product.video).bind(&product.description_videos)
+        ).bind(actor_id).bind(product.category_id).bind(product.slug).bind(product.title).bind(product.summary).bind(&product.content).bind(product.price).bind(product.video).bind(&product.description_videos).bind(env_wm_key)
         .fetch_optional(&mut **tx).await?.ok_or_else(|| AppError::BadRequest("Этот адрес модуля уже занят".into()))?
     };
     if let Some(values)=form.specs.as_deref(){super::specs::save(tx,id,values).await?;}
@@ -730,6 +783,40 @@ pub(super) async fn persist(
             .bind(owner_filter)
             .execute(&mut **tx)
             .await?;
+        }
+    }
+    if let Some(raw_topics) = form.demand_topics.as_deref() {
+        let mut selected: Vec<String> = Vec::new();
+        for part in raw_topics.split(',') {
+            if let Some(norm) = super::ecosystem::normalize_demand_topic(part) {
+                let s = norm.to_owned();
+                if !selected.contains(&s) {
+                    selected.push(s);
+                }
+                if selected.len() >= 2 {
+                    break;
+                }
+            }
+        }
+        sqlx::query(
+            "UPDATE modules SET demand_topics=$2 WHERE id=$1 AND ($3::uuid IS NULL OR seller_id=$3)",
+        )
+        .bind(id)
+        .bind(&selected)
+        .bind(owner_filter)
+        .execute(&mut **tx)
+        .await?;
+    } else if !was_existing {
+        let inferred: Vec<String> = super::ecosystem::missing_topic(&audit_title)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if !inferred.is_empty() {
+            sqlx::query("UPDATE modules SET demand_topics=$2 WHERE id=$1")
+                .bind(id)
+                .bind(&inferred)
+                .execute(&mut **tx)
+                .await?;
         }
     }
     if prefix == "/admin/modules" && let Some(featured) = form.featured {
@@ -873,7 +960,7 @@ pub async fn save_rule(
             .execute(&mut *tx)
             .await?;
     } else if form.action == "save" {
-        let result = write_rule(&mut tx, module, id, base, form).await;
+        let result = write_rule(&mut tx, module, id, base, form, actor_id).await;
         match result {
             Err(AppError::Database(sqlx::Error::Database(e)))
                 if matches!(
@@ -913,6 +1000,7 @@ async fn write_rule(
     id: Option<Uuid>,
     base: i64,
     form: RuleForm,
+    actor_id: Uuid,
 ) -> Result<(), AppError> {
     let discount: Option<i16> = number(form.discount.as_deref())?;
     let table = match form.kind.as_str() {
@@ -985,10 +1073,10 @@ async fn write_rule(
             if max_uses.is_some_and(|v| v < 1) || per_buyer.is_some_and(|v| v < 1) {
                 return Err(invalid_rule());
             }
-            sqlx::query("INSERT INTO module_promo_codes(id,module_id,code,discount_percent,max_uses,per_buyer,active_period,enabled)
-                VALUES (coalesce($1,uuidv7()),$2,$3,$4,$5,$6,tstzrange($7::text::timestamp AT TIME ZONE 'Europe/Moscow',$8::text::timestamp AT TIME ZONE 'Europe/Moscow','[)'),$9)
-                ON CONFLICT(id) DO UPDATE SET code=excluded.code,discount_percent=excluded.discount_percent,max_uses=excluded.max_uses,per_buyer=excluded.per_buyer,active_period=excluded.active_period,enabled=excluded.enabled")
-            .bind(id).bind(module).bind(code).bind(discount).bind(max_uses).bind(per_buyer).bind(start).bind(end).bind(enabled)
+            sqlx::query("INSERT INTO module_promo_codes(id,module_id,code,discount_percent,max_uses,per_buyer,active_period,enabled,created_by)
+                VALUES (coalesce($1,uuidv7()),$2,$3,$4,$5,$6,tstzrange($7::text::timestamp AT TIME ZONE 'Europe/Moscow',$8::text::timestamp AT TIME ZONE 'Europe/Moscow','[)'),$9,$10)
+                ON CONFLICT(id) DO UPDATE SET created_by=excluded.created_by,code=excluded.code,discount_percent=excluded.discount_percent,max_uses=excluded.max_uses,per_buyer=excluded.per_buyer,active_period=excluded.active_period,enabled=excluded.enabled")
+            .bind(id).bind(module).bind(code).bind(discount).bind(max_uses).bind(per_buyer).bind(start).bind(end).bind(enabled).bind(actor_id)
             .execute(&mut **tx).await?;
         }
     }

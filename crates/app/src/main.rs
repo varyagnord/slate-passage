@@ -730,6 +730,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(services::newsletter::worker(worker_state.clone()));
     tokio::spawn(services::newsletter::live_listener(worker_state.clone()));
     tokio::spawn(services::ops::worker(worker_state.clone()));
+    tokio::spawn(services::link_policy::worker(worker_state.clone()));
     tokio::spawn(services::ops::live_listener(worker_state.clone()));
     tokio::spawn(services::editorial_ai::worker(worker_state.clone()));
     tokio::spawn(services::licensing_hub::invalidation_listener(worker_state.clone()));

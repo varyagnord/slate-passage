@@ -13,7 +13,7 @@
     <div class="desk-actions flex flex-wrap gap-2">
       <a href="/admin/health" class="btn whitespace-nowrap" hx-preload="mousedown">Мониторинг и кэш</a>
       <a href="/status" target="_blank" rel="noopener" class="btn whitespace-nowrap">Публичный /status</a>
-      <form method="post" action="/admin/ops/maintenance" hx-post="/admin/ops/maintenance" hx-target="[data-ops-root]" hx-swap="outerMorph" hx-disabled-elt="find button" class="inline">
+      <form method="post" action="/admin/ops/maintenance" hx-post="/admin/ops/maintenance" hx-target="[data-ops-root]" hx-swap="outerMorph" hx-disable="find button" class="inline">
         {% if read_only_mode %}
           <input type="hidden" name="enabled" value="0">
           <button type="submit" class="primary-button whitespace-nowrap">Выключить Read-Only</button>

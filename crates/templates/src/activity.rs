@@ -16,6 +16,7 @@ pub struct ModuleRow {
     pub cover:String,
     pub code:String,
     pub id: String,
+    pub slug: String,
     pub title: String,
     pub status: String,
     pub free: bool,
@@ -23,6 +24,8 @@ pub struct ModuleRow {
     pub orders: i64,
     pub qty: i64,
     pub gross: String,
+    pub promo_zero_label: String,
+    pub direct_ref_url: String,
 }
 pub struct Day {
     pub date: String,
@@ -56,4 +59,5 @@ pub struct Activity {
     pub operations: Vec<(String, String, String, String, String, String, i32)>,
     pub next: String,
     pub prev: String,
+    pub launch_program_banner: String,
 }

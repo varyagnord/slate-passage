@@ -41,9 +41,12 @@ function moduleQuery(query, preset, language, context) {
 }
 
 const initializedSearchForms = new WeakSet();
-const number = new Intl.NumberFormat(document.documentElement.lang || 'ru', {
-  style: 'currency', currency: 'RUB', minimumFractionDigits: 0, maximumFractionDigits: 2,
-});
+function formatPriceRub(kopecks) {
+  const frac = kopecks % 100 === 0 ? 0 : 2;
+  return new Intl.NumberFormat(document.documentElement.lang || 'ru', {
+    style: 'currency', currency: 'RUB', minimumFractionDigits: frac, maximumFractionDigits: frac,
+  }).format(kopecks / 100);
+}
 function initializeSearch(form) {
   initializedSearchForms.add(form);
   const {q: input, preset} = form.elements;
@@ -112,6 +115,7 @@ function initializeSearch(form) {
     if (context === 'docs') addGroup(labels.searchDocumentation, results.docs ?? [], true);
     addGroup(labels.searchModules, results.modules ?? [], false);
     if (context !== 'docs') addGroup(labels.searchDocumentation, results.docs ?? [], true);
+    if (!context && results.blog?.length) addGroup(labels.searchBlog || 'Blog', results.blog, true);
     if (context === 'forum') addGroup(labels.searchForum, results.topics ?? [], true);
     const docsOnly = !results.modules?.length && results.docs?.length;
     if (docsOnly) more.setAttribute('formaction', form.dataset.searchDocs);
@@ -163,7 +167,7 @@ function initializeSearch(form) {
       if (!docs) {
         const price = document.createElement('span');
         price.className = 'module-search-price';
-        price.textContent = item.price === 0 ? labels.searchFree : number.format(item.price / 100);
+        price.textContent = item.price === 0 ? labels.searchFree : formatPriceRub(item.price);
         row.append(price);
       }
       rows.push(row);
@@ -178,7 +182,7 @@ function initializeSearch(form) {
     const query = input.value.trim();
     const filter = preset?.value || '';
     if ([...query].length < 2) {if(context) close(); else show({}, '');return;}
-    const display = items => show(items, items.modules.length || items.docs.length || items.topics?.length ? '' : labels.searchEmpty);
+    const display = items => show(items, items.modules.length || items.docs.length || items.blog?.length || items.topics?.length ? '' : labels.searchEmpty);
     const cached = recentModuleQueries.get(JSON.stringify([query, filter, labels.searchLanguage, context]));
     if (cached && performance.now() < cached.expires) {display(cached.results);return;}
     select(-1);
@@ -258,9 +262,24 @@ document.addEventListener('pointerdown',event=>{
 document.querySelectorAll('[data-module-search]').forEach(initializeSearch);
 
 document.addEventListener('keydown', (event) => {
-  if (event.key !== '/' || event.defaultPrevented || event.isComposing || event.repeat ||
-      event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
-      event.target.closest('input, textarea, select, [contenteditable], [role="textbox"], dialog[open]')) return;
+  const isCmdK = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !event.altKey;
+  const isSlash = event.key === '/' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+  if ((!isSlash && !isCmdK) || event.defaultPrevented || event.isComposing || event.repeat) return;
+  if (isSlash && event.target.closest('input, textarea, select, [contenteditable], [role="textbox"], dialog[open]')) return;
+  const palette = document.querySelector('dialog[data-search-palette]');
+  if (palette) {
+    const heroForm = !isCmdK && document.querySelector('#task-form[data-module-search]');
+    const heroVisible = heroForm && heroForm.getClientRects().length && heroForm.getBoundingClientRect().top >= 0 && heroForm.getBoundingClientRect().top < window.innerHeight * 0.7;
+    if (heroVisible) {
+      event.preventDefault();
+      heroForm.elements.q.focus();
+      return;
+    }
+    event.preventDefault();
+    if (!palette.open) palette.showModal();
+    palette.querySelector('input[name="q"]')?.focus();
+    return;
+  }
   const forms = [...document.querySelectorAll('[data-module-search]')];
   const visible = forms.find(form => form.getClientRects().length);
   const form = visible ?? forms.find(form => form.closest('details')?.getClientRects().length);
