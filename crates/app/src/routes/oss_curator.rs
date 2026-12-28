@@ -273,13 +273,13 @@ async fn load_report(state: &AppState, notice: String) -> Result<OssReportTempla
                     String,
                     String,
                     String,
-                    String,String,
+                    String,String,bool,bool,
                 ),
             >(
-                "SELECT id, title, spdx_license, upstream_author, upstream_repo_url,
+                "SELECT d.id, title, spdx_license, upstream_author, upstream_repo_url,
                         demand_topic, demand_source_tier, quality_score, upstream_commit_sha,
-                        status, to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'),d.summary,coalesce((select description_ru from oss_review_notes where url=lower(d.upstream_repo_url)),'')
-                 FROM oss_autopilot_drafts d WHERE status='draft_ready'
+                        status, to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'),d.summary,coalesce(c.copy->>'brief',(select description_ru from oss_review_notes where url=lower(d.upstream_repo_url)),''),coalesce(c.revision,0)>0,c.module_id is not null
+                 FROM oss_autopilot_drafts d LEFT JOIN oss_cards c ON c.draft_id=d.id WHERE status='draft_ready'
                  ORDER BY created_at DESC
                  LIMIT 30",
             )
@@ -314,9 +314,10 @@ async fn load_report(state: &AppState, notice: String) -> Result<OssReportTempla
                 status,
                 created_at,
                 summary,
-                ru,
+                ru, ready, prepared,
             )| {
                 AdminOssAutopilotDraftRow {
+                    ready, prepared,
                     brief: brief(&title, &demand_topic, &ru, &summary),
                     id: id.to_string(),
                     title,
@@ -540,6 +541,8 @@ async fn attach(
     }
     let screens = screens.min(32767) as i16;
     if let Some(id) = draft {
+        let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM oss_cards WHERE draft_id=$1 AND module_id=$2)").bind(id).bind(mid).fetch_one(&mut *tx).await?;
+        if !linked {return Err(AppError::BadRequest("Проверьте карточку модуля.".into()));}
         let total = score + if screens >= 2 { 50 } else { 45 };
         if sqlx::query("UPDATE oss_autopilot_drafts SET published_module_id=$2,status='published',red_lab_passed=true,red_lab_screenshots_count=$3,quality_score=$4,updated_at=now() WHERE id=$1 AND $4>=(SELECT min_quality_score FROM oss_autopilot_settings WHERE id=1)").bind(id).bind(mid).bind(screens).bind(total).execute(&mut *tx).await?.rows_affected()!=1{return Err(AppError::BadRequest("Недостаточная оценка релиза.".into()));}
     }

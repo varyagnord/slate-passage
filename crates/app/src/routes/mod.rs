@@ -418,6 +418,8 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/oss-curator/rejected", get(oss_curator::rejected_page))
         .route("/admin/oss-curator/autopilot/settings", post(oss_curator::admin_save_autopilot_settings).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/oss-curator/autopilot/run-now", post(oss_curator::admin_run_autopilot_now).layer(DefaultBodyLimit::max(1024)))
+        .route("/admin/oss-curator/autopilot/drafts/{id}/card",get(oss_card::read).post(oss_card::save).layer(DefaultBodyLimit::max(32768)))
+        .route("/admin/oss-curator/autopilot/drafts/{id}/card/{cid}/{index}",get(oss_card::screen))
         .route("/admin/oss-curator/autopilot/drafts/{id}/publish", post(oss_curator::admin_publish_autopilot_draft).layer(DefaultBodyLimit::max(1024)))
         .route("/admin/oss-curator/autopilot/drafts/{id}/reject", post(oss_curator::admin_reject_autopilot_draft).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/oss-curator/autopilot/blocklist/remove", post(oss_curator::admin_remove_blocklist_repo).layer(DefaultBodyLimit::max(2048)))
@@ -839,3 +841,4 @@ pub mod newsroom;
 pub mod newsletter;
 pub mod maturity_v40;
 pub mod oss_curator;
+mod oss_card;

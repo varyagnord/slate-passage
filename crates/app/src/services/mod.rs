@@ -93,3 +93,4 @@ pub mod commerce_plus;
 pub mod support_sla;
 pub mod oss_curator;
 pub mod oss_autopilot;
+pub mod oss_card;

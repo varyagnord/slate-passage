@@ -42,6 +42,8 @@ pub struct AdminOssClaimRow {
 
 #[derive(Debug, Clone)]
 pub struct AdminOssAutopilotDraftRow {
+    pub ready: bool,
+    pub prepared: bool,
     pub brief: String,
     pub id: String,
     pub title: String,

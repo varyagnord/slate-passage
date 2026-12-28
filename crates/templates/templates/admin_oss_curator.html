@@ -11,6 +11,33 @@
     </form>
   </header>
   <div data-access-status role="status"></div>
+  <dialog id="oss-preview" aria-labelledby="oss-heading">
+    <header><h2 id="oss-heading">Обзор модуля</h2><button type="button" class="btn" data-close>Закрыть ×</button></header>
+    <p data-result role="status"></p>
+    <div class="oss-layout" hidden>
+      <form data-copy>
+        <label>Название<input class="field-input" name="title" minlength="3" maxlength="150" required></label>
+        <label>Коротко для каталога<textarea class="field-input" name="brief" minlength="10" maxlength="240" rows="2" required></textarea></label>
+        <label>Описание<textarea class="field-input" name="body" minlength="20" maxlength="4000" rows="5" required></textarea></label>
+        <label>Возможности · по одной на строке, до шести<textarea class="field-input" name="features" maxlength="1086" rows="4" required></textarea></label>
+        <div class="oss-buttons"><button type="submit" class="btn">Сохранить текст</button><button type="submit" class="primary-button" data-prepare>Создать черновик</button></div>
+      </form>
+      <section>
+        <h3 data-cover-label>Макет обложки</h3>
+        <div class="oss-mock"><img alt="" src="{{ "/static/brand/hero-peach-backdrop.avif"|asset }}"><strong></strong><span>Мир OpenCart</span></div>
+        <img data-cover alt="Обложка модуля" hidden>
+        <p data-stage></p>
+        <a data-editor class="primary-button" hidden>Открыть карточку</a>
+        <h3>Снимки с проверки</h3>
+        <div data-shots></div>
+        <a data-source class="admin-link" target="_blank" rel="noopener noreferrer">Исходники этой версии ↗</a>
+        <form method="post" data-publish hidden>
+          <input type="hidden" name="slug"><input type="hidden" name="checked" value="1">
+          <button type="submit" class="primary-button">Версия и лицензия совпадают — добавить в открытый каталог</button>
+        </form>
+      </section>
+    </div>
+  </dialog>
   <div class="oss-work" id="oss-autopilot-panel">
     <section>
       <p class="oss-intro">Ищите без ограничений. Публикация — только после проверки.</p>
@@ -98,7 +125,7 @@
           Проверить SPDX и ссылки
         </button>
         <button type="submit" class="primary-button text-xs">
-          Привязать к проверенному релизу
+          Добавить в открытый каталог
         </button>
       </div>
 

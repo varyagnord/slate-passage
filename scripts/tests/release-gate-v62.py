@@ -5,14 +5,14 @@ import sys
 
 root = Path(__file__).resolve().parents[2]
 src = root / 'crates/app/src'
-files = ['routes/oss_curator','services/oss_autopilot','routes/categories','routes/catalog','routes/seller_products','routes/transfers']
+files = ['routes/oss_curator','services/oss_autopilot','routes/categories','routes/catalog','routes/seller_products','routes/transfers','routes/oss_card','services/oss_card']
 queries = []
 for name in files:
     text = (src / (name+'.rs')).read_text()
     for sql in re.findall(r'"((?:SELECT|WITH|INSERT|UPDATE|DELETE) [^"]+)"', text):
         if '{' in sql or '\\' in sql:
             continue
-        if name in files[:3] or any(k in sql for k in ('oss_', 'listing_kind', 'import_rows', 'lower(btrim(title))')):
+        if name in files[:3] or name.endswith('/oss_card') or any(k in sql for k in ('oss_', 'listing_kind', 'import_rows', 'lower(btrim(title))')):
             queries.append(sql)
 assert len(queries) >= 30
 if '--sql' in sys.argv:

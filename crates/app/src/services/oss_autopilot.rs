@@ -236,7 +236,7 @@ pub fn score_github_candidate(
     }
 }
 
-fn build_http_client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
+pub(super) fn build_http_client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent("MirOpenCart/1.0")
         .timeout(timeout)
@@ -782,7 +782,7 @@ async fn demand(
     }
     Ok(topics)
 }
-async fn bounded(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
+pub(super) async fn bounded(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
     let mut res = req.send().await?.error_for_status()?;
     let mut data = Vec::new();
     while let Some(bytes) = res.chunk().await? {
@@ -794,7 +794,7 @@ async fn bounded(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
     }
     Ok(serde_json::from_slice(&data)?)
 }
-fn github(client: &reqwest::Client, path: &str) -> reqwest::RequestBuilder {
+pub(super) fn github(client: &reqwest::Client, path: &str) -> reqwest::RequestBuilder {
     let req = client.get(format!("https://api.github.com/{path}"));
     if let Ok(token) = std::env::var("GITHUB_TOKEN")
         && !token.trim().is_empty()
@@ -1251,6 +1251,7 @@ async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
     drop(conn);
     let st = state.clone();
     tokio::spawn(async move {
+        super::oss_card::fill(&st).await;
         let _ = tokio::time::timeout(Duration::from_secs(45), translate_reviews(&st)).await;
     });
     for id in ids {
@@ -1265,6 +1266,7 @@ pub async fn run_scheduler(state: AppState) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
+        super::oss_card::fill(&state).await;
         let _ = tokio::time::timeout(Duration::from_secs(45), translate_reviews(&state)).await;
         if cycle(&state, true).await.is_err() {
             tracing::warn!("OSS discovery failed");

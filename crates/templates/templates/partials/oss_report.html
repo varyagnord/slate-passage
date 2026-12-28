@@ -4,42 +4,29 @@
 <p>Нажмите «Подобрать сейчас», чтобы найти бесплатный модуль.</p>
 {% endif %}
 {% for draft in autopilot_drafts %}
-<article class="oss-choice" id="oss-draft-{{ draft.id }}">
-  <h3><a href="{{ draft.upstream_repo_url }}" target="_blank" rel="noopener noreferrer">{{ draft.title }} ↗</a></h3>
-  <p>{{ draft.brief }}</p>
-  <small>{{ draft.demand_topic }} · {{ draft.spdx_license }} · {{ draft.demand_source_tier }}</small>
-  <details>
-    <summary>Привязать к проверенному релизу</summary>
-    <p>Оценка до проверки архива — {{ draft.quality_score }} из 50. Сверьте версию с исходниками.</p>
-    <code>{{ draft.upstream_commit_sha }}</code>
-    <form method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/publish">
-      <label>Код опубликованной карточки<input name="slug" required class="field-input" placeholder="my-module" maxlength="80"></label>
-      <label><input name="checked" type="checkbox" required> Версия, исходники и лицензия совпадают</label>
-      <button class="primary-button">Привязать релиз</button>
-    </form>
-  </details>
-  <details>
-    <summary>Отклонить модуль</summary>
-    <form data-oss-review method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-post="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-target="#oss-autopilot-status" hx-swap="innerHTML" hx-disable="find button">
-      <label>Почему отклоняем?
-        <select name="reason" required class="field-input">
-          <option value="">Выберите причину</option>
-          <option value="duplicate">Уже есть аналог</option>
-          <option value="outdated">Модуль устарел</option>
-          <option value="quality">Проблемы с качеством</option>
-          <option value="license">Есть вопросы к лицензии</option>
-          <option value="irrelevant">Не подходит каталогу</option>
-          <option value="other">Другая причина</option>
-        </select>
-      </label>
-      <label>Комментарий<input name="comment" maxlength="180" class="field-input" placeholder="Необязательно"></label>
-      <input type="hidden" name="replace" value="">
-      <div class="oss-buttons">
-        <button type="submit" class="primary-button" data-replace>Отклонить и найти другой</button>
-        <button type="submit" class="btn">Только отклонить</button>
-      </div>
-    </form>
-  </details>
+<article class="oss-choice" data-source-url="{{ draft.upstream_repo_url }}/tree/{{ draft.upstream_commit_sha }}" id="oss-draft-{{ draft.id }}" data-card="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/card"{% if !draft.ready %} data-pending{% endif %}>
+  <header><h3><a href="{{ draft.upstream_repo_url }}" target="_blank" rel="noopener noreferrer">{{ draft.title }} ↗</a></h3>
+    <button class="oss-score" type="button" aria-describedby="score-{{ draft.id }}">{{ draft.quality_score }} / 50
+      <span role="tooltip" id="score-{{ draft.id }}">До проверки архива. Лицензия — 25 баллов. Обновление за последние 180 дней — 15, более раннее — 10. За 15 звёзд на GitHub добавляем 6 баллов, за 40 и больше — 10. После испытаний со снимками можно получить ещё до 50 баллов.</span>
+    </button>
+  </header>
+  <p data-short>{{ draft.brief }}</p>
+  <small>{{ draft.demand_topic }} · {{ draft.spdx_license }} · {{ draft.demand_source_tier }} <span data-copy-state></span></small>
+  <form data-oss-review method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-post="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-target="#oss-autopilot-status" hx-swap="innerHTML" hx-disable="find button">
+    <button type="button" class="primary-button" data-open-card aria-haspopup="dialog">{% if draft.prepared %}Карточка и проверка{% else %}Обзор и правка{% endif %}</button>
+    <select name="reason" aria-label="Причина отказа" class="field-input">
+      <option value="irrelevant">Не подходит каталогу</option>
+      <option value="duplicate">Уже есть аналог</option>
+      <option value="outdated">Модуль устарел</option>
+      <option value="quality">Проблемы с качеством</option>
+      <option value="license">Вопросы к лицензии</option>
+      <option value="other">Другая причина…</option>
+    </select>
+    <input type="hidden" name="replace" value="">
+    <input name="comment" maxlength="180" aria-label="Пояснение" placeholder="Укажите причину" class="field-input" hidden>
+    <button type="submit" class="btn" data-replace>Отклонить и найти другой</button>
+    <button type="submit" class="admin-link">Только отклонить</button>
+  </form>
 </article>
 {% endfor %}
 <details class="oss-fold">
