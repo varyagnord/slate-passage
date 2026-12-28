@@ -166,7 +166,7 @@ pub async fn generate(
         return Err(AppError::BadRequest("Включите ИИ для черновиков.".into()));
     }
     sqlx::query("INSERT INTO oss_cards(draft_id) SELECT id FROM oss_autopilot_drafts WHERE id=$1 AND status='draft_ready' ON CONFLICT DO NOTHING").bind(id).execute(&st.db).await?;
-    let (repo,sha,title,summary):(String,String,String,String)=sqlx::query_as("UPDATE oss_cards c SET ai_started_at=now() FROM oss_autopilot_drafts d WHERE c.draft_id=$1 AND d.id=c.draft_id AND d.status='draft_ready' AND c.module_id IS NULL AND c.revision=$2 AND c.art_job IS NULL AND (c.ai_started_at IS NULL OR c.ai_started_at<now()-interval '30 seconds') AND NOT EXISTS(SELECT FROM oss_repo_blocklist b WHERE lower(b.upstream_repo_url)=lower(d.upstream_repo_url)) RETURNING d.upstream_repo_url,d.upstream_commit_sha,d.title,d.summary").bind(id).bind(data.revision).fetch_optional(&st.db).await?.ok_or(AppError::EditConflict)?;
+    let (repo,sha,title,summary):(String,String,String,String)=sqlx::query_as("UPDATE oss_cards c SET ai_started_at=now() FROM oss_autopilot_drafts d WHERE c.draft_id=$1 AND d.id=c.draft_id AND d.status='draft_ready' AND c.module_id IS NULL AND c.revision=$2 AND ($3 OR c.art_job IS NULL) AND (c.ai_started_at IS NULL OR c.ai_started_at<now()-interval '30 seconds') AND NOT EXISTS(SELECT FROM oss_repo_blocklist b WHERE lower(b.upstream_repo_url)=lower(d.upstream_repo_url)) RETURNING d.upstream_repo_url,d.upstream_commit_sha,d.title,d.summary").bind(id).bind(data.revision).bind(data.kind != "cover").fetch_optional(&st.db).await?.ok_or(AppError::EditConflict)?;
     if data.kind == "cover" {
         if !reserve(
             &st,
@@ -182,7 +182,7 @@ pub async fn generate(
             .queue_cover(prompt, Uuid::new_v4())
             .await
             .map_err(|_| AppError::BadRequest("Не удалось поставить обложку в очередь.".into()))?;
-        if sqlx::query("UPDATE oss_cards SET art_job=$2,art_user=$3,art_prompt=$4,art_started=now(),art_failed=false WHERE draft_id=$1 AND module_id IS NULL AND art_job IS NULL AND EXISTS(SELECT FROM oss_autopilot_drafts WHERE id=$1 AND status='draft_ready' AND upstream_commit_sha=$5)").bind(id).bind(job).bind(actor.user_id).bind(prompt).bind(sha).execute(&st.db).await?.rows_affected()!=1{return Err(AppError::EditConflict)}
+        if sqlx::query("UPDATE oss_cards SET art_job=$2,art_user=$3,art_prompt=$4,art_started=now(),ai_started_at=NULL,art_failed=false WHERE draft_id=$1 AND module_id IS NULL AND art_job IS NULL AND EXISTS(SELECT FROM oss_autopilot_drafts WHERE id=$1 AND status='draft_ready' AND upstream_commit_sha=$5)").bind(id).bind(job).bind(actor.user_id).bind(prompt).bind(sha).execute(&st.db).await?.rows_affected()!=1{return Err(AppError::EditConflict)}
         oss_card::watch(st, id, job, actor.user_id);
         return Ok(Json(json!({"drawing":true})).into_response());
     }

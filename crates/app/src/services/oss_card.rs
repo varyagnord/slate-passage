@@ -233,7 +233,7 @@ pub fn watch(st: AppState, id: Uuid, job: Uuid, user: Uuid) {
         for _ in 0..110 {
             tokio::time::sleep(Duration::from_secs(6)).await;
             match provider.poll_cover(job).await {
-                Ok(None) => continue,
+                Ok(None) => { errors = 0; continue; }
                 Err(_) => {
                     errors += 1;
                     if errors < 3 {
@@ -246,11 +246,11 @@ pub fn watch(st: AppState, id: Uuid, job: Uuid, user: Uuid) {
                     else {
                         break;
                     };
-                    if sqlx::query("UPDATE oss_cards SET cover_url=$2,cover_prompt=art_prompt,updated_at=now(),art_job=NULL,art_prompt=NULL,ai_started_at=NULL WHERE draft_id=$1 AND art_job=$3 AND module_id IS NULL").bind(id).bind(image.url).bind(job).execute(&st.db).await.is_err(){tracing::warn!(%id,"OSS cover save failed");}
+                    if sqlx::query("UPDATE oss_cards SET cover_url=$2,cover_prompt=art_prompt,updated_at=now(),art_job=NULL,art_prompt=NULL WHERE draft_id=$1 AND art_job=$3 AND module_id IS NULL").bind(id).bind(image.url).bind(job).execute(&st.db).await.is_err(){tracing::warn!(%id,"OSS cover save failed");}
                     return;
                 }
             }
         }
-        if sqlx::query("UPDATE oss_cards SET art_job=NULL,art_failed=true,ai_started_at=NULL WHERE draft_id=$1 AND art_job=$2").bind(id).bind(job).execute(&st.db).await.is_err(){tracing::warn!(%id,"OSS cover status unavailable");}
+        if sqlx::query("UPDATE oss_cards SET art_job=NULL,art_failed=true WHERE draft_id=$1 AND art_job=$2").bind(id).bind(job).execute(&st.db).await.is_err(){tracing::warn!(%id,"OSS cover status unavailable");}
     });
 }

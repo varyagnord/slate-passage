@@ -41,7 +41,9 @@
     const title = () => {get('.oss-mock strong').textContent = fields.title.value;};
     edit.addEventListener('input', e => { dirty = true; title(); if(e.isTrusted) message.textContent='Изменения пока не сохранены.'; });
     function close() {
-      if (!saving && (!dirty || confirm('Закрыть без сохранения правок?'))) modal.close();
+      if (saving && !layout.dataset.generating) return;
+      if (saving && !confirm('Закрыть окно? Задание уже отправлено. Несохранённые правки и ответ с текстом будут потеряны.')) return;
+      if (saving || !dirty || confirm('Закрыть без сохранения правок?')) modal.close();
     }
     modal.addEventListener('cancel', e => { e.preventDefault(); close(); });
     get('[data-close]').onclick = close;
@@ -59,19 +61,28 @@
       field.value = value || '';
       field.dispatchEvent(new Event('input',{bubbles:true}));
     }
-    let pollTimer,customPrompt=false;
+    let pollTimer, customPrompt=false, session=0, polling=0;
     const suggest=()=>'Горизонтальная обложка модуля «'+fields.title.value+'» для магазина OpenCart. Покажи назначение модуля через один предмет в действии. Светлый фон, кобальтовый и оранжевый акценты. Без надписей, букв и логотипов.';
     prompt.addEventListener('input',()=>{customPrompt=true;});
     fields.title.addEventListener('input',()=>{if(!customPrompt)prompt.value=suggest();});
-    modal.addEventListener('close',()=>clearTimeout(pollTimer));
+    modal.addEventListener('close',()=>{
+      delete layout.dataset.generating;
+      session++;
+      polling++;
+      clearTimeout(pollTimer);
+      saving=false;
+      layout.inert=false;
+    });
     function drawing(row,data){
       clearTimeout(pollTimer);
       const pending=!!data.drawing;
       const button=get('[data-generate="cover"]');
       const status=get('[data-art-status]');
-      button.disabled=prompt.disabled=get('[data-prepare]').disabled=pending;
-      for(const b of edit.querySelectorAll('[data-generate]')) b.disabled=pending;
-      status.textContent=pending?'Рисуем обложку. Создать черновик можно после обработки.':data.artFailed?'Не удалось создать обложку. Измените задание и попробуйте ещё раз.':'';
+      const cycle=++polling;
+      button.disabled=get('[data-prepare]').disabled=pending;
+      button.textContent=pending?'Обложка в работе…':data.cover?'Перегенерировать обложку':'Создать обложку';
+      get('[data-refresh-art]').hidden=!pending;
+      status.textContent=pending?'Можно редактировать и сохранять текст, готовить инструкцию и менять задание для следующей обложки. Создать черновик можно после обработки.':data.artFailed?'Не удалось создать обложку. Измените задание и попробуйте ещё раз.':'';
       if(!pending){
         if(data.cover && /^\/(?![\/\\])/.test(data.cover)){
           get('.oss-mock').hidden=true;
@@ -82,16 +93,25 @@
         }
         return;
       }
-      pollTimer=setTimeout(async()=>{
-        if(row!==active || !modal.open)return;
-        try{
+      async function refresh(){
+        if(cycle!==polling || row!==active || !modal.open)return;
+        clearTimeout(pollTimer);
+        const check=get('[data-refresh-art]');
+        check.disabled=true;
+        try {
           const update=await read(row);
-          if(row===active && modal.open){
+          if(cycle===polling && row===active && modal.open){
             drawing(row,update);
-            if(!update.drawing)message.textContent=update.artFailed?'Обложку не удалось создать.':'Обложка сохранена. Правки текста сохраните отдельно.';
+            if(!update.drawing && !update.artFailed) status.textContent='Обложка сохранена.';
           }
-        }catch{status.textContent='Связь прервалась. Откройте обзор ещё раз, чтобы проверить результат.';}
-      },8000);
+        } catch {
+          if(cycle!==polling)return;
+          status.textContent='Нет связи. Проверим снова через 8 секунд.';
+          pollTimer=setTimeout(refresh,8000);
+        } finally {check.disabled=false;}
+      }
+      get('[data-refresh-art]').onclick=refresh;
+      pollTimer=setTimeout(refresh,8000);
     }
     function describe(copy) {
       fields.title.value = copy.title || '';
@@ -111,11 +131,14 @@
       }
       if (kind==='docs' && fields.docs.value && !confirm('Заменить текущую инструкцию новым текстом?')) return;
       if (kind==='text' && fields.body.value && !confirm('Заменить название, описание и возможности? Инструкция останется без изменений.')) return;
+      const current=session;
       saving=true; layout.inert=true;
+      layout.dataset.generating=kind;
       message.textContent=kind==='cover'?'Создаём обложку…':'Изучаем файлы выбранной версии…';
       message.scrollIntoView({block:'nearest'});
       try {
         const result=await post(active.dataset.card+'/generate',{revision,kind,prompt:kind==='cover'?prompt.value.trim():''});
+        if(current!==session || !modal.open)return;
         if(kind==='cover'){
           customPrompt=true; drawing(active,result);
           message.textContent='Обложка в очереди. Можно сохранить текст и закрыть окно.';
@@ -128,8 +151,15 @@
           message.textContent='Проверьте новый текст и сохраните изменения.';
         }
       } catch {
+        if(current!==session || !modal.open)return;
         message.textContent='Не удалось выполнить задание. Проверьте подключение ИИ и материалы автора. Повторить можно через 30 секунд.';
-      } finally {saving=false;layout.inert=false;button.focus({preventScroll:true});}
+      } finally {
+        if(current===session){
+          delete layout.dataset.generating;
+          saving=false; layout.inert=false;
+          if(!button.disabled)button.focus({preventScroll:true});
+        }
+      }
     });
     function show(row, data) {
       revision = data.revision;
@@ -182,20 +212,21 @@
       layout.hidden = false;
     }
     async function read(row) {
-      const res = await fetch(row.dataset.card, {headers:{Accept:'application/json'}});
+      const res = await fetch(row.dataset.card, {cache:'no-store',signal:AbortSignal.timeout(15000),headers:{Accept:'application/json'}});
       if (!res.ok || res.redirected) throw new Error();
       return res.json();
     }
     oss.addEventListener('click', async e => {
       const row = e.target.closest('[data-open-card]')?.closest('article');
       if (!row) return;
+      const opening=++session;
       modal.scrollTop=0; active = row; dirty = false; layout.hidden = true;
       message.textContent = 'Загружаем карточку…';
       modal.showModal();
       try {
         const data = await read(row);
-        if (row === active && !dirty) show(row,data);
-      } catch { message.textContent = 'Не удалось открыть карточку. Обновите страницу.'; }
+        if (opening===session && modal.open && row === active && !dirty) show(row,data);
+      } catch { if(opening===session)message.textContent = 'Не удалось открыть карточку. Обновите страницу.'; }
     });
     edit.addEventListener('submit',async e => {
       e.preventDefault();
@@ -251,7 +282,7 @@
     });
   }
   async function post(url, data) {
-    const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json', Accept:'application/json'}, body:JSON.stringify(data)});
+    const res = await fetch(url, {signal:AbortSignal.timeout(100000),method:'POST', headers:{'Content-Type':'application/json', Accept:'application/json'}, body:JSON.stringify(data)});
     if (!res.ok || res.redirected) throw new Error();
     return res.json();
   }
