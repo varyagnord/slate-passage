@@ -42,6 +42,7 @@ pub struct AdminOssClaimRow {
 
 #[derive(Debug, Clone)]
 pub struct AdminOssAutopilotDraftRow {
+    pub brief: String,
     pub id: String,
     pub title: String,
     pub spdx_license: String,
@@ -84,7 +85,7 @@ pub struct AdminOssCuratorTemplate {
     pub github_token: bool,
     pub wordstat_key: bool,
     pub folder_set: bool,
-    pub autopilot_blocklist: Vec<String>,
+
     pub flash: String,
 }
 
@@ -118,7 +119,25 @@ pub struct OssClaimActionPartialTemplate {
 #[derive(Template)]
 #[template(path = "partials/oss_report.html")]
 pub struct OssReportTemplate {
+    pub excluded: OssExcludedTemplate,
     pub notice: String,
     pub autopilot_drafts: Vec<AdminOssAutopilotDraftRow>,
     pub autopilot_runs: Vec<AdminOssAutopilotRunRow>,
+}
+
+#[derive(Template)]
+#[template(path = "partials/oss_excluded.html")]
+pub struct OssExcludedTemplate {
+    pub rows: Vec<OssExcluded>,
+    pub previous: i64,
+    pub next: i64,
+}
+pub struct OssExcluded {
+    pub title: String,
+    pub url: String,
+    pub category: String,
+    pub brief: String,
+    pub license: String,
+    pub reason: String,
+    pub manual: bool,
 }

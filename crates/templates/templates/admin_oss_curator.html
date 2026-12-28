@@ -13,28 +13,28 @@
   <div data-access-status role="status"></div>
   <div class="oss-work" id="oss-autopilot-panel">
     <section>
-      <p class="oss-intro">Сначала ищем, чего не хватает магазинам. Затем проверяем лицензии, свежесть и структуру проектов на GitHub. Подбор создаёт только черновики.</p>
+      <p class="oss-intro">Ищите без ограничений. Публикация — только после проверки.</p>
       <div id="oss-autopilot-status" aria-live="polite">{{ report|safe }}</div>
     </section>
     <aside>
       <h2>Настройки подбора</h2>
-      <p>Разовый поиск использует сохранённые параметры и общий лимит черновиков на день.</p>
-      <form method="post" action="/admin/oss-curator/autopilot/settings" hx-post="/admin/oss-curator/autopilot/settings" hx-target="#oss-settings-status" hx-swap="innerHTML" hx-disable="find button">
+      <p>Расписание не влияет на ручной поиск.</p>
+      <form data-oss-review method="post" action="/admin/oss-curator/autopilot/settings" hx-post="/admin/oss-curator/autopilot/settings" hx-target="#oss-settings-status" hx-swap="innerHTML" hx-disable="find button">
         <input type="hidden" name="edit_sources" value="1">
         <label><input type="checkbox" name="enabled" value="1"{% if autopilot_enabled %} checked{% endif %}>Запускать каждый день</label>
         <div class="oss-fields">
           <label>Час, МСК<input type="number" min="0" max="23" required name="run_hour_msk" value="{{ autopilot_run_hour_msk }}"></label>
-          <label>Лимит в день<input type="number" min="1" max="3" required name="daily_limit" value="{{ autopilot_limit }}"></label>
-          <label>Порог из 100<input type="number" name="min_quality_score" required min="50" max="95" value="{{ autopilot_min_score }}"></label>
+          <label>В день по плану<input type="number" min="1" max="3" required name="daily_limit" value="{{ autopilot_limit }}"></label>
+          <label>Оценка из 100<input type="number" name="min_quality_score" required min="50" max="95" value="{{ autopilot_min_score }}"></label>
         </div>
         <label><input type="checkbox" name="protect_paid_authors" value="1"{% if autopilot_protect_paid %} checked{% endif %}>Пропускать темы с платными аналогами</label>
-        <details open><summary>Источники тем</summary>
+        <details><summary>Где искать темы</summary>
           {% for (key,name,enabled,info) in sources %}
           <label><input type="checkbox" name="{{ key }}" value="1"{% if *enabled %} checked{% endif %}><span>{{ name }}<small>{{ info }}</small></span></label>
           {% endfor %}
           <a class="admin-link" href="/admin/promotion/connections">Настроить Google и Вебмастер →</a>
         </details>
-        <details><summary>Ключи и подключение</summary>
+        <details><summary>Подключение сервисов</summary>
           <p>GitHub · {% if github_token %}ключ задан{% else %}публичный доступ без ключа{% endif %}. Для увеличения лимита задайте <code>GITHUB_TOKEN</code> на сервере.</p>
           <p>Вордстат · {% if wordstat_key %}ключ задан{% else %}нужен ключ{% endif %}. Переменная сервера <code>YANDEX_WORDSTAT_API_KEY</code>.</p>
           <label>Идентификатор каталога Yandex Cloud<input type="text" name="wordstat_folder_id" maxlength="80" value="{{ autopilot_wordstat_folder_id }}" placeholder="{% if folder_set %}Задан на сервере{% else %}Folder ID{% endif %}"></label>
@@ -46,7 +46,7 @@
     </aside>
   </div>
   <details class="oss-bind">
-    <summary>Привязать GitHub или GitLab к готовому релизу вручную</summary>
+    <summary>Добавить готовый модуль вручную</summary>
     <p>Сначала загрузите бесплатный релиз через кабинет автора. Для привязки нужны проверка архива и снимки с испытательного стенда RED.</p>
     <form method="post" action="/admin/oss-curator/publish" class="space-y-3">
       <label>Код опубликованной карточки<input name="slug" required class="field-input" placeholder="my-module" maxlength="80"></label>

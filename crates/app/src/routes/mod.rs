@@ -415,10 +415,11 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/oss-curator/check", post(oss_curator::admin_check_candidate).layer(DefaultBodyLimit::max(32_768)))
         .route("/admin/oss-curator/publish", post(oss_curator::admin_publish_candidate).layer(DefaultBodyLimit::max(32_768)))
         .route("/admin/oss-curator/claims/{id}/decide", post(oss_curator::admin_decide_claim).layer(DefaultBodyLimit::max(2048)))
+        .route("/admin/oss-curator/rejected", get(oss_curator::rejected_page))
         .route("/admin/oss-curator/autopilot/settings", post(oss_curator::admin_save_autopilot_settings).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/oss-curator/autopilot/run-now", post(oss_curator::admin_run_autopilot_now).layer(DefaultBodyLimit::max(1024)))
         .route("/admin/oss-curator/autopilot/drafts/{id}/publish", post(oss_curator::admin_publish_autopilot_draft).layer(DefaultBodyLimit::max(1024)))
-        .route("/admin/oss-curator/autopilot/drafts/{id}/reject", post(oss_curator::admin_reject_autopilot_draft).layer(DefaultBodyLimit::max(1024)))
+        .route("/admin/oss-curator/autopilot/drafts/{id}/reject", post(oss_curator::admin_reject_autopilot_draft).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/oss-curator/autopilot/blocklist/remove", post(oss_curator::admin_remove_blocklist_repo).layer(DefaultBodyLimit::max(2048)))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

@@ -1,0 +1,29 @@
+{% if rows.is_empty() %}
+<p>Отклонённых модулей пока нет.</p>
+{% else %}
+<p>Ваши решения всегда сверху. Автоматически отклонённые модули проверим снова после обновления.</p>
+<table class="oss-table">
+  <thead><tr><th>Модуль</th><th>Категория</th><th>Лицензия</th><th>Причина отказа</th></tr></thead>
+  <tbody>
+  {% for row in rows %}
+    <tr>
+      <td><a href="{{ row.url }}" target="_blank" rel="noopener noreferrer">{{ row.title }} ↗</a><small>{{ row.brief }}</small></td>
+      <td data-label="Категория">{{ row.category }}</td>
+      <td data-label="Лицензия">{{ row.license }}</td>
+      <td data-label="Причина">{{ row.reason }}
+        {% if row.manual %}
+        <form data-oss-review method="post" action="/admin/oss-curator/autopilot/blocklist/remove">
+          <input type="hidden" name="repo_url" value="{{ row.url }}">
+          <button class="admin-link">Вернуть на проверку</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<nav aria-label="Страницы отклонённых модулей">
+{% if previous > 0 %}<button type="button" class="btn" hx-get="/admin/oss-curator/rejected?page={{ previous }}" hx-target="#oss-excluded" hx-swap="innerHTML">← Назад</button>{% endif %}
+{% if next > 0 %}<button type="button" class="btn" hx-get="/admin/oss-curator/rejected?page={{ next }}" hx-target="#oss-excluded" hx-swap="innerHTML">Далее →</button>{% endif %}
+</nav>
+{% endif %}

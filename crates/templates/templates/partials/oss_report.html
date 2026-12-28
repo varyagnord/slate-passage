@@ -1,62 +1,65 @@
-{% if !notice.is_empty() %}<p role="alert" class="oss-note">{{ notice }}</p>{% endif %}
-{% if autopilot_runs.is_empty() %}
-<h2>С чего начать</h2>
-<p>Нажмите «Подобрать сейчас». Здесь появятся источники спроса, выбранная тема и результаты проверки GitHub.</p>
-{% else %}
-<h2>Результаты подбора</h2>
-{% for run in autopilot_runs %}
-<details class="oss-run"{% if loop.first %} open{% endif %}>
-  <summary>
-    <span>{{ run.outcome }}{% if !run.selected_topic.is_empty() %} · {{ run.selected_topic }}{% endif %}</span>
-    <small>{{ run.run_date }} МСК · {{ run.duration_ms }} мс · проверено {{ run.candidates_scanned }}</small>
-  </summary>
-  {% if run.lines.is_empty() %}
-  <p>В старом журнале нет ответов отдельных сервисов. Новый запуск покажет, где остановился поиск.</p>
-  {% else %}
-  <dl>{% for (label,result) in run.lines %}
-    <div{% if result.starts_with("Ошибка") || result.starts_with("Истекло") || result.starts_with("Не удалось") %} class="oss-warning"{% endif %}><dt>{{ label }}</dt><dd>{{ result }}</dd></div>
-  {% endfor %}</dl>
-  {% if run.outcome == "Есть черновик для проверки" %}
-  <p><a class="admin-link" href="#oss-candidates">Перейти к кандидатам ↓</a> Сверьте исходники и лицензию, затем загрузите архив через кабинет автора.</p>
-  {% else if run.outcome == "Часть данных недоступна" %}
-  <p>Проверьте доступ к указанным сервисам. При ошибке 429 дождитесь сброса лимита. Для GitHub можно подключить ключ.</p>
-  {% else if run.candidates_scanned == 0 %}
-  <p>Проверьте источники тем. Если нет данных о спросе, включите обзор GitHub или привяжите репозиторий вручную.</p>
-  {% else %}
-  <p>Проверьте причины отсева выше. Можно изменить источники тем или добавить проверенный релиз вручную.</p>
-  {% endif %}
-  {% endif %}
-</details>
-{% endfor %}
+{% if !notice.is_empty() %}<p role="status" class="oss-note">{{ notice }}</p>{% endif %}
+<h2>На проверке · {{ autopilot_drafts.len() }}</h2>
+{% if autopilot_drafts.is_empty() %}
+<p>Нажмите «Подобрать сейчас», чтобы найти бесплатный модуль.</p>
 {% endif %}
-    {% if !autopilot_drafts.is_empty() %}
-    <div class="border-t border-(--border) pt-4 space-y-3">
-      <h3 id="oss-candidates" class="text-sm font-bold">Кандидаты и решения · {{ autopilot_drafts.len() }}</h3>
-      <div class="divide-y divide-(--border)">
-        {% for draft in autopilot_drafts %}
-        <div id="oss-draft-{{ draft.id }}" class="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div class="min-w-0 space-y-0.5">
-            <div class="font-semibold">{{ draft.title }}</div>
-            <div class="font-mono text-(--muted)">
-              {{ draft.spdx_license }} · {% if draft.status == "draft_ready" %}предварительно {{ draft.quality_score }} из 50{% else %}{{ draft.quality_score }} баллов{% endif %} · {{ draft.demand_topic }} · {{ draft.demand_source_tier }}
-              <div class="break-all"><a class="admin-link" href="{{ draft.upstream_repo_url }}" target="_blank" rel="noopener noreferrer">{{ draft.upstream_repo_url }}</a> · SHA <code>{{ draft.upstream_commit_sha }}</code></div>
-            </div>
-          </div>
-          {% if draft.status == "draft_ready" %}
-          <div class="flex flex-wrap items-center gap-2 min-w-0">
-            <form method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/publish" class="space-y-3"><label>Код опубликованной карточки<input name="slug" required class="field-input" placeholder="my-module" maxlength="80"></label>
-<label><input name="checked" type="checkbox" required> Сверены исходники, SHA и лицензия в архиве</label>
-              <button type="submit" class="primary-button text-xs">Привязать релиз</button>
-            </form>
-            <form method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-post="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-target="#oss-draft-{{ draft.id }}" hx-swap="outerMorph transition:true" hx-disable="find button">
-              <button type="submit" class="btn text-xs">В блок-лист</button>
-            </form>
-          </div>
-          {% else %}
-          <span class="font-mono text-(--muted)">{% if draft.status == "published" %}Опубликован{% else %}Заблокирован{% endif %}</span>
-          {% endif %}
-        </div>
-        {% endfor %}
+{% for draft in autopilot_drafts %}
+<article class="oss-choice" id="oss-draft-{{ draft.id }}">
+  <h3><a href="{{ draft.upstream_repo_url }}" target="_blank" rel="noopener noreferrer">{{ draft.title }} ↗</a></h3>
+  <p>{{ draft.brief }}</p>
+  <small>{{ draft.demand_topic }} · {{ draft.spdx_license }} · {{ draft.demand_source_tier }}</small>
+  <details>
+    <summary>Привязать к проверенному релизу</summary>
+    <p>Оценка до проверки архива — {{ draft.quality_score }} из 50. Сверьте версию с исходниками.</p>
+    <code>{{ draft.upstream_commit_sha }}</code>
+    <form method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/publish">
+      <label>Код опубликованной карточки<input name="slug" required class="field-input" placeholder="my-module" maxlength="80"></label>
+      <label><input name="checked" type="checkbox" required> Версия, исходники и лицензия совпадают</label>
+      <button class="primary-button">Привязать релиз</button>
+    </form>
+  </details>
+  <details>
+    <summary>Отклонить модуль</summary>
+    <form data-oss-review method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-post="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-target="#oss-autopilot-status" hx-swap="innerHTML" hx-disable="find button">
+      <label>Почему отклоняем?
+        <select name="reason" required class="field-input">
+          <option value="">Выберите причину</option>
+          <option value="duplicate">Уже есть аналог</option>
+          <option value="outdated">Модуль устарел</option>
+          <option value="quality">Проблемы с качеством</option>
+          <option value="license">Есть вопросы к лицензии</option>
+          <option value="irrelevant">Не подходит каталогу</option>
+          <option value="other">Другая причина</option>
+        </select>
+      </label>
+      <label>Комментарий<input name="comment" maxlength="180" class="field-input" placeholder="Необязательно"></label>
+      <input type="hidden" name="replace" value="">
+      <div class="oss-buttons">
+        <button type="submit" class="primary-button" data-replace>Отклонить и найти другой</button>
+        <button type="submit" class="btn">Только отклонить</button>
       </div>
-    </div>
+    </form>
+  </details>
+</article>
+{% endfor %}
+<details class="oss-fold">
+  <summary>Отклонённые модули</summary>
+  <div id="oss-excluded">{{ excluded|safe }}</div>
+</details>
+{% if !autopilot_runs.is_empty() %}
+<details class="oss-fold">
+  <summary>История поиска и ответы сервисов</summary>
+  {% for run in autopilot_runs %}
+  <details class="oss-run"{% if loop.first %} open{% endif %}>
+    <summary><span>{{ run.outcome }}{% if !run.selected_topic.is_empty() %} · {{ run.selected_topic }}{% endif %}</span>
+      <small>{{ run.run_date }} МСК · проверено {{ run.candidates_scanned }}</small>
+    </summary>
+    {% if run.lines.is_empty() %}<p>Для этого запуска нет подробностей.</p>{% else %}
+    <dl>{% for (label,result) in run.lines %}
+      <div{% if result.starts_with("Ошибка") || result.starts_with("Истекло") || result.starts_with("Не удалось") %} class="oss-warning"{% endif %}><dt>{{ label }}</dt><dd>{{ result }}</dd></div>
+    {% endfor %}</dl>
     {% endif %}
+  </details>
+  {% endfor %}
+</details>
+{% endif %}

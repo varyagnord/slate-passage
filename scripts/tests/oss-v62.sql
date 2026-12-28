@@ -39,3 +39,14 @@ EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false
 SELECT 1/(:ROW_COUNT=1)::int;
 EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false);
 SELECT 1/(:ROW_COUNT=0)::int;
+
+-- Manual proposals survive a disabled schedule and do not consume its quota.
+DO $$ BEGIN
+ ASSERT EXISTS (SELECT FROM oss_autopilot_drafts WHERE upstream_repo_url='https://github.com/demo/manual' AND NOT scheduled);
+END $$;
+INSERT INTO oss_autopilot_runs(outcome,scheduled) VALUES('skipped_all_covered',false);
+INSERT INTO oss_review_notes(url,title,license,topic,summary,reason,revision)
+VALUES ('https://github.com/demo/automatic','demo/automatic','MIT','checkout','Example','Нет установщика','1');
+INSERT INTO oss_repo_blocklist(upstream_repo_url,reason) VALUES ('https://github.com/demo/Blocked','Уже есть аналог');
+EXECUTE draft('https://github.com/demo/blocked','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false);
+SELECT 1/(:ROW_COUNT=0)::int;

@@ -1,7 +1,7 @@
 //! v56/v57/v61: Admin Curated OSS Catalog routes, Daily Autopilot HTMX 4 actions,
 //! PG19 atomic RETURNING OLD/NEW updates, parallel SSR loading, and admin SSE live stream.
 
-use crate::services::oss_autopilot::{configured, source_name};
+use crate::services::oss_autopilot::{brief, category, configured, source_name};
 use std::time::Duration;
 
 use axum::{
@@ -16,7 +16,7 @@ use axum::{
 use miropencart_templates::{
     AdminOssAutopilotDraftRow, AdminOssAutopilotRunRow, AdminOssClaimRow, AdminOssCuratedRow,
     AdminOssCuratorTemplate, OssAuditResultPartialTemplate, OssClaimActionPartialTemplate,
-    OssDraftActionPartialTemplate, OssReportTemplate,
+    OssExcluded, OssExcludedTemplate, OssReportTemplate,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -68,7 +68,7 @@ pub async fn admin_index(
     axum::Extension(actor): axum::Extension<super::auth::AdminSession>,
 ) -> Result<impl IntoResponse, AppError> {
     super::admin_access::owner(actor)?;
-    let (curated_rows, claim_rows, ap_settings, report, autopilot_blocklist) = tokio::try_join!(
+    let (curated_rows, claim_rows, ap_settings, report) = tokio::try_join!(
         async {
             sqlx::query_as::<_, (Uuid, String, String, String, String, String, String, i16)>(
                 "SELECT m.id, m.slug, m.title, o.spdx_license, o.upstream_author,
@@ -109,13 +109,6 @@ pub async fn admin_index(
         },
         crate::services::oss_autopilot::load_settings(&state),
         load_report(&state, String::new()),
-        async {
-            sqlx::query_scalar::<_, String>(
-                "SELECT upstream_repo_url FROM oss_repo_blocklist ORDER BY created_at DESC LIMIT 50",
-            )
-            .fetch_all(&state.db)
-            .await
-        },
     )?;
 
     let curated_modules: Vec<AdminOssCuratedRow> = curated_rows
@@ -207,13 +200,64 @@ pub async fn admin_index(
         github_token: configured("GITHUB_TOKEN"),
         wordstat_key: configured("YANDEX_WORDSTAT_API_KEY"),
         folder_set: configured("YANDEX_CLOUD_FOLDER_ID"),
-        autopilot_blocklist,
+
         flash: String::new(),
     }))
 }
 
+#[derive(Deserialize)]
+pub struct ReviewPage {
+    page: i64,
+}
+pub async fn rejected_page(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<super::auth::AdminSession>,
+    axum::extract::Query(p): axum::extract::Query<ReviewPage>,
+) -> Result<impl IntoResponse, AppError> {
+    super::admin_access::owner(actor)?;
+    Ok(HtmlTemplate(
+        excluded(&state, p.page.clamp(1, 100000)).await?,
+    ))
+}
+async fn excluded(state: &AppState, page: i64) -> Result<OssExcludedTemplate, sqlx::Error> {
+    let rows=sqlx::query_as::<_,(String,String,String,String,String,String,String,bool)>(
+ "SELECT u,coalesce(n.title,u),coalesce(n.license,''),coalesce(n.topic,''),coalesce(n.description_ru,''),coalesce(n.summary,''),why,manual FROM (
+ SELECT upstream_repo_url u,reason why,true manual,created_at at_time FROM oss_repo_blocklist
+ UNION ALL SELECT url,reason,false,checked_at FROM oss_review_notes a WHERE reason<>'' AND NOT EXISTS(SELECT FROM oss_repo_blocklist b WHERE lower(b.upstream_repo_url)=a.url)
+ ) r LEFT JOIN oss_review_notes n ON n.url=lower(u) ORDER BY manual DESC,at_time DESC,u LIMIT 26 OFFSET $1").bind((page-1)*25).fetch_all(&state.db).await?;
+    let next = if rows.len() > 25 { page + 1 } else { 0 };
+    let rows = rows
+        .into_iter()
+        .take(25)
+        .filter_map(|(url, title, license, k, ru, text, reason, manual)| {
+            if !validate_upstream_repo_url(&url).ok {
+                return None;
+            }
+            Some(OssExcluded {
+                brief: brief(&title, &k, &ru, &text),
+                title,
+                url,
+                category: category(&k).into(),
+                license: if matches!(license.as_str(), "" | "NOASSERTION") {
+                    "Не указана".into()
+                } else {
+                    license
+                },
+                reason,
+                manual,
+            })
+        })
+        .collect();
+    Ok(OssExcludedTemplate {
+        rows,
+        previous: page - 1,
+        next,
+    })
+}
+
 async fn load_report(state: &AppState, notice: String) -> Result<OssReportTemplate, sqlx::Error> {
-    let (draft_rows, run_rows) = tokio::try_join!(
+    let (excluded, draft_rows, run_rows) = tokio::try_join!(
+        excluded(state, 1),
         async {
             sqlx::query_as::<
                 _,
@@ -229,13 +273,14 @@ async fn load_report(state: &AppState, notice: String) -> Result<OssReportTempla
                     String,
                     String,
                     String,
+                    String,String,
                 ),
             >(
                 "SELECT id, title, spdx_license, upstream_author, upstream_repo_url,
                         demand_topic, demand_source_tier, quality_score, upstream_commit_sha,
-                        status, to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI')
-                 FROM oss_autopilot_drafts
-                 ORDER BY (status = 'draft_ready') DESC, created_at DESC
+                        status, to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'),d.summary,coalesce((select description_ru from oss_review_notes where url=lower(d.upstream_repo_url)),'')
+                 FROM oss_autopilot_drafts d WHERE status='draft_ready'
+                 ORDER BY created_at DESC
                  LIMIT 30",
             )
             .fetch_all(&state.db)
@@ -268,14 +313,17 @@ async fn load_report(state: &AppState, notice: String) -> Result<OssReportTempla
                 upstream_commit_sha,
                 status,
                 created_at,
+                summary,
+                ru,
             )| {
                 AdminOssAutopilotDraftRow {
+                    brief: brief(&title, &demand_topic, &ru, &summary),
                     id: id.to_string(),
                     title,
                     spdx_license,
                     upstream_author,
                     upstream_repo_url,
-                    demand_topic,
+                    demand_topic: category(&demand_topic).into(),
                     demand_source_tier: source_name(&demand_source_tier).to_owned(),
                     quality_score,
                     upstream_commit_sha,
@@ -300,7 +348,11 @@ async fn load_report(state: &AppState, notice: String) -> Result<OssReportTempla
             )| {
                 AdminOssAutopilotRunRow {
                     run_date,
-                    selected_topic,
+                    selected_topic: if selected_topic.is_empty() {
+                        String::new()
+                    } else {
+                        category(&selected_topic).into()
+                    },
                     source_tier: source_tier
                         .as_deref()
                         .map(source_name)
@@ -332,6 +384,7 @@ async fn load_report(state: &AppState, notice: String) -> Result<OssReportTempla
         .collect();
 
     Ok(OssReportTemplate {
+        excluded,
         notice,
         autopilot_runs,
         autopilot_drafts,
@@ -723,11 +776,7 @@ pub async fn admin_save_autopilot_settings(
     Form(form): Form<AutopilotSettingsForm>,
 ) -> Result<Response, AppError> {
     super::auth::require_same_origin(&state, &headers)?;
-    super::admin_access::management(&state, actor)
-        .await?
-        .commit()
-        .await?;
-
+    super::admin_access::owner(actor)?;
     let tiers = form.edit_sources.map(|_| {
         [
             ("internal_demand", form.internal_demand),
@@ -773,7 +822,7 @@ pub async fn admin_save_autopilot_settings(
     if is_htmx(&headers) {
         return Ok(HtmlTemplate(OssAuditResultPartialTemplate {
             ok: true,
-            heading: "Настройки автопилота сохранены".to_owned(),
+            heading: "Настройки сохранены".to_owned(),
             detail: if form.enabled.is_some() {
                 format!("Ежедневно в {run_hour:02}:00 МСК · порог {min_score}/100")
             } else {
@@ -792,8 +841,8 @@ pub async fn admin_run_autopilot_now(
     State(state): State<AppState>,
 ) -> Result<Response, AppError> {
     super::auth::require_same_origin(&state, &headers)?;
-    // Discovery only queues candidates within the saved daily quota.
-    // Settings, source binding and moderation still require a fresh factor.
+    // A manual run requests one new suggestion independently of the schedule.
+    // Binding a release still requires a fresh factor.
     super::admin_access::owner(actor)?;
 
     let outcome = crate::services::oss_autopilot::run_daily_cycle(&state)
@@ -803,26 +852,55 @@ pub async fn admin_run_autopilot_now(
             "failed".into()
         });
     let notice = match outcome.as_str() {
-        "limit" => "Дневной лимит черновиков исчерпан. Следующая попытка завтра.",
         "busy" => "Подбор уже идёт. Повторите проверку позже.",
-        "failed" => "Подбор прерван. Проверьте журнал сервера. Ниже предыдущие результаты.",
+        "failed" => "Поиск прервался. Попробуйте ещё раз.",
+        "draft_ready" => "Нашли новый модуль. Он первый в списке.",
+        "skipped_all_covered" => "Новых тем пока нет. Посмотрите ответы сервисов в истории.",
+        "skipped_no_quality_match" => "Новых вариантов пока нет. Подробности — в истории поиска.",
         _ => "",
     };
     Ok(HtmlTemplate(load_report(&state, notice.into()).await?).into_response())
 }
 
+#[derive(Deserialize)]
+pub struct RejectForm {
+    reason: String,
+    #[serde(default)]
+    comment: String,
+    #[serde(default)]
+    replace: Option<String>,
+}
 pub async fn admin_reject_autopilot_draft(
     axum::Extension(actor): axum::Extension<super::auth::AdminSession>,
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
+    Form(form): Form<RejectForm>,
 ) -> Result<Response, AppError> {
     super::auth::require_same_origin(&state, &headers)?;
-    super::admin_access::management(&state, actor)
-        .await?
-        .commit()
-        .await?;
-
+    super::admin_access::owner(actor)?;
+    let reason = match form.reason.as_str() {
+        "duplicate" => "Уже есть аналог",
+        "outdated" => "Модуль устарел",
+        "quality" => "Проблемы с качеством",
+        "license" => "Есть вопросы к лицензии",
+        "irrelevant" => "Не подходит каталогу",
+        "other" if !form.comment.trim().is_empty() => "Другая причина",
+        _ => return Err(AppError::BadRequest("Укажите причину отказа.".into())),
+    };
+    let comment = form
+        .comment
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let reason = if comment.is_empty() {
+        reason.to_string()
+    } else {
+        format!(
+            "{reason} — {}",
+            comment.chars().take(180).collect::<String>()
+        )
+    };
     let mut tx = state.db.begin().await?;
     let rejected: Option<(String, String)> = sqlx::query_as(
         "UPDATE oss_autopilot_drafts
@@ -834,16 +912,17 @@ pub async fn admin_reject_autopilot_draft(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let title = if let Some((t, url)) = rejected {
+    if let Some((_, url)) = rejected {
         sqlx::query(
-            "INSERT INTO oss_repo_blocklist (upstream_repo_url, reason)
-             VALUES ($1, 'Отклонено администратором из очереди автопилота')
+            "INSERT INTO oss_repo_blocklist (upstream_repo_url, reason,blocked_by_admin_id)
+             VALUES ($1,$2,$3)
              ON CONFLICT (upstream_repo_url) DO NOTHING",
         )
         .bind(&url)
+        .bind(reason)
+        .bind(actor.user_id)
         .execute(&mut *tx)
         .await?;
-        t
     } else {
         return Err(AppError::EditConflict);
     };
@@ -857,15 +936,21 @@ pub async fn admin_reject_autopilot_draft(
             status: "rejected_blocked".to_owned(),
         });
 
+    let notice = if form.replace.as_deref() == Some("1") {
+        match crate::services::oss_autopilot::run_daily_cycle(&state)
+            .await
+            .as_deref()
+        {
+            Ok("busy") => "Модуль скрыт. Другой поиск уже идёт.",
+            Ok("draft_ready") => "Модуль скрыт. Нашли замену.",
+            Ok(_) => "Модуль скрыт. Новых вариантов пока нет.",
+            Err(_) => "Модуль скрыт. Поиск замены прервался, попробуйте ещё раз.",
+        }
+    } else {
+        "Модуль скрыт и больше не будет предлагаться."
+    };
     if is_htmx(&headers) {
-        return Ok(HtmlTemplate(OssDraftActionPartialTemplate {
-            id: id.to_string(),
-            title,
-            status: "rejected_blocked".to_owned(),
-            status_note: "Репозиторий добавлен в чёрный список и больше не будет предлагаться."
-                .to_owned(),
-        })
-        .into_response());
+        return Ok(HtmlTemplate(load_report(&state, notice.into()).await?).into_response());
     }
     Ok(Redirect::to("/admin/oss-curator").into_response())
 }
@@ -877,14 +962,16 @@ pub async fn admin_remove_blocklist_repo(
     Form(form): Form<BlocklistRemoveForm>,
 ) -> Result<Redirect, AppError> {
     super::auth::require_same_origin(&state, &headers)?;
-    super::admin_access::management(&state, actor)
-        .await?
-        .commit()
-        .await?;
-
-    sqlx::query("DELETE FROM oss_repo_blocklist WHERE upstream_repo_url = $1")
+    super::admin_access::owner(actor)?;
+    let mut tx = state.db.begin().await?;
+    let restored=sqlx::query("UPDATE oss_autopilot_drafts SET status='draft_ready',updated_at=now() WHERE upstream_repo_url=$1 AND status='rejected_blocked' AND EXISTS(SELECT FROM oss_repo_blocklist WHERE upstream_repo_url=$1)").bind(form.repo_url.trim()).execute(&mut *tx).await?;
+    if restored.rows_affected() != 1 {
+        return Err(AppError::EditConflict);
+    }
+    sqlx::query("DELETE FROM oss_repo_blocklist WHERE upstream_repo_url=$1")
         .bind(form.repo_url.trim())
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(Redirect::to("/admin/oss-curator"))
 }

@@ -40,6 +40,14 @@
     if (!res.ok || res.redirected) throw new Error();
     return res.json();
   }
+  if (oss) {
+    oss.addEventListener('change', e => {
+      if (!e.target.matches('select[name=reason]')) return;
+      const field = e.target.form.elements.comment;
+      field.required = e.target.value === 'other';
+      field.placeholder = field.required ? 'Укажите причину' : 'Необязательно';
+    });
+  }
   let busy = false;
   let approved = false;
   list.addEventListener('submit', async event => {
@@ -50,6 +58,15 @@
       event.preventDefault();
       event.stopImmediatePropagation();
       document.getElementById('oss-settings-status').textContent = 'Выберите хотя бы один источник тем помимо Вордстата.';
+      return;
+    }
+    if (oss && event.target.matches('[data-oss-review]')) {
+      status.textContent = '';
+      const replace = event.target.elements.namedItem('replace');
+      if (replace) {
+        replace.value = event.submitter?.hasAttribute('data-replace') ? '1' : '';
+        if (replace.value) event.submitter.textContent = 'Ищем замену…';
+      }
       return;
     }
     if (oss && event.target.matches('[data-oss-discovery]')) {

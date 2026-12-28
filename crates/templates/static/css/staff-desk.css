@@ -355,3 +355,27 @@ details.staff-nav-group:not([open]) .staff-nav-caret{transform:rotate(-90deg)}
 .oss-run .oss-warning dd{color:#a53617;font-weight:600}
 .oss-desk #oss-candidates{scroll-margin-top:5rem}
 .oss-desk [id^="oss-draft-"] form{max-width:100%;min-width:0}
+.oss-work>section{min-width:0;container-type:inline-size}
+.oss-choice,.oss-fold{border-top:1px solid var(--rule)}
+.oss-choice{padding-block:18px 10px}
+.oss-choice:first-of-type{border-color:var(--accent);margin-top:12px}
+.oss-choice h3{font-size:18px;font-weight:700}
+.oss-choice a,.oss-table a{color:var(--accent);font-weight:650}
+.oss-choice a:hover,.oss-table a:hover{text-decoration:underline}
+.oss-choice summary{color:var(--sub);font-weight:550}
+.oss-choice form{display:grid;gap:12px;padding:4px 0 16px}
+.oss-choice .field-input{width:100%;margin-top:4px}
+.oss-buttons,.oss-desk #oss-excluded nav{display:flex;gap:8px;flex-wrap:wrap}
+.oss-fold>summary{font-size:16px;padding:15px 0}
+.oss-desk .oss-table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:13px}
+.oss-table :is(td,th){text-align:left;padding:12px 10px 12px 0;border-bottom:1px solid var(--rule);vertical-align:top;white-space:normal;overflow-wrap:anywhere}
+.oss-table th:first-child{width:35%}
+.oss-table th:last-child{width:31%}
+.oss-table .admin-link{padding:6px 0;min-height:36px}
+@container(max-width:610px){
+ .oss-table thead{display:none}
+ .oss-table :is(tr,tbody,td){display:block;width:100%}
+ .oss-table tr{border-top:1px solid var(--rule);padding:10px 0}
+ .oss-table td{padding:4px 0;border:0}
+ .oss-table td[data-label]::before{content:attr(data-label) " · ";color:var(--sub)}
+}
