@@ -701,10 +701,9 @@ pub async fn admin_run_autopilot_now(
     State(state): State<AppState>,
 ) -> Result<Response, AppError> {
     super::auth::require_same_origin(&state, &headers)?;
-    super::admin_access::management(&state, actor)
-        .await?
-        .commit()
-        .await?;
+    // Discovery only queues candidates within the saved daily quota.
+    // Settings, source binding and moderation still require a fresh factor.
+    super::admin_access::owner(actor)?;
 
     let outcome = crate::services::oss_autopilot::run_daily_cycle(&state).await
         .unwrap_or_else(|_| {

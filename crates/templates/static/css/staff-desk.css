@@ -2,7 +2,7 @@
 .staff-main{--line:var(--border,#dfe4eb);--ink:var(--foreground,#162033);--accent:var(--primary,#234ed7)}
 .staff-main .staff-content {max-width:1480px;margin-inline:auto;min-width:0}
 .staff-main .staff-content :is(.surface,fieldset,.rounded-xl,.rounded-2xl){border-radius:6px;box-shadow:none}
-.staff-main .staff-content .surface {padding:20px 0;background:transparent;border:0;border-top:1px solid var(--line)}
+.staff-main .staff-content .surface:not(dialog) {padding:20px 0;background:transparent;border:0;border-top:1px solid var(--line)}
 .staff-main .surface .surface{padding-block:12px}
 .staff-main .staff-content :is(.field-input,.btn,.primary-button,.admin-link){border-radius:6px}
 .staff-main .staff-content :is(.primary-button,.btn){min-height:40px;padding:8px 15px;font-size:14px;line-height:1.35;box-shadow:none}
@@ -293,3 +293,15 @@ details.staff-nav-group:not([open]) .staff-nav-caret{transform:rotate(-90deg)}
 @media (prefers-reduced-motion: reduce) {
   @view-transition { navigation: none; }
 }
+
+.staff-main dialog#staff-confirm-password {
+  width:min(24rem,calc(100% - 2rem));
+  padding:clamp(16px,4vw,24px);
+  background:white;
+  color:var(--ink);
+  border:1px solid var(--line);
+  border-radius:12px;
+  box-shadow:0 12px 48px #101c3633;
+}
+#staff-confirm-password form > div {display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#staff-confirm-password input {width:100%;margin-top:6px;min-width:0}

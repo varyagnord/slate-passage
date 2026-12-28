@@ -46,6 +46,11 @@
     if (event.target.method === 'dialog') return;
     if (approved) { approved = false; return; }
     if (oss && event.submitter?.getAttribute('formaction') === '/admin/oss-curator/check') return;
+    if (oss && event.target.matches('[data-oss-discovery]')) {
+      status.textContent = '';
+      document.getElementById('oss-autopilot-status').textContent = 'Ищем подходящие репозитории…';
+      return;
+    }
     event.preventDefault();
     if (oss) event.stopImmediatePropagation();
     if (busy) return;
@@ -86,9 +91,6 @@
       }
       if (oss) {
         status.textContent = '';
-        if (form.action.endsWith('/run-now')) {
-          document.getElementById('oss-autopilot-status').textContent = 'Ищем подходящие репозитории…';
-        }
       }
       approved = true;
       form.requestSubmit(button || undefined);
