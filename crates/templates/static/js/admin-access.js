@@ -39,7 +39,7 @@
     const layout = get('.oss-layout');
     let active, revision, dirty, saving;
     const title = () => {get('.oss-mock strong').textContent = fields.title.value;};
-    edit.addEventListener('input', () => { dirty = true; title(); });
+    edit.addEventListener('input', e => { dirty = true; title(); if(e.isTrusted) message.textContent='Изменения пока не сохранены.'; });
     function close() {
       if (!saving && (!dirty || confirm('Закрыть без сохранения правок?'))) modal.close();
     }
@@ -53,15 +53,98 @@
       if (field.required) field.focus();
       else field.value = '';
     });
+    const prompt = get('[data-prompt]');
+    const guide = get('[data-guide]');
+    function write(field, value) {
+      field.value = value || '';
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    let pollTimer,customPrompt=false;
+    const suggest=()=>'Горизонтальная обложка модуля «'+fields.title.value+'» для магазина OpenCart. Покажи назначение модуля через один предмет в действии. Светлый фон, кобальтовый и оранжевый акценты. Без надписей, букв и логотипов.';
+    prompt.addEventListener('input',()=>{customPrompt=true;});
+    fields.title.addEventListener('input',()=>{if(!customPrompt)prompt.value=suggest();});
+    modal.addEventListener('close',()=>clearTimeout(pollTimer));
+    function drawing(row,data){
+      clearTimeout(pollTimer);
+      const pending=!!data.drawing;
+      const button=get('[data-generate="cover"]');
+      const status=get('[data-art-status]');
+      button.disabled=prompt.disabled=get('[data-prepare]').disabled=pending;
+      for(const b of edit.querySelectorAll('[data-generate]')) b.disabled=pending;
+      status.textContent=pending?'Рисуем обложку. Создать черновик можно после обработки.':data.artFailed?'Не удалось создать обложку. Измените задание и попробуйте ещё раз.':'';
+      if(!pending){
+        if(data.cover && /^\/(?![\/\\])/.test(data.cover)){
+          get('.oss-mock').hidden=true;
+          get('[data-cover]').src=data.cover;
+          get('[data-cover]').hidden=false;
+          get('[data-cover-label]').textContent='Обложка карточки';
+          button.textContent='Перегенерировать обложку';
+        }
+        return;
+      }
+      pollTimer=setTimeout(async()=>{
+        if(row!==active || !modal.open)return;
+        try{
+          const update=await read(row);
+          if(row===active && modal.open){
+            drawing(row,update);
+            if(!update.drawing)message.textContent=update.artFailed?'Обложку не удалось создать.':'Обложка сохранена. Правки текста сохраните отдельно.';
+          }
+        }catch{status.textContent='Связь прервалась. Откройте обзор ещё раз, чтобы проверить результат.';}
+      },8000);
+    }
+    function describe(copy) {
+      fields.title.value = copy.title || '';
+      if(!customPrompt) prompt.value=suggest();
+      fields.brief.value = copy.brief || '';
+      fields.features.value = (copy.features || []).join('\n');
+      write(fields.body,copy.body);
+      title();
+    }
+    modal.addEventListener('click',async e=>{
+      const button = e.target.closest('[data-generate]');
+      if (!button || saving) return;
+      const kind = button.dataset.generate;
+      if (kind==='cover' && prompt.value.trim().length<10) {
+        message.textContent='Опишите обложку хотя бы в 10 символах.';
+        prompt.focus(); return;
+      }
+      if (kind==='docs' && fields.docs.value && !confirm('Заменить текущую инструкцию новым текстом?')) return;
+      if (kind==='text' && fields.body.value && !confirm('Заменить название, описание и возможности? Инструкция останется без изменений.')) return;
+      saving=true; layout.inert=true;
+      message.textContent=kind==='cover'?'Создаём обложку…':'Изучаем файлы выбранной версии…';
+      message.scrollIntoView({block:'nearest'});
+      try {
+        const result=await post(active.dataset.card+'/generate',{revision,kind,prompt:kind==='cover'?prompt.value.trim():''});
+        if(kind==='cover'){
+          customPrompt=true; drawing(active,result);
+          message.textContent='Обложка в очереди. Можно сохранить текст и закрыть окно.';
+        }else{
+          if(kind==='docs') write(fields.docs,result.copy.docs);
+          else {
+            describe(result.copy);
+            if(!fields.docs.value && result.copy.docs){write(fields.docs,result.copy.docs); guide.open=true;}
+          }
+          message.textContent='Проверьте новый текст и сохраните изменения.';
+        }
+      } catch {
+        message.textContent='Не удалось выполнить задание. Проверьте подключение ИИ и материалы автора. Повторить можно через 30 секунд.';
+      } finally {saving=false;layout.inert=false;button.focus({preventScroll:true});}
+    });
     function show(row, data) {
       revision = data.revision;
       const copy = data.copy || {};
-      fields.title.value = copy.title || row.querySelector('h3').innerText.replace(' ↗','');
-      fields.brief.value = copy.brief || '';
-      fields.body.value = copy.body || '';
-      fields.features.value = (copy.features || []).join('\n');
-      title();
-      const linked = Boolean(data.module);
+      describe({...copy,title:copy.title || row.querySelector('h3').innerText.replace(' ↗','')});
+      write(fields.docs,copy.docs);
+      guide.open=Boolean(copy.docs || data.autoDocs);
+      dirty=false;
+      const linked=Boolean(data.module);
+      edit.inert=linked;
+      get('[data-art]').hidden=linked;
+      for(const b of edit.querySelectorAll('[data-generate]')) b.hidden=linked;
+      customPrompt=Boolean(data.prompt);
+      prompt.value=data.prompt || suggest();
+      get('[data-generate="cover"]').textContent=data.cover?'Перегенерировать обложку':'Создать обложку';
       for (const f of edit.querySelectorAll('input,textarea')) f.readOnly = linked;
       edit.querySelector('.oss-buttons').hidden = linked;
       get('[data-editor]').hidden = !linked;
@@ -95,6 +178,7 @@
       message.textContent = linked ? 'Текст перенесён. Дальнейшие правки вносите в карточке.' :
         revision ? 'Сверьте описание с данными автора перед созданием карточки.' :
         data.pending ? 'ИИ готовит текст. Можно начать писать самостоятельно.' : 'Текст пока не готов. Заполните поля вручную или проверьте настройки ИИ для черновиков.';
+      drawing(row,data);
       layout.hidden = false;
     }
     async function read(row) {
@@ -105,7 +189,7 @@
     oss.addEventListener('click', async e => {
       const row = e.target.closest('[data-open-card]')?.closest('article');
       if (!row) return;
-      active = row; dirty = false; layout.hidden = true;
+      modal.scrollTop=0; active = row; dirty = false; layout.hidden = true;
       message.textContent = 'Загружаем карточку…';
       modal.showModal();
       try {
@@ -117,11 +201,11 @@
       e.preventDefault();
       if (saving) return;
       const features = fields.features.value.split('\n').map(s=>s.trim()).filter(Boolean);
-      const copy = {title:fields.title.value.trim(),brief:fields.brief.value.trim(),body:fields.body.value.trim(),features};
-      if (!features.length || features.length>6 || features.some(s=>s.length<3 || s.length>180) || [copy.title,copy.body,copy.brief,...features].some(v=>/[<>]|:\/\//.test(v))) {
-        message.textContent='Укажите 1–6 возможностей по 3–180 символов. Уберите ссылки и разметку.'; message.scrollIntoView(); return;
+      const copy = {title:fields.title.value.trim(),brief:fields.brief.value.trim(),body:fields.body.value.trim(),docs:fields.docs.value.trim(),features};
+      if ((copy.docs && copy.docs.length<40) || !features.length || features.length>6 || features.some(s=>s.length<3 || s.length>180) || [copy.title,copy.body,copy.brief,...features].some(v=>/[<>]|:\/\//.test(v))) {
+        message.textContent='Укажите 1–6 возможностей по 3–180 символов. В инструкции нужно минимум 40 символов. Уберите ссылки и HTML.'; message.scrollIntoView(); return;
       }
-      saving = true; edit.inert = true;
+      saving = true; layout.inert = true;
       const prepare = e.submitter?.hasAttribute('data-prepare') || false;
       try {
         const result = await post(active.dataset.card,{revision,copy,prepare});
@@ -130,10 +214,10 @@
         active.querySelector('[data-copy-state]').textContent = '';
         if (prepare) {
           active.querySelector('[data-open-card]').textContent = 'Карточка и проверка';
-          show(active,{...result,copy});
+          show(active,{...result,copy,cover:get("[data-cover]").hidden?null:get("[data-cover]").getAttribute("src")});
         } else message.textContent = 'Текст сохранён.';
       } catch {message.textContent = 'Не удалось сохранить. Проверьте поля и скопируйте правки перед обновлением страницы. Возможно, текст уже изменился.';}
-      finally {saving = false; edit.inert = false; message.scrollIntoView({block:'nearest'});}
+      finally {saving = false; layout.inert = false; message.scrollIntoView({block:'nearest'});}
     });
     const report = oss.querySelector('#oss-autopilot-status');
     async function refresh(row, attempt) {

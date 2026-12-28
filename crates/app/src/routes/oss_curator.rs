@@ -184,7 +184,9 @@ pub async fn admin_index(
         ("github_gap","Если других тем нет, ищем их в свежих репозиториях. Это оценка предложения, а не спроса."),
         ("wordstat_api","Уточняет частоту для трёх тем. Возможна плата по тарифу Яндекса.")
     ].into_iter().map(|(k,text)|(k.into(),source_name(k).into(),ap_settings.enabled_tiers.iter().any(|t|t==k),text.into())).collect();
+    let (auto_docs,copy_prompt):(bool,String)=sqlx::query_as("SELECT auto_docs,copy_prompt FROM oss_autopilot_settings WHERE id=1").fetch_one(&state.db).await?;
     Ok(HtmlTemplate(AdminOssCuratorTemplate {
+        auto_docs,copy_prompt,
         lang: "ru".to_owned(),
         curated_modules,
         claims,
@@ -758,6 +760,8 @@ pub struct AutopilotSettingsForm {
     pub protect_paid_authors: Option<String>,
     #[serde(default)]
     pub wordstat_folder_id: String,
+    pub auto_docs: Option<String>,
+    pub copy_prompt: Option<String>,
 }
 
 fn default_min_score() -> i16 {
@@ -780,6 +784,7 @@ pub async fn admin_save_autopilot_settings(
 ) -> Result<Response, AppError> {
     super::auth::require_same_origin(&state, &headers)?;
     super::admin_access::owner(actor)?;
+    if form.copy_prompt.as_ref().is_some_and(|s| s.chars().count()>2000 || s.contains('\0')) {return Err(AppError::BadRequest("Сократите инструкцию до 2000 символов.".into()));}
     let tiers = form.edit_sources.map(|_| {
         [
             ("internal_demand", form.internal_demand),
@@ -809,6 +814,7 @@ pub async fn admin_save_autopilot_settings(
              min_quality_score = $2,
              run_hour_msk = $3,
              protect_paid_authors = $4,
+             auto_docs=CASE WHEN $8::text IS NULL THEN auto_docs ELSE $9 END,copy_prompt=coalesce($8,copy_prompt),
              wordstat_folder_id = $5,daily_limit=$6,enabled_tiers=COALESCE($7::text[],enabled_tiers),
              updated_at = statement_timestamp()
          WHERE id = 1",
@@ -818,7 +824,7 @@ pub async fn admin_save_autopilot_settings(
     .bind(run_hour)
     .bind(form.protect_paid_authors.is_some())
     .bind(form.wordstat_folder_id.trim())
-    .bind(form.daily_limit.clamp(1, 3)).bind(tiers)
+    .bind(form.daily_limit.clamp(1, 3)).bind(tiers).bind(form.copy_prompt.as_deref().map(str::trim)).bind(form.auto_docs.is_some())
     .execute(&state.db)
     .await?;
 

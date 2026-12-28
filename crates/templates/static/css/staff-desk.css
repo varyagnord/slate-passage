@@ -412,3 +412,12 @@ details.staff-nav-group:not([open]) .staff-nav-caret{transform:rotate(-90deg)}
  .oss-choice form[data-oss-review] button{padding-inline:8px}
  .oss-choice form[data-oss-review] select.field-input{flex:1 1 152px;max-width:245px;padding-inline:8px}
 }
+#oss-preview [data-copy],#oss-preview .oss-layout>section{min-width:0}
+#oss-preview [data-guide]{margin:16px 0;border-block:1px solid var(--rule);padding:14px 0}
+#oss-preview summary{font-weight:650;cursor:pointer}
+#oss-preview [data-art]{margin-top:16px}
+#oss-preview [data-generate]{margin-bottom:10px;color:var(--accent);border:1px solid var(--rule)}
+#oss-preview .mw strong{font:inherit;font-weight:bold;letter-spacing:normal}
+#oss-preview .mw .mw-doc{min-height:10rem;max-height:42vh;overflow:auto;overflow-wrap:anywhere}
+#oss-preview .mw .mw-doc p{color:inherit;font-size:inherit}
+[data-oss-curator-root] textarea[name=copy_prompt]{display:block;width:100%;margin-top:8px;min-height:108px;resize:vertical;font:inherit}

@@ -81,6 +81,8 @@ pub struct AdminOssCuratorTemplate {
     pub autopilot_min_score: i16,
     pub autopilot_run_hour_msk: i16,
     pub autopilot_protect_paid: bool,
+    pub auto_docs: bool,
+    pub copy_prompt: String,
     pub autopilot_wordstat_folder_id: String,
     pub report: OssReportTemplate,
     pub sources: Vec<(String, String, bool, String)>,

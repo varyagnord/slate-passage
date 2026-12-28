@@ -16,16 +16,29 @@
     <p data-result role="status"></p>
     <div class="oss-layout" hidden>
       <form data-copy>
+        <button type="button" class="btn" data-generate="text">Написать описание заново</button>
         <label>Название<input class="field-input" name="title" minlength="3" maxlength="150" required></label>
         <label>Коротко для каталога<textarea class="field-input" name="brief" minlength="10" maxlength="240" rows="2" required></textarea></label>
-        <label>Описание<textarea class="field-input" name="body" minlength="20" maxlength="4000" rows="5" required></textarea></label>
+        <label for="oss-body">Описание</label><textarea id="oss-body" data-editor-kind="markdown" class="field-input" name="body" minlength="20" maxlength="4000" rows="5" required></textarea>
         <label>Возможности · по одной на строке, до шести<textarea class="field-input" name="features" maxlength="1086" rows="4" required></textarea></label>
+        <details data-guide>
+          <summary>Инструкция для покупателей</summary>
+          <p>Проверьте шаги по исходникам. Инструкция появится на портале после публикации модуля. Оставьте поле пустым, чтобы создать карточку без неё.</p>
+          <button type="button" class="btn" data-generate="docs">Подготовить инструкцию</button>
+          <label for="oss-docs">Текст инструкции</label>
+          <textarea id="oss-docs" class="field-input" name="docs" data-editor-kind="markdown" maxlength="12000" rows="8"></textarea>
+        </details>
         <div class="oss-buttons"><button type="submit" class="btn">Сохранить текст</button><button type="submit" class="primary-button" data-prepare>Создать черновик</button></div>
       </form>
       <section>
         <h3 data-cover-label>Макет обложки</h3>
         <div class="oss-mock"><img alt="" src="{{ "/static/brand/hero-peach-backdrop.avif"|asset }}"><strong></strong><span>Мир OpenCart</span></div>
         <img data-cover alt="Обложка модуля" hidden>
+        <div data-art>
+          <label>Задание для обложки<textarea class="field-input" data-prompt maxlength="900" rows="4"></textarea></label>
+          <button type="button" class="btn" data-generate="cover">Создать обложку</button>
+          <p data-art-status role="status"></p><p>EasyTokens · 1280 × 720. Генерация оплачивается по тарифу сервиса. Новая обложка заменит текущую только после успешной обработки.</p>
+        </div>
         <p data-stage></p>
         <a data-editor class="primary-button" hidden>Открыть карточку</a>
         <h3>Снимки с проверки</h3>
@@ -66,6 +79,13 @@
           <p>Вордстат · {% if wordstat_key %}ключ задан{% else %}нужен ключ{% endif %}. Переменная сервера <code>YANDEX_WORDSTAT_API_KEY</code>.</p>
           <label>Идентификатор каталога Yandex Cloud<input type="text" name="wordstat_folder_id" maxlength="80" value="{{ autopilot_wordstat_folder_id }}" placeholder="{% if folder_set %}Задан на сервере{% else %}Folder ID{% endif %}"></label>
           <small>Нужен только для Вордстата. Ключи сюда вводить не нужно.</small>
+        </details>
+        <details open>
+          <summary>Тексты и документация</summary>
+          <label><input type="checkbox" name="auto_docs" value="1"{% if auto_docs %} checked{% endif %}> Готовить инструкцию вместе с описанием</label>
+          <p>Для новых модулей. Проверьте текст в обзоре перед созданием карточки.</p>
+          <label>Задание для ИИ<textarea class="field-input" name="copy_prompt" rows="4" maxlength="2000" placeholder="Например, начни с задачи владельца магазина и покажи, как её решить.">{{ copy_prompt }}</textarea></label>
+          <p>Сохраните изменения. Для уже найденного модуля нажмите «Написать описание заново» в обзоре.</p>
         </details>
         <button type="submit" class="btn">Сохранить настройки</button>
         <div id="oss-settings-status" role="status"></div>

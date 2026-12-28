@@ -290,6 +290,30 @@ impl Provider {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
+    pub async fn queue_cover(&self, prompt:&str, key:Uuid)->anyhow::Result<Uuid>{
+        let res=self.client.post(format!("{}/images/generations",self.origin)).bearer_auth(&self.key)
+            .header("Prefer","respond-async").header("Idempotency-Key",key.to_string())
+            .json(&json!({"model":"easypro","size":"1280x720","prompt":prompt,"n":1}))
+            .timeout(Duration::from_secs(20)).send().await?;
+        let data=Self::response_with_limit(res,16384).await?;
+        Ok(Uuid::parse_str(data["id"].as_str().unwrap_or_default())?)
+    }
+
+    pub async fn poll_cover(&self,job:Uuid)->anyhow::Result<Option<Vec<u8>>>{
+        let res=self.client.get(format!("{}/images/jobs/{}",self.origin,job.simple()))
+            .bearer_auth(&self.key).timeout(Duration::from_secs(25)).send().await?;
+        let data=Self::response_with_limit(res,16*1024*1024).await?;
+        match data["status"].as_str(){
+            Some("queued"|"running")=>Ok(None),
+            Some("ready")=>{
+                let bytes=base64::engine::general_purpose::STANDARD.decode(data["data"][0]["b64_json"].as_str().unwrap_or_default())?;
+                anyhow::ensure!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+                Ok(Some(bytes))
+            }
+            _=>anyhow::bail!("cover unavailable")
+        }
+    }
+
     /// Generate a normalized 512x512 RGBA PNG holiday emblem based on the brand mascot.
     pub async fn generate_brand_logo(
         &self,
@@ -634,6 +658,29 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    #[tokio::test]
+    async fn cover_uses_easypro_async_contract() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route("/v1/images/generations", post(|h: HeaderMap,Json(body):Json<Value>|async move{
+            assert_eq!(h["prefer"],"respond-async");
+            assert_eq!(h["idempotency-key"],Uuid::nil().to_string());
+            assert_eq!(body["size"],"1280x720");
+            assert_eq!(body["model"],"easypro");
+            assert_eq!(body["prompt"],"Тестовый промпт");
+            (axum::http::StatusCode::ACCEPTED,Json(json!({"id":Uuid::nil().simple().to_string()})))
+        })).route("/v1/images/jobs/00000000000000000000000000000000",get(||async{
+            Json(json!({"status":"ready","data":[{"b64_json":"iVBORw0KGgo="}]}))
+        })).route("/v1/images/jobs/00000000000000000000000000000001",get(||async{Json(json!({"status":"queued"}))}));
+        let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
+        let p=Provider{settings:Settings::default(),key:"test".into(),client:client().unwrap(),external:None,origin:format!("http://{address}/v1")};
+        let id=p.queue_cover("Тестовый промпт",Uuid::nil()).await.unwrap();
+        assert_eq!(id,Uuid::nil());
+        assert!(p.poll_cover(Uuid::from_u128(1)).await.unwrap().is_none());
+        assert!(p.poll_cover(id).await.unwrap().is_some());
+        assert!(p.poll_cover(Uuid::from_u128(2)).await.is_err());
+        server.abort();
+    }
     #[test]
     fn brand_logo_prompt_wraps_holiday_idea_and_forbids_text() {
         let prompt = build_brand_logo_prompt("Новый год\nс красным колпаком");
