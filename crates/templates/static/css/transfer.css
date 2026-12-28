@@ -816,3 +816,9 @@
   opacity: 0.65;
   cursor: progress;
 }
+
+@media (max-width: 960px) {
+  .tr-layout {grid-template-columns: minmax(0, 1fr)}
+  .tr-layout :is(.tr-aside, input, textarea, select) {min-width:0; max-width:100%}
+  .tr-layout :is(button, .tr-hint) {white-space:normal;overflow-wrap:anywhere}
+}

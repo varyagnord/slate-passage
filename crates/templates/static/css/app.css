@@ -2323,3 +2323,28 @@ form.htmx-request button[type="submit"] {
   cursor: progress;
   transition: opacity 120ms ease;
 }
+
+/* Keep schedule and quota together at tablet and phone widths. */
+[data-oss-curator-root] :is(form, label, input, select) { min-width: 0 }
+[data-oss-curator-root] form[action$="/autopilot/settings"] > div:last-child {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-column: 1 / -1;
+  align-items: end;
+}
+[data-oss-curator-root] form[action$="/autopilot/settings"] > div:last-child > :is(label:first-child, button) {
+  grid-column: 1 / -1;
+  min-height: 44px;
+}
+@media(min-width: 768px) {
+  [data-oss-curator-root] form[action$="/autopilot/settings"] { grid-template-columns: repeat(3,minmax(0,1fr)) }
+  [data-oss-curator-root] form[action$="/autopilot/settings"] > div:last-child {
+    display: flex;
+    flex-wrap: wrap;
+  }
+}
+@media(max-width: 360px) {
+  .staff-topbar {padding-inline:.25rem;gap:.125rem}
+  .staff-top-actions .admin-link {padding-inline:.25rem}
+  .staff-top-actions {gap:0}
+}
