@@ -34,6 +34,7 @@ final class Exchange {
             conn.setRequestProperty("Authorization","Bearer "+secret);
             conn.setRequestProperty("Content-Type","application/json");
             conn.setRequestProperty("X-Miro-Subscriptions","1");
+            conn.setRequestProperty("X-Miro-Exchange","1");
             conn.setRequestProperty("X-Miro-Npd-Offset","3");
             if(feeReady)conn.setRequestProperty("X-Miro-Npd-Fee","1");
             conn.setDoOutput(true);
@@ -68,23 +69,25 @@ final class Exchange {
         if(FeeOffset.SOURCE.equals(data.get("source")))return FeeOffset.decode(data);
         JSONObject r=data.getJSONObject("receipt");
         int count=r.getJSONArray("Items").length();
+        boolean marketplace="mspos-exchange-v1".equals(data.getString("source"));
         boolean subscription=r.getJSONObject("amounts").has("advancePayment");
+        if(marketplace)require(subscription && count==1);
         require(count>=1 && count<=12 && r.length()==8 && r.getJSONObject("amounts").length()==(subscription?2:1));
         ReceiptEngine.Line[] lines=new ReceiptEngine.Line[count];
-        for(int i=0;i<count;i++)lines[i]=decodeLine(r,r.getJSONArray("Items").getJSONObject(i),subscription);
+        for(int i=0;i<count;i++)lines[i]=decodeLine(r,r.getJSONArray("Items").getJSONObject(i),subscription,marketplace);
         require(data.get("amount") instanceof Integer);
         int amount=data.getInt("amount");
         Object total=r.getJSONObject("amounts").get("electronic");
         if(subscription){
             Object advance=r.getJSONObject("amounts").get("advancePayment");
             require(advance instanceof Number && total instanceof Number);
-            boolean offset=lines[0].subject==4 && lines[0].method==4;
+            boolean offset=(lines[0].subject==4 || lines[0].subject==3) && lines[0].method==4;
             if(offset){
                 require(count==1 && "Income".equals(data.getString("kind")) && new BigDecimal(total.toString()).signum()==0);
                 total=advance;
             }else{
                 require(new BigDecimal(advance.toString()).signum()==0);
-                for(ReceiptEngine.Line l:lines)require(l.subject!=4 || l.method==1);
+                for(ReceiptEngine.Line l:lines)require((l.subject!=4 && l.subject!=3) || l.method==1);
             }
         }
         require(total instanceof Number && new BigDecimal(total.toString()).compareTo(BigDecimal.valueOf(amount,2))==0);
@@ -93,7 +96,7 @@ final class Exchange {
         return new ReceiptEngine.Job(data.getString("source"),data.getString("id"),kind.equals("IncomeReturn"),
             amount,r.getString("email"),lines);
     }
-    private static ReceiptEngine.Line decodeLine(JSONObject r,JSONObject item,boolean subscription)throws Exception{
+    private static ReceiptEngine.Line decodeLine(JSONObject r,JSONObject item,boolean subscription,boolean marketplace)throws Exception{
         ReceiptEngine.Supplier supplier=null;
         if(item.has("AgentSign")){
             require(Integer.valueOf(64).equals(item.get("AgentSign")));
@@ -111,7 +114,7 @@ final class Exchange {
         require(item.get("price") instanceof Number && item.get("amount") instanceof Number);
         BigDecimal rub=new BigDecimal(item.get("amount").toString());
         require(rub.compareTo(new BigDecimal(item.get("price").toString()))==0);
-        return new ReceiptEngine.Line(rub.movePointRight(2).longValueExact(),item.getString("label"),supplier,subject,method,subscription);
+        return new ReceiptEngine.Line(rub.movePointRight(2).longValueExact(),item.getString("label"),supplier,subject,method,subscription,marketplace);
     }
     void confirm(String id,JSONObject proof,boolean ofd)throws Exception{
         JSONObject response=post(new JSONObject().put("action","confirm").put("id",id).put("proof",proof).put("ofd",ofd));

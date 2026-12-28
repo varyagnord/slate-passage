@@ -13,8 +13,16 @@ BEGIN
    INSERT INTO exchange_funding VALUES(d,c,'test',9999,'RUB',now());
    RAISE EXCEPTION 'Wrong amount accepted';
  EXCEPTION WHEN check_violation THEN NULL; END;
+ IF c='b2c_cloudpayments_54fz' THEN
+  BEGIN
+   INSERT INTO exchange_funding VALUES(d,c,'test',10000,'RUB',now());
+   RAISE EXCEPTION 'Missing proof accepted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  ASSERT EXISTS(SELECT FROM exchange_deals WHERE id=d AND status='awaiting_funding');
+  CONTINUE;
+ END IF;
  INSERT INTO exchange_funding VALUES(d,c,'test',10000,'RUB',now());
- IF NOT EXISTS(SELECT FROM exchange_deals WHERE id=d AND status='in_progress' AND payment_hold_status=CASE WHEN c='b2c_cloudpayments_54fz' THEN 'held_in_escrow' ELSE 'b2b_funded_nominal' END)
+ IF NOT EXISTS(SELECT FROM exchange_deals WHERE id=d AND status='in_progress' AND payment_hold_status='b2b_funded_nominal')
  THEN RAISE EXCEPTION 'Missing hold'; END IF;
  BEGIN
    INSERT INTO exchange_funding VALUES(d,c,'test2',10000,'RUB',now());

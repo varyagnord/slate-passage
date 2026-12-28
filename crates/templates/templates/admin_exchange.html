@@ -1,5 +1,5 @@
 {% extends "admin_shell.html" %}
-{% block title %}Биржа и эскроу — Админка Мир OpenCart{% endblock %}
+{% block title %}Биржа и расчёты — Админка Мир OpenCart{% endblock %}
 {% block admin_content %}
 <div class="mx-auto max-w-6xl space-y-6">
   <header class="flex flex-wrap items-center justify-between gap-4 border-b border-(--border) pb-4">
@@ -13,7 +13,7 @@
 
   <dl class="grid gap-3 grid-cols-2 lg:grid-cols-4 text-sm">
     <div class="surface p-4"><dt>Открытые задачи</dt><dd class="text-xl font-bold">{{ metrics.0 }}</dd></div>
-    <div class="surface p-4"><dt>Ждут резерва</dt><dd class="text-xl font-bold">{{ metrics.1 }}</dd></div>
+    <div class="surface p-4"><dt>Ждут оплаты</dt><dd class="text-xl font-bold">{{ metrics.1 }}</dd></div>
     <div class="surface p-4"><dt>Расчёты на проверке</dt><dd class="text-xl font-bold">{{ metrics.2 }}</dd></div>
     <div class="surface p-4"><dt><a class="underline" href="/admin/payouts#npd">Очередь ФНС площадки</a></dt><dd class="text-xl font-bold">{{ metrics.3 }}</dd></div>
   </dl>
@@ -26,6 +26,18 @@
     </div>
       <label class="flex items-center gap-2"><input type="checkbox" name="enabled" value="1"{% if settings.enabled %} checked{% endif %}> Разрешить публикации, отклики и новые сделки</label>
       <p><a class="underline" href="/admin/payouts#npd">Проверки ФНС</a> обязательны для всех исполнителей на НПД, включая ИП. Банковское резервирование отключено.</p>
+    <fieldset class="space-y-3 border-y border-(--border) py-4">
+      <legend class="text-base font-semibold">Оплата новых задач</legend>
+      <label class="flex items-center gap-3 min-h-11"><input type="checkbox" name="invoice_enabled" value="1"{% if settings.invoice_enabled %} checked{% endif %}>По счёту для ИП и организаций</label>
+      <label class="flex items-center gap-3 min-h-11"><input type="checkbox" name="card_enabled" value="1"{% if settings.card_enabled %} checked{% endif %}>Картой для физических лиц через CloudPayments</label>
+      <p>{% if !cards_ready %}Карты недоступны. Проверьте согласованный терминал и привязку к собственной кассе.{% else %}Приём за работы и услуги на расчётный счёт агента. Перед оплатой проверьте договор и позицию чека.{% endif %}</p>
+      <div class="grid sm:grid-cols-2 gap-4">
+        <label>Лимит одной задачи, ₽<input class="field-input w-full" type="number" min="500" max="1000000" required name="card_limit_rub" value="{{ settings.card_limit_rub }}"></label>
+        <label>Номер подписанного заявления или дополнения<input class="field-input w-full" name="card_agreement" maxlength="100" value="{{ settings.card_agreement }}"></label>
+      </div>
+      <label class="block">Номер и дата отдельного подписанного поручения на приём платежей за работы и удержание комиссии<input class="field-input w-full" name="card_mandate" maxlength="100" value="{{ settings.card_mandate }}"></label>
+      <p class="text-(--muted)">Пилот для одного исполнителя на УСН без НДС. Соглашение должно разрешать приём предоплаты, возврат, удержание комиссии и перечисление вознаграждения. Отключение способа остановит новые платежи и выбор исполнителя. Полученные деньги и возвраты останутся в учёте.</p>
+    </fieldset>
     <details class="space-y-4">
       <summary class="cursor-pointer font-semibold py-3">Комиссии и стоимость опций</summary>
       <p>100 единиц ставки соответствуют 1%. Например, 1200 означает 12%. До подключения банка цены продвижения сохраняются только для настройки.</p>
@@ -69,16 +81,15 @@
     <summary class="cursor-pointer font-semibold py-3">Публикации, проверки и уведомления</summary>
     <div class="grid gap-3 sm:grid-cols-2 text-sm">
 
-      <label class="flex items-center gap-2"><input type="checkbox" name="require_ocmod_scan" value="1"{% if settings.require_ocmod_scan %} checked{% endif %}> Блокировать архивы с критическими ошибками</label>
-      <label class="flex items-center gap-2"><input type="checkbox" name="allow_b2b_nominal_escrow" value="1"{% if settings.allow_b2b_nominal_escrow %} checked{% endif %}> Разрешить номинальный сценарий B2B (требуется договор банка). Перевод агенту на расчётный счёт настраивается отдельно</label>
+      <p>Критические ошибки архива блокируют сдачу работы.</p>
       <label class="flex items-center gap-2"><input type="checkbox" name="notify_tg_max_on_new_task" value="1"{% if settings.notify_tg_max_on_new_task %} checked{% endif %}> Уведомления TG / MAX</label>
       <label class="flex items-center gap-2"><input type="checkbox" name="anti_bypass_guard_enabled" value="1"{% if settings.anti_bypass_guard_enabled %} checked{% endif %}> Выявлять контакты в откликах</label>
       <label class="flex items-center gap-2"><input type="checkbox" name="ai_brief_enabled" value="1"{% if settings.ai_brief_enabled %} checked{% endif %}> Предлагать готовые модули</label>
       <label class="block space-y-1">
-        <span>Фора PRO (мин.) / Автоприёмка (дн.)</span>
+        <span>Фора PRO (мин.)</span>
         <div class="flex gap-2">
           <input type="number" aria-label="Ранний доступ PRO в минутах" name="pro_head_start_minutes" value="{{ settings.pro_head_start_minutes }}" class="field-input w-20 tabular-nums">
-          <input type="number" aria-label="Срок приёмки в днях" name="auto_accept_days" value="{{ settings.auto_accept_days }}" class="field-input w-20 tabular-nums">
+          <input type="hidden" name="auto_accept_days" value="{{ settings.auto_accept_days }}" class="field-input w-20 tabular-nums">
         </div>
       </label>
     </div>
@@ -87,6 +98,42 @@
     <button type="submit" class="primary-button">Сохранить настройки биржи</button>
   </form>
 
+  <section id="cards" class="space-y-3">
+    <h2 class="text-lg font-bold">Оплата картой · до 100 сделок</h2>
+    {% if cards.is_empty() %}<p class="text-sm text-(--muted)">Карточных сделок пока нет.</p>{% endif %}
+    {% for (id,number,title,state,amount,refund,can_refund,review,net,fee,stage,leg) in cards %}
+    <article class="border-b border-(--border) py-4 space-y-3">
+      <strong>{{ number }} · {{ title }}</strong>
+      <p>{{ state }} · {{ amount / 100 }} ₽</p>
+      {% if *review %}
+      <form action="/admin/exchange/cards/{{ id }}/approve" method="post" class="space-y-3">
+        <label>Предмет расчёта<select class="field-input" name="subject" required><option value="">Выберите</option><option value="3">Работа</option><option value="4">Услуга</option></select></label>
+        <label>Название по договору<input name="label" required minlength="3" maxlength="128" class="field-input w-full"></label>
+        <label class="block"><input type="checkbox" name="confirmed" value="yes" required> Проверены договор, исполнитель, сумма, предмет и налоговый режим</label>
+        <button class="secondary-button">Разрешить оплату</button>
+      </form>
+      {% endif %}
+      {% if !stage.is_empty() %}
+      <p>Возврат {{ refund / 100 }} ₽ {{ refund % 100 }} коп. · Комиссия {{ fee / 100 }} ₽ {{ fee % 100 }} коп. · Исполнителю {{ net / 100 }} ₽ {{ net % 100 }} коп.</p>
+      {% endif %}
+      {% if stage == "ofd" %}<p>Ждём подтверждения ОФД</p>
+      {% else if stage == "pending_review" %}
+      <form method="post" action="/admin/exchange/cards/{{ id }}/settle" class="space-y-3">
+        <label class="block">Номер утверждённого отчёта агента<input name="report" class="field-input" required maxlength="100"></label>
+        <label class="block">Реестр эквайринга<input name="register" class="field-input" required maxlength="100"></label>
+        <label class="block"><input type="checkbox" required> Суммы сверены, договор допускает удержание указанной комиссии</label>
+        <button class="secondary-button">Зафиксировать расчёт без отправки денег</button>
+      </form>
+      {% else if stage == "submitted" %}
+      <p>Сверьте реквизиты и выписку перед ручным переводом. В назначении укажите MO-OUT-{{ leg }}. Повторно деньги не отправляйте.</p>
+      <form method="post" action="/admin/exchange/cards/{{ id }}/settle"><button class="secondary-button">Сверить выплату с выпиской</button></form>
+      {% endif %}
+      {% if *can_refund %}
+      <form action="/admin/exchange/cards/{{ id }}/refund" method="post"><button class="secondary-button">Вернуть {{ refund / 100 }} ₽ {{ refund % 100 }} коп. по решению спора</button></form>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </section>
   <section class="space-y-4">
     <h2 class="text-lg font-bold text-(--ink)">Арбитраж споров ({{ disputes.len() }})</h2>
     {% if disputes.is_empty() %}<p>Открытых споров нет. Здесь появятся обращения по сделкам.</p>{% endif %}
@@ -105,9 +152,10 @@
             hx-post="/admin/exchange/disputes/{{ d.id }}/resolve" hx-target="#dispute-status-{{ d.id }}" hx-swap="innerHTML" hx-disable="find button"
             class="flex flex-wrap items-center gap-2">
         <label class="text-xs">Возврат заказчику (%):
-          <input type="number" name="buyer_refund_percent" min="0" max="100" value="30" class="field-input w-20 tabular-nums">
+          <input type="number" name="buyer_refund_percent" min="0" max="100" required class="field-input w-20 tabular-nums">
         </label>
-        <button type="submit" class="primary-button text-xs">Утвердить сплит эскроу</button>
+        <label>Документ и основание возврата или приёмки оплаченной части<input name="basis" class="field-input" minlength="5" maxlength="300" required></label>
+        <button type="submit" class="primary-button text-xs">Утвердить расчёт</button>
         <span id="dispute-status-{{ d.id }}" role="status" class="text-xs"></span>
       </form>
       {% endif %}

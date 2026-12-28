@@ -91,6 +91,11 @@ pub struct CreateTaskForm {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct AdminSettingsForm {
+    pub invoice_enabled: String,
+    pub card_enabled: String,
+    pub card_limit_rub: i32,
+    pub card_mandate:String, pub card_agreement:String,
+
     pub revision: i64,
     pub enabled: String,
     pub fee_standard_bps: i32,
@@ -112,9 +117,9 @@ pub struct AdminSettingsForm {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default)]
 pub struct ResolveDisputeForm {
     pub buyer_refund_percent: i64,
+    pub basis:String,
 }
 
 #[derive(Default, Deserialize)]
@@ -445,9 +450,11 @@ pub async fn new_task_page(
         false
     };
     let prefill = resolve_task_prefill(&state, &q).await?;
+    let cards=super::exchange_cards::offered(&state,&settings);
     let tpl = ExchangeNewTemplate {
+        invoice_enabled:settings.invoice_enabled,card_enabled:cards,card_limit_rub:settings.card_limit_rub,
         lang,
-        enabled: settings.enabled,
+        enabled: settings.enabled && (cards || settings.invoice_enabled),
         suggest: settings.ai_brief_enabled,
         b2b: settings.allow_b2b_nominal_escrow,
         active_category: prefill.category,
@@ -636,7 +643,8 @@ pub async fn create_task(
     let pages = super::exchange_brief::prepare(&form.illustrations).await?;
     let mut tx = state.db.begin().await?;
     let settings = exchange::lock_intake(&mut tx).await?;
-    if form.settlement_mode=="b2b_elba_nominal" && !settings.allow_b2b_nominal_escrow {
+    super::exchange_cards::check_route(&state,&settings,&form.settlement_mode,max_k)?;
+    if form.settlement_mode=="b2b_elba_nominal" {
         return Err(AppError::BadRequest("Задачи с оплатой по счёту отключены.".into()));
     }
     let is_urgent = checked(&form.is_urgent);
@@ -833,7 +841,9 @@ pub async fn task_detail(
             }
         }
     }
+    let policy=exchange::load_settings_cached(&state).await?;
     let tpl = ExchangeTaskDetailTemplate {
+        payable:policy.enabled && super::exchange_cards::check_route(&state,&policy,&task.settlement_mode,task.budget_max_kopecks).is_ok(),
         lang,
         task_id: task_id.to_string(),
         slug,
@@ -971,6 +981,7 @@ pub async fn post_bid(
             })
             .collect();
         let resp = HtmlTemplate(ExchangeTaskBidsBlockTemplate {
+            payable:true,
             slug,
             settlement_mode,
             status,
@@ -1035,11 +1046,12 @@ pub async fn deal_room(
                 d.executor_id, coalesce(eu.photo_id::text,'') AS executor_photo, coalesce(eu.display_name, 'Исполнитель') AS executor_name,
                 d.title, d.settlement_channel, d.fee_tier,
                 d.gross_kopecks, d.applied_fee_bps, d.b2b_surcharge_bps,
-                d.platform_fee_kopecks, d.executor_net_kopecks,
-                d.payment_hold_status, d.payout_bank, CASE WHEN commerce_allowed(d.executor_id,0) THEN 'Профиль проверен' ELSE 'Нужна проверка профиля' END AS npd_check_status, d.status
+                coalesce(q.platform_fee,d.platform_fee_kopecks) AS platform_fee_kopecks, coalesce(q.executor_net,d.executor_net_kopecks) AS executor_net_kopecks,
+                CASE WHEN q.state='confirmed' THEN 'released' ELSE d.payment_hold_status END AS payment_hold_status, d.payout_bank, CASE WHEN commerce_allowed(d.executor_id,0) THEN 'Профиль проверен' ELSE 'Нужна проверка профиля' END AS npd_check_status, d.status
          FROM exchange_deals d
          JOIN users bu ON bu.id = d.buyer_id
          JOIN users eu ON eu.id = d.executor_id
+         LEFT JOIN exchange_settlement_queue q ON q.deal_id=d.id
          WHERE d.id = $1",
     )
     .bind(id)
@@ -1061,6 +1073,7 @@ pub async fn deal_room(
     )?;
 
     let tpl = ExchangeDealTemplate {
+        card:if deal.settlement_channel=="b2c_cloudpayments_54fz" {sqlx::query_as("SELECT receipt#>>'{Items,0,label}',receipt#>>'{Items,0,PurveyorData,Name}',reviewed_by IS NOT NULL AND checked_tx IS NULL AND (requested_at IS NULL OR pay_url IS NOT NULL) FROM exchange_card_orders WHERE deal_id=$1").bind(id).fetch_optional(&state.db).await?}else{None},
         invoice: if user.id==deal.buyer_id && deal.payment_hold_status=="b2b_invoice_issued" {sqlx::query_as("SELECT buyer_inn,bik,account,to_char(issued_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'),payment_ref::text FROM exchange_agent_invoices WHERE deal_id=$1").bind(id).fetch_optional(&state.db).await?}else{None},
         lang,
         deal_id: deal.id.to_string(),
@@ -1224,7 +1237,7 @@ pub async fn accept_milestone(
             is_executor: false,
             milestones,
         }));
-        return Ok(with_toast(resp, "Этап принят (ПЭП) и выплата разблокирована", "success"));
+        return Ok(with_toast(resp, "Этап принят. Расчёт направлен на проверку", "success"));
     }
 
     Ok(private_no_store(Redirect::to(&miropencart_templates::locale::path(
@@ -1308,7 +1321,10 @@ pub async fn admin_index(
     let tpl = AdminExchangeTemplate {
         metrics,
         lang,
+        cards_ready:super::exchange_cards::configured(&state),
+        cards:super::exchange_cards::report(&state).await?,
         settings: miropencart_templates::exchange::AdminExchangeSettingsView {
+            invoice_enabled:settings.invoice_enabled,card_enabled:settings.card_enabled,card_limit_rub:settings.card_limit_rub,card_mandate:settings.card_mandate,card_agreement:settings.card_agreement,
             revision: settings.revision,
             enabled: settings.enabled,
             fee_standard_bps: settings.fee_standard_bps,
@@ -1361,6 +1377,18 @@ pub async fn admin_save_settings(
         return Err(AppError::BadRequest("Проверьте диапазоны ставок, сроков и цен.".into()));
     }
     let mut tx=super::admin_access::management(&state,actor).await?;
+    let cards=checked(&form.card_enabled);
+    let invoice=checked(&form.invoice_enabled);
+    let agreement=form.card_agreement.trim();
+    let old=exchange::load_settings(&mut *tx).await?;
+    if (cards,invoice,agreement,form.card_limit_rub)!=(old.card_enabled,old.invoice_enabled,old.card_agreement.as_str(),old.card_limit_rub)
+        && (actor.user_id!=super::admin_access::OWNER || !actor.fresh){return Err(AppError::Forbidden)}
+    let mandate=form.card_mandate.trim();
+    if cards {super::exchange_cards::register_mandate(&mut tx,agreement,mandate,actor.user_id).await?;}
+    if !(500..=1000000).contains(&form.card_limit_rub) || agreement.len()>100 || mandate.chars().count()>100 ||
+        (cards && !super::exchange_cards::configured(&state)) {
+        return Err(AppError::BadRequest("Проверьте лимит, допуск терминала и подписанное соглашение исполнителя.".into()))
+    }
     sqlx::query("SELECT set_config('miro.exchange_actor',$1,true)").bind(actor.user_id.to_string()).execute(&mut *tx).await?;
     let saved=sqlx::query(
         "UPDATE exchange_settings
@@ -1380,7 +1408,7 @@ pub async fn admin_save_settings(
              allow_b2b_nominal_escrow = $14,
              notify_tg_max_on_new_task = $15,
              anti_bypass_guard_enabled = $16,
-             ai_brief_enabled = $17, revision=revision+1,
+             ai_brief_enabled = $17, invoice_enabled=$19,card_enabled=$20,card_limit_rub=$21,card_agreement=$22,card_mandate=$23,revision=revision+1,
              updated_at = now()
          WHERE id = 1 AND revision=$18",
     )
@@ -1395,13 +1423,13 @@ pub async fn admin_save_settings(
     .bind(form.nda_private_rub.clamp(0, 50_000_000).saturating_mul(100))
     .bind(form.pro_head_start_minutes.clamp(0, 1440))
     .bind(form.auto_accept_days.clamp(1, 30))
-    .bind(checked(&form.require_ocmod_scan))
     .bind(true)
-    .bind(checked(&form.allow_b2b_nominal_escrow))
+    .bind(true)
+    .bind(old.allow_b2b_nominal_escrow)
     .bind(checked(&form.notify_tg_max_on_new_task))
     .bind(checked(&form.anti_bypass_guard_enabled))
     .bind(checked(&form.ai_brief_enabled))
-    .bind(form.revision)
+    .bind(form.revision).bind(invoice).bind(cards).bind(form.card_limit_rub).bind(agreement).bind(mandate)
     .execute(&mut *tx)
     .await?;
     if saved.rows_affected()!=1 {
@@ -1429,7 +1457,7 @@ pub async fn admin_resolve_dispute(
 ) -> Result<Response, AppError> {
     require_same_origin(&state, &headers)?;
     let tx=super::admin_access::management(&state,actor).await?;
-    exchange::resolve_dispute(&state, tx, id, actor.user_id, form.buyer_refund_percent).await?;
+    exchange::resolve_dispute(&state, tx, id, actor.user_id, form.buyer_refund_percent,form.basis.trim()).await?;
     if is_hx(&headers) {
         return Ok(with_toast(
             Html("<span class=\"badge bg-success-subtle text-success border border-success-subtle\">Спор закрыт арбитром</span>").into_response(),

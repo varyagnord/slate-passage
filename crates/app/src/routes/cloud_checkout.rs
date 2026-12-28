@@ -1661,19 +1661,19 @@ fn optional_webhook_uuid<'de,D:serde::Deserializer<'de>>(value:D)->Result<Option
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct Notification {
+pub(super) struct Notification {
     #[serde(default, deserialize_with = "optional_webhook_uuid")]
-    invoice_id: Option<Uuid>,
+    pub(super) invoice_id: Option<Uuid>,
     #[serde(default, deserialize_with = "optional_webhook_uuid")]
-    account_id: Option<Uuid>,
-    amount: String,
-    currency: Option<String>,
-    test_mode: Option<String>,
-    status: Option<String>,
-    transaction_id: String,
-    payment_transaction_id: Option<String>,
-    operation_type: Option<String>,
-    date_time: Option<String>,
+    pub(super) account_id: Option<Uuid>,
+    pub(super) amount: String,
+    pub(super) currency: Option<String>,
+    pub(super) test_mode: Option<String>,
+    pub(super) status: Option<String>,
+    pub(super) transaction_id: String,
+    pub(super) payment_transaction_id: Option<String>,
+    pub(super) operation_type: Option<String>,
+    pub(super) date_time: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1712,6 +1712,14 @@ pub async fn webhook(
     let payload: Notification = serde_urlencoded::from_bytes(&body)
         .map_err(|_| AppError::Classified(StatusCode::BAD_REQUEST,"Неверный формат уведомления","provider_payload"))?;
     let mut tx = state.db.begin().await?;
+    if matches!(terminal,CallbackTerminal::Current)
+        && let Some(code)=super::exchange_cards::notification(&state,&mut tx,&event,&payload).await? {
+        if code==0 {
+            tx.commit().await?;
+            if event=="pay"||event=="refund" {state.cache.bump_exchange();}
+        } else if event!="check" {return Ok(StatusCode::CONFLICT.into_response())}
+        return Ok(Json(json!({"code":code})).into_response())
+    }
     if (payload.invoice_id.is_some() || payload.payment_transaction_id.is_some()) && sqlx::query_scalar::<_,bool>(
         "SELECT EXISTS(SELECT FROM subscription_invoices WHERE id=$1 OR (provider_tx_id=$2 AND provider='cloudpayments'))")
         .bind(payload.invoice_id).bind(&payload.payment_transaction_id).fetch_one(&mut *tx).await? {

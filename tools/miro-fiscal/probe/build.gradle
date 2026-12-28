@@ -9,7 +9,7 @@ android {
         applicationId 'ru.miro.terminal'
         minSdk 23
         targetSdk 36
-        versionCode 19
-        versionName '0.19-sale-offset'
+        versionCode 20
+        versionName '0.20-exchange'
     }
 }

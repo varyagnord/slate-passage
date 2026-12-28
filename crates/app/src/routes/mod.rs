@@ -41,6 +41,7 @@ mod brand;
 pub mod catalog;
 pub mod exchange;
 mod exchange_brief;
+pub(crate) mod exchange_cards;
 mod agent_transfer;
 mod settlement;
 pub(crate) mod finance;
@@ -184,6 +185,9 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/exchange", get(exchange::admin_index))
         .route("/admin/exchange/transfers",get(agent_transfer::editor).post(agent_transfer::save).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/exchange/settings", post(exchange::admin_save_settings).layer(DefaultBodyLimit::max(8192)))
+        .route("/admin/exchange/cards/{id}/approve", post(exchange_cards::approve).layer(DefaultBodyLimit::max(2048)))
+        .route("/admin/exchange/cards/{id}/settle", post(exchange_cards::settle).layer(DefaultBodyLimit::max(2048)))
+        .route("/admin/exchange/cards/{id}/refund", post(exchange_cards::refund))
         .route("/admin/exchange/disputes/{id}/resolve", post(exchange::admin_resolve_dispute).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/elba", get(elba::editor))
         .route("/admin/elba/connect", post(elba::connect))
@@ -562,6 +566,9 @@ pub fn main_router(state: AppState) -> Router {
         .route("/exchange/tasks/{slug}/bids", post(exchange::post_bid).layer(DefaultBodyLimit::max(16_384)))
         .route("/exchange/tasks/{slug}/accept", post(exchange::accept_bid).layer(DefaultBodyLimit::max(4096)))
         .route("/exchange/deals/{id}", get(exchange::deal_room))
+        .route("/exchange/deals/{id}/dispute", post(exchange_cards::dispute).layer(DefaultBodyLimit::max(8192)))
+        .route("/exchange/deals/{deal_id}/milestones/{milestone_id}/archive", get(exchange_cards::download))
+        .route("/exchange/deals/{id}/pay", post(exchange_cards::pay))
         .route("/exchange/deals/{id}/messages", post(exchange::post_deal_message).layer(DefaultBodyLimit::max(16_384)))
         .route("/exchange/deals/{deal_id}/milestones/{milestone_id}/upload", post(exchange::upload_milestone_deliverable).layer(DefaultBodyLimit::max(52 * 1024 * 1024)))
         .route("/exchange/deals/{deal_id}/milestones/{milestone_id}/accept", post(exchange::accept_milestone).layer(DefaultBodyLimit::max(2048)))

@@ -28,6 +28,13 @@ try:
     subprocess.run(psql, input='SET client_min_messages=warning;\n' +
                    '\n'.join("BEGIN;\n" + p.read_text() + "\nCOMMIT;" for p in migrations if not p.name.endswith('.down.sql')),
                    text=True, check=True, stdout=subprocess.DEVNULL)
+    # Resolve all static queries against the migrated schema, including parameter types.
+    card = (root.parents[1] / 'crates/app/src/routes/exchange_cards.rs').read_text()
+    queries = re.findall(r'"((?:SELECT|WITH|INSERT|UPDATE) [^"]+)"', card)
+    assert len(queries) >= 20
+    subprocess.run(psql, input=''.join(f'PREPARE card{i} AS {q};\n' for i, q in enumerate(queries)),
+                   text=True, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(psql, input=(root / 'stand/exchange.sql').read_text(), text=True, check=True, stdout=subprocess.DEVNULL)
     result = subprocess.run(psql, input=sql, text=True, check=True, stdout=subprocess.PIPE)
     task = json.loads(result.stdout)
     assert task['source'] == 'mspos-npd-offset-v3' and task['amount'] == 15007

@@ -122,17 +122,26 @@
           </label>
         </div>
 
-        <label class="block space-y-1.5">
-          <span class="font-semibold text-(--ink)">{{ "Предпочитаемый способ оплаты"|tr }}</span>
-          <select name="settlement_mode" class="field-input w-full">
-            <option value="agent_transfer">{{ "По счёту для ИП и организаций"|tr }}</option>
-            <option value="b2c_cloudpayments">{{ "Картой — предварительная заявка"|tr }}</option>
-          </select>
-        </label>
-
-        <div class="rounded-lg bg-(--surface-subtle) border border-(--border) px-4 py-3 text-xs text-(--ink-secondary) leading-relaxed">
-          {{ "Оплата по счёту ООО «АЛЬФА - ИТ» с закрывающими документами. При публикации и выборе исполнителя деньги не списываются."|tr }}
-        </div>
+        <fieldset class="space-y-2">
+          <legend class="font-semibold">{{ "Способ оплаты"|tr }}</legend>
+          {% if invoice_enabled %}
+          <label class="flex gap-3 items-start py-2">
+            {% if card_enabled %}<input type="radio" name="settlement_mode" value="agent_transfer" checked class="mt-1">{% else %}<input type="hidden" name="settlement_mode" value="agent_transfer">{% endif %}
+            <span>{{ "По счёту для ИП и организаций"|tr }}
+              <span class="block text-sm text-(--muted)">{{ "Счёт и закрывающие документы предоставит ООО «АЛЬФА - ИТ»."|tr }}</span>
+            </span>
+          </label>
+          {% endif %}
+          {% if card_enabled %}
+          <label class="flex gap-3 items-start py-2">
+            <input type="radio" name="settlement_mode" value="b2c_cloudpayments"{% if !invoice_enabled %} checked{% endif %} class="mt-1">
+            <span>{{ "Банковской картой"|tr }} · {{ "до"|tr }} {{ card_limit_rub }} ₽
+              <span class="block text-sm text-(--muted)">{{ "Для физических лиц. Полная предоплата после проверки договора. Площадка принимает деньги как агент исполнителя."|tr }}</span>
+            </span>
+          </label>
+          {% endif %}
+          <p class="text-sm text-(--muted)">{{ "При публикации и выборе исполнителя деньги не списываются."|tr }}</p>
+        </fieldset>
 
         {% if signed_in %}
         <div class="flex flex-wrap items-center gap-3 pt-1">

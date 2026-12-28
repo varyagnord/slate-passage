@@ -32,7 +32,7 @@
       {% endif %}
 
       <div class="flex flex-wrap gap-3 pt-1">
-        {% if is_executor && (m.status == "in_progress" || m.status == "submitted") %}
+        {% if is_executor && (m.status == "in_progress") %}
         <form method="post"
               action="{{ ""|locale_prefix }}/exchange/deals/{{ deal_id }}/milestones/{{ m.id }}/upload"
               enctype="multipart/form-data"
@@ -46,15 +46,18 @@
         </form>
         {% endif %}
 
+        {% if m.status == "submitted" || m.status == "accepted" %}
+        <a href="/exchange/deals/{{ deal_id }}/milestones/{{ m.id }}/archive" download class="secondary-button">{{ "Скачать ZIP"|tr }}</a>
+        {% endif %}
         {% if is_buyer && m.status == "submitted" %}
-        <p class="text-sm">{{ "Сначала проверьте результат. Принимая этап, вы подтверждаете выполнение работ и подписываете акт простой электронной подписью."|tr }}</p>
+        <p class="text-sm">{{ "Проверьте архив на копии магазина. Приёмка подтверждает выполнение работы и зачёт предоплаты."|tr }}</p>
         <form method="post"
               action="{{ ""|locale_prefix }}/exchange/deals/{{ deal_id }}/milestones/{{ m.id }}/accept"
               hx-post="{{ ""|locale_prefix }}/exchange/deals/{{ deal_id }}/milestones/{{ m.id }}/accept"
               hx-target="#exchange-deal-milestones-block"
               hx-swap="outerMorph transition:true"
               hx-disable="find button">
-          <button type="submit" class="primary-button text-xs">{{ "Подписать акт и принять этап"|tr }}</button>
+          <button type="submit" class="primary-button text-xs">{{ "Принять результат"|tr }}</button>
         </form>
         {% endif %}
       </div>

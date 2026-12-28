@@ -37,12 +37,12 @@
     </header>
 
     {% if status == "open" %}
-    <p class="text-sm text-(--muted)">{% if settlement_mode=="agent_transfer" %}{{ "Оплата по счёту для ИП и организаций. Начинайте работу после подтверждения поступления в сделке."|tr }}{% else if settlement_mode=="b2c_cloudpayments" %}{{ "Оплата картой пока недоступна. Сейчас можно только обсудить задачу."|tr }}{% else %}{{ "Проверьте условия оплаты перед началом работ."|tr }}{% endif %}</p>
-    {% if !signed_in %}<a class="primary-button" href="{{ ""|locale_prefix }}/auth/login?next=/exchange/tasks/{{ slug }}">{{ "Войти и откликнуться"|tr }}</a>{% endif %}
+    <p class="text-sm text-(--muted)">{% if !payable %}{{ "Приём новых откликов и выбор исполнителя приостановлены."|tr }}{% else if settlement_mode=="agent_transfer" %}{{ "Оплата по счёту для ИП и организаций. Начинайте работу после подтверждения поступления в сделке."|tr }}{% else if settlement_mode=="b2c_cloudpayments" %}{{ "Банковской картой"|tr }}{% else %}{{ "Проверьте условия оплаты перед началом работ."|tr }}{% endif %}</p>
+    {% if payable && !signed_in %}<a class="primary-button" href="{{ ""|locale_prefix }}/auth/login?next=/exchange/tasks/{{ slug }}">{{ "Войти и откликнуться"|tr }}</a>{% endif %}
     {% endif %}
     {% include "exchange_task_bids_block.html" %}
 
-    {% if signed_in && !is_buyer && status == "open" %}
+    {% if payable && signed_in && !is_buyer && status == "open" %}
     <section class="p-6 bg-stone-50/70 space-y-3">
       <h2 class="text-base font-bold text-(--ink)">{{ "Предложить решение"|tr }}</h2>
       <div class="flex flex-wrap gap-1.5 text-xs">

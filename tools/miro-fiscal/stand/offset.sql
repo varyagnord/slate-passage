@@ -1,7 +1,7 @@
 BEGIN;
 CREATE TEMP TABLE mspos_jobs (LIKE public.mspos_jobs INCLUDING ALL);
 CREATE TRIGGER preserve_sale_fee BEFORE UPDATE OR DELETE ON mspos_jobs FOR EACH ROW EXECUTE FUNCTION protect_sale_fee();
-CREATE TEMP TABLE mspos_control AS SELECT false sale_fee_sdk,false subscription_sdk;
+CREATE TEMP TABLE mspos_control AS SELECT false sale_fee_sdk,false subscription_sdk,false exchange_sdk,false agent_sdk;
 DO $$ DECLARE t text;
 BEGIN
  FOREACH t IN ARRAY ARRAY['orders','npd_orders','npd_collections','npd_tax_positions','order_items','ledger_entries','users','seller_agreements','seller_profiles','cloudpayments_orders','platform_fiscal_config']
@@ -49,15 +49,15 @@ BEGIN
  ASSERT (SELECT count(*)=2 FROM mspos_jobs);
 END $$;
 -- PULL_QUERY
-EXECUTE pull('test',true);
+EXECUTE pull('test',true,false);
 UPDATE mspos_jobs SET proof='{"fd":117,"fn":"0000000000000001"}' WHERE operation='sale';
-EXECUTE pull('test',true);
+EXECUTE pull('test',true,false);
 UPDATE mspos_control SET sale_fee_sdk=true;
-EXECUTE pull('test',false);
-EXECUTE pull('wrong',true);
+EXECUTE pull('test',false,false);
+EXECUTE pull('wrong',true,false);
 DO $$ BEGIN ASSERT (SELECT claimed_at IS NULL FROM mspos_jobs WHERE fee_order IS NOT NULL); END $$;
-EXECUTE pull('test',true);
-EXECUTE pull('test',true);
+EXECUTE pull('test',true,false);
+EXECUTE pull('test',true,false);
 UPDATE mspos_jobs SET proof='{"fd":118,"fp":1234,"fn":"0000000000000001"}',ofd_at=now() WHERE fee_order IS NOT NULL;
 DO $$ BEGIN
  BEGIN
@@ -66,5 +66,5 @@ DO $$ BEGIN
  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='immutable sale offset'; END;
  ASSERT (SELECT count(*)=2 FROM mspos_jobs WHERE proof IS NOT NULL);
 END $$;
-EXECUTE pull('test',true);
+EXECUTE pull('test',true,false);
 ROLLBACK;

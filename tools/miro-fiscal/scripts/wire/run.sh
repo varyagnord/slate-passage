@@ -40,3 +40,4 @@ echo "PASS one confirmed receipt after replay"
 [[ $(docker exec "$db" psql -U postgres -Atc "select count(*) from mspos_jobs") == 2 ]]
 [[ $(docker exec "$db" psql -U postgres -Atc "select count(*) from ledger_entries where entry_type='refund_debit' and amount_kopecks=-1000") == 1 ]]
 echo "PASS confirmed full refund, duplicate notification, single debit"
+python3 scripts/wire/cards.py

@@ -107,6 +107,21 @@ final class DriverTests extends IFiscalCore.Default {
                 .put("calculationPlace","miropencart.ru").put("russiaTimeZone",2).put("isInternetPayment",true)
                 .put("amounts",new org.json.JSONObject().put("electronic",10));
             org.json.JSONObject jobData=new org.json.JSONObject().put("source","mspos").put("amount",1000).put("receipt",receipt);
+            for(int subject:new int[]{3,4}) for(int method:new int[]{1,4}){
+                org.json.JSONObject sample=new org.json.JSONObject(jobData.toString())
+                    .put("id","90000000-0000-0000-0000-000000000001").put("source","mspos-exchange-v1").put("kind","Income");
+                org.json.JSONObject body=sample.getJSONObject("receipt");
+                body.getJSONObject("amounts").put("advancePayment",method==4?10:0).put("electronic",method==1?10:0);
+                org.json.JSONObject line=body.getJSONArray("Items").getJSONObject(0);
+                line.put("object",subject).put("method",method).put("label","Установка модуля").put("measurementUnit",subject==4?"усл":"шт");
+                check(Exchange.decode(sample).lines.get(0).subject==subject);
+                sample.put("kind","IncomeReturn");
+                if(method==1)check(Exchange.decode(sample).refund);
+                else try{Exchange.decode(sample);throw new AssertionError();}catch(IllegalArgumentException expected){}
+                sample.put("kind","Income");
+                line.remove("AgentSign");line.remove("PurveyorData");
+                try{Exchange.decode(sample);throw new AssertionError();}catch(IllegalArgumentException expected){}
+            }
             for(boolean refund:new boolean[]{false,true}){
                 jobData.put("kind",refund?"IncomeReturn":"Income").put("id",refund?"refund":"agent");
                 item.put("AgentSign",6);

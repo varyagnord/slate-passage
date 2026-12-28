@@ -70,6 +70,7 @@ pub struct ExchangeIndexTemplate {
 #[derive(Template)]
 #[template(path = "exchange_new.html")]
 pub struct ExchangeNewTemplate {
+    pub invoice_enabled:bool, pub card_enabled:bool, pub card_limit_rub:i32,
     pub lang: String,
     pub enabled: bool,
     pub suggest: bool,
@@ -111,6 +112,7 @@ pub struct ExchangeBidView {
 #[derive(Template)]
 #[template(path = "exchange_task.html")]
 pub struct ExchangeTaskDetailTemplate {
+    pub payable:bool,
     pub brief: String,
     pub pages: Vec<i64>,
     pub lang: String,
@@ -168,6 +170,7 @@ pub struct ExchangeDealMessageView {
 #[derive(Template)]
 #[template(path = "exchange_deal.html")]
 pub struct ExchangeDealTemplate {
+    pub card:Option<(String,String,bool)>,
     pub invoice:Option<(String,String,String,String,String)>,
     pub lang: String,
     pub deal_id: String,
@@ -197,6 +200,7 @@ pub struct ExchangeDealTemplate {
 #[derive(Template)]
 #[template(path = "exchange_task_bids_block.html")]
 pub struct ExchangeTaskBidsBlockTemplate {
+    pub payable:bool,
     pub slug: String,
     pub settlement_mode: String,
     pub status: String,
@@ -266,6 +270,7 @@ pub struct AdminDisputeView {
 #[derive(Template)]
 #[template(path = "admin_exchange.html")]
 pub struct AdminExchangeTemplate {
+    pub cards_ready:bool, pub cards:Vec<(String,String,String,String,i64,i64,bool,bool,i64,i64,String,String)>,
     pub metrics: (i64,i64,i64,i64),
     pub lang: String,
     pub settings: AdminExchangeSettingsView,
@@ -275,6 +280,11 @@ pub struct AdminExchangeTemplate {
 /// Decoupled Askama view model for Admin Exchange settings so templates stay crate-independent.
 #[derive(Debug, Clone)]
 pub struct AdminExchangeSettingsView {
+    pub invoice_enabled: bool,
+    pub card_enabled: bool,
+    pub card_limit_rub: i32,
+    pub card_mandate:String, pub card_agreement:String,
+
     pub revision: i64,
     pub enabled: bool,
     pub fee_standard_bps: i32,

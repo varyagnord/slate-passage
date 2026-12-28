@@ -19,7 +19,7 @@
         </div>
       </div>
       <p class="text-sm text-(--muted)">{{ b.pitch }}</p>
-      {% if is_buyer && status == "open" %}
+      {% if payable && is_buyer && status == "open" && b.status == "pending" %}
       <form method="post" action="{{ ""|locale_prefix }}/exchange/tasks/{{ slug }}/accept" class="flex flex-wrap items-center justify-end gap-2 pt-1">
         <input type="hidden" name="bid_id" value="{{ b.id }}">
         <input type="hidden" name="settlement_mode" value="{{ settlement_mode }}">

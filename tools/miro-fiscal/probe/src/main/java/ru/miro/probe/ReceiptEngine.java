@@ -47,8 +47,17 @@ final class ReceiptEngine {
             this(amount,title,supplier,9,4,false);
         }
         Line(long amount,String title,Supplier supplier,int subject,int method,boolean subscription){
+            this(amount,title,supplier,subject,method,subscription,false);
+        }
+        final boolean market;
+        Line(long amount,String title,Supplier supplier,int subject,int method,boolean subscription,boolean market){
+            this.market=market;
             this.subject=subject; this.method=method;
-            if(subject==11){
+            if(market){
+                if(!subscription || supplier==null || (subject!=3 && subject!=4) || (method!=1 && method!=4)
+                    || amount<=0 || amount>100000000 || !title.matches("[ -~А-Яа-яЁё№«»–—]{3,128}") || title.trim().isEmpty())
+                    throw new IllegalArgumentException();
+            }else if(subject==11){
                 if(subscription || supplier!=null || method!=4 || amount<=0 || amount>100000000 ||
                    !title.matches("Агентское вознаграждение по заказу [a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"))
                     throw new IllegalArgumentException();
@@ -102,13 +111,15 @@ final class ReceiptEngine {
             commission=FeeOffset.SOURCE.equals(source);
             if(commission && (refund || correction!=null || items.length!=1 ||
                 !id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")))throw new IllegalArgumentException();
-            if((!commission && !"mspos".equals(source)) || !id.matches("[a-zA-Z0-9_:-]{1,96}") ||
+            boolean exchange="mspos-exchange-v1".equals(source);
+            if(exchange && (correction!=null || items.length!=1 || !id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")))throw new IllegalArgumentException();
+            if((!commission && !exchange && !"mspos".equals(source)) || !id.matches("[a-zA-Z0-9_:-]{1,96}") ||
                 items.length<1 || items.length>12 || amount<=0 || amount>(commission?240000000:100000000) ||
                 email.length()>64 || !CONTACT.matcher(email).matches()) throw new IllegalArgumentException();
             lines=java.util.Collections.unmodifiableList(java.util.Arrays.asList(items.clone()));
             long sum=0;
             for(Line line:lines){
-                if((line.subject==11)!=commission)throw new IllegalArgumentException();
+                if(line.market!=exchange || (line.subject==11)!=commission)throw new IllegalArgumentException();
                 sum+=line.amount;
             }
             if(sum!=amount)throw new IllegalArgumentException();
@@ -160,7 +171,7 @@ final class ReceiptEngine {
         driver.invoke("PrintRecTotal");
         if(new BigDecimal(driver.total()).compareTo(new BigDecimal(rub))!=0)
             return Shift.Action.REVIEW;
-        boolean offset=job.lines.size()==1 && job.lines.get(0).subject==4 && job.lines.get(0).method==4;
+        boolean offset=job.lines.size()==1 && (job.lines.get(0).subject==4 || job.lines.get(0).subject==3) && job.lines.get(0).method==4;
         // FiscalCore PayType.Tare = 4 (FFD 1217), Voucher = 3 (FFD 1215).
         if(job.commission)driver.invoke("PrintRecItemPay",4,rub,"ВСТРЕЧНОЕ ПРЕДОСТАВЛЕНИЕ");
         else driver.invoke("PrintRecItemPay",offset?3:1,rub,offset?"ЗАЧЁТ АВАНСА":"БЕЗНАЛИЧНЫМИ");

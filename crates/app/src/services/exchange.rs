@@ -21,6 +21,11 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
 pub struct ExchangeSettingsRow {
+    pub invoice_enabled: bool,
+    pub card_enabled: bool,
+    pub card_limit_rub: i32,
+    pub card_mandate:String, pub card_agreement:String,
+
     pub revision: i64,
     pub enabled: bool,
     pub fee_standard_bps: i32,
@@ -45,6 +50,7 @@ pub struct ExchangeSettingsRow {
 impl Default for ExchangeSettingsRow {
     fn default() -> Self {
         Self {
+            invoice_enabled:true, card_enabled:false, card_limit_rub:50000, card_mandate:String::new(),card_agreement:String::new(),
             revision: 1,
             enabled: false,
             fee_standard_bps: 1200,
@@ -263,7 +269,7 @@ pub struct AdminDisputeRow {
 
 pub async fn load_settings<'e>(db: impl PgExecutor<'e>) -> Result<ExchangeSettingsRow, AppError> {
     let row = sqlx::query_as::<_, ExchangeSettingsRow>(
-        "SELECT revision,enabled, fee_standard_bps, fee_pro_bps, fee_friendly_bps, b2b_surcharge_bps,
+        "SELECT revision,enabled,invoice_enabled,card_enabled,card_limit_rub,card_agreement,card_mandate, fee_standard_bps, fee_pro_bps, fee_friendly_bps, b2b_surcharge_bps,
                 pro_monthly_kopecks, urgent_boost_kopecks, bid_boost_kopecks, nda_private_kopecks,
                 pro_head_start_minutes, auto_accept_days, require_ocmod_scan,
                 require_npd_check_before_payout, allow_b2b_nominal_escrow,
@@ -610,15 +616,15 @@ pub async fn submit_bid(
     }
 
 
-    let (buyer_id, task_title, task_slug, status, is_private_nda, prev_bids): (
+    let (buyer_id, task_title, task_slug, status, is_private_nda, prev_bids, mode): (
         Uuid,
         String,
         String,
         String,
         bool,
-        i32,
+        i32, String,
     ) = sqlx::query_as(
-        "SELECT buyer_id, title, slug, status, is_private_nda, bids_count
+        "SELECT buyer_id, title, slug, status, is_private_nda, bids_count, settlement_mode
          FROM exchange_tasks WHERE id = $1 FOR UPDATE",
     )
     .bind(task_id)
@@ -628,6 +634,10 @@ pub async fn submit_bid(
 
     if status != "open" {
         return Err(AppError::BadRequest("Приём откликов по этой задаче уже закрыт".into()));
+    }
+    crate::routes::exchange_cards::check_route(state,&settings,&mode,price_kopecks)?;
+    if mode=="b2c_cloudpayments" {
+        crate::routes::exchange_cards::supplier(&mut tx,&settings,executor_id).await?;
     }
     if !can_submit_bid(buyer_id, executor_id, price_kopecks, days) {
         return Err(AppError::BadRequest(
@@ -762,7 +772,7 @@ pub async fn accept_bid_start_escrow(
     }
 
     let (executor_id, price_kopecks, _days): (Uuid, i64, i32) = sqlx::query_as(
-        "SELECT executor_id, price_kopecks, days FROM exchange_bids WHERE id = $1 AND task_id = $2 FOR UPDATE",
+        "SELECT executor_id, price_kopecks, days FROM exchange_bids WHERE id = $1 AND task_id = $2 AND status='pending' FOR UPDATE",
     )
     .bind(bid_id)
     .bind(task_id)
@@ -770,6 +780,7 @@ pub async fn accept_bid_start_escrow(
     .await?
     .ok_or(AppError::NotFound)?;
 
+    crate::routes::exchange_cards::check_route(state,&settings,&requested_channel,price_kopecks)?;
     check_executor(&mut tx,executor_id,price_kopecks).await?;
     let has_pro: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM exchange_pro_subscriptions WHERE seller_id = $1 AND status = 'active' AND expires_at > now())",
@@ -831,6 +842,9 @@ pub async fn accept_bid_start_escrow(
     .fetch_one(&mut *tx)
     .await?;
 
+    if requested_channel=="b2c_cloudpayments" {
+        crate::routes::exchange_cards::reserve(state,&mut tx,&settings,deal_id,buyer_id,executor_id,price_kopecks,&task_title).await?;
+    }
     sqlx::query(
         "INSERT INTO exchange_milestones (deal_id, position, title, amount_kopecks, status)
          VALUES ($1, 1, 'Выполнение работы по ТЗ и проверка OCMOD-архива', $2, 'pending')",
@@ -952,13 +966,13 @@ pub async fn scan_and_submit_milestone(
             "forbidden",
         ));
     }
-    if deal_status != "in_progress" || !matches!(payment_hold_status.as_str(),"held_in_escrow"|"b2b_funded_nominal"|"agent_received") {
+    if deal_status != "in_progress" || !matches!(payment_hold_status.as_str(),"held_in_escrow"|"b2b_funded_nominal"|"agent_received"|"card_received") {
         return Err(AppError::BadRequest(
             "Загрузка архива доступна только для активной сделки в работе".into(),
         ));
     }
 
-    let next_ms_status = if settings.require_ocmod_scan && gate == OcmodGateStatus::CriticalBlocked {
+    let next_ms_status = if gate == OcmodGateStatus::CriticalBlocked {
         "in_progress"
     } else {
         "submitted"
@@ -970,8 +984,8 @@ pub async fn scan_and_submit_milestone(
              ocmod_scan_status = $4,
              ocmod_scan_summary = $5,
              status = $6,
-             auto_accept_at = CASE WHEN $6 = 'submitted' THEN now() + make_interval(days => $7) ELSE NULL END
-         WHERE id = $1 AND deal_id = $2 AND status IN ('pending', 'in_progress', 'submitted')
+             auto_accept_at = NULL
+         WHERE id = $1 AND deal_id = $2 AND status = 'in_progress'
          RETURNING position",
     )
     .bind(milestone_id)
@@ -980,7 +994,6 @@ pub async fn scan_and_submit_milestone(
     .bind(status_str)
     .bind(&summary)
     .bind(next_ms_status)
-    .bind(settings.auto_accept_days)
     .fetch_optional(&mut *tx)
     .await?;
 
@@ -990,6 +1003,9 @@ pub async fn scan_and_submit_milestone(
         ));
     };
 
+    if next_ms_status=="submitted" {
+        sqlx::query("INSERT INTO exchange_deliverables(milestone_id,archive) VALUES($1,$2)").bind(milestone_id).bind(archive_bytes).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     state.cache.bump_exchange();
 
@@ -1063,7 +1079,7 @@ pub async fn accept_milestone(
             "forbidden",
         ));
     }
-    if deal_status != "in_progress" || !matches!(hold_status.as_str(),"held_in_escrow"|"b2b_funded_nominal"|"agent_received") {
+    if deal_status != "in_progress" || !matches!(hold_status.as_str(),"held_in_escrow"|"b2b_funded_nominal"|"agent_received"|"card_received") {
         return Err(AppError::BadRequest(
             "Приёмка этапа недоступна: сделка уже завершена или находится в арбитраже".into(),
         ));
@@ -1100,17 +1116,18 @@ pub async fn accept_milestone(
         _ => OcmodGateStatus::NotUploaded,
     };
 
-    if let Err(err) = can_accept_milestone(ms_status, settings.require_ocmod_scan, scan_status) {
+    if let Err(err) = can_accept_milestone(ms_status, true, scan_status) {
         return Err(AppError::BadRequest(err.into()));
     }
 
     sqlx::query(
         "UPDATE exchange_milestones
-         SET status = 'accepted', act_pep_signed = true, accepted_at = now()
+         SET status = 'accepted', accepted_by = $3, accepted_at = now()
          WHERE id = $1 AND deal_id = $2",
     )
     .bind(milestone_id)
     .bind(deal_id)
+    .bind(buyer_id)
     .execute(&mut *tx)
     .await?;
 
@@ -1162,7 +1179,7 @@ pub async fn accept_milestone(
         executor_id,
         UserLiveEvent::ToastNotice {
             kind: "exchange".into(),
-            title: format!("Этап #{position} принят (ПЭП)"),
+            title: format!("Этап #{position} принят"),
             href: format!("/exchange/deals/{deal_id}"),
         },
     );
@@ -1318,6 +1335,7 @@ pub async fn resolve_dispute(
     dispute_id: Uuid,
     admin_id: Uuid,
     buyer_refund_percent: i64,
+    basis:&str,
 ) -> Result<(), AppError> {
     let (deal_id, buyer_id, executor_id, deal_number, gross_kopecks, base_bps, b2b_bps, status): (
         Uuid,
@@ -1333,7 +1351,7 @@ pub async fn resolve_dispute(
                 d.applied_fee_bps, d.b2b_surcharge_bps, disp.status
          FROM exchange_disputes disp
          JOIN exchange_deals d ON d.id = disp.deal_id
-         WHERE disp.id = $1 AND d.status='disputed' AND d.payment_hold_status IN ('held_in_escrow','b2b_funded_nominal','agent_received') FOR UPDATE",
+         WHERE disp.id = $1 AND d.status='disputed' AND d.payment_hold_status IN ('held_in_escrow','b2b_funded_nominal','agent_received','card_received') FOR UPDATE",
     )
     .bind(dispute_id)
     .fetch_optional(&mut *tx)
@@ -1344,6 +1362,7 @@ pub async fn resolve_dispute(
         return Err(AppError::BadRequest("Спор уже закрыт администратором".into()));
     }
 
+    if !(5..=300).contains(&basis.chars().count()) || !(0..=100).contains(&buyer_refund_percent) || [buyer_id,executor_id].contains(&admin_id) { return Err(AppError::Forbidden); }
     let split = calculate_dispute_split(
         gross_kopecks,
         i64::from(base_bps + b2b_bps),
@@ -1366,7 +1385,7 @@ pub async fn resolve_dispute(
              buyer_refund_kopecks = $3,
              executor_release_kopecks = $4,
              platform_fee_retained_kopecks = $5,
-             resolved_by = $6,
+             resolved_by = $6, resolution_basis=$7,
              resolved_at = now()
          WHERE id = $1",
     )
@@ -1375,7 +1394,7 @@ pub async fn resolve_dispute(
     .bind(split.buyer_refund_kopecks)
     .bind(split.executor_net_kopecks)
     .bind(split.platform_fee_kopecks)
-    .bind(admin_id)
+    .bind(admin_id).bind(basis)
     .execute(&mut *tx)
     .await?;
 

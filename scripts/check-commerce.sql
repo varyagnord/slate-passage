@@ -24,7 +24,13 @@ BEGIN
  INSERT INTO exchange_deals(deal_number,buyer_id,executor_id,title,settlement_channel,fee_tier,gross_kopecks,applied_fee_bps,platform_fee_kopecks,executor_net_kopecks,status,npd_check_status)
  VALUES(uuidv7()::text,buyer,seller,'Fixture','b2c_cloudpayments_54fz','standard',10000,1000,1000,9000,'awaiting_funding','npd_active') RETURNING id INTO deal;
  IF commerce_allowed(seller,40001) THEN RAISE EXCEPTION 'exchange reserve ignored'; END IF;
+ BEGIN
  INSERT INTO exchange_funding VALUES(deal,'b2c_cloudpayments_54fz','fake-bank-hold',10000,'RUB',now());
+ RAISE EXCEPTION 'unverified card funding accepted';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ -- Continue the historic NPD exposure test on a non-card fixture.
+ UPDATE exchange_deals SET settlement_channel='b2b_elba_nominal_edo' WHERE id=deal;
+ INSERT INTO exchange_funding VALUES(deal,'b2b_elba_nominal_edo','test-nominal',10000,'RUB',now());
  UPDATE exchange_deals SET status='completed' WHERE id=deal;
  INSERT INTO exchange_settlement_queue(deal_id,buyer_refund,executor_net,platform_fee) VALUES(deal,0,9000,1000);
  UPDATE taxpayer_checks SET status='npd_inactive' WHERE inn=own;
