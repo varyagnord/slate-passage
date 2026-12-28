@@ -32,7 +32,7 @@ def verify(page, url):
     }""")
     picture.locator('[data-fav]').click(trial=True)
     move(.97)
-    movie = picture.locator('[data-card-video]')
+    movie = picture.locator('[data-card-video]:not([data-preparing])')
     movie.wait_for()
     movie.locator('iframe').wait_for(state='attached')
     movie.locator('[data-card-close]').click()
