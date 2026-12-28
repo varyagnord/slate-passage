@@ -1,6 +1,7 @@
 //! v56/v57/v61: Admin Curated OSS Catalog routes, Daily Autopilot HTMX 4 actions,
 //! PG19 atomic RETURNING OLD/NEW updates, parallel SSR loading, and admin SSE live stream.
 
+use crate::services::oss_autopilot::{configured, source_name};
 use std::time::Duration;
 
 use axum::{
@@ -15,7 +16,7 @@ use axum::{
 use miropencart_templates::{
     AdminOssAutopilotDraftRow, AdminOssAutopilotRunRow, AdminOssClaimRow, AdminOssCuratedRow,
     AdminOssCuratorTemplate, OssAuditResultPartialTemplate, OssClaimActionPartialTemplate,
-    OssDraftActionPartialTemplate,
+    OssDraftActionPartialTemplate, OssReportTemplate,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -67,7 +68,7 @@ pub async fn admin_index(
     axum::Extension(actor): axum::Extension<super::auth::AdminSession>,
 ) -> Result<impl IntoResponse, AppError> {
     super::admin_access::owner(actor)?;
-    let (curated_rows, claim_rows, ap_settings, draft_rows, run_rows, autopilot_blocklist) = tokio::try_join!(
+    let (curated_rows, claim_rows, ap_settings, report, autopilot_blocklist) = tokio::try_join!(
         async {
             sqlx::query_as::<_, (Uuid, String, String, String, String, String, String, i16)>(
                 "SELECT m.id, m.slug, m.title, o.spdx_license, o.upstream_author,
@@ -107,44 +108,7 @@ pub async fn admin_index(
             .await
         },
         crate::services::oss_autopilot::load_settings(&state),
-        async {
-            sqlx::query_as::<
-                _,
-                (
-                    Uuid,
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                    i16,
-                    String,
-                    String,
-                    String,
-                ),
-            >(
-                "SELECT id, title, spdx_license, upstream_author, upstream_repo_url,
-                        demand_topic, demand_source_tier, quality_score, upstream_commit_sha,
-                        status, to_char(created_at, 'DD.MM.YYYY HH24:MI')
-                 FROM oss_autopilot_drafts
-                 ORDER BY (status = 'draft_ready') DESC, created_at DESC
-                 LIMIT 30",
-            )
-            .fetch_all(&state.db)
-            .await
-        },
-        async {
-            sqlx::query_as::<_, (String, String, Option<String>, String, String, i32)>(
-                "SELECT to_char(run_date, 'DD.MM.YYYY'), selected_topic, source_tier,
-                        outcome, skip_reason, candidates_scanned
-                 FROM oss_autopilot_runs
-                 ORDER BY created_at DESC
-                 LIMIT 20",
-            )
-            .fetch_all(&state.db)
-            .await
-        },
+        load_report(&state, String::new()),
         async {
             sqlx::query_scalar::<_, String>(
                 "SELECT upstream_repo_url FROM oss_repo_blocklist ORDER BY created_at DESC LIMIT 50",
@@ -219,6 +183,76 @@ pub async fn admin_index(
         claims.iter().filter(|c| c.status == "pending").count()
     };
 
+    let sources=[
+        ("internal_demand","Подписки и пустые результаты поиска за 30 дней. От 5 разных пользователей."),
+        ("webmaster_gsc","Google Search Console и Яндекс Вебмастер за 14 дней."),
+        ("free_suggest","Популярные продолжения запроса opencart. Без ключа."),
+        ("packagist","Названия пакетов OpenCart и число скачиваний. Без ключа."),
+        ("github_gap","Если других тем нет, ищем их в свежих репозиториях. Это оценка предложения, а не спроса."),
+        ("wordstat_api","Уточняет частоту для трёх тем. Возможна плата по тарифу Яндекса.")
+    ].into_iter().map(|(k,text)|(k.into(),source_name(k).into(),ap_settings.enabled_tiers.iter().any(|t|t==k),text.into())).collect();
+    Ok(HtmlTemplate(AdminOssCuratorTemplate {
+        lang: "ru".to_owned(),
+        curated_modules,
+        claims,
+        pending_claims_count,
+        autopilot_enabled: ap_settings.enabled,
+        autopilot_limit: ap_settings.daily_limit,
+        autopilot_min_score: ap_settings.min_quality_score,
+        autopilot_run_hour_msk: ap_settings.run_hour_msk,
+        autopilot_protect_paid: ap_settings.protect_paid_authors,
+        autopilot_wordstat_folder_id: ap_settings.wordstat_folder_id,
+        report,
+        sources,
+        github_token: configured("GITHUB_TOKEN"),
+        wordstat_key: configured("YANDEX_WORDSTAT_API_KEY"),
+        folder_set: configured("YANDEX_CLOUD_FOLDER_ID"),
+        autopilot_blocklist,
+        flash: String::new(),
+    }))
+}
+
+async fn load_report(state: &AppState, notice: String) -> Result<OssReportTemplate, sqlx::Error> {
+    let (draft_rows, run_rows) = tokio::try_join!(
+        async {
+            sqlx::query_as::<
+                _,
+                (
+                    Uuid,
+                    String,
+                    String,
+                    String,
+                    String,
+                    String,
+                    String,
+                    i16,
+                    String,
+                    String,
+                    String,
+                ),
+            >(
+                "SELECT id, title, spdx_license, upstream_author, upstream_repo_url,
+                        demand_topic, demand_source_tier, quality_score, upstream_commit_sha,
+                        status, to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI')
+                 FROM oss_autopilot_drafts
+                 ORDER BY (status = 'draft_ready') DESC, created_at DESC
+                 LIMIT 30",
+            )
+            .fetch_all(&state.db)
+            .await
+        },
+        async {
+            sqlx::query_as::<_, (String, String, Option<String>, String, String, i32,i32)>(
+                "SELECT to_char(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI:SS'), selected_topic, source_tier,
+                        outcome, skip_reason, candidates_scanned,duration_ms
+                 FROM oss_autopilot_runs
+                 ORDER BY run_date DESC,created_at DESC
+                 LIMIT 20",
+            )
+            .fetch_all(&state.db)
+            .await
+        },
+    )?;
     let autopilot_drafts: Vec<AdminOssAutopilotDraftRow> = draft_rows
         .into_iter()
         .map(
@@ -242,7 +276,7 @@ pub async fn admin_index(
                     upstream_author,
                     upstream_repo_url,
                     demand_topic,
-                    demand_source_tier,
+                    demand_source_tier: source_name(&demand_source_tier).to_owned(),
                     quality_score,
                     upstream_commit_sha,
                     status,
@@ -255,35 +289,53 @@ pub async fn admin_index(
     let autopilot_runs: Vec<AdminOssAutopilotRunRow> = run_rows
         .into_iter()
         .map(
-            |(run_date, selected_topic, source_tier, outcome, skip_reason, candidates_scanned)| {
+            |(
+                run_date,
+                selected_topic,
+                source_tier,
+                outcome,
+                skip_reason,
+                candidates_scanned,
+                duration_ms,
+            )| {
                 AdminOssAutopilotRunRow {
                     run_date,
                     selected_topic,
-                    source_tier: source_tier.unwrap_or_else(|| "—".to_owned()),
-                    outcome,
-                    skip_reason,
+                    source_tier: source_tier
+                        .as_deref()
+                        .map(source_name)
+                        .unwrap_or_default()
+                        .into(),
+                    outcome: match outcome.as_str() {
+                        "draft_ready" => "Есть черновик для проверки",
+                        _ if skip_reason.is_empty() => "Подробности не сохранялись",
+                        _ if skip_reason.contains("Ошибка ")
+                            || skip_reason.contains("Истекло время")
+                            || skip_reason.contains("Не удалось") =>
+                        {
+                            "Часть данных недоступна"
+                        }
+                        "skipped_no_quality_match" => "Подходящих репозиториев нет",
+                        _ => "Не удалось выбрать свободную тему",
+                    }
+                    .into(),
+                    lines: skip_reason
+                        .lines()
+                        .filter_map(|s| s.split_once(" · "))
+                        .map(|(a, b)| (a.into(), b.into()))
+                        .collect(),
+                    duration_ms,
                     candidates_scanned,
                 }
             },
         )
         .collect();
 
-    Ok(HtmlTemplate(AdminOssCuratorTemplate {
-        lang: "ru".to_owned(),
-        curated_modules,
-        claims,
-        pending_claims_count,
-        autopilot_enabled: ap_settings.enabled,
-        autopilot_limit: ap_settings.daily_limit,
-        autopilot_min_score: ap_settings.min_quality_score,
-        autopilot_run_hour_msk: ap_settings.run_hour_msk,
-        autopilot_protect_paid: ap_settings.protect_paid_authors,
-        autopilot_wordstat_folder_id: ap_settings.wordstat_folder_id,
-        autopilot_drafts,
+    Ok(OssReportTemplate {
+        notice,
         autopilot_runs,
-        autopilot_blocklist,
-        flash: String::new(),
-    }))
+        autopilot_drafts,
+    })
 }
 
 pub async fn admin_stream(
@@ -625,6 +677,20 @@ pub async fn admin_decide_claim(
 
 #[derive(Deserialize)]
 pub struct AutopilotSettingsForm {
+    #[serde(default)]
+    pub edit_sources: Option<String>,
+    #[serde(default)]
+    pub internal_demand: Option<String>,
+    #[serde(default)]
+    pub webmaster_gsc: Option<String>,
+    #[serde(default)]
+    pub free_suggest: Option<String>,
+    #[serde(default)]
+    pub packagist: Option<String>,
+    #[serde(default)]
+    pub github_gap: Option<String>,
+    #[serde(default)]
+    pub wordstat_api: Option<String>,
     pub daily_limit: i16,
     #[serde(default)]
     pub enabled: Option<String>,
@@ -662,6 +728,27 @@ pub async fn admin_save_autopilot_settings(
         .commit()
         .await?;
 
+    let tiers = form.edit_sources.map(|_| {
+        [
+            ("internal_demand", form.internal_demand),
+            ("webmaster_gsc", form.webmaster_gsc),
+            ("free_suggest", form.free_suggest),
+            ("packagist", form.packagist),
+            ("github_gap", form.github_gap),
+            ("wordstat_api", form.wordstat_api),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|_| k.to_string()))
+        .collect::<Vec<_>>()
+    });
+    if tiers
+        .as_ref()
+        .is_some_and(|t| t.iter().all(|v| v == "wordstat_api"))
+    {
+        return Err(AppError::BadRequest(
+            "Выберите хотя бы один источник тем помимо Вордстата.".into(),
+        ));
+    }
     let min_score = form.min_quality_score.clamp(50, 95);
     let run_hour = form.run_hour_msk.clamp(0, 23);
     sqlx::query(
@@ -670,7 +757,7 @@ pub async fn admin_save_autopilot_settings(
              min_quality_score = $2,
              run_hour_msk = $3,
              protect_paid_authors = $4,
-             wordstat_folder_id = $5,daily_limit=$6,
+             wordstat_folder_id = $5,daily_limit=$6,enabled_tiers=COALESCE($7::text[],enabled_tiers),
              updated_at = statement_timestamp()
          WHERE id = 1",
     )
@@ -679,7 +766,7 @@ pub async fn admin_save_autopilot_settings(
     .bind(run_hour)
     .bind(form.protect_paid_authors.is_some())
     .bind(form.wordstat_folder_id.trim())
-    .bind(form.daily_limit.clamp(1, 3))
+    .bind(form.daily_limit.clamp(1, 3)).bind(tiers)
     .execute(&state.db)
     .await?;
 
@@ -687,7 +774,11 @@ pub async fn admin_save_autopilot_settings(
         return Ok(HtmlTemplate(OssAuditResultPartialTemplate {
             ok: true,
             heading: "Настройки автопилота сохранены".to_owned(),
-            detail: format!("Порог качества: {min_score}/100 · запуск в {run_hour}:00 МСК."),
+            detail: if form.enabled.is_some() {
+                format!("Ежедневно в {run_hour:02}:00 МСК · порог {min_score}/100")
+            } else {
+                format!("Только ручной запуск · порог {min_score}/100")
+            },
             blockers: Vec::new(),
         })
         .into_response());
@@ -705,26 +796,19 @@ pub async fn admin_run_autopilot_now(
     // Settings, source binding and moderation still require a fresh factor.
     super::admin_access::owner(actor)?;
 
-    let outcome = crate::services::oss_autopilot::run_daily_cycle(&state).await
+    let outcome = crate::services::oss_autopilot::run_daily_cycle(&state)
+        .await
         .unwrap_or_else(|_| {
             tracing::warn!("OSS manual discovery failed");
             "failed".into()
         });
-    let (ok, heading, detail) = match outcome.as_str() {
-        "limit" => (false, "Дневной лимит исчерпан", "Следующий запуск завтра."),
-        "busy" => (false, "Подбор уже идёт", "Дождитесь завершения текущего поиска."),
-        "draft_ready" => (true, "Черновик готов", "Обновите список и проверьте исходники перед загрузкой релиза."),
-        "skipped_all_covered" => (true, "Подходящих тем пока нет", "Сигналов спроса недостаточно или темы уже закрыты авторами."),
-        "skipped_no_quality_match" => (true, "Поиск завершён", "Подходящих репозиториев для выбранной темы не найдено."),
-        _ => (false, "Не удалось завершить подбор", "Проверьте журнал и повторите попытку позже."),
+    let notice = match outcome.as_str() {
+        "limit" => "Дневной лимит черновиков исчерпан. Следующая попытка завтра.",
+        "busy" => "Подбор уже идёт. Повторите проверку позже.",
+        "failed" => "Подбор прерван. Проверьте журнал сервера. Ниже предыдущие результаты.",
+        _ => "",
     };
-    Ok(HtmlTemplate(OssAuditResultPartialTemplate {
-        ok,
-        heading: heading.to_owned(),
-        detail: detail.to_owned(),
-        blockers: Vec::new(),
-    })
-    .into_response())
+    Ok(HtmlTemplate(load_report(&state, notice.into()).await?).into_response())
 }
 
 pub async fn admin_reject_autopilot_draft(

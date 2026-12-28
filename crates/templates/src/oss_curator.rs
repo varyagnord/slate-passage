@@ -1,5 +1,5 @@
-use askama::Template;
 use crate::filters;
+use askama::Template;
 
 #[derive(Debug, Clone)]
 pub struct OssOriginView {
@@ -12,7 +12,6 @@ pub struct OssOriginView {
     pub upstream_commit_sha: String,
     pub license_file_present: bool,
     pub red_lab_screenshots_count: i16,
-
 }
 
 #[derive(Debug, Clone)]
@@ -62,7 +61,8 @@ pub struct AdminOssAutopilotRunRow {
     pub selected_topic: String,
     pub source_tier: String,
     pub outcome: String,
-    pub skip_reason: String,
+    pub lines: Vec<(String, String)>,
+    pub duration_ms: i32,
     pub candidates_scanned: i32,
 }
 
@@ -73,13 +73,17 @@ pub struct AdminOssCuratorTemplate {
     pub curated_modules: Vec<AdminOssCuratedRow>,
     pub claims: Vec<AdminOssClaimRow>,
     pub pending_claims_count: usize,
-    pub autopilot_enabled: bool, pub autopilot_limit:i16,
+    pub autopilot_enabled: bool,
+    pub autopilot_limit: i16,
     pub autopilot_min_score: i16,
     pub autopilot_run_hour_msk: i16,
     pub autopilot_protect_paid: bool,
     pub autopilot_wordstat_folder_id: String,
-    pub autopilot_drafts: Vec<AdminOssAutopilotDraftRow>,
-    pub autopilot_runs: Vec<AdminOssAutopilotRunRow>,
+    pub report: OssReportTemplate,
+    pub sources: Vec<(String, String, bool, String)>,
+    pub github_token: bool,
+    pub wordstat_key: bool,
+    pub folder_set: bool,
     pub autopilot_blocklist: Vec<String>,
     pub flash: String,
 }
@@ -109,4 +113,12 @@ pub struct OssClaimActionPartialTemplate {
     pub module_title: String,
     pub status: String,
     pub pending_count: i64,
+}
+
+#[derive(Template)]
+#[template(path = "partials/oss_report.html")]
+pub struct OssReportTemplate {
+    pub notice: String,
+    pub autopilot_drafts: Vec<AdminOssAutopilotDraftRow>,
+    pub autopilot_runs: Vec<AdminOssAutopilotRunRow>,
 }

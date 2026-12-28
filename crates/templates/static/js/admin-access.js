@@ -46,6 +46,12 @@
     if (event.target.method === 'dialog') return;
     if (approved) { approved = false; return; }
     if (oss && event.submitter?.getAttribute('formaction') === '/admin/oss-curator/check') return;
+    if (oss && event.target.elements.edit_sources && !event.target.querySelector('details input[type=checkbox]:checked:not([name=wordstat_api])')) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      document.getElementById('oss-settings-status').textContent = 'Выберите хотя бы один источник тем помимо Вордстата.';
+      return;
+    }
     if (oss && event.target.matches('[data-oss-discovery]')) {
       status.textContent = '';
       document.getElementById('oss-autopilot-status').textContent = 'Ищем подходящие репозитории…';

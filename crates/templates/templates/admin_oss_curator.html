@@ -1,128 +1,53 @@
 {% extends "admin_shell.html" %}
 {% block title %}Открытый каталог (OSS) — Мир OpenCart{% endblock %}
 {% block admin_content %}
-<div class="desk space-y-6" data-oss-curator-root data-oss-curator-sse="/admin/oss-curator/stream">
-  <div class="desk-heading">
-    <div>
-      <p class="text-xs font-semibold text-(--accent-warm-ink)">
-        Открытый каталог · GitHub / GitLab · SPDX allowlist · Стенд RED
-      </p>
-      <h1 class="text-2xl font-bold tracking-tight">Открытые модули</h1>
-      <p class="mt-1 text-xs text-(--muted)">
-        Строго бесплатные (0 ₽) решения под MIT, BSD, ISC, Apache-2.0 и GPL. Не вытесняют платных авторов из «Рекомендуемых» и ведут покупателей в установку под ключ на Бирже.
-      </p>
-    </div>
-    <div class="desk-actions flex flex-wrap gap-2 text-xs tabular-nums">
-      <span class="rounded-lg border border-(--border) bg-white px-3 py-2 font-semibold">
-        Модулей в каталоге: {{ curated_modules.len() }}
-      </span>
-      <span class="rounded-lg border border-(--border) bg-white px-3 py-2 font-semibold">
-        Заявок «Я автор»: <span id="oss-pending-claims-count">{{ pending_claims_count }}</span>
-      </span>
-    </div>
-  </div>
-
-  {% if !flash.is_empty() %}
-  <div role="status" class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950">
-    {{ flash }}
-  </div>
-  {% endif %}
-
-  <section id="oss-autopilot-panel" class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
-    <div class="grid items-start gap-3 md:grid-cols-[1fr_auto]">
-      <div>
-        <h2 class="text-base font-bold">Подбор репозиториев</h2>
-        <p class="text-xs text-(--muted)">
-          Разовый поиск работает при выключенном расписании. Используются сохранённые настройки и общий лимит на сутки. Перед привязкой проверьте лицензию и загрузите бесплатный релиз через кабинет автора. Потребуются чистая проверка и снимки RED.
-        </p>
-      </div>
-      <form data-oss-discovery method="post" action="/admin/oss-curator/autopilot/run-now" hx-post="/admin/oss-curator/autopilot/run-now" hx-target="#oss-autopilot-status" hx-swap="innerMorph" hx-disable="find button">
-        <button type="submit" class="primary-button text-xs">Подобрать сейчас</button>
-      </form>
-    </div>
-
-    <div data-access-status role="status"></div>
-    <div id="oss-autopilot-status" aria-live="polite"></div>
-
-    <form method="post" action="/admin/oss-curator/autopilot/settings" hx-post="/admin/oss-curator/autopilot/settings" hx-target="#oss-autopilot-status" hx-swap="innerMorph" hx-disable="find button" class="grid gap-3 md:grid-cols-4 items-end border-t border-(--border) pt-4 text-xs">
-      <label class="inline-flex items-center gap-2">
-        <input type="checkbox" name="enabled" value="1"{% if autopilot_enabled %} checked{% endif %}>
-        <span>Запускать каждый день</span>
-      </label>
-      <label class="block space-y-1">
-        <span class="font-medium">Порог качества (50–95)</span>
-        <input type="number" name="min_quality_score" min="50" max="95" value="{{ autopilot_min_score }}" class="w-full rounded-lg border border-(--border) px-2.5 py-1.5 font-mono">
-      </label>
-      <label class="block space-y-1">
-        <span class="font-medium">Yandex Cloud Folder ID (Wordstat)</span>
-        <input type="text" name="wordstat_folder_id" value="{{ autopilot_wordstat_folder_id }}" placeholder="b1g..." class="w-full rounded-lg border border-(--border) px-2.5 py-1.5 font-mono">
-      </label>
-      <div class="flex items-center justify-between gap-2">
-        <label class="inline-flex items-center gap-1.5">
-          <input type="checkbox" name="protect_paid_authors" value="1"{% if autopilot_protect_paid %} checked{% endif %}>
-          <span>Защита авторов</span>
-        </label>
-        <label>Время, час МСК<input class="field-input" type="number" min="0" max="23" required name="run_hour_msk" value="{{ autopilot_run_hour_msk }}"></label>
-<label>Кандидатов в сутки<input class="field-input" type="number" min="1" max="3" required name="daily_limit" value="{{ autopilot_limit }}"></label>
-        <button type="submit" class="btn text-xs">Сохранить</button>
-      </div>
+<div class="oss-desk" data-oss-curator-root data-oss-curator-sse="/admin/oss-curator/stream">
+  <header class="oss-head">
+    <img alt="" src="{{ "/static/brand/hero-peach-backdrop.avif"|asset }}">
+    <div><h1>Открытые модули</h1>
+    <p>В каталоге {{ curated_modules.len() }} · Заявок от авторов <span id="oss-pending-claims-count">{{ pending_claims_count }}</span></p></div>
+    <form data-oss-discovery method="post" action="/admin/oss-curator/autopilot/run-now" hx-post="/admin/oss-curator/autopilot/run-now" hx-target="#oss-autopilot-status" hx-swap="innerHTML" hx-disable="find button">
+      <button type="submit" class="primary-button">Подобрать сейчас</button>
     </form>
-
-    {% if !autopilot_drafts.is_empty() %}
-    <div class="border-t border-(--border) pt-4 space-y-3">
-      <h3 class="text-sm font-bold">Готовые черновики (только после проверки · {{ autopilot_drafts.len() }})</h3>
-      <div class="divide-y divide-(--border)">
-        {% for draft in autopilot_drafts %}
-        <div id="oss-draft-{{ draft.id }}" class="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div class="min-w-0 space-y-0.5">
-            <div class="font-semibold">{{ draft.title }}</div>
-            <div class="font-mono text-(--muted)">
-              {{ draft.spdx_license }} · {{ draft.quality_score }} баллов · {{ draft.demand_topic }} · {{ draft.demand_source_tier }}
-              <div class="break-all"><a class="admin-link" href="{{ draft.upstream_repo_url }}" target="_blank" rel="noopener noreferrer">{{ draft.upstream_repo_url }}</a> · SHA <code>{{ draft.upstream_commit_sha }}</code></div>
-            </div>
-          </div>
-          {% if draft.status == "draft_ready" %}
-          <div class="flex flex-wrap items-center gap-2 min-w-0">
-            <form method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/publish" class="space-y-3"><label>Код опубликованной карточки<input name="slug" required class="field-input" placeholder="my-module" maxlength="80"></label>
-<label><input name="checked" type="checkbox" required> Сверены исходники, SHA и лицензия в архиве</label>
-              <button type="submit" class="primary-button text-xs">Привязать релиз</button>
-            </form>
-            <form method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-post="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-target="#oss-draft-{{ draft.id }}" hx-swap="outerMorph transition:true" hx-disable="find button">
-              <button type="submit" class="btn text-xs">В блок-лист</button>
-            </form>
-          </div>
-          {% else %}
-          <span class="font-mono text-(--muted)">{{ draft.status }}</span>
-          {% endif %}
+  </header>
+  <div data-access-status role="status"></div>
+  <div class="oss-work" id="oss-autopilot-panel">
+    <section>
+      <p class="oss-intro">Сначала ищем, чего не хватает магазинам. Затем проверяем лицензии, свежесть и структуру проектов на GitHub. Подбор создаёт только черновики.</p>
+      <div id="oss-autopilot-status" aria-live="polite">{{ report|safe }}</div>
+    </section>
+    <aside>
+      <h2>Настройки подбора</h2>
+      <p>Разовый поиск использует сохранённые параметры и общий лимит черновиков на день.</p>
+      <form method="post" action="/admin/oss-curator/autopilot/settings" hx-post="/admin/oss-curator/autopilot/settings" hx-target="#oss-settings-status" hx-swap="innerHTML" hx-disable="find button">
+        <input type="hidden" name="edit_sources" value="1">
+        <label><input type="checkbox" name="enabled" value="1"{% if autopilot_enabled %} checked{% endif %}>Запускать каждый день</label>
+        <div class="oss-fields">
+          <label>Час, МСК<input type="number" min="0" max="23" required name="run_hour_msk" value="{{ autopilot_run_hour_msk }}"></label>
+          <label>Лимит в день<input type="number" min="1" max="3" required name="daily_limit" value="{{ autopilot_limit }}"></label>
+          <label>Порог из 100<input type="number" name="min_quality_score" required min="50" max="95" value="{{ autopilot_min_score }}"></label>
         </div>
-        {% endfor %}
-      </div>
-    </div>
-    {% endif %}
-
-    {% if !autopilot_runs.is_empty() %}
-    <div class="border-t border-(--border) pt-4 space-y-2">
-      <h3 class="text-sm font-bold">Журнал ежедневных запусков ({{ autopilot_runs.len() }})</h3>
-      <div class="divide-y divide-(--border) text-xs">
-        {% for run in autopilot_runs %}
-        <div class="py-2 flex flex-wrap items-center justify-between gap-2">
-          <span><strong>{{ run.outcome }}</strong> · {{ run.selected_topic }} ({{ run.source_tier }})</span>
-          <span class="font-mono text-(--muted)">{{ run.run_date }} · сканировано {{ run.candidates_scanned }}</span>
-        </div>
-        {% endfor %}
-      </div>
-    </div>
-    {% endif %}
-  </section>
-
-  <section class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
-    <div>
-      <h2 class="text-base font-bold">Привязать источник к бесплатному релизу</h2>
-      <p class="text-xs text-(--muted)">
-        Допускаются только HTTPS-репозитории github.com и gitlab.com с явной лицензией SPDX, файлом LICENSE, нулём критичных угроз release_scanner и прохождением стенда RED.
-      </p>
-    </div>
-
+        <label><input type="checkbox" name="protect_paid_authors" value="1"{% if autopilot_protect_paid %} checked{% endif %}>Пропускать темы с платными аналогами</label>
+        <details open><summary>Источники тем</summary>
+          {% for (key,name,enabled,info) in sources %}
+          <label><input type="checkbox" name="{{ key }}" value="1"{% if *enabled %} checked{% endif %}><span>{{ name }}<small>{{ info }}</small></span></label>
+          {% endfor %}
+          <a class="admin-link" href="/admin/promotion/connections">Настроить Google и Вебмастер →</a>
+        </details>
+        <details><summary>Ключи и подключение</summary>
+          <p>GitHub · {% if github_token %}ключ задан{% else %}публичный доступ без ключа{% endif %}. Для увеличения лимита задайте <code>GITHUB_TOKEN</code> на сервере.</p>
+          <p>Вордстат · {% if wordstat_key %}ключ задан{% else %}нужен ключ{% endif %}. Переменная сервера <code>YANDEX_WORDSTAT_API_KEY</code>.</p>
+          <label>Идентификатор каталога Yandex Cloud<input type="text" name="wordstat_folder_id" maxlength="80" value="{{ autopilot_wordstat_folder_id }}" placeholder="{% if folder_set %}Задан на сервере{% else %}Folder ID{% endif %}"></label>
+          <small>Нужен только для Вордстата. Ключи сюда вводить не нужно.</small>
+        </details>
+        <button type="submit" class="btn">Сохранить настройки</button>
+        <div id="oss-settings-status" role="status"></div>
+      </form>
+    </aside>
+  </div>
+  <details class="oss-bind">
+    <summary>Привязать GitHub или GitLab к готовому релизу вручную</summary>
+    <p>Сначала загрузите бесплатный релиз через кабинет автора. Для привязки нужны проверка архива и снимки с испытательного стенда RED.</p>
     <form method="post" action="/admin/oss-curator/publish" class="space-y-3">
       <label>Код опубликованной карточки<input name="slug" required class="field-input" placeholder="my-module" maxlength="80"></label>
 <label><input name="checked" type="checkbox" required> Сверены исходники, SHA и лицензия в архиве</label>
@@ -163,8 +88,8 @@
           <span>Файл NOTICE (Apache-2.0)</span>
         </label>
         <label class="inline-flex items-center gap-1.5">
-          <input name="commit_sha" required pattern="[0-9a-fA-F]{40}" class="field-input">
           <span>Полный SHA коммита</span>
+          <input name="commit_sha" required pattern="[0-9a-fA-F]{40}" class="field-input">
         </label>
       </div>
 
@@ -179,7 +104,7 @@
 
       <div id="oss-audit-result" aria-live="polite" class="text-xs"></div>
     </form>
-  </section>
+  </details>
 
   <div class="grid gap-5 lg:grid-cols-2">
     <section class="rounded-xl border border-(--border) bg-white p-5 space-y-3">

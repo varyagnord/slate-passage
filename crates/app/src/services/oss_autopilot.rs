@@ -245,15 +245,13 @@ fn build_http_client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
 }
 pub async fn fetch_yandex_suggest(seed: &str) -> anyhow::Result<Vec<String>> {
     let client = build_http_client(Duration::from_secs(8))?;
-    let resp = client
-        .get("https://suggest.yandex.ru/suggest-ya.cgi")
-        .query(&[("v", "4"), ("uil", "ru"), ("part", seed)])
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        return Ok(Vec::new());
-    }
-    let val: Value = resp.json().await.unwrap_or(Value::Null);
+    let val = bounded(
+        client
+            .get("https://suggest.yandex.ru/suggest-ya.cgi")
+            .query(&[("v", "4"), ("uil", "ru"), ("part", seed)]),
+    )
+    .await?;
+    anyhow::ensure!(val[1].is_array(), "unexpected result");
     let list = val
         .get(1)
         .and_then(|v| v.as_array())
@@ -269,15 +267,13 @@ pub async fn fetch_yandex_suggest(seed: &str) -> anyhow::Result<Vec<String>> {
 
 pub async fn fetch_packagist_opencart(query: &str) -> anyhow::Result<Vec<(String, i32)>> {
     let client = build_http_client(Duration::from_secs(8))?;
-    let resp = client
-        .get("https://packagist.org/search.json")
-        .query(&[("tags", "opencart"), ("q", query), ("per_page", "10")])
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        return Ok(Vec::new());
-    }
-    let val: Value = resp.json().await.unwrap_or(Value::Null);
+    let val = bounded(client.get("https://packagist.org/search.json").query(&[
+        ("tags", "opencart"),
+        ("q", query),
+        ("per_page", "50"),
+    ]))
+    .await?;
+    anyhow::ensure!(val["results"].is_array(), "unexpected result");
     let results = val
         .get("results")
         .and_then(|v| v.as_array())
@@ -312,26 +308,53 @@ pub async fn fetch_wordstat_top_requests(
         return Ok(None);
     }
 
-    let client = build_http_client(Duration::from_secs(10))?;
-    let resp = client
-        .post("https://searchapi.api.cloud.yandex.net/v2/wordstat/topRequests")
-        .header("Authorization", format!("Api-Key {key}"))
-        .header("X-Folder-Id", folder)
-        .json(&json!({ "phrase": phrase, "numPhrases": 5 }))
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        return Ok(None);
-    }
-    let body: Value = resp.json().await.unwrap_or(Value::Null);
-    let total = body
-        .get("totalCount")
-        .and_then(|v| v.as_i64())
-        .map(|n| n.clamp(0, i32::MAX as i64) as i32);
-    Ok(total)
+    let client = build_http_client(Duration::from_secs(4))?;
+    let body = bounded(
+        client
+            .post("https://searchapi.api.cloud.yandex.net/v2/wordstat/topRequests")
+            .header("Authorization", format!("Api-Key {key}"))
+            .json(&json!({"phrase":phrase,"numPhrases":"5","folderId":folder})),
+    )
+    .await?;
+    Ok(Some(
+        wordstat_count(&body).ok_or_else(|| anyhow::anyhow!("invalid count"))?,
+    ))
 }
-
-pub async fn load_settings(state: &AppState) -> Result<AutopilotSettings,sqlx::Error> {
+fn wordstat_count(v: &Value) -> Option<i32> {
+    let n = &v["totalCount"];
+    Some(
+        n.as_i64()
+            .or_else(|| n.as_str()?.parse().ok())?
+            .clamp(0, i32::MAX as i64) as i32,
+    )
+}
+pub fn configured(key: &str) -> bool {
+    std::env::var(key).is_ok_and(|v| !v.trim().is_empty())
+}
+pub fn source_name(key: &str) -> &'static str {
+    match key {
+        "internal_demand" => "Запросы покупателей",
+        "webmaster_gsc" => "Поисковые отчёты",
+        "free_suggest" => "Яндекс Подсказки",
+        "packagist" => "Packagist",
+        "github_gap" => "Обзор GitHub",
+        "wordstat_api" => "Яндекс Вордстат",
+        _ => "Другой источник",
+    }
+}
+fn failure(e: &anyhow::Error) -> String {
+    if let Some(err) = e.downcast_ref::<reqwest::Error>() {
+        if err.is_timeout() {
+            return "Истекло время ожидания".into();
+        }
+        if let Some(code) = err.status() {
+            return format!("Ошибка HTTP {}", code.as_u16());
+        }
+        return "Ошибка соединения".into();
+    }
+    "Не удалось обработать ответ".into()
+}
+pub async fn load_settings(state: &AppState) -> Result<AutopilotSettings, sqlx::Error> {
     let row: Option<(bool, i16, i16, i16, i16, bool, Vec<String>, String, i16)> = sqlx::query_as(
         "SELECT enabled, run_hour_msk, daily_limit, min_quality_score, max_commit_age_months,
                 protect_paid_authors, enabled_tiers, wordstat_folder_id, wordstat_cache_ttl_days
@@ -428,64 +451,250 @@ const TOPICS: &[&str] = &[
     "redirect",
     "wishlist",
     "compare",
+    "contact",
+    "attributes",
+    "discount",
+    "sms",
+    "login",
+    "security",
+    "backup",
+    "image",
+    "stock",
+    "order",
+    "tracking",
+    "currency",
+    "multistore",
+    "sberbank",
+    "stripe",
+    "paypal",
+    "cdek",
 ];
 fn topic(q: &str) -> Option<&'static str> {
-    q.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric() && c != '-')
-        .find_map(|s| TOPICS.iter().copied().find(|t| *t == s))
+    let lower = q.to_lowercase();
+    if lower.contains("обратной связи") || lower.contains("обратная связь")
+    {
+        return Some("contact");
+    }
+    if lower.contains("json-ld") {
+        return Some("json-ld");
+    }
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .find_map(|s| match s {
+            "доставка" | "доставки" | "доставку" => Some("delivery"),
+            "оплата" | "оплаты" | "оплату" | "payments" => Some("payment"),
+            "фильтр" | "фильтры" | "фильтра" => Some("filter"),
+            "поиск" | "поиска" => Some("search"),
+            "атрибуты" | "характеристики" | "атрибутов" => {
+                Some("attributes")
+            }
+            "авторизация" | "вход" | "регистрация" => Some("login"),
+            "заказ" | "заказы" | "заказов" => Some("order"),
+            "телеграм" | "телеграмм" => Some("telegram"),
+            "скидка" | "скидки" => Some("discount"),
+            "изображения" | "фото" | "images" => Some("image"),
+            "отзывы" | "отзывов" | "review" => Some("reviews"),
+            "импорт" | "загрузка" => Some("import"),
+            "выгрузка" | "экспорт" => Some("export"),
+            "кэш" | "кеш" => Some("cache"),
+            "капча" => Some("captcha"),
+            "сдэк" => Some("cdek"),
+            "сбербанк" => Some("sberbank"),
+            "сео" => Some("seo"),
+            _ => TOPICS.iter().copied().find(|t| *t == s),
+        })
 }
-async fn demand(state: &AppState, c: &AutopilotSettings) -> anyhow::Result<Vec<DemandTopic>> {
+fn search_topic(row: &Value) -> Option<&'static str> {
+    row["query"]
+        .as_str()
+        .or_else(|| row["keys"].as_array()?.last()?.as_str())
+        .and_then(topic)
+}
+fn summary(name: &str, rows: usize, keys: impl Iterator<Item = &'static str>) -> String {
+    let keys = keys.collect::<std::collections::BTreeSet<_>>();
+    let list = keys.iter().copied().collect::<Vec<_>>().join(", ");
+    format!("{name} · строк {rows}, тем {}  {list}", keys.len())
+}
+async fn demand(
+    state: &AppState,
+    c: &AutopilotSettings,
+    log: &mut Vec<String>,
+) -> anyhow::Result<Vec<DemandTopic>> {
+    let on = |key: &str| c.enabled_tiers.iter().any(|t| t == key);
+    for &tier in TIER_PRIORITY_ORDER {
+        if !on(tier) {
+            log.push(format!("{} · отключено в настройках", source_name(tier)))
+        }
+    }
     let mut signals: std::collections::BTreeMap<(&str, &str), i32> = Default::default();
-    let rows:Vec<(String,i32)>=sqlx::query_as("SELECT lower(label), count(distinct person)::int FROM (
+    if on("internal_demand") {
+        let rows:Vec<(String,i32)>=sqlx::query_as("SELECT lower(label), count(distinct person)::int FROM (
      SELECT topic_slug label,user_id person FROM developer_demand_watches WHERE unsubscribed_at IS NULL AND consent_given_at>now()-interval '30 days'
      UNION ALL SELECT topic,user_id FROM catalog_miss_topics WHERE last_seen>now()-interval '30 days') t
      GROUP BY lower(label) HAVING count(distinct person)>=5 ORDER BY 2 DESC LIMIT 100").fetch_all(&state.db).await?;
-    for (q, n) in rows {
-        if let Some(k) = topic(&q) {
-            signals.insert(("internal_demand", k), n);
+        log.push(summary(
+            "Запросы от 5 покупателей за 30 дней",
+            rows.len(),
+            rows.iter().filter_map(|(q, _)| topic(q)),
+        ));
+        for (q, n) in rows {
+            if let Some(k) = topic(&q) {
+                signals.insert(("internal_demand", k), n);
+            }
         }
     }
-    let snapshots:Vec<(String,Value)>=sqlx::query_as("SELECT provider,data FROM promotion_snapshots WHERE provider IN ('google','webmaster') AND report IN ('queries','popular_queries','QUERY','web_overall_page_query') AND fetched_at>now()-interval '14 days' ORDER BY fetched_at DESC LIMIT 6").fetch_all(&state.db).await?;
-    for (provider, p) in snapshots {
-        let normalized;
-        let rows = if provider == "webmaster" && p["text_indicator_to_statistics"].is_array() {
-            normalized = super::ai_growth::webmaster_rows(&p);
-            normalized.as_slice()
-        } else {
-            p["rows"].as_array().map(Vec::as_slice).unwrap_or_default()
-        };
-        for row in rows.iter().take(200) {
-            if let Some(k) = row["keys"]
-                .as_array()
-                .and_then(|v| v.last())
-                .and_then(Value::as_str)
-                .and_then(topic)
-            {
-                let n = row["impressions"].as_f64().unwrap_or_default() as i32;
-                if n > 0 {
-                    let v = signals.entry(("webmaster_gsc", k)).or_default();
-                    *v = (*v).max(n);
+    if on("webmaster_gsc") {
+        let snapshots:Vec<(String,Value)>=sqlx::query_as("SELECT provider,data FROM promotion_snapshots WHERE provider IN ('google','webmaster') AND report IN ('queries','popular_queries','QUERY','web_overall_page_query') AND fetched_at>now()-interval '14 days' ORDER BY fetched_at DESC LIMIT 6").fetch_all(&state.db).await?;
+        for (key, name) in [
+            ("webmaster", "Яндекс Вебмастер"),
+            ("google", "Google Search Console"),
+        ] {
+            let mut count = 0;
+            let mut found = Vec::new();
+            let mut reports = 0;
+            for (provider, p) in snapshots.iter().filter(|(k, _)| k == key) {
+                reports += 1;
+                let normalized;
+                let rows =
+                    if provider == "webmaster" && p["text_indicator_to_statistics"].is_array() {
+                        normalized = super::ai_growth::webmaster_rows(p);
+                        normalized.as_slice()
+                    } else {
+                        p["rows"].as_array().map(Vec::as_slice).unwrap_or_default()
+                    };
+                count += rows.len().min(200);
+                for row in rows.iter().take(200) {
+                    if let Some(k) = search_topic(row) {
+                        let n = row["impressions"].as_f64().unwrap_or_default() as i32;
+                        if n > 0 {
+                            found.push(k);
+                            let v = signals.entry(("webmaster_gsc", k)).or_default();
+                            *v = (*v).max(n);
+                        }
+                    }
                 }
             }
+            log.push(if reports == 0 {
+                format!("{name} · нет отчётов за 14 дней")
+            } else {
+                summary(name, count, found.into_iter())
+            });
         }
     }
-    let seed = "opencart";
-    if signals.is_empty() {
-        let (suggest, pack) =
-            tokio::join!(fetch_yandex_suggest(seed), fetch_packagist_opencart(seed));
-        for (i, q) in suggest.unwrap_or_default().iter().enumerate() {
-            if let Some(k) = topic(q) {
-                signals.insert(("free_suggest", k), 10 - i as i32);
-            }
-        }
-        for (q, n) in pack.unwrap_or_default() {
-            if let Some(k) = topic(&q.replace('-', " ")) {
-                signals.insert(("packagist", k), n.max(0));
-            }
-        }
-    }
-    let mut topics = Vec::new();
     let covered:Vec<String>=sqlx::query_scalar("SELECT k FROM unnest($1::text[]) k WHERE EXISTS(SELECT FROM modules m WHERE status='published' AND NOT is_free AND (k=ANY(m.demand_topics) OR position(k in lower(m.title))>0))").bind(TOPICS).fetch_all(&state.db).await?;
+    let eligible = |k: &&str| !c.protect_paid_authors || !covered.iter().any(|x| x == *k);
+    if !signals.keys().any(|(_, k)| eligible(k)) {
+        let (suggest, pack) = tokio::join!(
+            async {
+                if on("free_suggest") {
+                    Some(fetch_yandex_suggest("opencart").await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if on("packagist") {
+                    Some(fetch_packagist_opencart("opencart").await)
+                } else {
+                    None
+                }
+            }
+        );
+        if let Some(res) = suggest {
+            match res {
+                Ok(rows) => {
+                    log.push(summary(
+                        "Яндекс Подсказки",
+                        rows.len(),
+                        rows.iter().filter_map(|q| topic(q)),
+                    ));
+                    for (i, q) in rows.iter().enumerate() {
+                        if let Some(k) = topic(q) {
+                            signals.entry(("free_suggest", k)).or_insert(10 - i as i32);
+                        }
+                    }
+                }
+                Err(e) => log.push(format!("Яндекс Подсказки · {}", failure(&e))),
+            }
+        }
+        if let Some(res) = pack {
+            match res {
+                Ok(rows) => {
+                    log.push(summary(
+                        "Packagist",
+                        rows.len(),
+                        rows.iter().filter_map(|(q, _)| topic(q)),
+                    ));
+                    for (q, n) in rows {
+                        if let Some(k) = topic(&q) {
+                            let v = signals.entry(("packagist", k)).or_default();
+                            *v = (*v).max(n);
+                        }
+                    }
+                }
+                Err(e) => log.push(format!("Packagist · {}", failure(&e))),
+            }
+        }
+    } else {
+        for tier in ["free_suggest", "packagist"] {
+            if on(tier) {
+                log.push(format!(
+                    "{} · уже есть приоритетные темы",
+                    source_name(tier)
+                ))
+            }
+        }
+    }
+    if on("github_gap") {
+        if signals.keys().any(|(_, k)| eligible(k)) {
+            log.push("Обзор GitHub · уже есть приоритетные темы".into());
+        } else {
+            let client = build_http_client(Duration::from_secs(6))?;
+            match bounded(github(&client, "search/repositories").query(&[
+                ("q", "opencart extension archived:false fork:false"),
+                ("sort", "updated"),
+                ("per_page", "30"),
+            ]))
+            .await
+            {
+                Ok(v) if v["items"].is_array() => {
+                    let rows = &v["items"];
+                    let mut keys = vec![];
+                    for item in rows.as_array().into_iter().flatten() {
+                        if let Some(k) = ["name", "description"]
+                            .iter()
+                            .find_map(|&f| item[f].as_str().and_then(topic))
+                        {
+                            keys.push(k);
+                            *signals.entry(("github_gap", k)).or_default() += 1;
+                        }
+                    }
+                    log.push(summary(
+                        "Обзор GitHub",
+                        rows.as_array().map_or(0, Vec::len),
+                        keys.into_iter(),
+                    ));
+                }
+                Ok(_) => log.push("Обзор GitHub · Не удалось обработать ответ".into()),
+                Err(e) => log.push(format!("Обзор GitHub · {}", failure(&e))),
+            }
+        }
+    }
+    let excluded = signals
+        .keys()
+        .filter(|(_, k)| !eligible(k))
+        .map(|(_, k)| *k)
+        .collect::<std::collections::BTreeSet<_>>();
+    log.push(if c.protect_paid_authors {
+        format!(
+            "Платные аналоги · исключено тем {}  {}",
+            excluded.len(),
+            excluded.into_iter().take(8).collect::<Vec<_>>().join(", ")
+        )
+    } else {
+        "Защита авторов · выключена".into()
+    });
+    let mut topics = Vec::new();
     for ((tier, k), n) in signals {
         if !c.enabled_tiers.iter().any(|t| t == tier) {
             continue;
@@ -499,30 +708,63 @@ async fn demand(state: &AppState, c: &AutopilotSettings) -> anyhow::Result<Vec<D
             covered_by_paid_author: covered.iter().any(|x| x == k),
         });
     }
-    if c.enabled_tiers.iter().any(|t| t == "wordstat_api")
-        && std::env::var("YANDEX_WORDSTAT_API_KEY").is_ok()
-    {
-        for t in topics
-            .iter_mut()
-            .filter(|t| !t.covered_by_paid_author)
-            .take(3)
+    topics.sort_by_key(|t| {
+        (
+            TIER_PRIORITY_ORDER.iter().position(|&k| k == t.source_tier),
+            std::cmp::Reverse(t.demand_score),
+        )
+    });
+    let wordstat_start = Instant::now();
+    if on("wordstat_api") {
+        if !configured("YANDEX_WORDSTAT_API_KEY")
+            || (c.wordstat_folder_id.is_empty() && !configured("YANDEX_CLOUD_FOLDER_ID"))
         {
-            let hit:Option<i32>=sqlx::query_scalar("SELECT monthly_demand FROM oss_demand_signal_cache WHERE normalized_phrase=$1 AND source_tier='wordstat_api' AND expires_at>now()").bind(&t.phrase).fetch_optional(&state.db).await?;
-            let n = if let Some(n) = hit {
-                Some(n)
-            } else if let Ok(Some(n)) = fetch_wordstat_top_requests(
-                &c.wordstat_folder_id,
-                &format!("opencart {}", t.phrase),
-            )
-            .await
+            log.push("Яндекс Вордстат · нужны ключ и идентификатор каталога".into());
+        } else {
+            let mut calls = 0;
+            for t in topics
+                .iter_mut()
+                .filter(|t| !c.protect_paid_authors || !t.covered_by_paid_author)
+                .take(3)
             {
-                sqlx::query("INSERT INTO oss_demand_signal_cache(normalized_phrase,source_tier,monthly_demand,expires_at) VALUES($1,'wordstat_api',$2,now()+$3::int*interval '1 day') ON CONFLICT(normalized_phrase,source_tier) DO UPDATE SET monthly_demand=excluded.monthly_demand,expires_at=excluded.expires_at,fetched_at=now()").bind(&t.phrase).bind(n).bind(i32::from(c.wordstat_cache_ttl_days)).execute(&state.db).await?;
-                Some(n)
-            } else {
-                None
-            };
-            if let Some(n) = n {
-                t.demand_score = t.demand_score.saturating_add(n);
+                if wordstat_start.elapsed() > Duration::from_secs(3) {
+                    log.push(
+                        "Яндекс Вордстат · лимит времени, остальные темы без уточнения".into(),
+                    );
+                    break;
+                }
+                calls += 1;
+                let hit:Option<i32>=sqlx::query_scalar("SELECT monthly_demand FROM oss_demand_signal_cache WHERE normalized_phrase=$1 AND source_tier='wordstat_api' AND expires_at>now()").bind(&t.phrase).fetch_optional(&state.db).await?;
+                let n = if let Some(n) = hit {
+                    Some(n)
+                } else {
+                    let n = match fetch_wordstat_top_requests(
+                        &c.wordstat_folder_id,
+                        &format!("opencart {}", t.phrase),
+                    )
+                    .await
+                    {
+                        Ok(Some(n)) => n,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            log.push(format!("Яндекс Вордстат · {}", failure(&e)));
+                            break;
+                        }
+                    };
+                    sqlx::query("INSERT INTO oss_demand_signal_cache(normalized_phrase,source_tier,monthly_demand,expires_at) VALUES($1,'wordstat_api',$2,now()+$3::int*interval '1 day') ON CONFLICT(normalized_phrase,source_tier) DO UPDATE SET monthly_demand=excluded.monthly_demand,expires_at=excluded.expires_at,fetched_at=now()").bind(&t.phrase).bind(n).bind(i32::from(c.wordstat_cache_ttl_days)).execute(&state.db).await?;
+                    Some(n)
+                };
+                if let Some(n) = n {
+                    log.push(format!(
+                        "Яндекс Вордстат · {} — {n} запросов {}",
+                        t.phrase,
+                        if hit.is_some() { "из кэша" } else { "" }
+                    ));
+                    t.demand_score = t.demand_score.saturating_add(n);
+                }
+            }
+            if calls == 0 {
+                log.push("Яндекс Вордстат · нет тем для уточнения".into())
             }
         }
     }
@@ -578,47 +820,69 @@ async fn discover(
     t: &DemandTopic,
     left: i64,
     scheduled: bool,
+    start: Instant,
+    log: &mut Vec<String>,
 ) -> anyhow::Result<(Vec<Uuid>, i32)> {
-    let client = build_http_client(Duration::from_secs(9))?;
+    let client = build_http_client(Duration::from_secs(4))?;
     let q = format!(
         "opencart {} in:name,description archived:false fork:false",
         t.phrase
     );
     let response = bounded(github(&client, "search/repositories").query(&[
         ("q", q.as_str()),
-        ("sort", "stars"),
+        ("sort", "updated"),
         ("per_page", "8"),
     ]))
     .await?;
+    anyhow::ensure!(response["items"].is_array(), "invalid github items");
+    let mut reasons = [0; 6];
     let mut ids = Vec::new();
     let mut scanned = 0;
     for x in response["items"].as_array().into_iter().flatten().take(8) {
         if ids.len() as i64 >= left {
             break;
         }
+        if start.elapsed() > Duration::from_secs(19) {
+            log.push("GitHub · Истекло время проверки, часть проектов пропущена".into());
+            break;
+        }
         scanned += 1;
         let Some(url) = x["html_url"].as_str() else {
+            reasons[0] += 1;
             continue;
         };
         let Some(repo) = url.strip_prefix("https://github.com/") else {
+            reasons[0] += 1;
             continue;
         };
         let license = x["license"]["spdx_id"].as_str().unwrap_or("");
         if !super::oss_curator::validate_upstream_repo_url(url).ok
             || !super::oss_curator::ALLOWED_SPDX_LICENSES.contains(&license)
         {
+            reasons[0] += 1;
             continue;
         }
-        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM oss_autopilot_drafts WHERE lower(upstream_repo_url)=lower($1) AND status<>'rejected_blocked' UNION ALL SELECT FROM oss_repo_blocklist WHERE lower(upstream_repo_url)=lower($1) UNION ALL SELECT FROM module_oss_origins WHERE lower(upstream_repo_url)=lower($1))").bind(url).fetch_one(&state.db).await?{continue;}
-        let Ok(commits) =
-            bounded(github(&client, &format!("repos/{repo}/commits?per_page=1"))).await
-        else {
-            continue;
-        };
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM oss_autopilot_drafts WHERE lower(upstream_repo_url)=lower($1) AND status<>'rejected_blocked' UNION ALL SELECT FROM oss_repo_blocklist WHERE lower(upstream_repo_url)=lower($1) UNION ALL SELECT FROM module_oss_origins WHERE lower(upstream_repo_url)=lower($1))").bind(url).fetch_one(&state.db).await?{reasons[1]+=1;continue;}
+        let commits =
+            match bounded(github(&client, &format!("repos/{repo}/commits?per_page=1"))).await {
+                Ok(v) => v,
+                Err(e) => {
+                    reasons[2] += 1;
+                    log.push(format!("GitHub · {}", failure(&e)));
+                    if e.downcast_ref::<reqwest::Error>()
+                        .and_then(|e| e.status())
+                        .is_some_and(|s| matches!(s.as_u16(), 403 | 429))
+                    {
+                        break;
+                    }
+                    continue;
+                }
+            };
         let Some(sha) = commits[0]["sha"]
             .as_str()
             .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         else {
+            reasons[2] += 1;
             continue;
         };
         let Some(date) = commits[0]["commit"]["committer"]["date"]
@@ -627,21 +891,29 @@ async fn discover(
                 time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
             })
         else {
+            reasons[2] += 1;
             continue;
         };
         let age = (time::OffsetDateTime::now_utc() - date).whole_days();
         if age < 0 || age > i64::from(c.max_commit_age_months) * 30 {
+            reasons[3] += 1;
             continue;
         }
-        let Ok(tree) = bounded(github(
+        let tree = match bounded(github(
             &client,
             &format!("repos/{repo}/git/trees/{sha}?recursive=1"),
         ))
         .await
-        else {
-            continue;
+        {
+            Ok(v) => v,
+            Err(e) => {
+                reasons[2] += 1;
+                log.push(format!("GitHub · {}", failure(&e)));
+                continue;
+            }
         };
         if tree["truncated"] != false {
+            reasons[4] += 1;
             continue;
         }
         let paths: Vec<_> = tree["tree"]
@@ -665,6 +937,7 @@ async fn discover(
                 || p.starts_with("upload/catalog/")
         }) || (license == "Apache-2.0" && !notice)
         {
+            reasons[4] += 1;
             continue;
         }
         let score: i16 = if age <= 180 { 40 } else { 35 };
@@ -678,6 +951,7 @@ async fn discover(
                 0
             };
         if score + 50 < c.min_quality_score {
+            reasons[5] += 1;
             continue;
         }
         let id:Option<Uuid>=sqlx::query_scalar("INSERT INTO oss_autopilot_drafts(upstream_repo_url,upstream_author,upstream_commit_sha,spdx_license,license_file_present,notice_file_present,title,summary,description_ru,quality_score,demand_topic,demand_source_tier)
@@ -685,6 +959,28 @@ async fn discover(
         .bind(url).bind(repo.split('/').next().unwrap_or("")).bind(sha).bind(license).bind(notice).bind(repo).bind(x["description"].as_str().unwrap_or("")).bind(score).bind(&t.phrase).bind(&t.source_tier).bind(scheduled).fetch_optional(&state.db).await?;
         if let Some(id) = id {
             ids.push(id);
+        } else {
+            reasons[1] += 1;
+        }
+    }
+    log.push(format!(
+        "GitHub · {} — проверено {scanned}, черновиков {}",
+        t.phrase,
+        ids.len()
+    ));
+    for (name, n) in [
+        "Лицензия или адрес",
+        "Уже в базе или заблокировано",
+        "Нет данных о версии",
+        "Давность изменений",
+        "Структура или файлы лицензии",
+        "Низкая оценка",
+    ]
+    .iter()
+    .zip(reasons)
+    {
+        if n > 0 {
+            log.push(format!("{name} · отклонено {n}"))
         }
     }
     Ok((ids, scanned))
@@ -699,6 +995,7 @@ async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
     }
     // Dedicated session is discarded on cancellation. Never leave a session lock in the pool.
     let mut conn = state.db.acquire().await?;
+    conn.close_on_drop();
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1,$2)")
         .bind(AUTOPILOT_ADVISORY_LOCK_NS)
         .bind(AUTOPILOT_ADVISORY_LOCK_KEY)
@@ -707,32 +1004,78 @@ async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
     if !locked {
         return Ok("busy".into());
     }
-    conn.close_on_drop();
     let (due,count):(bool,i64)=sqlx::query_as("SELECT extract(hour from now() AT TIME ZONE 'Europe/Moscow')::int >= $1::int AND NOT EXISTS(SELECT FROM oss_autopilot_runs WHERE run_date=(now() AT TIME ZONE 'Europe/Moscow')::date), (SELECT count(*) FROM oss_autopilot_drafts WHERE created_at>=date_trunc('day',now(),'Europe/Moscow'))").bind(i32::from(c.run_hour_msk)).fetch_one(&mut *conn).await?;
     if scheduled && !due || count >= i64::from(c.daily_limit) {
         return Ok("limit".into());
     }
     let start = Instant::now();
-    let topics = demand(state, &c).await?;
-    let picked = select_next_topic(&topics, &c, false);
-    let (name, tier, ids, outcome, scanned) = if let Some(t) = picked {
-        let (ids, scanned) = discover(state, &c, t, i64::from(c.daily_limit) - count, scheduled).await?;
-        let outcome = if ids.is_empty() {
-            "skipped_no_quality_match"
-        } else {
-            "draft_ready"
-        };
-        (
-            t.phrase.as_str(),
-            Some(t.source_tier.as_str()),
-            ids,
-            outcome,
-            scanned,
-        )
+    let mut log = vec![if scheduled {
+        "Запуск · по расписанию".to_owned()
     } else {
-        ("", None, vec![], "skipped_all_covered", 0)
+        "Запуск · вручную".to_owned()
+    }];
+    let mut topics =
+        match tokio::time::timeout(Duration::from_secs(15), demand(state, &c, &mut log)).await {
+            Ok(result) => result?,
+            Err(_) => {
+                log.push("Источники · Истекло время ожидания. Повторите запуск.".into());
+                vec![]
+            }
+        };
+    let mut name = String::new();
+    let mut tier = None;
+    let mut ids = Vec::new();
+    let mut scanned = 0;
+    for _ in 0..3 {
+        let Some(t) = select_next_topic(&topics, &c, false) else {
+            break;
+        };
+        name = t.phrase.clone();
+        tier = Some(t.source_tier.clone());
+        log.push(format!(
+            "Тема · {} — {} · вес {}",
+            name,
+            source_name(&t.source_tier),
+            t.demand_score
+        ));
+        match discover(
+            state,
+            &c,
+            t,
+            i64::from(c.daily_limit) - count,
+            scheduled,
+            start,
+            &mut log,
+        )
+        .await
+        {
+            Ok((created, n)) => {
+                ids = created;
+                scanned += n;
+            }
+            Err(e) if e.downcast_ref::<sqlx::Error>().is_some() => return Err(e),
+            Err(e) => {
+                log.push(format!("GitHub · {}", failure(&e)));
+                break;
+            }
+        }
+        if !ids.is_empty()
+            || start.elapsed() > Duration::from_secs(17)
+            || log.iter().any(|v| v.starts_with("GitHub · Ошибка HTTP"))
+        {
+            break;
+        }
+        topics.retain(|t| t.phrase != name);
+    }
+    let outcome = if !ids.is_empty() {
+        "draft_ready"
+    } else if name.is_empty() {
+        log.push("GitHub · поиск репозиториев пропущен, нет доступной темы".into());
+        "skipped_all_covered"
+    } else {
+        "skipped_no_quality_match"
     };
-    sqlx::query("INSERT INTO oss_autopilot_runs(run_date,selected_topic,source_tier,outcome,draft_id,duration_ms,candidates_scanned,candidates_rejected) VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,$2,$3,$4,$5,$6,$7)").bind(name).bind(tier).bind(outcome).bind(ids.first().copied()).bind(start.elapsed().as_millis() as i32).bind(scanned).bind(scanned-ids.len() as i32).execute(&mut *conn).await?;
+    sqlx::query("INSERT INTO oss_autopilot_runs(run_date,selected_topic,source_tier,outcome,draft_id,duration_ms,candidates_scanned,candidates_rejected,skip_reason) VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,$2,$3,$4,$5,$6,$7,$8)").bind(name).bind(tier).bind(outcome).bind(ids.first().copied()).bind(start.elapsed().as_millis() as i32).bind(scanned).bind(scanned-ids.len() as i32).bind(log.join("\n")).execute(&mut *conn).await?;
     drop(conn);
     for id in ids {
         if notify_admins_via_max(state, id).await.is_err() {
@@ -755,6 +1098,32 @@ pub async fn run_scheduler(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_formats_have_different_query_fields() {
+        let data = json!({"text_indicator_to_statistics":[
+            {"text_indicator":{"type":"QUERY","value":"opencart checkout"},
+            "statistics":[{"field":"POSITION","value":12.0,"date":"1"},{"field":"IMPRESSIONS","value":3,"date":"1"}]}]});
+        let rows = crate::services::ai_growth::webmaster_rows(&data);
+        assert_eq!(search_topic(&rows[0]), Some("checkout"));
+        assert_eq!(
+            search_topic(&json!({"keys":["/page","доставка opencart"]})),
+            Some("delivery")
+        );
+        assert_eq!(search_topic(&json!({"keys":[]})), None);
+    }
+
+    #[test]
+    fn recognize_topics_without_forwarding_queries() {
+        assert_eq!(topic("opencart обратная связь"), Some("contact"));
+        assert_eq!(topic("opencart-product-attributes"), Some("attributes"));
+        assert_eq!(topic("opencart-seo"), Some("seo"));
+        assert_eq!(topic("мой заказ 9876"), Some("order"));
+        assert_eq!(topic("opencart 4"), None);
+        assert_eq!(wordstat_count(&json!({"totalCount":"123"})), Some(123));
+        assert_eq!(wordstat_count(&json!({"totalCount":17})), Some(17));
+        assert_eq!(wordstat_count(&json!({})), None);
+    }
 
     #[test]
     fn waterfall_skips_paid_author_niche_and_respects_tier_order() {

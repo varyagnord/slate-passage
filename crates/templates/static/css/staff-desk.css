@@ -305,3 +305,53 @@ details.staff-nav-group:not([open]) .staff-nav-caret{transform:rotate(-90deg)}
 }
 #staff-confirm-password form > div {display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 #staff-confirm-password input {width:100%;margin-top:6px;min-width:0}
+
+/* Open catalogue · report and controls share one editorial grid. */
+.oss-desk{max-width:1280px;margin:auto;font-size:14px;line-height:1.55;overflow-wrap:anywhere;--rule:#e4e6ed;--sub:#505c70}
+.oss-head{position:relative;isolation:isolate;overflow:hidden;background:#fff2e8;display:flex;align-items:center;justify-content:space-between;gap:18px;padding:24px 28px;border-radius:12px;flex-wrap:wrap}
+.oss-head img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1}
+.oss-head h1{font-size:clamp(24px,3vw,34px);line-height:1.2;font-weight:800;letter-spacing:-.03em}
+.oss-head p{margin-top:5px}
+.oss-work{display:grid;grid-template-columns:minmax(0,1fr) minmax(355px,34%);gap:clamp(22px,3vw,48px);margin:28px 0}
+.oss-work aside{padding-left:clamp(16px,2vw,30px);border-left:1px solid var(--rule)}
+.oss-work h2,.oss-bind>summary{font-size:19px;line-height:1.3;font-weight:750;letter-spacing:-.02em}
+.oss-work p,.oss-bind p,.oss-work small{color:var(--sub);margin:5px 0 12px}
+.oss-work small{display:block;font-weight:400;font-size:13px;margin:2px 0}
+.oss-work .oss-intro{max-width:70ch;margin:0 0 24px}
+.oss-desk summary{cursor:pointer;min-height:44px;padding:12px 0;font-weight:650}
+.oss-desk summary::marker{color:var(--accent)}
+.oss-run{border-top:1px solid var(--rule)}
+.oss-run:first-of-type{margin-top:12px;border-top:2px solid var(--accent)}
+.oss-run summary small{margin-left:18px;font-variant-numeric:tabular-nums}
+.oss-run[open] summary span{color:var(--accent)}
+.oss-run dl{margin-bottom:20px}
+.oss-run dl>div{display:grid;grid-template-columns:32% 1fr;gap:14px;border-top:1px solid var(--rule);padding:10px 0}
+.oss-run dt{font-weight:600}
+.oss-run dd{color:var(--sub);font-variant-numeric:tabular-nums}
+.oss-work aside label{display:flex;gap:10px;padding:7px 0;align-items:flex-start;font-weight:550;cursor:pointer}
+.oss-work aside input[type=checkbox]{width:17px;height:17px;flex:none;margin-top:2px;accent-color:var(--accent)}
+.oss-work aside label:has(input:not([type=checkbox])){display:block;font-size:13px}
+.oss-work aside input:not([type=checkbox]){background:white;border:1px solid #c6d0df;border-radius:6px;min-height:40px;padding:6px 9px;width:100%;margin-top:5px;font:inherit}
+.oss-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.oss-fields label{align-content:end}
+.oss-work aside details,.oss-bind{border-top:1px solid var(--rule);margin-top:10px}
+.oss-work aside details summary{padding-bottom:6px}
+.oss-work aside .btn{border:1px solid #becbe0;margin:12px 0 6px;color:var(--accent)}
+.oss-bind{margin-bottom:24px;border-bottom:1px solid var(--rule);padding:6px 0}
+.oss-bind form{padding-bottom:20px}
+.oss-work .oss-note{background:#fff2e8;padding:12px}
+@media(max-width:1020px){
+ .oss-work{grid-template-columns:minmax(0,1fr)}
+ .oss-work aside{border:0;border-top:1px solid var(--rule);padding:20px 0 0}
+}
+@media(max-width:620px){
+ .oss-head{padding:18px}
+ .oss-head img{opacity:.42}
+ .oss-run dl>div{grid-template-columns:1fr;gap:2px}
+ .oss-fields{grid-template-columns:repeat(auto-fit,minmax(112px,1fr))}
+ .oss-head form,.oss-head button{width:100%}
+}
+
+.oss-run .oss-warning dd{color:#a53617;font-weight:600}
+.oss-desk #oss-candidates{scroll-margin-top:5rem}
+.oss-desk [id^="oss-draft-"] form{max-width:100%;min-width:0}

@@ -1,0 +1,62 @@
+{% if !notice.is_empty() %}<p role="alert" class="oss-note">{{ notice }}</p>{% endif %}
+{% if autopilot_runs.is_empty() %}
+<h2>С чего начать</h2>
+<p>Нажмите «Подобрать сейчас». Здесь появятся источники спроса, выбранная тема и результаты проверки GitHub.</p>
+{% else %}
+<h2>Результаты подбора</h2>
+{% for run in autopilot_runs %}
+<details class="oss-run"{% if loop.first %} open{% endif %}>
+  <summary>
+    <span>{{ run.outcome }}{% if !run.selected_topic.is_empty() %} · {{ run.selected_topic }}{% endif %}</span>
+    <small>{{ run.run_date }} МСК · {{ run.duration_ms }} мс · проверено {{ run.candidates_scanned }}</small>
+  </summary>
+  {% if run.lines.is_empty() %}
+  <p>В старом журнале нет ответов отдельных сервисов. Новый запуск покажет, где остановился поиск.</p>
+  {% else %}
+  <dl>{% for (label,result) in run.lines %}
+    <div{% if result.starts_with("Ошибка") || result.starts_with("Истекло") || result.starts_with("Не удалось") %} class="oss-warning"{% endif %}><dt>{{ label }}</dt><dd>{{ result }}</dd></div>
+  {% endfor %}</dl>
+  {% if run.outcome == "Есть черновик для проверки" %}
+  <p><a class="admin-link" href="#oss-candidates">Перейти к кандидатам ↓</a> Сверьте исходники и лицензию, затем загрузите архив через кабинет автора.</p>
+  {% else if run.outcome == "Часть данных недоступна" %}
+  <p>Проверьте доступ к указанным сервисам. При ошибке 429 дождитесь сброса лимита. Для GitHub можно подключить ключ.</p>
+  {% else if run.candidates_scanned == 0 %}
+  <p>Проверьте источники тем. Если нет данных о спросе, включите обзор GitHub или привяжите репозиторий вручную.</p>
+  {% else %}
+  <p>Проверьте причины отсева выше. Можно изменить источники тем или добавить проверенный релиз вручную.</p>
+  {% endif %}
+  {% endif %}
+</details>
+{% endfor %}
+{% endif %}
+    {% if !autopilot_drafts.is_empty() %}
+    <div class="border-t border-(--border) pt-4 space-y-3">
+      <h3 id="oss-candidates" class="text-sm font-bold">Кандидаты и решения · {{ autopilot_drafts.len() }}</h3>
+      <div class="divide-y divide-(--border)">
+        {% for draft in autopilot_drafts %}
+        <div id="oss-draft-{{ draft.id }}" class="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div class="min-w-0 space-y-0.5">
+            <div class="font-semibold">{{ draft.title }}</div>
+            <div class="font-mono text-(--muted)">
+              {{ draft.spdx_license }} · {% if draft.status == "draft_ready" %}предварительно {{ draft.quality_score }} из 50{% else %}{{ draft.quality_score }} баллов{% endif %} · {{ draft.demand_topic }} · {{ draft.demand_source_tier }}
+              <div class="break-all"><a class="admin-link" href="{{ draft.upstream_repo_url }}" target="_blank" rel="noopener noreferrer">{{ draft.upstream_repo_url }}</a> · SHA <code>{{ draft.upstream_commit_sha }}</code></div>
+            </div>
+          </div>
+          {% if draft.status == "draft_ready" %}
+          <div class="flex flex-wrap items-center gap-2 min-w-0">
+            <form method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/publish" class="space-y-3"><label>Код опубликованной карточки<input name="slug" required class="field-input" placeholder="my-module" maxlength="80"></label>
+<label><input name="checked" type="checkbox" required> Сверены исходники, SHA и лицензия в архиве</label>
+              <button type="submit" class="primary-button text-xs">Привязать релиз</button>
+            </form>
+            <form method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-post="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-target="#oss-draft-{{ draft.id }}" hx-swap="outerMorph transition:true" hx-disable="find button">
+              <button type="submit" class="btn text-xs">В блок-лист</button>
+            </form>
+          </div>
+          {% else %}
+          <span class="font-mono text-(--muted)">{% if draft.status == "published" %}Опубликован{% else %}Заблокирован{% endif %}</span>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
