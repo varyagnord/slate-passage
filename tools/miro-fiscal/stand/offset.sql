@@ -49,15 +49,15 @@ BEGIN
  ASSERT (SELECT count(*)=2 FROM mspos_jobs);
 END $$;
 -- PULL_QUERY
-EXECUTE pull('test',true,false);
+EXECUTE pull('test',true,false,false);
 UPDATE mspos_jobs SET proof='{"fd":117,"fn":"0000000000000001"}' WHERE operation='sale';
-EXECUTE pull('test',true,false);
+EXECUTE pull('test',true,false,false);
 UPDATE mspos_control SET sale_fee_sdk=true;
-EXECUTE pull('test',false,false);
-EXECUTE pull('wrong',true,false);
+EXECUTE pull('test',false,false,false);
+EXECUTE pull('wrong',true,false,false);
 DO $$ BEGIN ASSERT (SELECT claimed_at IS NULL FROM mspos_jobs WHERE fee_order IS NOT NULL); END $$;
-EXECUTE pull('test',true,false);
-EXECUTE pull('test',true,false);
+EXECUTE pull('test',true,false,false);
+EXECUTE pull('test',true,false,false);
 UPDATE mspos_jobs SET proof='{"fd":118,"fp":1234,"fn":"0000000000000001"}',ofd_at=now() WHERE fee_order IS NOT NULL;
 DO $$ BEGIN
  BEGIN
@@ -66,5 +66,5 @@ DO $$ BEGIN
  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='immutable sale offset'; END;
  ASSERT (SELECT count(*)=2 FROM mspos_jobs WHERE proof IS NOT NULL);
 END $$;
-EXECUTE pull('test',true,false);
+EXECUTE pull('test',true,false,false);
 ROLLBACK;

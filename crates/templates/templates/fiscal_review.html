@@ -1,13 +1,29 @@
 {% extends "admin_shell.html" %}
-{% block title %}Фискальные расхождения — Мир OpenCart{% endblock %}
+{% block title %}Журнал расчётов и чеков — Мир OpenCart{% endblock %}
 {% block admin_content %}
 <a class="admin-link" href="/admin/payments">← Эквайринг и чеки</a>
-<h1 class="mt-2 text-3xl font-bold">Фискальные расхождения</h1>
-<p class="my-4 text-slate-600">До 100 документов, сначала отмеченные. Статус передачи сообщает касса. Перед коррекцией проверьте документ в Контур.ОФД. Проверка черновика не отправляет команду на кассу.</p>
+<h1 class="mt-2 text-3xl font-bold">Журнал расчётов и чеков</h1>
+<p class="my-4 text-slate-600">До 100 документов. Выберите операцию, чтобы увидеть связанные чеки по времени. Статус передачи сообщает касса. Перед коррекцией проверьте документ в Контур.ОФД. Проверка черновика не отправляет команду на кассу.</p>
+<form method="get" action="/admin/payments/journal" class="flex flex-wrap gap-2 mb-4">
+  <input type="search" class="field-input grow" name="reference" value="{{ reference }}" maxlength="36" placeholder="UUID сделки, счёта, заказа или чека" aria-label="Идентификатор операции">
+  <button class="primary-button">Найти</button>
+  {% if !reference.is_empty() %}<a class="secondary-button" href="/admin/payments/journal">Все чеки</a>{% endif %}
+</form>
+{% if rows.is_empty() %}<p role="status">Кассовых документов пока нет.</p>{% endif %}
 {% for r in rows %}
-<section class="surface mb-4 space-y-3">
+<section class="border-t py-4 space-y-2">
+<p class="text-sm text-(--muted)">{{ r.stamp }} МСК · {{ r.origin }} · {{ r.basis }}</p>
 <div class="flex flex-wrap justify-between gap-3"><strong>{{ r.kind }} · {{ r.sum }} ₽ · ФД {{ r.fd }}</strong><span>{{ r.status }}</span></div>
-<a class="admin-link break-all" href="/admin/payments/refunds?order={{ r.order }}">Заказ {{ r.order }}</a>
+<div class="flex flex-wrap gap-3">
+<a class="admin-link break-all" href="/admin/payments/journal?reference={{ r.order }}">{{ r.order }}</a>
+{% if !r.link.is_empty() %}<a href="{{ r.link }}" rel="noreferrer noopener" target="_blank" class="admin-link">Открыть в ОФД ↗</a>{% endif %}
+{% if r.origin=="Модуль" %}<a class="admin-link" href="/admin/payments/refunds?order={{ r.order }}">Заказ</a>{% endif %}
+</div>
+<details><summary class="cursor-pointer py-2">{{ r.recipient }} · {{ r.sent }}</summary>
+<p class="break-all">{{ r.address }}</p>
+{% if !r.storage.is_empty() %}<p>ФН {{ r.storage }} · ФД {{ r.fd }} · ФП {{ r.sign }}</p>{% endif %}
+{% for line in r.lines %}<p class="break-words">{{ line }}</p>{% endfor %}
+</details>
 {% if r.id.is_empty() %}
 <details><summary class="cursor-pointer py-3">Зафиксировать расхождение</summary>
 <form method="post" class="grid gap-3">

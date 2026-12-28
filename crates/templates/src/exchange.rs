@@ -270,6 +270,7 @@ pub struct AdminDisputeView {
 #[derive(Template)]
 #[template(path = "admin_exchange.html")]
 pub struct AdminExchangeTemplate {
+    pub mandates:Vec<(String,String,String,String)>,
     pub cards_ready:bool, pub cards:Vec<(String,String,String,String,i64,i64,bool,bool,i64,i64,String,String)>,
     pub metrics: (i64,i64,i64,i64),
     pub lang: String,
@@ -280,6 +281,7 @@ pub struct AdminExchangeTemplate {
 /// Decoupled Askama view model for Admin Exchange settings so templates stay crate-independent.
 #[derive(Debug, Clone)]
 pub struct AdminExchangeSettingsView {
+    pub npd_enabled:bool,
     pub invoice_enabled: bool,
     pub card_enabled: bool,
     pub card_limit_rub: i32,

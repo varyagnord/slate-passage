@@ -2129,11 +2129,15 @@ pub struct Basket { pub lang:String, pub items:Vec<BasketItem>, pub total:Kopeck
 #[derive(Template)]
 #[template(path = "fiscal_review.html")]
 pub struct FiscalReview {
+    pub reference:String,
     pub lang: String,
     pub rows: Vec<ReviewRow>,
 }
 
 pub struct ReviewRow {
+    pub lines:Vec<String>,
+    pub storage:String, pub sign:String, pub stamp:String, pub link:String,
+    pub recipient:String, pub address:String, pub origin:String, pub basis:String, pub sent:String,
     pub job: String,
     pub order: String,
     pub kind: String,

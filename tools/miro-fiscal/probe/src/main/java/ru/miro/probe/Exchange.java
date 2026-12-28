@@ -35,6 +35,7 @@ final class Exchange {
             conn.setRequestProperty("Content-Type","application/json");
             conn.setRequestProperty("X-Miro-Subscriptions","1");
             conn.setRequestProperty("X-Miro-Exchange","1");
+            conn.setRequestProperty("X-Miro-Fee-Return","1");
             conn.setRequestProperty("X-Miro-Npd-Offset","3");
             if(feeReady)conn.setRequestProperty("X-Miro-Npd-Fee","1");
             conn.setDoOutput(true);
@@ -66,7 +67,7 @@ final class Exchange {
         return (JSONObject)task;
     }
     static ReceiptEngine.Job decode(JSONObject data)throws Exception{
-        if(FeeOffset.SOURCE.equals(data.get("source")))return FeeOffset.decode(data);
+        if(FeeOffset.SOURCE.equals(data.get("source"))||FeeOffset.RETURN.equals(data.get("source")))return FeeOffset.decode(data);
         JSONObject r=data.getJSONObject("receipt");
         int count=r.getJSONArray("Items").length();
         boolean marketplace="mspos-exchange-v1".equals(data.getString("source"));

@@ -30,13 +30,19 @@
       <legend class="text-base font-semibold">Оплата новых задач</legend>
       <label class="flex items-center gap-3 min-h-11"><input type="checkbox" name="invoice_enabled" value="1"{% if settings.invoice_enabled %} checked{% endif %}>По счёту для ИП и организаций</label>
       <label class="flex items-center gap-3 min-h-11"><input type="checkbox" name="card_enabled" value="1"{% if settings.card_enabled %} checked{% endif %}>Картой для физических лиц через CloudPayments</label>
+      <label class="flex items-center gap-3 min-h-11"><input type="checkbox" name="npd_enabled" value="1"{% if settings.npd_enabled %} checked{% endif %}>Допускать исполнителей на НПД после проверки статуса и лимита</label>
       <p>{% if !cards_ready %}Карты недоступны. Проверьте согласованный терминал и привязку к собственной кассе.{% else %}Приём за работы и услуги на расчётный счёт агента. Перед оплатой проверьте договор и позицию чека.{% endif %}</p>
       <div class="grid sm:grid-cols-2 gap-4">
         <label>Лимит одной задачи, ₽<input class="field-input w-full" type="number" min="500" max="1000000" required name="card_limit_rub" value="{{ settings.card_limit_rub }}"></label>
+      </div>
+      <details id="mandates"><summary>Зарегистрировать поручение исполнителя</summary>
+      <div class="grid sm:grid-cols-2 gap-4">
         <label>Номер подписанного заявления или дополнения<input class="field-input w-full" name="card_agreement" maxlength="100" value="{{ settings.card_agreement }}"></label>
       </div>
       <label class="block">Номер и дата отдельного подписанного поручения на приём платежей за работы и удержание комиссии<input class="field-input w-full" name="card_mandate" maxlength="100" value="{{ settings.card_mandate }}"></label>
-      <p class="text-(--muted)">Пилот для одного исполнителя на УСН без НДС. Соглашение должно разрешать приём предоплаты, возврат, удержание комиссии и перечисление вознаграждения. Отключение способа остановит новые платежи и выбор исполнителя. Полученные деньги и возвраты останутся в учёте.</p>
+      <p class="text-(--muted)">Для ИП и ООО на УСН без НДС, ИП на НПД и самозанятых. Соглашение должно разрешать приём предоплаты, возврат, удержание комиссии и перечисление вознаграждения. Отключение способа остановит новые платежи и выбор исполнителя. Полученные деньги и возвраты останутся в учёте.</p>
+      </details>
+      <p>Публикация задач доступна до регистрации поручений. Выбор исполнителя для карточной оплаты требует действующего поручения. Комиссия удерживается при приёмке оплаченной части работы.</p>
     </fieldset>
     <details class="space-y-4">
       <summary class="cursor-pointer font-semibold py-3">Комиссии и стоимость опций</summary>
@@ -98,12 +104,21 @@
     <button type="submit" class="primary-button">Сохранить настройки биржи</button>
   </form>
 
+  <section class="space-y-3">
+    <h2 class="text-lg font-bold">Действующие поручения · {{ mandates.len() }}</h2>
+    {% for (seller,name,agreement,reference) in mandates %}
+    <form method="post" action="/admin/exchange/mandates/{{ seller }}/revoke" class="flex flex-wrap gap-3 items-center justify-between border-b py-3">
+      <span>{{ name }} · {{ agreement }} · {{ reference }}</span><button class="secondary-button">Приостановить допуск</button>
+    </form>
+    {% endfor %}
+    <a class="admin-link" href="/admin/payments/journal">Журнал расчётов и чеков →</a>
+  </section>
   <section id="cards" class="space-y-3">
     <h2 class="text-lg font-bold">Оплата картой · до 100 сделок</h2>
     {% if cards.is_empty() %}<p class="text-sm text-(--muted)">Карточных сделок пока нет.</p>{% endif %}
     {% for (id,number,title,state,amount,refund,can_refund,review,net,fee,stage,leg) in cards %}
     <article class="border-b border-(--border) py-4 space-y-3">
-      <strong>{{ number }} · {{ title }}</strong>
+      <strong>{{ number }} · {{ title }}</strong> <a class="admin-link" href="/admin/payments/journal?reference={{ id }}">Чеки сделки</a>
       <p>{{ state }} · {{ amount / 100 }} ₽</p>
       {% if *review %}
       <form action="/admin/exchange/cards/{{ id }}/approve" method="post" class="space-y-3">

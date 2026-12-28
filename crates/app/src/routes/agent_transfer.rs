@@ -254,6 +254,11 @@ pub async fn save(
             return Err(bad());
         }
         let agreement = f.agreement.ok_or_else(bad)?;
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM seller_profiles WHERE user_id=$1 AND tax_regime='npd')").bind(seller).fetch_one(&mut *tx).await? {
+            let settings=crate::services::exchange::lock_intake(&mut tx).await?;
+            let (contract,_)=super::exchange_cards::supplier(&mut tx,&settings,seller).await?;
+            if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM seller_agreements a CROSS JOIN mspos_control m WHERE a.id=$1 AND a.agreement_number=$2 AND m.mode='mspos' AND m.sale_fee_sdk AND m.alive_until>now())").bind(contract).bind(&agreement).fetch_one(&mut *tx).await? {return Err(bad())}
+        }
         let n=sqlx::query("INSERT INTO exchange_agent_invoices(deal_id,agreement_id,actor,buyer_inn,bank,bik,account,account_digest,amount)
    SELECT $1,a.id,$2,$3,$4,$5,$6,$7,$8 FROM seller_agreements a JOIN seller_profiles p ON p.user_id=a.user_id AND p.inn=a.inn
    WHERE a.user_id=$9 AND a.agreement_number=$10 AND a.kind IN ('joining_statement','offer_addendum') AND p.inn<>$3

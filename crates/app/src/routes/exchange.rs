@@ -92,6 +92,7 @@ pub struct CreateTaskForm {
 #[serde(default)]
 pub struct AdminSettingsForm {
     pub invoice_enabled: String,
+    pub npd_enabled: String,
     pub card_enabled: String,
     pub card_limit_rub: i32,
     pub card_mandate:String, pub card_agreement:String,
@@ -1321,10 +1322,11 @@ pub async fn admin_index(
     let tpl = AdminExchangeTemplate {
         metrics,
         lang,
+        mandates:sqlx::query_as("SELECT x.seller::text,p.legal_name,a.agreement_number,x.reference FROM exchange_authorizations x JOIN seller_profiles p ON p.user_id=x.seller JOIN seller_agreements a ON a.id=x.agreement_id WHERE x.enabled ORDER BY x.changed_at DESC LIMIT 100").fetch_all(&state.db).await?,
         cards_ready:super::exchange_cards::configured(&state),
         cards:super::exchange_cards::report(&state).await?,
         settings: miropencart_templates::exchange::AdminExchangeSettingsView {
-            invoice_enabled:settings.invoice_enabled,card_enabled:settings.card_enabled,card_limit_rub:settings.card_limit_rub,card_mandate:settings.card_mandate,card_agreement:settings.card_agreement,
+            invoice_enabled:settings.invoice_enabled,card_enabled:settings.card_enabled,card_limit_rub:settings.card_limit_rub,npd_enabled:settings.npd_enabled,card_mandate:String::new(),card_agreement:String::new(),
             revision: settings.revision,
             enabled: settings.enabled,
             fee_standard_bps: settings.fee_standard_bps,
@@ -1384,7 +1386,7 @@ pub async fn admin_save_settings(
     if (cards,invoice,agreement,form.card_limit_rub)!=(old.card_enabled,old.invoice_enabled,old.card_agreement.as_str(),old.card_limit_rub)
         && (actor.user_id!=super::admin_access::OWNER || !actor.fresh){return Err(AppError::Forbidden)}
     let mandate=form.card_mandate.trim();
-    if cards {super::exchange_cards::register_mandate(&mut tx,agreement,mandate,actor.user_id).await?;}
+    if !agreement.is_empty() || !mandate.is_empty() {super::exchange_cards::register_mandate(&mut tx,agreement,mandate,actor.user_id).await?;}
     if !(500..=1000000).contains(&form.card_limit_rub) || agreement.len()>100 || mandate.chars().count()>100 ||
         (cards && !super::exchange_cards::configured(&state)) {
         return Err(AppError::BadRequest("Проверьте лимит, допуск терминала и подписанное соглашение исполнителя.".into()))
@@ -1408,7 +1410,7 @@ pub async fn admin_save_settings(
              allow_b2b_nominal_escrow = $14,
              notify_tg_max_on_new_task = $15,
              anti_bypass_guard_enabled = $16,
-             ai_brief_enabled = $17, invoice_enabled=$19,card_enabled=$20,card_limit_rub=$21,card_agreement=$22,card_mandate=$23,revision=revision+1,
+             ai_brief_enabled = $17, invoice_enabled=$19,card_enabled=$20,card_limit_rub=$21,card_agreement=$22,card_mandate=$23,npd_enabled=$24,revision=revision+1,
              updated_at = now()
          WHERE id = 1 AND revision=$18",
     )
@@ -1429,7 +1431,7 @@ pub async fn admin_save_settings(
     .bind(checked(&form.notify_tg_max_on_new_task))
     .bind(checked(&form.anti_bypass_guard_enabled))
     .bind(checked(&form.ai_brief_enabled))
-    .bind(form.revision).bind(invoice).bind(cards).bind(form.card_limit_rub).bind(agreement).bind(mandate)
+    .bind(form.revision).bind(invoice).bind(cards).bind(form.card_limit_rub).bind(agreement).bind(mandate).bind(checked(&form.npd_enabled))
     .execute(&mut *tx)
     .await?;
     if saved.rows_affected()!=1 {

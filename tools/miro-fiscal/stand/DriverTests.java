@@ -48,7 +48,7 @@ final class DriverTests extends IFiscalCore.Default {
     public void CloseDay(String v,IExceptionCallback cb){check(day==1 && name.equals(v));type=5;day=0;document++;}
     public void SetTaxationUsing(int v,IExceptionCallback cb){check(v==2);}
     public void ForcePrintForm(boolean v,IExceptionCallback cb){check(!v);prints++;}
-    public void OpenRec(int v,IExceptionCallback cb){check(day==1 && v==(document==(agent?120:119)?3:1));emails=lines=method=0;type=0;}
+    public void OpenRec(int v,IExceptionCallback cb){check(day==1 && v==(document==(fee?218:agent?120:119)?3:1));emails=lines=method=0;type=0;}
     boolean agent,fee,paid;
     public void SetSTLVTagAttribute(int tag,int[] tags,String[] values,IExceptionCallback cb){
         check(agent && lines==0 && tag==1224 && tags.length==2 && tags[0]==1171 && tags[1]==1225
@@ -156,7 +156,7 @@ final class DriverTests extends IFiscalCore.Default {
             check(!handoff.resume(driver,j,fn,250000));
             check(new ShiftLease(j).owns(fn,124,false));
             DriverTests offset=new DriverTests();
-            offset.fee=true;
+            offset.fee=true; offset.document=217;
             offset.day=1;
             Driver bridge=new Driver(offset,"Тестовый кассир","000000000000",fn,offset.GetRegNum(null));
             org.json.JSONObject task=NpdOffsetTests.sample();
@@ -170,8 +170,16 @@ final class DriverTests extends IFiscalCore.Default {
             }
             ReceiptEngine.Job feeJob=Exchange.decode(task);
             check(ReceiptEngine.tick(bridge,j,true,0,feeJob,false)==ACCEPT);
-            check(offset.document==118 && j.proof(feeJob.operation)[0]==118);
-            check(ReceiptEngine.tick(bridge,j,true,0,feeJob,false)==REVIEW && offset.document==118);
+            check(offset.document==218 && j.proof(feeJob.operation)[0]==218);
+            check(ReceiptEngine.tick(bridge,j,true,0,feeJob,false)==REVIEW && offset.document==218);
+            task.put("source",FeeOffset.RETURN).put("id",java.util.UUID.randomUUID().toString());
+            try{ Exchange.decode(task); throw new AssertionError(); }catch(IllegalArgumentException expected){}
+            task.put("kind","IncomeReturn");
+            ReceiptEngine.Job reversal=Exchange.decode(task);
+            check(reversal.refund && reversal.commission);
+            check(ReceiptEngine.tick(bridge,j,true,0,reversal,false)==ACCEPT);
+            check(offset.document==219 && j.proof(reversal.operation)[0]==219);
+            check(ReceiptEngine.tick(bridge,j,true,0,reversal,false)==REVIEW && offset.document==219);
         }finally{TimeZone.setDefault(before);ctx.deleteDatabase(db);}
     }
 }

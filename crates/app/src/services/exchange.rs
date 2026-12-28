@@ -22,6 +22,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
 pub struct ExchangeSettingsRow {
     pub invoice_enabled: bool,
+    pub npd_enabled: bool,
     pub card_enabled: bool,
     pub card_limit_rub: i32,
     pub card_mandate:String, pub card_agreement:String,
@@ -50,7 +51,7 @@ pub struct ExchangeSettingsRow {
 impl Default for ExchangeSettingsRow {
     fn default() -> Self {
         Self {
-            invoice_enabled:true, card_enabled:false, card_limit_rub:50000, card_mandate:String::new(),card_agreement:String::new(),
+            invoice_enabled:true, npd_enabled:true, card_enabled:false, card_limit_rub:50000, card_mandate:String::new(),card_agreement:String::new(),
             revision: 1,
             enabled: false,
             fee_standard_bps: 1200,
@@ -269,7 +270,7 @@ pub struct AdminDisputeRow {
 
 pub async fn load_settings<'e>(db: impl PgExecutor<'e>) -> Result<ExchangeSettingsRow, AppError> {
     let row = sqlx::query_as::<_, ExchangeSettingsRow>(
-        "SELECT revision,enabled,invoice_enabled,card_enabled,card_limit_rub,card_agreement,card_mandate, fee_standard_bps, fee_pro_bps, fee_friendly_bps, b2b_surcharge_bps,
+        "SELECT revision,enabled,invoice_enabled,card_enabled,npd_enabled,card_limit_rub,card_agreement,card_mandate, fee_standard_bps, fee_pro_bps, fee_friendly_bps, b2b_surcharge_bps,
                 pro_monthly_kopecks, urgent_boost_kopecks, bid_boost_kopecks, nda_private_kopecks,
                 pro_head_start_minutes, auto_accept_days, require_ocmod_scan,
                 require_npd_check_before_payout, allow_b2b_nominal_escrow,
@@ -636,8 +637,9 @@ pub async fn submit_bid(
         return Err(AppError::BadRequest("Приём откликов по этой задаче уже закрыт".into()));
     }
     crate::routes::exchange_cards::check_route(state,&settings,&mode,price_kopecks)?;
-    if mode=="b2c_cloudpayments" {
-        crate::routes::exchange_cards::supplier(&mut tx,&settings,executor_id).await?;
+    // Bids are non-binding. Mandate and fiscal details are required at selection.
+    if mode=="b2c_cloudpayments" && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM seller_profiles WHERE user_id=$1 AND ((tax_regime='usn_no_vat' AND legal_type IN ('ip','ooo')) OR ($2 AND tax_regime='npd' AND legal_type IN ('ip','self_employed_npd'))))").bind(executor_id).bind(settings.npd_enabled).fetch_one(&mut *tx).await? {
+        return Err(AppError::BadRequest("Для этого способа оплаты требуется проверенный налоговый профиль.".into()));
     }
     if !can_submit_bid(buyer_id, executor_id, price_kopecks, days) {
         return Err(AppError::BadRequest(

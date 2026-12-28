@@ -185,6 +185,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/exchange", get(exchange::admin_index))
         .route("/admin/exchange/transfers",get(agent_transfer::editor).post(agent_transfer::save).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/exchange/settings", post(exchange::admin_save_settings).layer(DefaultBodyLimit::max(8192)))
+        .route("/admin/exchange/mandates/{id}/revoke", post(exchange_cards::revoke))
         .route("/admin/exchange/cards/{id}/approve", post(exchange_cards::approve).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/exchange/cards/{id}/settle", post(exchange_cards::settle).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/exchange/cards/{id}/refund", post(exchange_cards::refund))

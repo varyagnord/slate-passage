@@ -1035,9 +1035,10 @@ pub async fn export(
 }
 
 async fn offsets(s:&AppState,seller:Option<Uuid>)->Result<Vec<(String,String,i64,String)>,AppError>{
-    Ok(sqlx::query_as("SELECT e.reference::text,
-        coalesce(to_char(greatest(e.event_at,o.paid_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),'Нет даты'),e.amount,
-        CASE WHEN EXISTS(SELECT FROM marketplace_refund_operations r WHERE r.order_id=e.reference)
+    Ok(sqlx::query_as("SELECT label,stamp,amount,status FROM (SELECT e.reference::text AS label,
+        coalesce(to_char(greatest(e.event_at,o.paid_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),'Нет даты') AS stamp,e.amount,
+        CASE WHEN EXISTS(SELECT FROM agency_fee_events f WHERE f.original=j.id) THEN 'Возврат комиссии отдельной строкой'
+          WHEN EXISTS(SELECT FROM marketplace_refund_operations r WHERE r.order_id=e.reference)
           THEN 'Возврат · нужна сверка'
           WHEN j.id IS NULL THEN 'Нужна сверка основания'
           WHEN j.emailed IS NOT NULL THEN 'Чек отправлен'
@@ -1047,11 +1048,25 @@ async fn offsets(s:&AppState,seller:Option<Uuid>)->Result<Vec<(String,String,i64
           WHEN j.proof IS NOT NULL THEN 'Ожидает ОФД'
           WHEN j.created_at<=now()-interval '10 minutes' THEN 'Нужна сверка кассы'
           WHEN j.claimed_at IS NOT NULL THEN 'На кассе'
-          ELSE 'В очереди' END
+          ELSE 'В очереди' END AS status, o.paid_at AS posted
         FROM npd_settlement_events e JOIN orders o ON o.id=e.reference
         LEFT JOIN mspos_jobs j ON j.fee_order=e.reference AND j.fee_contract=e.agreement_id
         WHERE e.event='fee' AND ($1::uuid IS NULL OR e.seller_id=$1)
-        ORDER BY o.paid_at DESC LIMIT 100").bind(seller).fetch_all(&s.db).await?)
+        UNION ALL
+        SELECT coalesce(f.deal_id,parent.fee_order)::text,
+          to_char(f.created_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),
+          CASE WHEN f.reversal IS NULL THEN f.amount ELSE -f.amount END,
+          CASE WHEN j.emailed IS NOT NULL THEN 'Чек отправлен'
+          WHEN j.ofd_at IS NOT NULL AND j.delivery='ofd' THEN 'Передан ОФД'
+          WHEN j.ofd_at IS NOT NULL AND j.email_reserved < now()-interval '5 minutes' THEN 'Проверить отправку'
+          WHEN j.ofd_at IS NOT NULL THEN 'Ожидает отправки'
+          WHEN j.proof IS NOT NULL THEN 'Ожидает ОФД'
+          WHEN j.created_at<=now()-interval '10 minutes' THEN 'Нужна сверка кассы'
+          WHEN j.claimed_at IS NOT NULL THEN 'На кассе'
+          ELSE 'В очереди' END, f.created_at
+        FROM agency_fee_events f JOIN seller_agreements a ON a.id=f.agreement_id
+        JOIN mspos_jobs j ON j.agency_event=f.id LEFT JOIN mspos_jobs parent ON parent.id=f.original
+        WHERE $1::uuid IS NULL OR a.user_id=$1) events ORDER BY posted DESC LIMIT 100").bind(seller).fetch_all(&s.db).await?)
 }
 
 #[cfg(test)]

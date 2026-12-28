@@ -108,8 +108,8 @@ final class ReceiptEngine {
         }
         Job(String source,String id,boolean refund,long amount,String email,Line[] items,Correction correction){
             this.correction=correction;
-            commission=FeeOffset.SOURCE.equals(source);
-            if(commission && (refund || correction!=null || items.length!=1 ||
+            commission=FeeOffset.SOURCE.equals(source)||FeeOffset.RETURN.equals(source);
+            if(commission && (refund!=FeeOffset.RETURN.equals(source) || correction!=null || items.length!=1 ||
                 !id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")))throw new IllegalArgumentException();
             boolean exchange="mspos-exchange-v1".equals(source);
             if(exchange && (correction!=null || items.length!=1 || !id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")))throw new IllegalArgumentException();

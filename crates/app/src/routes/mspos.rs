@@ -241,6 +241,7 @@ pub async fn exchange(
     let terminal = &s.config.cloudpayments_public_id;
     let v3=headers.get("x-miro-npd-offset").is_some_and(|v|v=="3");
     let fee_ready=v3 && headers.get("x-miro-npd-fee").is_some_and(|v|v=="1");
+    let fee_return=headers.get("x-miro-fee-return").is_some_and(|v|v=="1");
     let exchange_sdk=headers.get("x-miro-exchange").is_some_and(|v|v=="1");
     let subscription_sdk=headers.get("x-miro-subscriptions").is_some_and(|v|v=="1");
     let mut tx = s.db.begin().await?;
@@ -267,9 +268,9 @@ pub async fn exchange(
                 && ["MSPOS_FN", "MSPOS_RN"]
                     .iter()
                     .all(|n| std::env::var(n).is_ok_and(|v| number(&v)));
-            sqlx::query("UPDATE mspos_control SET exchange_sdk=$9,sale_fee_sdk=$8,subscription_sdk=$7,agent_sdk=$6,catalog=$5,last_contact=now(),shift_open=$1,ofd_queue=$2,terminal=$3,
+            sqlx::query("UPDATE mspos_control SET fee_return_sdk=$10,exchange_sdk=$9,sale_fee_sdk=$8,subscription_sdk=$7,agent_sdk=$6,catalog=$5,last_contact=now(),shift_open=$1,ofd_queue=$2,terminal=$3,
                 alive_until=CASE WHEN $4 AND NOT EXISTS(SELECT FROM mspos_jobs WHERE claimed_at IS NOT NULL AND proof IS NULL) THEN now()+interval '60 seconds' END")
-                .bind(shift_open).bind(ofd_queue).bind(terminal).bind(ready).bind(catalog).bind(agent_sdk).bind(subscription_sdk).bind(fee_ready).bind(exchange_sdk).execute(&mut *tx).await?;
+                .bind(shift_open).bind(ofd_queue).bind(terminal).bind(ready).bind(catalog).bind(agent_sdk).bind(subscription_sdk).bind(fee_ready).bind(exchange_sdk).bind(fee_return).execute(&mut *tx).await?;
             json!({"ready":ready,"npd_offset_v3":v3})
         }
         Device::Pull => {
@@ -284,11 +285,17 @@ pub async fn exchange(
             // Pausing new payments must not strand an already captured payment.
             let task=sqlx::query_scalar::<_,Value>("WITH next AS (SELECT j.id FROM mspos_jobs j
                  LEFT JOIN cloudpayments_orders p ON j.order_id=p.order_id
+                 LEFT JOIN agency_fee_events af ON af.id=j.agency_event
                  LEFT JOIN exchange_card_receipts xr ON xr.id=j.exchange_receipt
                  LEFT JOIN exchange_card_orders xc ON xc.deal_id=xr.deal_id
                  LEFT JOIN subscription_receipt_jobs sj ON sj.request_id=j.subscription_job
                  LEFT JOIN subscription_invoices si ON si.id=sj.invoice_id
                  WHERE j.claimed_at IS NULL AND (
+                    (af.terminal=$1 AND $2 AND (SELECT sale_fee_sdk FROM mspos_control)
+                     AND ((af.deal_id IS NOT NULL AND (NOT EXISTS(SELECT FROM exchange_card_orders WHERE deal_id=af.deal_id)
+                          OR EXISTS(SELECT FROM exchange_card_receipts cr JOIN mspos_jobs cj ON cj.exchange_receipt=cr.id
+                                    WHERE cr.deal_id=af.deal_id AND cr.phase='offset' AND cj.proof IS NOT NULL)))
+                        OR ($4 AND af.original IS NOT NULL AND EXISTS(SELECT FROM mspos_jobs orig WHERE orig.id=af.original AND orig.ofd_at IS NOT NULL)))) OR
                     ($2 AND j.fee_order IS NOT NULL AND (SELECT sale_fee_sdk FROM mspos_control)
                       AND EXISTS(SELECT FROM mspos_jobs sale WHERE sale.order_id=j.fee_order
                         AND sale.operation='sale' AND sale.terminal=$1 AND sale.proof IS NOT NULL)
@@ -302,12 +309,12 @@ pub async fn exchange(
                      AND (SELECT subscription_sdk FROM mspos_control)
                      AND (sj.kind='income' OR EXISTS(SELECT FROM subscription_receipt_jobs sale WHERE sale.invoice_id=sj.invoice_id AND sale.kind='income' AND sale.state='issued'))))
                  AND NOT EXISTS(SELECT FROM mspos_jobs WHERE claimed_at IS NOT NULL AND proof IS NULL)
-                 AND (j.exchange_receipt IS NOT NULL OR j.subscription_job IS NOT NULL OR j.kind='Income' OR EXISTS(SELECT FROM mspos_jobs sale WHERE sale.order_id=j.order_id
+                 AND (j.agency_event IS NOT NULL OR j.exchange_receipt IS NOT NULL OR j.subscription_job IS NOT NULL OR j.kind='Income' OR EXISTS(SELECT FROM mspos_jobs sale WHERE sale.order_id=j.order_id
                     AND sale.kind='Income' AND sale.proof IS NOT NULL))
                  ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j)
                  UPDATE mspos_jobs SET claimed_at=now(),terminal=$1 FROM next WHERE mspos_jobs.id=next.id
-                 RETURNING jsonb_build_object('id',mspos_jobs.id,'kind',kind,'amount',amount,'receipt',body,'source',CASE WHEN exchange_receipt IS NOT NULL THEN 'mspos-exchange-v1' WHEN fee_order IS NULL THEN 'mspos' ELSE 'mspos-npd-offset-v3' END)")
-                .bind(terminal).bind(fee_ready).bind(exchange_sdk).fetch_optional(&mut *tx).await?;
+                 RETURNING jsonb_build_object('id',mspos_jobs.id,'kind',kind,'amount',amount,'receipt',body,'source',CASE WHEN agency_event IS NOT NULL THEN CASE WHEN kind='IncomeReturn' THEN 'mspos-fee-return-v1' ELSE 'mspos-npd-offset-v3' END WHEN exchange_receipt IS NOT NULL THEN 'mspos-exchange-v1' WHEN fee_order IS NULL THEN 'mspos' ELSE 'mspos-npd-offset-v3' END)")
+                .bind(terminal).bind(fee_ready).bind(exchange_sdk).bind(fee_return).fetch_optional(&mut *tx).await?;
             if task.is_some() {
                 sqlx::query("UPDATE mspos_control SET alive_until=NULL")
                     .execute(&mut *tx)
@@ -319,7 +326,7 @@ pub async fn exchange(
             if !verified(&proof) || terminal.is_empty() {
                 return Err(AppError::Forbidden);
             }
-            let (order,subscription_job,fee_order,exchange_receipt):(Option<Uuid>,Option<Uuid>,Option<Uuid>,Option<Uuid>)=sqlx::query_as("SELECT order_id,subscription_job,fee_order,exchange_receipt FROM mspos_jobs
+            let (order,subscription_job,fee_order,exchange_receipt):(Option<Uuid>,Option<Uuid>,Option<Uuid>,Option<Uuid>)=sqlx::query_as("SELECT order_id,subscription_job,fee_order,coalesce(exchange_receipt,agency_event) FROM mspos_jobs
                 WHERE id=$1 AND terminal=$2 AND claimed_at IS NOT NULL AND kind=$3 AND amount=$4
                 AND $5::text::timestamptz>=created_at-interval '5 minutes' FOR UPDATE")
                 .bind(id).bind(terminal).bind(&proof.kind).bind(&proof.amount).bind(&proof.timestamp)

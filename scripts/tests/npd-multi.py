@@ -39,7 +39,7 @@ src=Path('crates/app/src/routes/mspos.rs').read_text()
 pull,=re.findall(r'"(WITH next AS \(SELECT j.id FROM mspos_jobs[^"]+)"',src)
 q+='PREPARE pull AS '+pull+';'
 for i in [118,119]:
- q+=f"""EXECUTE pull('test',true);
+ q+=f"""EXECUTE pull('test',true,true,true);
  UPDATE mspos_jobs SET proof=jsonb_build_object('fn','0000000000000001','fd',{i}),ofd_at=now() WHERE claimed_at IS NOT NULL AND proof IS NULL;
  """
 mail,=re.findall(r'"(WITH candidate AS [^"]+)"',Path('crates/app/src/services/receipt_mail.rs').read_text())

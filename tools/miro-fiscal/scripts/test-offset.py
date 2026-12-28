@@ -32,9 +32,14 @@ try:
     card = (root.parents[1] / 'crates/app/src/routes/exchange_cards.rs').read_text()
     queries = re.findall(r'"((?:SELECT|WITH|INSERT|UPDATE) [^"]+)"', card)
     assert len(queries) >= 20
+    for route, start in [('npd', 'SELECT label,stamp,amount,status'), ('fiscal_review', 'SELECT j.id,coalesce')]:
+        source = (root.parents[1] / f'crates/app/src/routes/{route}.rs').read_text()
+        statement, = re.findall(r'"(' + re.escape(start) + r'[^"]+)"', source)
+        queries.append(statement)
     subprocess.run(psql, input=''.join(f'PREPARE card{i} AS {q};\n' for i, q in enumerate(queries)),
                    text=True, check=True, stdout=subprocess.DEVNULL)
     subprocess.run(psql, input=(root / 'stand/exchange.sql').read_text(), text=True, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(psql, input=(root / 'stand/agency.sql').read_text().replace('-- PULL_QUERY', 'PREPARE agency_pull AS ' + query + ';'), text=True, check=True, stdout=subprocess.DEVNULL)
     result = subprocess.run(psql, input=sql, text=True, check=True, stdout=subprocess.PIPE)
     task = json.loads(result.stdout)
     assert task['source'] == 'mspos-npd-offset-v3' and task['amount'] == 15007
