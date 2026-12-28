@@ -27,7 +27,8 @@
     }
   });
 
-  const list = document.querySelector('[data-access-list]');
+  const oss = document.querySelector('[data-oss-curator-root]');
+  const list = oss || document.querySelector('[data-access-list]');
   if (!list) return;
   for (const select of list.querySelectorAll('select[name=mode]')) {
     select.addEventListener('change', () => {
@@ -44,10 +45,16 @@
   list.addEventListener('submit', async event => {
     if (event.target.method === 'dialog') return;
     if (approved) { approved = false; return; }
+    if (oss && event.submitter?.getAttribute('formaction') === '/admin/oss-curator/check') return;
     event.preventDefault();
+    if (oss) event.stopImmediatePropagation();
     if (busy) return;
     const form = event.target;
     const button = event.submitter;
+    if (oss) {
+      form.before(status);
+      status.textContent = '';
+    }
     if (button?.value === 'mail' && !form.elements.email.value.trim()) {
       form.elements.email.focus();
       status.textContent = 'Введите адрес для письма.';
@@ -77,11 +84,17 @@
         const key = await navigator.credentials.get({publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey)});
         await post('/admin/passkey/finish', {credential:key.toJSON()});
       }
+      if (oss) {
+        status.textContent = '';
+        if (form.action.endsWith('/run-now')) {
+          document.getElementById('oss-autopilot-status').textContent = 'Ищем подходящие репозитории…';
+        }
+      }
       approved = true;
       form.requestSubmit(button || undefined);
       approved = false;
     } catch {
       status.textContent = 'Действие не выполнено. Проверьте подтверждение входа и повторите попытку.';
-    } finally { busy = false; }
-  });
+    } finally { busy = false; approved = false; }
+  }, Boolean(oss));
 })();

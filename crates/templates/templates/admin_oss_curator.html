@@ -31,22 +31,23 @@
   <section id="oss-autopilot-panel" class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <h2 class="text-base font-bold">Ежедневный подбор репозиториев</h2>
+        <h2 class="text-base font-bold">Подбор репозиториев</h2>
         <p class="text-xs text-(--muted)">
-          Поиск создаёт только кандидатов. Перед привязкой проверьте лицензию и загрузите бесплатный релиз через кабинет автора. Потребуются чистая проверка и снимки RED.
+          Разовый поиск работает при выключенном расписании. Используются сохранённые настройки и общий лимит на сутки. Перед привязкой проверьте лицензию и загрузите бесплатный релиз через кабинет автора. Потребуются чистая проверка и снимки RED.
         </p>
       </div>
       <form method="post" action="/admin/oss-curator/autopilot/run-now" hx-post="/admin/oss-curator/autopilot/run-now" hx-target="#oss-autopilot-status" hx-swap="innerMorph" hx-disable="find button">
-        <button type="submit" class="primary-button text-xs">Запустить дневной подбор сейчас</button>
+        <button type="submit" class="primary-button text-xs">Подобрать сейчас</button>
       </form>
     </div>
 
+    <div data-access-status role="status"></div>
     <div id="oss-autopilot-status" aria-live="polite"></div>
 
     <form method="post" action="/admin/oss-curator/autopilot/settings" hx-post="/admin/oss-curator/autopilot/settings" hx-target="#oss-autopilot-status" hx-swap="innerMorph" hx-disable="find button" class="grid gap-3 md:grid-cols-4 items-end border-t border-(--border) pt-4 text-xs">
       <label class="inline-flex items-center gap-2">
         <input type="checkbox" name="enabled" value="1"{% if autopilot_enabled %} checked{% endif %}>
-        <span>Автопилот активен ({{ autopilot_run_hour_msk }}:00 МСК)</span>
+        <span>Запускать каждый день</span>
       </label>
       <label class="block space-y-1">
         <span class="font-medium">Порог качества (50–95)</span>
@@ -240,4 +241,11 @@
     </section>
   </div>
 </div>
+<dialog id="staff-confirm-password" class="surface m-auto max-w-sm">
+    <form method="dialog" class="grid gap-3"><h2 class="font-semibold">Подтвердите действие</h2>
+      <label>Пароль владельца<input class="field-input" name="password" type="password" autocomplete="current-password"></label>
+      <div><button value="ok" class="primary-button">Подтвердить</button><button value="cancel" class="admin-link">Отмена</button></div>
+    </form>
+  </dialog>
+<script defer src="{{ "/static/js/admin-access.js"|asset }}"></script>
 {% endblock %}

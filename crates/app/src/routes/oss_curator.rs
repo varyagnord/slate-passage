@@ -106,7 +106,7 @@ pub async fn admin_index(
             .fetch_all(&state.db)
             .await
         },
-        async { Ok(crate::services::oss_autopilot::load_settings(&state).await) },
+        crate::services::oss_autopilot::load_settings(&state),
         async {
             sqlx::query_as::<
                 _,
@@ -706,31 +706,18 @@ pub async fn admin_run_autopilot_now(
         .commit()
         .await?;
 
-    let outcome = crate::services::oss_autopilot::run_daily_cycle(&state).await?;
-
+    let outcome = crate::services::oss_autopilot::run_daily_cycle(&state).await
+        .unwrap_or_else(|_| {
+            tracing::warn!("OSS manual discovery failed");
+            "failed".into()
+        });
     let (ok, heading, detail) = match outcome.as_str() {
         "limit" => (false, "Дневной лимит исчерпан", "Следующий запуск завтра."),
-        "busy" => (false, "Подбор уже идёт", "Обновите список позже."),
-        "draft_ready" => (
-            true,
-            "Черновик готов",
-            "Проверьте исходники и загрузите архив через обычную проверку релиза.",
-        ),
-        "skipped_disabled" => (
-            false,
-            "Автопилот на паузе",
-            "Включите автопилот в настройках выше для запуска цикла.",
-        ),
-        "skipped_all_covered" => (
-            true,
-            "Пропуск дня",
-            "Все активные ниши уже закрыты платными авторами.",
-        ),
-        _ => (
-            true,
-            "Пропуск дня",
-            "Кандидатов выше порога качества и стенда RED не найдено (запись добавлена в журнал).",
-        ),
+        "busy" => (false, "Подбор уже идёт", "Дождитесь завершения текущего поиска."),
+        "draft_ready" => (true, "Черновик готов", "Обновите список и проверьте исходники перед загрузкой релиза."),
+        "skipped_all_covered" => (true, "Подходящих тем пока нет", "Сигналов спроса недостаточно или темы уже закрыты авторами."),
+        "skipped_no_quality_match" => (true, "Поиск завершён", "Подходящих репозиториев для выбранной темы не найдено."),
+        _ => (false, "Не удалось завершить подбор", "Проверьте журнал и повторите попытку позже."),
     };
     Ok(HtmlTemplate(OssAuditResultPartialTemplate {
         ok,

@@ -31,3 +31,11 @@ ROLLBACK TO before_transfer;
 EXECUTE transfer(:'mid',:'claimant',false,'https://github.com/test/repo');
 SELECT 1/(:ROW_COUNT=1)::int;
 SELECT 1/(seller_id=:'sid' AND status='archived')::int FROM modules WHERE id=:'mid';
+-- A paused schedule must still allow explicit owner requests, including the final INSERT.
+UPDATE oss_autopilot_settings SET enabled=false WHERE id=1;
+EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',true);
+SELECT 1/(:ROW_COUNT=0)::int;
+EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false);
+SELECT 1/(:ROW_COUNT=1)::int;
+EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false);
+SELECT 1/(:ROW_COUNT=0)::int;

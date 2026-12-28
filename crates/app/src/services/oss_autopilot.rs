@@ -331,7 +331,7 @@ pub async fn fetch_wordstat_top_requests(
     Ok(total)
 }
 
-pub async fn load_settings(state: &AppState) -> AutopilotSettings {
+pub async fn load_settings(state: &AppState) -> Result<AutopilotSettings,sqlx::Error> {
     let row: Option<(bool, i16, i16, i16, i16, bool, Vec<String>, String, i16)> = sqlx::query_as(
         "SELECT enabled, run_hour_msk, daily_limit, min_quality_score, max_commit_age_months,
                 protect_paid_authors, enabled_tiers, wordstat_folder_id, wordstat_cache_ttl_days
@@ -339,11 +339,9 @@ pub async fn load_settings(state: &AppState) -> AutopilotSettings {
          WHERE id = 1",
     )
     .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten();
+    .await?;
 
-    match row {
+    Ok(match row {
         Some((
             enabled,
             run_hour_msk,
@@ -365,8 +363,8 @@ pub async fn load_settings(state: &AppState) -> AutopilotSettings {
             wordstat_folder_id,
             wordstat_cache_ttl_days,
         },
-        None => AutopilotSettings::default(),
-    }
+        None => return Err(sqlx::Error::RowNotFound),
+    })
 }
 
 pub async fn notify_admins_via_max(state: &AppState, id: Uuid) -> anyhow::Result<usize> {
@@ -579,6 +577,7 @@ async fn discover(
     c: &AutopilotSettings,
     t: &DemandTopic,
     left: i64,
+    scheduled: bool,
 ) -> anyhow::Result<(Vec<Uuid>, i32)> {
     let client = build_http_client(Duration::from_secs(9))?;
     let q = format!(
@@ -682,8 +681,8 @@ async fn discover(
             continue;
         }
         let id:Option<Uuid>=sqlx::query_scalar("INSERT INTO oss_autopilot_drafts(upstream_repo_url,upstream_author,upstream_commit_sha,spdx_license,license_file_present,notice_file_present,title,summary,description_ru,quality_score,demand_topic,demand_source_tier)
-        SELECT $1,$2,$3,$4,true,$5,$6,$7,'Требуются проверка архива и испытание на RED',$8,$9,$10 WHERE EXISTS(SELECT FROM oss_autopilot_settings WHERE enabled) AND NOT EXISTS(SELECT FROM oss_repo_blocklist WHERE lower(upstream_repo_url)=lower($1)) ON CONFLICT DO NOTHING RETURNING id")
-        .bind(url).bind(repo.split('/').next().unwrap_or("")).bind(sha).bind(license).bind(notice).bind(repo).bind(x["description"].as_str().unwrap_or("")).bind(score).bind(&t.phrase).bind(&t.source_tier).fetch_optional(&state.db).await?;
+        SELECT $1,$2,$3,$4,true,$5,$6,$7,'Требуются проверка архива и испытание на RED',$8,$9,$10 WHERE EXISTS(SELECT FROM oss_autopilot_settings WHERE id=1 AND (enabled OR NOT $11)) AND NOT EXISTS(SELECT FROM oss_repo_blocklist WHERE lower(upstream_repo_url)=lower($1)) ON CONFLICT DO NOTHING RETURNING id")
+        .bind(url).bind(repo.split('/').next().unwrap_or("")).bind(sha).bind(license).bind(notice).bind(repo).bind(x["description"].as_str().unwrap_or("")).bind(score).bind(&t.phrase).bind(&t.source_tier).bind(scheduled).fetch_optional(&state.db).await?;
         if let Some(id) = id {
             ids.push(id);
         }
@@ -694,8 +693,8 @@ pub async fn run_daily_cycle(state: &AppState) -> anyhow::Result<String> {
     cycle(state, false).await
 }
 async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
-    let c = load_settings(state).await;
-    if !c.enabled {
+    let c = load_settings(state).await?;
+    if scheduled && !c.enabled {
         return Ok("skipped_disabled".into());
     }
     // Dedicated session is discarded on cancellation. Never leave a session lock in the pool.
@@ -717,7 +716,7 @@ async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
     let topics = demand(state, &c).await?;
     let picked = select_next_topic(&topics, &c, false);
     let (name, tier, ids, outcome, scanned) = if let Some(t) = picked {
-        let (ids, scanned) = discover(state, &c, t, i64::from(c.daily_limit) - count).await?;
+        let (ids, scanned) = discover(state, &c, t, i64::from(c.daily_limit) - count, scheduled).await?;
         let outcome = if ids.is_empty() {
             "skipped_no_quality_match"
         } else {

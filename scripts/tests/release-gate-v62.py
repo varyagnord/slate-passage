@@ -18,7 +18,7 @@ assert len(queries) >= 30
 if '--sql' in sys.argv:
     print('BEGIN;')
     for i, sql in enumerate(queries):
-        aliases = {"SELECT m.id,c.id,": "proof", "INSERT INTO oss_claim_requests": "claim",
+        aliases = {"INSERT INTO oss_autopilot_drafts(": "draft", "SELECT m.id,c.id,": "proof", "INSERT INTO oss_claim_requests": "claim",
                    "UPDATE oss_claim_requests SET status=$2": "decide", "UPDATE modules SET seller_id=CASE": "transfer"}
         name = next((alias for prefix, alias in aliases.items() if sql.startswith(prefix)), f'verify_{i}')
         print(f'PREPARE {name} AS {sql};')
