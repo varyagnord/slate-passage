@@ -6,15 +6,17 @@
   data-search-free="{{ "Бесплатно"|tr }}" data-search-empty="{{ "Ничего не найдено"|tr }}"
   data-search-error="{{ "Подсказки недоступны. Нажмите Enter для поиска."|tr }}"
   data-search-language="{{ page.locale }}" data-search-prefix="{{ ""|locale_prefix }}" class="ym-hide-content relative {% if desktop %}min-w-0 flex-1{% endif %}">
-  <label for="{{ input_id }}" class="sr-only">{{ "Найти модуль или инструкцию"|tr }}</label>
-  <input id="{{ input_id }}" type="search" name="q" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="{{ input_id }}-results" autocomplete="off" maxlength="120" placeholder="{% if input_id == "task-query" %}{{ "Например, Т-Банк"|tr }}{% else %}{{ "Найти модуль или инструкцию"|tr }}{% endif %}" class="h-11 w-full rounded-full border border-(--border) bg-(--surface-subtle) ps-11 pe-12 text-base text-(--ink) placeholder:text-(--muted) focus:border-(--accent) focus:bg-white focus:ring-2 focus:ring-(--accent)/15 focus:outline-none motion-safe:transition-colors md:text-sm [&::-webkit-search-cancel-button]:hidden" />
-  <input type="hidden" name="preset" value="" disabled>
-  <button type="submit" class="absolute inset-y-0 start-0 grid w-11 cursor-pointer place-items-center rounded-s-full text-(--muted) hover:text-(--accent) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--accent)">
-    <span class="header-search-icon" aria-hidden="true"></span>
-    <span class="sr-only">{{ "Искать"|tr }}</span>
-  </button>
-  {% if desktop %}<kbd data-search-shortcut aria-hidden="true" class="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 rounded border border-(--border) px-1.5 text-xs text-(--muted)">/</kbd>{% endif %}
-  <button data-search-clear type="button" aria-label="{{ "Очистить поиск"|tr }}" class="absolute inset-y-0 end-0 min-w-11 cursor-pointer rounded-e-full text-xl text-(--muted) hover:text-(--accent)" hidden>×</button>
+  <div class="relative module-search-field">
+    <label for="{{ input_id }}" class="sr-only">{{ "Найти модуль или инструкцию"|tr }}</label>
+    <input id="{{ input_id }}" type="search" name="q" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="{{ input_id }}-results" autocomplete="off" maxlength="120" placeholder="{% if input_id == "task-query" %}{{ "Например, Т-Банк"|tr }}{% else if input_id == "palette-module-search" %}{{ "Поиск по площадке"|tr }}{% else %}{{ "Найти модуль или инструкцию"|tr }}{% endif %}" class="h-11 w-full rounded-full border border-(--border) bg-(--surface-subtle) ps-11 pe-12 text-base text-(--ink) placeholder:text-(--muted) focus:border-(--accent) focus:bg-white focus:ring-2 focus:ring-(--accent)/15 focus:outline-none motion-safe:transition-colors md:text-sm [&::-webkit-search-cancel-button]:hidden" />
+    <input type="hidden" name="preset" value="" disabled>
+    <button type="submit" class="absolute inset-y-0 start-0 grid w-11 cursor-pointer place-items-center rounded-s-full text-(--muted) hover:text-(--accent) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--accent)">
+      <span class="header-search-icon" aria-hidden="true"></span>
+      <span class="sr-only">{{ "Искать"|tr }}</span>
+    </button>
+    {% if desktop && input_id != "palette-module-search" %}<kbd data-search-shortcut aria-hidden="true" class="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 rounded border border-(--border) px-1.5 text-xs text-(--muted)">/</kbd>{% endif %}
+    <button data-search-clear type="button" aria-label="{{ "Очистить поиск"|tr }}" class="absolute inset-y-0 end-0 min-w-11 cursor-pointer rounded-e-full text-xl text-(--muted) hover:text-(--accent)" hidden>{% if input_id == "palette-module-search" %}<svg class="mx-auto" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5h12v14H9l-7-7zM12 9l6 6m0-6-6 6"/></svg>{% else %}×{% endif %}</button>
+  </div>
   <div data-search-panel class="module-search-panel" hidden>
     <div data-search-filters role="group" aria-label="{{ "Фильтры поиска"|tr }}" class="flex flex-wrap border-b border-(--border) px-2">
       <button type="button" data-preset="" aria-pressed="true">{{ "Все"|tr }}</button>

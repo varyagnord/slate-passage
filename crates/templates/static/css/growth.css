@@ -1,6 +1,6 @@
 .join-intro,.join-help{display:grid;align-items:center;gap:clamp(2rem,5vw,5rem);grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
 .growth-hero{
-  position:relative;overflow:hidden;
+  position:relative;
   padding:clamp(1.4rem,2.6vw,2.15rem) clamp(1.3rem,2.8vw,2.3rem);
   border:1px solid color-mix(in srgb,var(--accent-warm,#FF5E2B) 24%,var(--border));
   border-radius:calc(var(--brand-radius) + 6px);
@@ -8,11 +8,13 @@
   box-shadow:inset 0 1px 0 rgb(255 255 255 / .88),0 14px 36px -28px rgb(255 94 43 / .28);
 }
 .growth-hero-backdrop{
+  border-radius:inherit;
   position:absolute;inset:0;width:100%;height:100%;
   object-fit:cover;object-position:right center;
   pointer-events:none;user-select:none;opacity:.94;
 }
 .growth-hero::before{
+  border-radius:inherit;
   content:"";position:absolute;inset:0;pointer-events:none;
   background:linear-gradient(96deg,color-mix(in srgb,var(--surface-warm) 90%,#fff) 0%,color-mix(in srgb,var(--surface-warm) 74%,#fff) 54%,rgb(255 240 229 / .12) 100%);
 }
@@ -90,6 +92,11 @@
   border-color:var(--accent);
   box-shadow:0 0 0 3px rgb(29 78 216 / .12),0 12px 26px -14px rgb(29 78 216 / .18);
 }
+/* Clip only the banner artwork. Suggestions must stay above the following sections. */
+.growth-hero:has([data-search-panel]:not([hidden])){z-index:20}
+/* Restore both floating controls as soon as the suggestion list closes or loses focus. */
+body:has(.task-search:focus-within [data-search-panel]:not([hidden])) :is(.home-chat-dock:not([open]),.consent-bar){visibility:hidden}
+.task-search [data-search-panel]{top:calc(100% + .65rem)}
 .task-search form{min-width:0;flex:1}
 .task-build-select{
   height:2.75rem;flex:0 0 auto;min-width:9.5rem;max-width:100%;
@@ -284,7 +291,7 @@ body:has(.home-chat-dock) footer{padding-bottom:3.75rem}
   .tasks{column-gap:1rem;font-size:.9rem}
   .growth-hubs{gap:.4rem}
   .growth-hubs .growth-hub-tab{font-size:.825rem;padding:.3rem .7rem;min-height:36px}
-  .task-search [data-search-panel]{width:calc(100vw - 2rem);max-width:calc(100vw - 2rem)}
+  .task-search [data-search-panel]{inset-inline:-1.5rem}
   .estimate label{flex-wrap:wrap;gap:.3rem}
   .estimate :is(input,select){width:100%}
   .estimate p:last-child{font-size:1.25rem}

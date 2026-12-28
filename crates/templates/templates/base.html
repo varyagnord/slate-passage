@@ -326,13 +326,10 @@
   {% if !is_checkout_flow %}
   <dialog id="site-search-palette" class="search-palette" data-search-palette aria-label="{{ "Поиск по площадке"|tr }}">
     <div class="search-palette-shell">
-      <div class="search-palette-head">
-        <span class="search-palette-eyebrow">{{ "Модули · Документация · Блог"|tr }}</span>
-        <button type="button" class="search-palette-close" data-search-palette-close aria-label="{{ "Закрыть поиск"|tr }}">
-          <kbd aria-hidden="true">Esc</kbd>
-          <span aria-hidden="true">×</span>
-        </button>
-      </div>
+      <button type="button" class="search-palette-close" data-search-palette-close aria-label="{{ "Закрыть поиск"|tr }}">
+        <kbd aria-hidden="true">Esc</kbd>
+        <span aria-hidden="true">×</span>
+      </button>
       <div class="search-palette-body">
         {{ finder::module_search(marketplace, "palette-module-search", true) }}
       </div>

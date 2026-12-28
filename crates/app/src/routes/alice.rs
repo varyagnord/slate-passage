@@ -141,6 +141,21 @@ fn subject(command: &str) -> String {
                     | "пожалуйста"
                     | "совместимость"
                     | "установить"
+                    | "обновить"
+                    | "обновление"
+                    | "установка"
+                    | "настройка"
+                    | "скачать"
+                    | "версия"
+                    | "версии"
+                    | "совместим"
+                    | "инструкция"
+                    | "инструкцию"
+                    | "его"
+                    | "мне"
+                    | "него"
+                    | "для"
+                    | "модуля"
                     | "как"
                     | "где"
                     | "настроить"
@@ -157,6 +172,37 @@ fn subject(command: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+// Match explicit spoken names against published candidates only. Keep broad
+// searches intact when no title covers the whole request.
+fn spoken_name(text: &str) -> String {
+    let normalized = text.to_lowercase().replace(['‑', '–', '—', '-'], " ");
+    let mut words = normalized.split_whitespace().peekable();
+    let mut name = Vec::new();
+    while let Some(word) = words.next() {
+        name.push(match word {
+            "т" if matches!(words.peek(), Some(&"банк" | &"банка")) => {
+                words.next();
+                "тбанк"
+            }
+            "тбанка" | "тинькофф" => "тбанк",
+            "эквайринга" => "эквайринг",
+            _ => word,
+        });
+    }
+    name.join(" ")
+}
+
+fn covers_name(title: &str, request: &str) -> bool {
+    let title = spoken_name(title);
+    let mut words = request.split_whitespace().peekable();
+    words.peek().is_some()
+        && words.all(|word| {
+            title
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|part| part == word)
+        })
 }
 
 fn compact(value: &str, max: usize) -> String {
@@ -193,7 +239,8 @@ fn guide(command: &str, memory: &str) -> Option<Reply> {
         "что ты умеешь" | "что ты можешь" | "возможности" => {
             features
         }
-        "выход" | "стоп" | "закончить" | "хватит" | "до свидания" => {
+        "выход" | "стоп" | "закончить" | "хватит" | "до свидания" =>
+        {
             return Some(Reply {
                 end: true,
                 ..Reply::say("До встречи в Мире Опенкарт!")
@@ -251,8 +298,11 @@ async fn answer(state: &AppState, dialog: Dialog) -> Result<Reply, AppError> {
         return Ok(reply);
     }
     let compare = command.starts_with("сравни");
-    let documentation =
-        command.contains("как ") || command.contains("инструкц") || command.contains("вебхук");
+    let documentation = command.contains("как ")
+        || command.contains("инструкц")
+        || command.contains("вебхук")
+        || command.contains("обнов")
+        || command.contains("установ");
     let details = documentation
         || ["цена", "стоит", "php", "совместим", "поддерж", "скачать"]
             .iter()
@@ -262,6 +312,7 @@ async fn answer(state: &AppState, dialog: Dialog) -> Result<Reply, AppError> {
         .unwrap_or_default();
     let subject = subject(command);
     let mut slugs = Vec::new();
+    let mut named_lookup = false;
     if !selected.is_empty() && selected.len() <= 120 {
         slugs.push(selected.to_owned());
     } else if details
@@ -273,6 +324,7 @@ async fn answer(state: &AppState, dialog: Dialog) -> Result<Reply, AppError> {
     {
         slugs.push(remembered.to_owned());
     } else {
+        named_lookup = details && !compare && !subject.is_empty();
         let subjects: Vec<_> = if compare {
             subject.split(" и ").take(3).collect()
         } else {
@@ -293,22 +345,39 @@ async fn answer(state: &AppState, dialog: Dialog) -> Result<Reply, AppError> {
                 }
             }
         }
-        if slugs.is_empty() && !remembered.is_empty() {
-            slugs.push(remembered.to_owned());
+        if slugs.is_empty() && details && subject.is_empty() {
+            return Ok(Reply::say(
+                "О каком модуле вы спрашиваете? Назовите его, например «Эквайринг Т-Банка».",
+            ));
         }
     }
-    let modules = sqlx::query_as::<_,Module>(
+    let mut modules = sqlx::query_as::<_,Module>(
         "SELECT m.id,m.slug,m.title,m.short_summary,module_public_unit_price(m.id,m.price_kopecks) AS price,m.is_free,
            m.compatible_builds AS builds,m.compatible_php AS php
          FROM unnest($1::text[]) WITH ORDINALITY AS key(slug,pos) JOIN modules m ON key.slug=m.slug
          WHERE m.status='published' AND NOT m.is_demo ORDER BY key.pos LIMIT 3",
     ).bind(&slugs).fetch_all(&state.db).await?;
+    if !compare && (modules.len() > 1 || named_lookup) {
+        let name = spoken_name(&subject);
+        if modules.iter().any(|m| covers_name(&m.title, &name)) {
+            modules.retain(|m| covers_name(&m.title, &name));
+        } else if named_lookup && !modules.is_empty() {
+            // A fuzzy result is a suggestion, not proof of the requested product.
+            let mut reply = Reply::say("Уточните название модуля или выберите подходящий вариант.");
+            for m in &modules {
+                reply
+                    .buttons
+                    .push(json!({"title":compact(&m.title,54),"payload":{"module":m.slug}}));
+            }
+            return Ok(reply);
+        }
+    }
     let Some(module) = modules.first() else {
         return Ok(Reply::say(
             "Не нашла подходящий модуль. Назовите его точнее или скажите, какую задачу хотите решить.",
         ));
     };
-    if modules.len() > 1 && details && !compare {
+    if modules.len() > 1 && !compare {
         let mut reply = Reply::say(format!(
             "Нашла несколько модулей. Назовите тот, который вас интересует. {}",
             modules
@@ -412,6 +481,7 @@ async fn documentation_excerpt(
 ) -> sqlx::Result<Option<(String, String, String)>> {
     let terms = command
         .replace("установить", "установка")
+        .replace("обновить", "обновление")
         .replace("настроить", "настройка");
     let terms = catalog_ai::terms(&terms).join(" OR ");
     sqlx::query_as(
@@ -448,6 +518,34 @@ pub(super) async fn probe(state: &AppState) -> Result<String, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spoken_payment_name_does_not_match_another_acquirer() {
+        for request in [
+            "найди эквайринг т-банка",
+            "найди модуль эквайринга т-банка",
+            "найди т банк",
+            "тбанк",
+        ] {
+            let name = spoken_name(&subject(request));
+            assert!(covers_name("Т‑Банк Эквайринг для OpenCart", &name));
+            assert!(!covers_name("Точка Банк — эквайринг для OpenCart", &name));
+        }
+        assert!(covers_name("Стриж Lite", "стриж"));
+        assert!(!covers_name("NiceScrapper", "стриж"));
+    }
+
+    #[test]
+    fn update_keeps_the_selected_module_unless_another_is_named() {
+        for request in [
+            "как обновить модуль",
+            "как его установить",
+            "сколько он стоит",
+        ] {
+            assert!(subject(request).is_empty());
+        }
+        assert_eq!(subject("как обновить модуль стриж"), "стриж");
+    }
+
     #[test]
     fn onboarding_and_help_are_distinct() {
         let start = guide("", "").unwrap();

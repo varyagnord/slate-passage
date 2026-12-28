@@ -229,7 +229,9 @@ function initializeSearch(form) {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (document.activeElement !== input) input.focus();
+      const dialog = form.closest('dialog[data-search-palette]');
+      if (dialog?.open) dialog.close();
+      else if (document.activeElement !== input) input.focus();
       close();
     } else if (event.target === input && rows.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
       event.preventDefault();

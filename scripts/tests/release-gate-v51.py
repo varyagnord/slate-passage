@@ -26,6 +26,10 @@ check("hero-peach-backdrop.avif" in home, "home.html must embed branded Hero bac
 backdrop = ROOT / "crates/templates/static/brand/hero-peach-backdrop.avif"
 check(backdrop.exists() and 0 < backdrop.stat().st_size <= 120_000, "hero-peach-backdrop.avif must exist")
 
+newyear = (backdrop.parent / "newyear.avif").read_bytes()
+check(b"auxl" in newyear and b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha" in newyear,
+      "newyear.avif must retain its auxiliary alpha image")
+
 brand_rs = (ROOT / "crates/templates/src/brand.rs").read_text("utf-8")
 check('"#FFEDE0"' in brand_rs and '"#FF5E2B"' in brand_rs, "brand.rs defaults must use vivid peach")
 check('"cobalt_peach"' in brand_rs, "brand.rs default preset must be cobalt_peach")
