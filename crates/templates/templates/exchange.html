@@ -70,6 +70,14 @@
         <h3 class="font-bold text-base text-(--ink)">{{ "Сейчас нет открытых задач"|tr }}</h3>
         <p>{{ "Нужна помощь с магазином? Опишите результат, бюджет и срок — разработчики предложат решение."|tr }}</p>
         <a href="{{ ""|locale_prefix }}/exchange/new" class="primary-button inline-flex min-h-10 text-xs">{{ "Создать первую задачу →"|tr }}</a>
+        {% if lang == "ru" %}
+        <details lang="ru" class="border-t border-(--border) pt-3">
+          <summary class="cursor-pointer py-2 font-semibold text-(--ink)">Из практики команды · Решено — показать обложки модулей целиком</summary>
+          <p class="mt-3"><strong>Задача.</strong> На странице EasyCatalog AI нижний край обложки пропадал. Нужно сохранить все детали и пропорции на компьютере и телефоне.</p>
+          <p class="mt-3"><strong>Решение разработчика.</strong> Ограничили размер изображения рамкой галереи. Теперь широкие и высокие снимки помещаются целиком, а по нажатию открываются крупнее.</p>
+          <a class="inline-flex min-h-11 items-center font-semibold text-(--accent)" href="/module/easycatalog-ai">Посмотреть результат →</a>
+        </details>
+        {% endif %}
         {% else %}
         <p>{{ "По выбранным условиям задач не найдено."|tr }} <a class="underline text-(--accent) font-semibold" href="{{ ""|locale_prefix }}/exchange#tasks">{{ "Показать все задачи"|tr }}</a></p>
         {% endif %}

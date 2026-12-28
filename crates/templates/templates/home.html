@@ -146,7 +146,7 @@
       {% if "news"|page_enabled %}<a href="{{ ""|locale_prefix }}/news" hx-preload="mousedown">{{ "Все новости →"|tr }}</a>{% endif %}
     </div>
   </div>
-  <div class="home-editorial-grid{% if blog_posts.is_empty() || news_items.is_empty() %} home-editorial-grid--single{% endif %}">
+  <div class="home-editorial-grid{% if blog_posts.is_empty() || news_items.is_empty() || !("blog"|page_enabled) || !("news"|page_enabled) %} home-editorial-grid--single{% endif %}">
     {% if !blog_posts.is_empty() && "blog"|page_enabled %}
     <article class="home-blog-feature" data-blog-media="true">
       {% for post in blog_posts %}

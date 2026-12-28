@@ -337,4 +337,16 @@ body:has(.home-chat-dock) footer{padding-bottom:3.75rem}
 @media(max-width:850px){.home-editorial-grid{grid-template-columns:minmax(0,1fr)}.home-blog-feature,.home-news-panel{padding:1.1rem 1.15rem}.home-news-list li{grid-template-columns:4.75rem minmax(0,1fr);gap:.55rem}}
 
 /* v53: Editorial blog cover artwork */
-.home-blog-feature[data-blog-media]{padding:0;overflow:hidden}.home-blog-cover-link{display:block;overflow:hidden;border-bottom:1px solid var(--border);background:var(--surface-warm)}.home-blog-cover{display:block;width:100%;aspect-ratio:16/9;max-height:240px;object-fit:cover;transition:transform .25s ease}.home-blog-cover-link:hover .home-blog-cover{transform:scale(1.03)}.home-blog-body{padding:1.25rem 1.4rem;display:flex;flex-direction:column;justify-content:space-between;flex:1}.home-blog-secondary--media{display:flex;align-items:center;gap:.85rem;text-decoration:none}.home-blog-thumb{width:80px;height:56px;border-radius:8px;object-fit:cover;flex-shrink:0;border:1px solid var(--border);background:var(--surface-warm)}.home-blog-secondary-text{display:flex;flex-direction:column;gap:.2rem;min-width:0}.home-blog-secondary-title{font-size:.9rem;font-weight:620;color:var(--ink);line-height:1.35}.home-blog-secondary--media:hover .home-blog-secondary-title{color:var(--accent)}
+.home-blog-feature[data-blog-media]{padding:0;overflow:hidden}.home-blog-cover-link{display:block;overflow:hidden;border-bottom:1px solid var(--border);background:var(--surface-warm)}.home-blog-cover{display:block;width:100%;aspect-ratio:16/9;height:auto;object-fit:contain}.home-blog-body{padding:1.25rem 1.4rem;display:flex;flex-direction:column;justify-content:space-between;flex:1}.home-blog-secondary--media{display:flex;align-items:center;gap:.85rem;text-decoration:none}.home-blog-thumb{width:80px;height:56px;border-radius:8px;object-fit:cover;flex-shrink:0;border:1px solid var(--border);background:var(--surface-warm)}.home-blog-secondary-text{display:flex;flex-direction:column;gap:.2rem;min-width:0}.home-blog-secondary-title{font-size:.9rem;font-weight:620;color:var(--ink);line-height:1.35}.home-blog-secondary--media:hover .home-blog-secondary-title{color:var(--accent)}
+
+@media (min-width: 56rem) {
+  .home-editorial-grid--single .home-blog-feature[data-blog-media] {
+    display: grid;
+    grid-template-columns: 40% minmax(0, 1fr);
+  }
+  .home-editorial-grid--single .home-blog-cover-link {
+    display: grid;
+    align-items: center;
+    border-bottom: 0;
+  }
+}
