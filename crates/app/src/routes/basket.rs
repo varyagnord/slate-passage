@@ -127,6 +127,40 @@ pub async fn show(
     Ok(visitor::no_store(HtmlTemplate(basket)).into_response())
 }
 
+#[derive(serde::Deserialize)]
+pub struct CartSyncPayload {
+    #[serde(default)]
+    pub slugs: Vec<String>,
+}
+
+/// `POST /api/v1/cart/sync` — broadcasts validated cart slugs over `/ws/live` to other user tabs/devices.
+pub async fn sync_live(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::Json(payload): axum::Json<CartSyncPayload>,
+) -> Result<Response, AppError> {
+    super::auth::require_same_origin(&state, &headers)?;
+    let Some(user) = super::customer::current(&state, &headers).await? else {
+        return Ok(axum::http::StatusCode::NO_CONTENT.into_response());
+    };
+    let mut slugs = Vec::with_capacity(payload.slugs.len().min(20));
+    for raw in payload.slugs.into_iter().take(20) {
+        let slug = raw.trim();
+        if (1..=128).contains(&slug.len())
+            && slug
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            && !slugs.iter().any(|existing: &String| existing == slug)
+        {
+            slugs.push(slug.to_owned());
+        }
+    }
+    state
+        .chat_hub
+        .publish_user_live(user.id, crate::services::chat_hub::UserLiveEvent::CartSync { slugs });
+    Ok(axum::http::StatusCode::NO_CONTENT.into_response())
+}
+
 #[test]
 fn bounded_unique_slugs() {
     let mut h = HeaderMap::new();

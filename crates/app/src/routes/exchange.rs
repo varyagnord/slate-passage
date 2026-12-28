@@ -665,7 +665,7 @@ pub async fn create_task(
         Uuid::new_v4().simple().to_string()[..10].to_ascii_lowercase()
     );
 
-    if !matches!(form.category.as_str(),""|"custom-dev"|"54fz-payments"|"speed-cwv"|"erp-1c-sync")
+    if !matches!(form.category.as_str(),""|"custom-dev"|"54fz-payments"|"speed-cwv"|"erp-1c-sync"|"themes")
         || !(1..=180).contains(&form.deadline_days) || form.oc_version.chars().count()>80 || form.php_version.chars().count()>40
         || !matches!(form.settlement_mode.as_str(),"b2c_cloudpayments"|"b2b_elba_nominal"|"agent_transfer") {
         return Err(AppError::BadRequest("Проверьте категорию, версии, способ оплаты и срок задачи.".into()));

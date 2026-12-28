@@ -89,6 +89,7 @@
     syncBreadcrumbs(guide);
     buildFallbackToc(guide);
     addCopyButtons(guide.querySelector('[data-doc-content]'));
+    window.__miroDocLightbox?.enhance(guide);
     const answer = guide.querySelector('[data-answer]');
     if (answer && !answer.dataset.copyObserved) {
       answer.dataset.copyObserved = '1';

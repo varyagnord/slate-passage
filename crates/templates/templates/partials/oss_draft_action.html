@@ -1,0 +1,10 @@
+<div id="oss-draft-{{ id }}" class="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+  <div class="min-w-0 space-y-0.5">
+    <div class="font-semibold">{{ title }}</div>
+    <div class="font-mono text-(--muted)">{{ status_note }}</div>
+  </div>
+  <span class="font-mono font-semibold {% if status == "published" %}text-emerald-700{% else %}text-amber-700{% endif %}">{{ status }}</span>
+</div>
+<hx-partial hx-target="#oss-autopilot-status" hx-swap="innerMorph">
+  <div role="status" class="rounded-lg border border-(--border) bg-(--surface-subtle) px-3 py-2 text-xs font-medium">{{ status_note }}</div>
+</hx-partial>

@@ -11,6 +11,8 @@ pub mod newsletter;
 pub use newsletter::*;
 pub mod maturity_v40;
 pub use maturity_v40::*;
+pub mod oss_curator;
+pub use oss_curator::*;
 pub mod roadmap;
 pub mod video_gateway;
 use askama::{FastWritable, Template, Values};
@@ -236,6 +238,22 @@ pub mod filters {
     }
 
     #[askama::filter_fn]
+    pub fn catalog_megamenu(_: &str, values: &dyn Values) -> askama::Result<Vec<super::site::CatalogMenuEntry>> {
+        let layout = layout(values);
+        let lang = language(values);
+        if lang == "ru" {
+            return Ok(layout.catalog_menu);
+        }
+        let translations = layout.catalog_translations.get(lang);
+        Ok(layout.catalog_menu.into_iter().map(|mut entry| {
+            if let Some(label) = translations.and_then(|items| items.get(&entry.slug)) {
+                entry.title = label.clone();
+            }
+            entry
+        }).collect())
+    }
+
+    #[askama::filter_fn]
     pub fn catalog_navigation(_: &str, values: &dyn Values) -> askama::Result<Vec<(String,String)>> {
         let layout = layout(values);
         let lang = language(values);
@@ -396,6 +414,23 @@ pub struct HomeNewsItem {
     pub slug: String,
     pub title: String,
     pub date: String,
+}
+
+#[derive(Template)]
+#[template(path = "partials/home_shelf.html")]
+pub struct HomeShelfPartialTemplate {
+    pub lang: String,
+    pub active_hub: String,
+    pub modules: Vec<ModuleCardView>,
+}
+
+#[derive(Template)]
+#[template(path = "partials/newest_more.html")]
+pub struct NewestMorePartialTemplate {
+    pub lang: String,
+    pub modules: Vec<ModuleCardView>,
+    pub has_more: bool,
+    pub next_limit: i64,
 }
 
 #[derive(Template)]
@@ -602,6 +637,8 @@ pub struct ModuleDetailTemplate {
     pub lab_badge_tier: String,
     pub lab_badge_label: String,
     pub lab_verified_matrix: Vec<String>,
+    pub oss_origin: Option<OssOriginView>,
+    pub listing:(String,String,String,String,String),
 }
 
 #[derive(Template)]
@@ -1434,12 +1471,36 @@ pub struct SellerModulesTemplate {
     pub prefix: &'static str,
 }
 
+#[derive(Clone, Debug)]
+pub struct TransferSourceSummary {
+    pub id: String,
+    pub address: String,
+    pub phase: String,
+    pub proved: bool,
+    pub token: String,
+    pub reason: String,
+}
+
 #[derive(Template)]
 #[template(path = "seller_transfer.html")]
 pub struct SellerTransferTemplate {
     pub lang: String,
     pub categories: Vec<(String, String)>,
+    pub sources: Vec<TransferSourceSummary>,
+    pub verified_count: usize,
+    pub active_queued: i64,
+    pub active_total: i64,
+    pub vcs_count: i64,
     pub prefix: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "partials/transfer_sources.html")]
+pub struct TransferSourcesPartialTemplate {
+    pub sources: Vec<TransferSourceSummary>,
+    pub verified_count: usize,
+    pub status_msg: String,
+    pub status_tone: String,
 }
 
 #[derive(Default)]
@@ -1482,6 +1543,7 @@ pub struct PriceRuleView {
 #[derive(Template)]
 #[template(path = "seller_product.html")]
 pub struct SellerProductTemplate {
+    pub listing:(String,String,String,String,String),
     pub demand_topic_options: Vec<String>,
     pub specs:Vec<SpecGroup>,
     pub test_copy: bool,
@@ -1902,7 +1964,7 @@ mod gallery_editor_tests {
     #[test]
     fn gallery_forms_submit_to_the_author_or_admin_route() {
         for prefix in ["/seller/modules", "/admin/modules"] {
-            let editor = SellerProductTemplate { specs:vec![],
+            let editor = SellerProductTemplate { listing: Default::default(), specs:vec![],
             demand_topic_options: Vec::new(),
                 test_copy: true,
                 lang: "ru".into(),

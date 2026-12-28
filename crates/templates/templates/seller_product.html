@@ -70,6 +70,16 @@
         {% for (id,name) in categories %}<option value="{{ id }}" {% if *id == item.category_id %}selected{% endif %}>{{ name }}</option>{% endfor %}
       </select></label>
 
+<details class="pe-extra" {% if listing.0 != "module" %}open{% endif %}>
+<summary>Тип товара, демо и скорость шаблона</summary>
+<label>Тип товара<select name="listing_kind" class="field-input"><option value="module">Модуль</option><option value="theme" {% if listing.0=="theme" %}selected{% endif %}>Шаблон</option><option value="bundle" {% if listing.0=="bundle" %}selected{% endif %}>Комплект</option></select></label>
+<p class="text-sm">Для шаблона выберите основной раздел «Шаблоны и темы». Укажите публичные HTTPS-адреса без паролей и токенов.</p>
+<div class="grid gap-3 sm:grid-cols-2">
+<label>Демо витрины<input type="url" name="demo_storefront_url" class="field-input" value="{{ listing.1 }}"></label>
+<label>Демо панели управления<input type="url" name="demo_admin_url" class="field-input" value="{{ listing.2 }}"></label>
+<label>PageSpeed · телефон<input type="number" min="0" max="100" name="pagespeed_mobile" class="field-input" value="{{ listing.3 }}"></label>
+<label>PageSpeed · компьютер<input type="number" min="0" max="100" name="pagespeed_desktop" class="field-input" value="{{ listing.4 }}"></label>
+</div></details>
 <details class="pe-extra" hidden><summary>Дополнительные разделы</summary>
     <fieldset data-extra-sections hidden class="rounded-lg border border-(--border) px-4 py-2">
       <legend class="sr-only">Дополнительные разделы</legend>

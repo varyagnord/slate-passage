@@ -12,6 +12,14 @@
 <div{% if software %} itemscope itemtype="https://schema.org/SoftwareApplication" itemid="{{ software_identity }}"{% endif %} class="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-x-8" data-module-detail data-module-id="{{ id }}">
   <div class="min-w-0 lg:col-start-1 lg:col-span-8 lg:row-start-1">
     <p class="mb-2 text-sm text-(--muted)">{{ category }}</p>
+    {% if listing.0 == "theme" %}
+    <div class="flex flex-wrap gap-3 text-sm">
+      {% if !listing.1.is_empty() %}<a href="{{ listing.1 }}" target="_blank" rel="noopener noreferrer nofollow ugc">{{ "Демо"|tr }} ↗</a>{% endif %}
+      {% if !listing.2.is_empty() %}<a href="{{ listing.2 }}" target="_blank" rel="noopener noreferrer nofollow ugc">{{ "Демо"|tr }} · Admin ↗</a>{% endif %}
+      {% if !listing.3.is_empty() %}<span>PageSpeed · Mobile {{ listing.3 }}/100</span>{% endif %}
+      {% if !listing.4.is_empty() %}<span>PageSpeed · Desktop {{ listing.4 }}/100</span>{% endif %}
+    </div>
+    {% endif %}
     <h1{% if software %} itemprop="name"{% endif %} class="text-3xl font-bold tracking-tight text-(--ink) sm:text-4xl">{{ title }}</h1>
     <p class="mt-3 max-w-3xl text-base leading-relaxed text-(--ink-secondary)">{{ summary }}</p>
     <p class="mt-3 text-sm text-(--muted)">
@@ -154,6 +162,47 @@
       <a href="#{{ video.anchor }}" data-module-tab="videos" class="module-tab">{{ "Видеообзоры"|tr }}{% if videos.len() > 1 %} ({{ videos.len() }}){% endif %}</a>
       {% endif %}
     </nav>
+
+    {% if let Some(oss) = oss_origin %}
+    <section id="oss-attribution-panel" aria-labelledby="oss-attribution-heading" class="mt-4 rounded-xl border border-(--border) bg-white overflow-hidden">
+      <div class="border-b border-(--border) bg-(--surface-warm) p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+        <div class="space-y-1">
+          <div class="text-xs font-semibold text-(--accent-warm-ink)">
+            {% if oss.origin_kind == "author" %}{{ "Автор"|tr }}{% else %}{{ "Бесплатные и OSS"|tr }}{% endif %} · {{ "Лицензия"|tr }} {{ oss.spdx_license }}
+          </div>
+          <h2 id="oss-attribution-heading" class="text-base font-bold text-(--ink)">Open Source · RED</h2>
+          <p class="text-xs text-(--ink-secondary)">
+            {{ "Автор"|tr }} <strong class="font-mono">{{ oss.upstream_author }}</strong> · Git
+            <a href="{{ oss.upstream_repo_url }}" target="_blank" rel="noopener noreferrer ugc nofollow" class="font-mono text-(--accent) hover:underline break-all">{{ oss.upstream_repo_display }}</a>
+            {% if !oss.upstream_commit_sha.is_empty() %} · <span class="font-mono">commit {{ oss.upstream_commit_sha }}</span>{% endif %}
+          </p>
+        </div>
+        <a href="{{ ""|locale_prefix }}/exchange/new?module={{ slug }}&amp;service=install" class="primary-button text-xs whitespace-nowrap shrink-0">
+          {{ "Заказать установку"|tr }}
+        </a>
+      </div>
+      <div class="p-4 sm:p-5 space-y-3 text-xs text-(--ink-secondary)">
+        <div>
+          <span class="font-mono">LICENSE</span> · RED <strong class="tabular-nums">{{ oss.red_lab_screenshots_count }}</strong>
+        </div>
+        {% if oss.origin_kind == "curated_oss" %}<details class="rounded-lg border border-(--border) bg-(--surface-subtle) p-3">
+          <summary class="cursor-pointer font-semibold text-(--ink)">{{ "Я автор"|tr }}</summary>
+          <form method="post" action="{{ ""|locale_prefix }}/module/{{ slug }}/oss-claim" hx-post="{{ ""|locale_prefix }}/module/{{ slug }}/oss-claim" hx-target="#oss-claim-status" hx-swap="innerMorph" class="mt-3 space-y-3">
+            <div class="grid gap-2 sm:grid-cols-3">
+              <select name="claim_kind" class="rounded-lg border border-(--border) bg-white px-2.5 py-2 text-xs">
+                <option value="claim_ownership">{{ "Получить управление"|tr }}</option>
+                <option value="opt_out_hide">{{ "Скрыть публикацию"|tr }}</option>
+              </select>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button type="submit" class="primary-button text-xs">{{ "Подать заявку"|tr }}</button>
+            </div>
+            <div id="oss-claim-status" aria-live="polite"></div>
+          </form>
+        </details>{% endif %}
+      </div>
+    </section>
+    {% endif %}
 
     <section id="section-overview" data-pane="overview"{% if default_pane == "overview" %} data-default-pane{% endif %} class="prose mt-4 rounded-xl border border-(--border) bg-white p-5 leading-relaxed text-(--ink-secondary) sm:p-6">
       {% if toc_items.len() > 1 || !faq.is_empty() %}

@@ -163,6 +163,7 @@ async fn load_layout(state: &AppState) -> Result<Settings, AppError> {
     }
     layout.calendar_day = day;
     let nav_fut = super::categories::navigation(state);
+    let nav_menu_fut = super::categories::navigation_menu(state);
     let catalog_tr_fut = async {
         sqlx::query_as::<_, (String, String, String)>(
             "SELECT lang,substr(path,10),title FROM public_locale_ready WHERE NOT on_docs AND path LIKE '/catalog/%'",
@@ -205,9 +206,10 @@ async fn load_layout(state: &AppState) -> Result<Settings, AppError> {
         .await
         .map_err(AppError::from)
     };
-    let (sections, catalog_translations, menu_translations, banners, push_flags) =
-        tokio::try_join!(nav_fut, catalog_tr_fut, menu_tr_fut, banners_fut, push_flags_fut)?;
+    let (sections, catalog_menu, catalog_translations, menu_translations, banners, push_flags) =
+        tokio::try_join!(nav_fut, nav_menu_fut, catalog_tr_fut, menu_tr_fut, banners_fut, push_flags_fut)?;
     layout.catalog_sections = sections;
+    layout.catalog_menu = catalog_menu;
     if !layout.catalog_sections.is_empty() {
         for (lang, slug, label) in catalog_translations {
             layout.catalog_translations.entry(lang).or_default().insert(slug, label);

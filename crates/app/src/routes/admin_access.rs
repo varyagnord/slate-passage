@@ -36,7 +36,7 @@ fn expired() -> AppError {
         "admin_access_expired",
     )
 }
-fn owner(actor: AdminSession) -> Result<(), AppError> {
+pub(super) fn owner(actor: AdminSession) -> Result<(), AppError> {
     if actor.user_id != OWNER {
         return Err(AppError::Forbidden);
     }

@@ -226,3 +226,9 @@ miropencart/
 - `docs/agents/34-uniqueness-freshness-v54.md` — v54 Listing Quality Index, foreign link stripping, freshness ranking tiers, and GitHub/GitLab release digest incentives.
 
 - `docs/agents/35-link-policy-guard-v55.md` — 5-layer zero-overhead outbound link policy guard, SSRF-safe HEAD probe cache (migration 218), and CI template audit (v55).
+- `docs/agents/36-curated-oss-catalog-v56.md` — Открытый каталог бесплатных OSS-модулей (SPDX allowlist, стенд RED, защита «Рекомендуемых», Claim/Opt-out и воронка Биржи, миграция 222, v56).
+
+- `docs/agents/37-oss-daily-autopilot-v57.md` — Ежедневный автопилот OSS v57 (4-уровневый радар, Suggest/Packagist/GitHub/Wordstat, уведомление MAX и ручная проверка, миграция 223).
+
+- `docs/agents/38-docs-image-lightbox-v58.md` — Нативный `<dialog>` Lightbox и Zoom изображений для документации, блога и форума (v58: HTMX 4 delegation, zoom/pan, gallery swipe, strict CSP).
+- `docs/agents/39-storefront-cards-htmx4-sse-v59.md` — Storefront cards redesign, ambient Vivid Peach band, HTMX 4 instant shelf morphing, weak ETag/304, `/sse/storefront`, and cross-tab cart sync (v59).

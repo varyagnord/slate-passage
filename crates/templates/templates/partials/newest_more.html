@@ -1,0 +1,9 @@
+{% import "module_cards.html" as cards %}
+<div id="newest-shelf-cards" data-newest-count="{{ modules.len() }}">
+  {{ cards::module_cards(modules, true, false, false) }}
+  {% if has_more %}
+  <div class="mt-7 flex justify-center">
+    <button type="button" class="storefront-more-btn" hx-get="{{ ""|locale_prefix }}/catalog/newest?limit={{ next_limit }}" hx-target="#newest-shelf-cards" hx-swap="outerMorph transition:true" hx-disable="this">{{ "Показать ещё новинки"|tr }}</button>
+  </div>
+  {% endif %}
+</div>

@@ -203,22 +203,44 @@
 </details>
 {% endif %}
 {% else if block.id == "featured" && !featured_modules.is_empty() %}
-<section aria-labelledby="featured-heading">
+<section id="featured-shelf" aria-labelledby="featured-heading">
   <div class="mb-4 flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
-    <h2 id="featured-heading" class="text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Рекомендуемые модули"|tr }}</h2>
+    <h2 id="featured-heading" class="text-[1.625rem] leading-tight font-bold tracking-[-0.025em] text-(--ink)">{{ "Рекомендуемые модули"|tr }}</h2>
     <a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Все модули →"|tr }}</a>
   </div>
-  {% if !hub_links.is_empty() %}<nav class="growth-hubs" aria-label="{{ "Популярные подборки"|tr }}"><a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="growth-hub-tab" aria-current="true">{{ "Все"|tr }}</a>{% for hub in hub_links %}<a href="{{ hub.href }}" hx-preload="mousedown" class="growth-hub-tab" aria-label="{{ hub.label }}">{% if hub.href.ends_with("/opencart-4") %}OpenCart 4{% else if hub.href.ends_with("/opencart-3") %}OpenCart 3{% else if hub.href.ends_with("/opencart-2-3") %}OpenCart 2.3{% else if hub.href.ends_with("/ocstore-3") %}ocStore 3{% else if hub.href.ends_with("/free") %}{{ "Бесплатные"|tr }}{% else %}{{ hub.label }}{% endif %}</a>{% endfor %}</nav>{% endif %}
-  {{ cards::module_cards(featured_modules, false, false, first_images == "featured") }}
+  {% if !hub_links.is_empty() %}
+  <nav class="growth-hubs" data-shelf-nav aria-label="{{ "Популярные подборки"|tr }}">
+    <a href="{{ ""|locale_prefix }}/catalog" hx-get="{{ ""|locale_prefix }}/catalog/shelf?hub=all" hx-preload="mouseover" hx-target="#featured-shelf-cards" hx-swap="outerMorph transition:true" hx-sync="closest nav:replace" class="growth-hub-tab" data-shelf-tab="all" aria-current="true">{{ "Все"|tr }}</a>
+    {% for hub in hub_links %}
+    <a href="{{ hub.href }}" hx-get="{{ ""|locale_prefix }}/catalog/shelf?hub={% if hub.href.ends_with("/opencart-4") %}opencart-4{% else if hub.href.ends_with("/opencart-3") %}opencart-3{% else if hub.href.ends_with("/opencart-2-3") %}opencart-2-3{% else if hub.href.ends_with("/ocstore-3") %}ocstore-3{% else if hub.href.ends_with("/free") %}free{% else %}all{% endif %}" hx-preload="mouseover" hx-target="#featured-shelf-cards" hx-swap="outerMorph transition:true" hx-sync="closest nav:replace" class="growth-hub-tab" data-shelf-tab="{% if hub.href.ends_with("/opencart-4") %}opencart-4{% else if hub.href.ends_with("/opencart-3") %}opencart-3{% else if hub.href.ends_with("/opencart-2-3") %}opencart-2-3{% else if hub.href.ends_with("/ocstore-3") %}ocstore-3{% else if hub.href.ends_with("/free") %}free{% else %}all{% endif %}" aria-label="{{ hub.label }}">{% if hub.href.ends_with("/opencart-4") %}OpenCart 4{% else if hub.href.ends_with("/opencart-3") %}OpenCart 3{% else if hub.href.ends_with("/opencart-2-3") %}OpenCart 2.3{% else if hub.href.ends_with("/ocstore-3") %}ocStore 3{% else if hub.href.ends_with("/free") %}{{ "Бесплатные"|tr }}{% else %}{{ hub.label }}{% endif %}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+  <div id="featured-shelf-cards" data-active-hub="all">
+    {{ cards::module_cards(featured_modules, false, false, first_images == "featured") }}
+  </div>
 </section>
 {% else if block.id == "newest" %}
 {% if !newest_modules.is_empty() %}
-<section aria-labelledby="newest-heading">
-  <div class="mb-5 flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
-    <h2 id="newest-heading" class="text-[1.625rem] leading-tight font-bold tracking-tight text-(--ink)">{{ "Новинки каталога"|tr }}</h2>
-    <a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Все новинки →"|tr }}</a>
+<section id="newest-shelf" aria-labelledby="newest-heading" class="storefront-newest-band">
+  <div class="mb-6 flex flex-wrap items-end justify-between gap-x-5 gap-y-2">
+    <div>
+      <p class="storefront-newest-eyebrow">{{ "Свежие релизы"|tr }}</p>
+      <h2 id="newest-heading" class="mt-1 text-[1.625rem] leading-tight font-bold tracking-[-0.025em] text-(--ink)">{{ "Новинки каталога"|tr }}</h2>
+    </div>
+    <div class="flex flex-wrap items-center gap-3">
+      <button type="button" id="storefront-live-banner" data-sse-storefront hidden class="storefront-live-banner" hx-get="{{ ""|locale_prefix }}/catalog/newest?limit=6" hx-target="#newest-shelf-cards" hx-swap="outerMorph transition:true">{{ "Появились новинки — обновить"|tr }}</button>
+      <a href="{{ ""|locale_prefix }}/catalog" hx-preload="mousedown" class="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold whitespace-nowrap text-(--accent) hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Все новинки →"|tr }}</a>
+    </div>
   </div>
-  {{ cards::module_cards(newest_modules, true, false, first_images == "newest") }}
+  <div id="newest-shelf-cards" data-newest-count="{{ newest_modules.len() }}">
+    {{ cards::module_cards(newest_modules, true, false, first_images == "newest") }}
+    {% if newest_modules.len() >= 6 %}
+    <div class="mt-7 flex justify-center">
+      <button type="button" class="storefront-more-btn" hx-get="{{ ""|locale_prefix }}/catalog/newest?limit=12" hx-target="#newest-shelf-cards" hx-swap="outerMorph transition:true" hx-disable="this">{{ "Показать ещё новинки"|tr }}</button>
+    </div>
+    {% endif %}
+  </div>
 </section>
 {% endif %}
 {% endif %}

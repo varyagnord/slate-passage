@@ -1,0 +1,8 @@
+{% import "module_cards.html" as cards %}
+<div id="featured-shelf-cards" data-active-hub="{{ active_hub }}">
+  {% if modules.is_empty() %}
+  <p class="rounded-(--brand-radius) border border-(--border) bg-(--surface-subtle) px-5 py-8 text-center text-sm text-(--ink-secondary)">{{ "В этой подборке пока нет модулей."|tr }}</p>
+  {% else %}
+  {{ cards::module_cards(modules, false, false, false) }}
+  {% endif %}
+</div>

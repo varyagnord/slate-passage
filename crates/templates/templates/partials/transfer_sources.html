@@ -1,0 +1,29 @@
+<div id="tr-sources-fragment" data-sources-fragment hx-get="/seller/imports/proof-fragment" hx-trigger="miro:import-source-ws from:document" hx-target="this" hx-swap="outerMorph transition:true">
+  <p class="tr-status-msg text-xs font-medium wrap-anywhere mt-2" data-claim-status{% if !status_tone.is_empty() %} data-tone="{{ status_tone }}"{% endif %} role="status" aria-live="polite">{{ status_msg }}</p>
+  <ul data-claims class="tr-claims">
+    {% for src in sources %}
+    <li class="tr-claim-item" data-phase="{{ src.phase }}" data-source-id="{{ src.id }}">
+      <div class="tr-claim-head">
+        <span class="tr-claim-url wrap-anywhere">{{ src.address }}</span>
+        <span class="tr-claim-state" data-phase="{{ src.phase }}">
+          {% if src.phase == "verified" %}Подтверждён{% else if src.phase == "pending" %}{% if src.proved %}Код проверен · на модерации{% else %}Ожидает подтверждения{% endif %}{% else %}Отозван{% endif %}
+        </span>
+      </div>
+      {% if src.phase == "revoked" %}
+        {% if !src.reason.is_empty() %}
+        <p class="tr-claim-reason">Причина: {{ src.reason }}</p>
+        {% endif %}
+        <div class="tr-claim-actions">
+          <button type="button" class="tr-text-btn" hx-post="/seller/imports/claim-fragment" hx-vals='{"action":"claim","address":"{{ src.address }}"}' hx-target="#tr-sources-fragment" hx-swap="outerMorph transition:true" data-reclaim-address="{{ src.address }}">Подать повторно</button>
+          <button type="button" class="tr-text-btn tr-text-btn--muted" hx-post="/seller/imports/claim-fragment" hx-vals='{"action":"dismiss","id":"{{ src.id }}"}' hx-target="#tr-sources-fragment" hx-swap="outerMorph transition:true" data-dismiss-id="{{ src.id }}">Скрыть</button>
+        </div>
+      {% else if src.phase == "pending" && !src.token.is_empty() %}
+        <div class="tr-claim-code"><code class="font-mono text-xs">miro-verify-{{ src.token }}</code></div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+<hx-partial hx-target="#tr-tab-platform-count" hx-swap="outerMorph">
+  <span id="tr-tab-platform-count" class="tr-tab-count"{% if verified_count == 0 %} hidden{% endif %}>{{ verified_count }}</span>
+</hx-partial>

@@ -6,7 +6,7 @@ use axum::{
 };
 use miropencart_templates::{
     Kopecks, PriceRuleView, SellerModuleLink, SellerModulesTemplate, SellerProduct,
-    SellerProductTemplate, SellerTransferTemplate,
+    SellerProductTemplate, SellerTransferTemplate, TransferSourceSummary,
 };
 use serde::Deserialize;
 use sqlx::{Postgres, Transaction, types::Json};
@@ -99,7 +99,11 @@ pub struct PreviewQuery {
     quantity: Option<i32>,
 }
 
+#[derive(Deserialize)]
+pub struct NewProductQuery { kind: Option<String> }
+
 pub async fn new(
+    Query(query): Query<NewProductQuery>,
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     admin: Option<Extension<AdminSession>>,
@@ -107,14 +111,21 @@ pub async fn new(
 ) -> Result<impl IntoResponse, AppError> {
     let (_, prefix) = actor(&state, &headers, admin).await?;
     let categories = categories(&state).await?;
+    let mut item = SellerProduct::default();
+    let mut listing = ("module".to_owned(),String::new(),String::new(),String::new(),String::new());
+    if query.kind.as_deref() == Some("theme") {
+        item.category_id = sqlx::query_scalar("SELECT id::text FROM categories WHERE slug='themes' AND published")
+            .fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
+        listing.0 = "theme".into();
+    }
     Ok(super::visitor::no_store(HtmlTemplate(
-        SellerProductTemplate {
+        SellerProductTemplate { listing,
             demand_topic_options: super::ecosystem::DEMAND_TOPICS.iter().map(|s| (*s).to_owned()).collect(),
             specs:super::specs::options(&state,None).await?,
             extra_categories: vec![],
             lang,
             test_copy:true,
-            item: SellerProduct::default(),
+            item,
             prefix,
             categories,
             volume: Vec::new(),
@@ -130,12 +141,59 @@ pub async fn transfer_page(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, AppError> {
-    let _seller = super::media::seller_id(&state, &headers).await?;
-    let categories = categories(&state).await?;
+    let seller = super::media::seller_id(&state, &headers).await?;
+    let db = &state.db;
+    let (categories, raw_sources, active_counts, vcs_count) = tokio::try_join!(
+        categories(&state),
+        async {
+            sqlx::query_as::<_, (Uuid, String, String, bool, Option<Uuid>, String)>(
+                "SELECT id, address, phase, (proved_at IS NOT NULL),                         CASE WHEN expires > now() AND phase = 'pending' THEN challenge END,                         coalesce(reason, '')                  FROM import_sources WHERE seller = $1 ORDER BY created DESC LIMIT 40",
+            )
+            .bind(seller)
+            .fetch_all(db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT count(*) FILTER (WHERE phase = 'queued')::bigint, count(*)::bigint                  FROM import_rows                  WHERE seller = $1 AND batch = (                      SELECT batch FROM import_rows WHERE seller = $1 AND phase = 'queued' ORDER BY id DESC LIMIT 1                  )",
+            )
+            .bind(seller)
+            .fetch_one(db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*)::bigint FROM module_vcs_sync WHERE seller_id = $1 AND enabled = true",
+            )
+            .bind(seller)
+            .fetch_one(db)
+            .await
+            .map_err(AppError::from)
+        }
+    )?;
+    let sources: Vec<TransferSourceSummary> = raw_sources
+        .into_iter()
+        .map(|(id, address, phase, proved, token, reason)| TransferSourceSummary {
+            id: id.to_string(),
+            address,
+            phase,
+            proved,
+            token: token.map(|t| t.to_string()).unwrap_or_default(),
+            reason,
+        })
+        .collect();
+    let verified_count = sources.iter().filter(|s| s.phase == "verified").count();
     Ok(super::visitor::no_store(HtmlTemplate(
         SellerTransferTemplate {
             lang,
             categories,
+            sources,
+            verified_count,
+            active_queued: active_counts.0,
+            active_total: active_counts.1,
+            vcs_count,
             prefix: "/seller/modules",
         },
     )))
@@ -190,7 +248,7 @@ async fn editor(
     id: Uuid,
     preview_input: Option<(i32, String)>,
 ) -> Result<axum::response::Response, AppError> {
-    let (slug, title, summary, content, cover, price, category, gallery, search_title, search_description, faq, featured, test_copy): (
+    let (slug, title, summary, content, cover, price, category, gallery, search_title, search_description, faq, featured, test_copy, Json(listing)): (
         String,
         String,
         String,
@@ -202,11 +260,11 @@ async fn editor(
         String,
         String,
         Json<Faq>,
-        bool, bool,
+        bool, bool, Json<(String,String,String,String,String)>,
     ) = sqlx::query_as(
         "SELECT m.slug,m.title,m.short_summary,m.description_html,
                 coalesce(m.cover_url,''),m.price_kopecks,m.category_id::text,m.gallery_media,
-                coalesce(e.search_title,''),coalesce(e.search_description,''),coalesce(e.faq,'[]'::jsonb),m.is_featured,m.test_copy
+                coalesce(e.search_title,''),coalesce(e.search_description,''),coalesce(e.faq,'[]'::jsonb),m.is_featured,m.test_copy,jsonb_build_array(m.listing_kind,coalesce(m.demo_storefront_url,''),coalesce(m.demo_admin_url,''),coalesce(m.pagespeed_mobile::text,''),coalesce(m.pagespeed_desktop::text,''))
             FROM modules m LEFT JOIN module_editorial e ON e.module_id=m.id AND e.lang=m.source_lang
             WHERE m.id=$1 AND ($2::uuid IS NULL OR m.seller_id=$2)",
     )
@@ -246,7 +304,7 @@ async fn editor(
         },
     )?;
     Ok(super::visitor::no_store(HtmlTemplate(
-        SellerProductTemplate {
+        SellerProductTemplate { listing,
             demand_topic_options: super::ecosystem::DEMAND_TOPICS.iter().map(|s| (*s).to_owned()).collect(),
             specs:super::specs::options(&state,Some(id)).await?,
             lang,
@@ -400,6 +458,11 @@ pub async fn save_gallery(
     }
     transaction.commit().await?;
     state.cache.bump_catalog();
+    state.chat_hub.publish_storefront(
+        crate::services::chat_hub::StorefrontEvent::CatalogUpdated {
+            epoch: state.cache.catalog_epoch(),
+        },
+    );
     Ok(Redirect::to(&format!("{prefix}/{id}#gallery")))
 }
 
@@ -487,6 +550,12 @@ pub(super) fn amount(input: &str) -> Option<i64> {
 
 #[derive(Deserialize, serde::Serialize)]
 pub struct ProductForm {
+    pub(super) listing_kind:Option<String>,
+    pub(super) demo_storefront_url:Option<String>,
+    pub(super) demo_admin_url:Option<String>,
+    pub(super) pagespeed_mobile:Option<String>,
+    pub(super) pagespeed_desktop:Option<String>,
+
     pub(super) specs:Option<String>,
     pub(super) slug: String,
     pub(super) title: String,
@@ -703,6 +772,11 @@ async fn save(
     state.presentation.advisor.invalidate();
     state.cache.bump_catalog();
     state.cache.bump_layout();
+    state.chat_hub.publish_storefront(
+        crate::services::chat_hub::StorefrontEvent::CatalogUpdated {
+            epoch: state.cache.catalog_epoch(),
+        },
+    );
     Ok(format!("{prefix}/{id}"))
 }
 
@@ -748,6 +822,20 @@ pub(super) async fn persist(
         ).bind(actor_id).bind(product.category_id).bind(product.slug).bind(product.title).bind(product.summary).bind(&product.content).bind(product.price).bind(product.video).bind(&product.description_videos).bind(env_wm_key)
         .fetch_optional(&mut **tx).await?.ok_or_else(|| AppError::BadRequest("Этот адрес модуля уже занят".into()))?
     };
+    if let Some(kind)=form.listing_kind.as_deref(){
+        let demo=|v:Option<String>|->Result<Option<String>,AppError>{
+            let Some(v)=v.filter(|s|!s.trim().is_empty()) else{return Ok(None)};
+            let url=reqwest::Url::parse(v.trim()).ok().filter(|u|u.scheme()=="https" && u.domain().is_some_and(|d|d.contains('.')&&!d.ends_with(".local")) && u.username().is_empty() && u.password().is_none() && u.query().is_none() && u.fragment().is_none() && u.as_str().len()<=512).ok_or_else(||AppError::BadRequest("Нужна публичная ссылка HTTPS без параметров и пароля.".into()))?;
+            Ok(Some(url.to_string()))
+        };
+        let score=|v:Option<String>|->Result<Option<i16>,AppError>{v.filter(|s|!s.is_empty()).map(|s|s.parse::<i16>().ok().filter(|x|(0..=100).contains(x)).ok_or_else(||AppError::BadRequest("PageSpeed от 0 до 100.".into()))).transpose()};
+        let front=demo(form.demo_storefront_url)?;
+        let admin=demo(form.demo_admin_url)?;
+        let mobile=score(form.pagespeed_mobile)?;
+        let desktop=score(form.pagespeed_desktop)?;
+        if !matches!(kind,"module"|"theme"|"bundle") || (kind!="theme" && (front.is_some()||admin.is_some()||mobile.is_some()||desktop.is_some())) {return Err(AppError::BadRequest("Демо и PageSpeed доступны для шаблонов.".into()));}
+        if sqlx::query("UPDATE modules m SET listing_kind=$2,demo_storefront_url=$3,demo_admin_url=$4,pagespeed_mobile=$5,pagespeed_desktop=$6 FROM categories c WHERE m.id=$1 AND c.id=m.category_id AND (c.slug='themes')=($2='theme')").bind(id).bind(kind).bind(front).bind(admin).bind(mobile).bind(desktop).execute(&mut **tx).await?.rows_affected()!=1{return Err(AppError::BadRequest("Сверьте тип товара и основной раздел «Шаблоны и темы».".into()))}
+    }
     if let Some(values)=form.specs.as_deref(){super::specs::save(tx,id,values).await?;}
     if let Some(enabled)=form.test_copy {
         sqlx::query("UPDATE modules SET test_copy=$2 WHERE id=$1 AND test_copy<>$2 AND ($3::uuid IS NULL OR seller_id=$3)")
@@ -991,6 +1079,11 @@ pub async fn save_rule(
     }
     tx.commit().await?;
     state.cache.bump_catalog();
+    state.chat_hub.publish_storefront(
+        crate::services::chat_hub::StorefrontEvent::CatalogUpdated {
+            epoch: state.cache.catalog_epoch(),
+        },
+    );
     Ok(Redirect::to(&format!("{prefix}/{module}#pricing")))
 }
 

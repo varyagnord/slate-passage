@@ -1192,6 +1192,16 @@ async fn perform_sync(state: &AppState, hook_id: Uuid) -> Result<SyncedReleaseSu
         Vec::new()
     };
 
+    state.chat_hub.publish_user_live(
+        row.seller_id,
+        crate::services::chat_hub::UserLiveEvent::VcsSyncUpdated {
+            module_id: row.module_id.to_string(),
+            repo_slug: row.repo_slug.clone(),
+            tag: tag_raw.clone(),
+            scan_status: report.status.clone(),
+            docs_synced: docs_synced.len(),
+        },
+    );
     Ok(SyncedReleaseSummary {
         tag: tag_raw,
         filename,
@@ -1280,6 +1290,16 @@ pub async fn sync_docs_only(
         token.as_deref(),
     )
     .await?;
+    state.chat_hub.publish_user_live(
+        seller,
+        crate::services::chat_hub::UserLiveEvent::VcsSyncUpdated {
+            module_id: row.module_id.to_string(),
+            repo_slug: row.repo_slug,
+            tag: "docs".to_owned(),
+            scan_status: "clean".to_owned(),
+            docs_synced: pages.len(),
+        },
+    );
     Ok(super::session::no_store(Json(json!({
         "ok": true,
         "docs_count": pages.len(),

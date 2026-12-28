@@ -263,31 +263,4 @@ document.addEventListener('pointerdown',event=>{
 });
 document.querySelectorAll('[data-module-search]').forEach(initializeSearch);
 
-document.addEventListener('keydown', (event) => {
-  const isCmdK = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !event.altKey;
-  const isSlash = event.key === '/' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
-  if ((!isSlash && !isCmdK) || event.defaultPrevented || event.isComposing || event.repeat) return;
-  if (isSlash && event.target.closest('input, textarea, select, [contenteditable], [role="textbox"], dialog[open]')) return;
-  const palette = document.querySelector('dialog[data-search-palette]');
-  if (palette) {
-    const heroForm = !isCmdK && document.querySelector('#task-form[data-module-search]');
-    const heroVisible = heroForm && heroForm.getClientRects().length && heroForm.getBoundingClientRect().top >= 0 && heroForm.getBoundingClientRect().top < window.innerHeight * 0.7;
-    if (heroVisible) {
-      event.preventDefault();
-      heroForm.elements.q.focus();
-      return;
-    }
-    event.preventDefault();
-    if (!palette.open) palette.showModal();
-    palette.querySelector('input[name="q"]')?.focus();
-    return;
-  }
-  const forms = [...document.querySelectorAll('[data-module-search]')];
-  const visible = forms.find(form => form.getClientRects().length);
-  const form = visible ?? forms.find(form => form.closest('details')?.getClientRects().length);
-  if (!form) return;
-  event.preventDefault();
-  const menu = form.closest('details');
-  if (menu) menu.open = true;
-  form.elements.q.focus();
-});
+// Global / and Ctrl+K / Cmd+K shortcut is owned centrally by navigation.js (layout-safe for RU/EN).

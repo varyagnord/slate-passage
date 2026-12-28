@@ -782,6 +782,11 @@ fn invalidate_public_caches(state: &AppState) {
     state.cache.bump_layout();
     state.presentation.layout.invalidate();
     state.presentation.advisor.invalidate();
+    state.chat_hub.publish_storefront(
+        crate::services::chat_hub::StorefrontEvent::CatalogUpdated {
+            epoch: state.cache.catalog_epoch(),
+        },
+    );
 }
 
 #[derive(Default, Deserialize)]

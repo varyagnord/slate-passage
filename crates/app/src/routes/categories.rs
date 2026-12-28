@@ -187,3 +187,55 @@ pub async fn navigation(state: &AppState) -> Result<Vec<(String, String)>, AppEr
         .await?;
     Ok((*cached).clone())
 }
+
+pub async fn navigation_menu(
+    state: &AppState,
+) -> Result<Vec<miropencart_templates::site::CatalogMenuEntry>, AppError> {
+    let key = format!(
+        "cat:mega:{}:{}",
+        state.cache.catalog_epoch(),
+        state.cache.layout_epoch()
+    );
+    let db = state.db.clone();
+    let cached = state
+        .cache
+        .get_or_load::<Vec<miropencart_templates::site::CatalogMenuEntry>, _, _>(
+            key,
+            |rows| (rows.len() * 256 + 64) as u32,
+            move || async move {
+                let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+                    "SELECT c.slug,
+                            c.name_ru,
+                            c.description,
+                            c.icon_key,
+                            coalesce(cnt.n,0) AS published_count
+                     FROM categories c LEFT JOIN (
+                       SELECT category_id,count(*) AS n FROM (
+                         SELECT id,category_id FROM modules WHERE status='published'
+                         UNION ALL
+                         SELECT m.id,a.category_id FROM module_extra_categories a
+                         JOIN modules m ON m.id=a.module_id WHERE m.status='published' AND m.category_id<>a.category_id
+                       ) visible GROUP BY category_id
+                     ) cnt ON cnt.category_id=c.id
+                     WHERE c.published AND c.show_in_menu AND (cnt.n>0 OR c.slug='themes')
+                     ORDER BY c.sort_order, c.name_ru, c.slug",
+                )
+                .fetch_all(&db)
+                .await?;
+                Ok(rows
+                    .into_iter()
+                    .map(|(slug, title, description, icon_key, count)| {
+                        miropencart_templates::site::CatalogMenuEntry {
+                            slug,
+                            title,
+                            description,
+                            icon_key,
+                            count,
+                        }
+                    })
+                    .collect())
+            },
+        )
+        .await?;
+    Ok((*cached).clone())
+}

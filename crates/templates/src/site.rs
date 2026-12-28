@@ -93,6 +93,15 @@ pub struct SiteAnnouncementBanner {
     pub dismissible: bool,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct CatalogMenuEntry {
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub icon_key: String,
+    pub count: i64,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SiteLayout {
     #[serde(skip)]
@@ -109,6 +118,8 @@ pub struct SiteLayout {
     pub calendar_day: String,
     #[serde(skip)]
     pub catalog_sections: Vec<(String, String)>,
+    #[serde(skip)]
+    pub catalog_menu: Vec<CatalogMenuEntry>,
     #[serde(skip)]
     pub catalog_translations: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     #[serde(skip)]
@@ -137,6 +148,7 @@ impl Default for SiteLayout {
             card_previews: true,
             card_video: Default::default(),
             catalog_sections: Vec::new(),
+            catalog_menu: Vec::new(),
             catalog_translations: Default::default(),
             menu_translations: Default::default(),
             menu: MENU

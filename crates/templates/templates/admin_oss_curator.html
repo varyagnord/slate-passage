@@ -1,0 +1,243 @@
+{% extends "admin_shell.html" %}
+{% block title %}Открытый каталог (OSS) — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="desk space-y-6" data-oss-curator-root data-oss-curator-sse="/admin/oss-curator/stream">
+  <div class="desk-heading">
+    <div>
+      <p class="text-xs font-semibold text-(--accent-warm-ink)">
+        Открытый каталог · GitHub / GitLab · SPDX allowlist · Стенд RED
+      </p>
+      <h1 class="text-2xl font-bold tracking-tight">Открытые модули</h1>
+      <p class="mt-1 text-xs text-(--muted)">
+        Строго бесплатные (0 ₽) решения под MIT, BSD, ISC, Apache-2.0 и GPL. Не вытесняют платных авторов из «Рекомендуемых» и ведут покупателей в установку под ключ на Бирже.
+      </p>
+    </div>
+    <div class="desk-actions flex flex-wrap gap-2 text-xs tabular-nums">
+      <span class="rounded-lg border border-(--border) bg-white px-3 py-2 font-semibold">
+        Модулей в каталоге: {{ curated_modules.len() }}
+      </span>
+      <span class="rounded-lg border border-(--border) bg-white px-3 py-2 font-semibold">
+        Заявок «Я автор»: <span id="oss-pending-claims-count">{{ pending_claims_count }}</span>
+      </span>
+    </div>
+  </div>
+
+  {% if !flash.is_empty() %}
+  <div role="status" class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950">
+    {{ flash }}
+  </div>
+  {% endif %}
+
+  <section id="oss-autopilot-panel" class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 class="text-base font-bold">Ежедневный подбор репозиториев</h2>
+        <p class="text-xs text-(--muted)">
+          Поиск создаёт только кандидатов. Перед привязкой проверьте лицензию и загрузите бесплатный релиз через кабинет автора. Потребуются чистая проверка и снимки RED.
+        </p>
+      </div>
+      <form method="post" action="/admin/oss-curator/autopilot/run-now" hx-post="/admin/oss-curator/autopilot/run-now" hx-target="#oss-autopilot-status" hx-swap="innerMorph" hx-disable="find button">
+        <button type="submit" class="primary-button text-xs">Запустить дневной подбор сейчас</button>
+      </form>
+    </div>
+
+    <div id="oss-autopilot-status" aria-live="polite"></div>
+
+    <form method="post" action="/admin/oss-curator/autopilot/settings" hx-post="/admin/oss-curator/autopilot/settings" hx-target="#oss-autopilot-status" hx-swap="innerMorph" hx-disable="find button" class="grid gap-3 md:grid-cols-4 items-end border-t border-(--border) pt-4 text-xs">
+      <label class="inline-flex items-center gap-2">
+        <input type="checkbox" name="enabled" value="1"{% if autopilot_enabled %} checked{% endif %}>
+        <span>Автопилот активен ({{ autopilot_run_hour_msk }}:00 МСК)</span>
+      </label>
+      <label class="block space-y-1">
+        <span class="font-medium">Порог качества (50–95)</span>
+        <input type="number" name="min_quality_score" min="50" max="95" value="{{ autopilot_min_score }}" class="w-full rounded-lg border border-(--border) px-2.5 py-1.5 font-mono">
+      </label>
+      <label class="block space-y-1">
+        <span class="font-medium">Yandex Cloud Folder ID (Wordstat)</span>
+        <input type="text" name="wordstat_folder_id" value="{{ autopilot_wordstat_folder_id }}" placeholder="b1g..." class="w-full rounded-lg border border-(--border) px-2.5 py-1.5 font-mono">
+      </label>
+      <div class="flex items-center justify-between gap-2">
+        <label class="inline-flex items-center gap-1.5">
+          <input type="checkbox" name="protect_paid_authors" value="1"{% if autopilot_protect_paid %} checked{% endif %}>
+          <span>Защита авторов</span>
+        </label>
+        <label>Время, час МСК<input class="field-input" type="number" min="0" max="23" required name="run_hour_msk" value="{{ autopilot_run_hour_msk }}"></label>
+<label>Кандидатов в сутки<input class="field-input" type="number" min="1" max="3" required name="daily_limit" value="{{ autopilot_limit }}"></label>
+        <button type="submit" class="btn text-xs">Сохранить</button>
+      </div>
+    </form>
+
+    {% if !autopilot_drafts.is_empty() %}
+    <div class="border-t border-(--border) pt-4 space-y-3">
+      <h3 class="text-sm font-bold">Готовые черновики (только после проверки · {{ autopilot_drafts.len() }})</h3>
+      <div class="divide-y divide-(--border)">
+        {% for draft in autopilot_drafts %}
+        <div id="oss-draft-{{ draft.id }}" class="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div class="min-w-0 space-y-0.5">
+            <div class="font-semibold">{{ draft.title }}</div>
+            <div class="font-mono text-(--muted)">
+              {{ draft.spdx_license }} · {{ draft.quality_score }} баллов · {{ draft.demand_topic }} · {{ draft.demand_source_tier }}
+              <div class="break-all"><a class="admin-link" href="{{ draft.upstream_repo_url }}" target="_blank" rel="noopener noreferrer">{{ draft.upstream_repo_url }}</a> · SHA <code>{{ draft.upstream_commit_sha }}</code></div>
+            </div>
+          </div>
+          {% if draft.status == "draft_ready" %}
+          <div class="flex flex-wrap items-center gap-2 min-w-0">
+            <form method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/publish" class="space-y-3"><label>Код опубликованной карточки<input name="slug" required class="field-input" placeholder="my-module" maxlength="80"></label>
+<label><input name="checked" type="checkbox" required> Сверены исходники, SHA и лицензия в архиве</label>
+              <button type="submit" class="primary-button text-xs">Привязать релиз</button>
+            </form>
+            <form method="post" action="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-post="/admin/oss-curator/autopilot/drafts/{{ draft.id }}/reject" hx-target="#oss-draft-{{ draft.id }}" hx-swap="outerMorph transition:true" hx-disable="find button">
+              <button type="submit" class="btn text-xs">В блок-лист</button>
+            </form>
+          </div>
+          {% else %}
+          <span class="font-mono text-(--muted)">{{ draft.status }}</span>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if !autopilot_runs.is_empty() %}
+    <div class="border-t border-(--border) pt-4 space-y-2">
+      <h3 class="text-sm font-bold">Журнал ежедневных запусков ({{ autopilot_runs.len() }})</h3>
+      <div class="divide-y divide-(--border) text-xs">
+        {% for run in autopilot_runs %}
+        <div class="py-2 flex flex-wrap items-center justify-between gap-2">
+          <span><strong>{{ run.outcome }}</strong> · {{ run.selected_topic }} ({{ run.source_tier }})</span>
+          <span class="font-mono text-(--muted)">{{ run.run_date }} · сканировано {{ run.candidates_scanned }}</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="rounded-xl border border-(--border) bg-white p-5 space-y-4">
+    <div>
+      <h2 class="text-base font-bold">Привязать источник к бесплатному релизу</h2>
+      <p class="text-xs text-(--muted)">
+        Допускаются только HTTPS-репозитории github.com и gitlab.com с явной лицензией SPDX, файлом LICENSE, нулём критичных угроз release_scanner и прохождением стенда RED.
+      </p>
+    </div>
+
+    <form method="post" action="/admin/oss-curator/publish" class="space-y-3">
+      <label>Код опубликованной карточки<input name="slug" required class="field-input" placeholder="my-module" maxlength="80"></label>
+<label><input name="checked" type="checkbox" required> Сверены исходники, SHA и лицензия в архиве</label>
+      <div class="grid gap-3 md:grid-cols-3">
+        <label class="block space-y-1 text-xs">
+          <span class="font-medium">URL репозитория (GitHub / GitLab)</span>
+          <input type="url" name="repo_url" required placeholder="https://github.com/owner/repo" class="w-full rounded-lg border border-(--border) px-3 py-2 font-mono text-xs">
+        </label>
+        <label class="block space-y-1 text-xs">
+          <span class="font-medium">Лицензия (SPDX)</span>
+          <select name="spdx_license" class="w-full rounded-lg border border-(--border) px-3 py-2 font-mono text-xs">
+            <option value="MIT">MIT</option>
+            <option value="Apache-2.0">Apache-2.0</option>
+            <option value="BSD-3-Clause">BSD-3-Clause</option>
+            <option value="BSD-2-Clause">BSD-2-Clause</option>
+            <option value="ISC">ISC</option>
+            <option value="GPL-2.0-only">GPL-2.0-only</option>
+            <option value="GPL-3.0-only">GPL-3.0-only</option>
+            <option value="GPL-3.0-or-later">GPL-3.0-or-later</option>
+            <option value="GPL-2.0-or-later">GPL-2.0-or-later</option>
+          </select>
+        </label>
+        <label class="block space-y-1 text-xs">
+          <span class="font-medium">Тема спроса, если известна</span>
+          <input type="text" name="demand_topic_slug" placeholder="yml-feed-oc4" class="w-full rounded-lg border border-(--border) px-3 py-2 font-mono text-xs">
+        </label>
+      </div>
+
+
+
+      <div class="flex flex-wrap items-center gap-4 text-xs">
+        <label class="inline-flex items-center gap-1.5">
+          <input type="checkbox" name="license_file_present" value="1">
+          <span>Файл LICENSE сохранён в архиве</span>
+        </label>
+        <label class="inline-flex items-center gap-1.5">
+          <input type="checkbox" name="notice_file_present" value="1">
+          <span>Файл NOTICE (Apache-2.0)</span>
+        </label>
+        <label class="inline-flex items-center gap-1.5">
+          <input name="commit_sha" required pattern="[0-9a-fA-F]{40}" class="field-input">
+          <span>Полный SHA коммита</span>
+        </label>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="submit" formaction="/admin/oss-curator/check" hx-post="/admin/oss-curator/check" hx-target="#oss-audit-result" hx-swap="innerMorph" class="btn text-xs">
+          Проверить SPDX и ссылки
+        </button>
+        <button type="submit" class="primary-button text-xs">
+          Привязать к проверенному релизу
+        </button>
+      </div>
+
+      <div id="oss-audit-result" aria-live="polite" class="text-xs"></div>
+    </form>
+  </section>
+
+  <div class="grid gap-5 lg:grid-cols-2">
+    <section class="rounded-xl border border-(--border) bg-white p-5 space-y-3">
+      <h2 class="text-base font-bold">Активные открытые модули ({{ curated_modules.len() }})</h2>
+      {% if curated_modules.is_empty() %}
+      <p class="text-xs text-(--muted)">Кураторских OSS-модулей пока нет.</p>
+      {% else %}
+      <div class="divide-y divide-(--border) border-t border-(--border)">
+        {% for item in curated_modules %}
+        <div class="py-3 flex items-center justify-between gap-3 text-xs">
+          <div class="min-w-0">
+            <div class="font-semibold truncate">{{ item.title }}</div>
+            <div class="font-mono text-(--muted) truncate">
+              {{ item.spdx_license }} · {{ item.upstream_author }} · {{ item.origin_kind }}
+            </div>
+          </div>
+          <a href="/module/{{ item.slug }}" class="font-semibold text-(--accent) hover:underline whitespace-nowrap shrink-0">
+            Карточка →
+          </a>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="rounded-xl border border-(--border) bg-white p-5 space-y-3">
+      <h2 class="text-base font-bold">Заявки авторов на передачу и скрытие ({{ claims.len() }})</h2>
+      {% if claims.is_empty() %}
+      <p class="text-xs text-(--muted)">Новых обращений от авторов репозиториев нет.</p>
+      {% else %}
+      <div class="divide-y divide-(--border) border-t border-(--border)">
+        {% for claim in claims %}
+        <div id="oss-claim-{{ claim.id }}" class="py-3 space-y-2 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold">{{ claim.module_title }}</span>
+            <span class="font-mono text-(--muted)">{{ claim.created_at }}</span>
+          </div>
+          <div class="text-(--muted)">
+            {{ claim.claim_kind }} · <span class="font-mono">{{ claim.requester_handle }}</span> · <span class="font-mono">{{ claim.verify_token }}</span>
+          </div>
+          {% if claim.status == "pending" %}
+          <div class="flex flex-wrap gap-2">
+            {% if claim.claim_kind == "claim_ownership" %}<form method="post" action="/admin/oss-curator/claims/{{ claim.id }}/decide" hx-post="/admin/oss-curator/claims/{{ claim.id }}/decide" hx-target="#oss-claim-{{ claim.id }}" hx-swap="outerMorph transition:true" hx-disable="find button" class="inline">
+              <input type="hidden" name="decision" value="approved_transferred">
+              <button type="submit" class="primary-button text-xs">Передать на модерацию</button>
+            </form>{% else %}            <form method="post" action="/admin/oss-curator/claims/{{ claim.id }}/decide" hx-post="/admin/oss-curator/claims/{{ claim.id }}/decide" hx-target="#oss-claim-{{ claim.id }}" hx-swap="outerMorph transition:true" hx-disable="find button" class="inline">
+              <input type="hidden" name="decision" value="approved_hidden">
+              <button type="submit" class="btn text-xs">Скрыть с витрины (Opt-out)</button>
+            </form>{% endif %}
+<form method="post" action="/admin/oss-curator/claims/{{ claim.id }}/decide"><button name="decision" value="rejected" class="btn">Отклонить</button></form>
+          </div>
+          {% else %}
+          <div class="font-semibold text-emerald-700">Статус: {{ claim.status }}</div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}

@@ -3342,7 +3342,10 @@ async fn emit_event(
     let Some(sender) = tx else {
         return true;
     };
-    let ev = Event::default().event(name).data(data.to_string());
+    let ev = Event::default()
+        .event(name)
+        .retry(std::time::Duration::from_secs(3))
+        .data(data.to_string());
     sender.send(Ok(ev)).await.is_ok()
 }
 
@@ -3870,6 +3873,21 @@ async fn execute_profile_scan(
                 )
                 .await;
             }
+            if matches!(status, "cache" | "cache_304" | "ok")
+                && let Some(latest_card) = rows.last()
+            {
+                let _ = emit_event(
+                    &sse_tx,
+                    "card",
+                    json!({
+                        "index": rows.len(),
+                        "total": total,
+                        "status": status,
+                        "item": latest_card,
+                    }),
+                )
+                .await;
+            }
             if !emit_event(
                 &sse_tx,
                 "card_progress",
@@ -4153,6 +4171,16 @@ pub async fn proof(
     if count != 1 {
         return Err(AppError::Forbidden);
     }
+    s.chat_hub.publish_user_live(
+        seller,
+        crate::services::chat_hub::UserLiveEvent::ImportSourceUpdated {
+            id: input.id.to_string(),
+            address: addr,
+            phase: "pending".to_owned(),
+            proved: true,
+            reason: String::new(),
+        },
+    );
     Ok(Json(json!({"ok":true})))
 }
 

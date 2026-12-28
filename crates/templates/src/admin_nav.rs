@@ -44,6 +44,7 @@ pub const GROUPS: &[Group] = &[
             link("Программа 50 авторов", "/admin/authors/program50", "M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.3 6.8 19.1l1-5.8-4.3-4.1 5.9-.9z"),
             link("Договоры авторов", "/admin/esignature/settings", "M7 3h7l5 5v13H7zM14 3v5h5M10 14l2 2 4-4"),
             link("Разделы каталога", "/admin/categories", "M3 6h7v6H3zM14 6h7v6h-7zM3 15h7v6H3zM14 15h7v6h-7z"),
+            link("Открытый каталог (OSS)", "/admin/oss-curator", "M12 3a9 9 0 1 0 9 9M12 7v5l3 3"),
             link("Аналоги и замены", "/admin/alternatives", "M7 7h10M7 12h10M7 17h6M3 7h.01M3 12h.01M3 17h.01"),
             link("Витрина", "/admin/presentation", "M3 5h18v12H3zM8 21h8M12 17v4"),
         ],
@@ -121,7 +122,7 @@ mod tests {
         assert_eq!(s2.path, "/admin/newsroom");
 
         let total: usize = GROUPS.iter().map(|g| g.links.len()).sum();
-        assert_eq!(total, 41);
+        assert_eq!(total, 42);
         let mut paths = std::collections::HashSet::new();
         for link in GROUPS.iter().flat_map(|group| group.links) {
             assert!(paths.insert(link.path), "duplicate {}", link.path);

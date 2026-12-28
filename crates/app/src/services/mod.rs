@@ -91,3 +91,5 @@ pub mod newsletter;
 pub mod ops;
 pub mod commerce_plus;
 pub mod support_sla;
+pub mod oss_curator;
+pub mod oss_autopilot;

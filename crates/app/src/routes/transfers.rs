@@ -12,13 +12,14 @@ use crate::{
 use axum::{
     Extension, Json,
     extract::{Query, State},
-    http::HeaderMap,
-    response::Html,
+    http::{HeaderMap, StatusCode},
+    response::{Html, IntoResponse},
 };
+use miropencart_templates::{TransferSourceSummary, TransferSourcesPartialTemplate};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Acquire, types::Json as DbJson};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
 fn bad(msg: &str) -> AppError {
@@ -108,6 +109,9 @@ pub enum Action {
     Revoke {
         id: Uuid,
     },
+    Dismiss {
+        id: Uuid,
+    },
     Start {
         source: Option<Uuid>,
         rights: bool,
@@ -157,14 +161,85 @@ pub async fn submit(
             if count >= 5 {
                 return Err(bad("Дождитесь проверки предыдущих заявок."));
             }
-            let done = sqlx::query("INSERT INTO import_sources(seller,address) VALUES($1,$2) ON CONFLICT(seller,address) DO UPDATE SET phase='pending',created=now(),challenge=NULL,expires=NULL,proved_at=NULL WHERE import_sources.phase='revoked' ").bind(seller).bind(address).execute(&mut *tx).await?;
-            let claim_state = if done.rows_affected() > 0 { "created" } else { "exists" };
+            let inserted: Option<(Uuid, String)> = sqlx::query_as(
+                "INSERT INTO import_sources(seller,address) VALUES($1,$2)
+                 ON CONFLICT(seller,address) DO UPDATE
+                 SET phase='pending',created=now(),challenge=NULL,expires=NULL,proved_at=NULL,reason=NULL
+                 WHERE import_sources.phase='revoked'
+                 RETURNING id, phase",
+            )
+            .bind(seller)
+            .bind(&address)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let claim_state = if inserted.is_some() { "created" } else { "exists" };
             tx.commit().await?;
             WAKE.notify_one();
+            if let Some((src_id, src_phase)) = inserted {
+                s.chat_hub.publish_user_live(
+                    seller,
+                    UserLiveEvent::ImportSourceUpdated {
+                        id: src_id.to_string(),
+                        address,
+                        phase: src_phase,
+                        proved: false,
+                        reason: String::new(),
+                    },
+                );
+            }
             return Ok(Json(json!({"ok":true,"claim_state":claim_state})));
         }
         Action::Revoke { id } => {
-            sqlx::query("UPDATE import_sources SET phase='revoked',reviewed=now(),reviewer=$2,reason='Отозван автором' WHERE id=$1 AND seller=$2 AND phase<>'revoked'").bind(id).bind(seller).execute(&mut *tx).await?;
+            // PostgreSQL 19 RETURNING OLD / NEW confirms a real state transition before publishing WS.
+            let revoked: Option<(String, String, String)> = sqlx::query_as(
+                "UPDATE import_sources SET phase='revoked',reviewed=now(),reviewer=$2,reason='Отозван автором'
+                 WHERE id=$1 AND seller=$2 AND phase<>'revoked'
+                 RETURNING OLD.phase, NEW.phase, address",
+            )
+            .bind(id)
+            .bind(seller)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            WAKE.notify_one();
+            if let Some((old_phase, new_phase, address)) = revoked
+                && old_phase != new_phase
+            {
+                s.chat_hub.publish_user_live(
+                    seller,
+                    UserLiveEvent::ImportSourceUpdated {
+                        id: id.to_string(),
+                        address,
+                        phase: new_phase,
+                        proved: false,
+                        reason: "Отозван автором".to_owned(),
+                    },
+                );
+            }
+            return Ok(Json(json!({"ok":true})));
+        }
+        Action::Dismiss { id } => {
+            let dismissed_addr: Option<String> = sqlx::query_scalar(
+                "DELETE FROM import_sources WHERE id=$1 AND seller=$2 AND phase='revoked' RETURNING address",
+            )
+            .bind(id)
+            .bind(seller)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            if let Some(address) = dismissed_addr {
+                s.chat_hub.publish_user_live(
+                    seller,
+                    UserLiveEvent::ImportSourceUpdated {
+                        id: id.to_string(),
+                        address,
+                        phase: "dismissed".to_owned(),
+                        proved: false,
+                        reason: String::new(),
+                    },
+                );
+            }
+            return Ok(Json(json!({"ok":true})));
         }
         Action::Cancel { batch } => {
             let done = sqlx::query("UPDATE import_rows SET phase='cancelled',payload=NULL WHERE seller=$1 AND batch=$2 AND phase='queued'")
@@ -307,9 +382,6 @@ pub async fn submit(
             return Ok(Json(json!({"ok":true,"batch":batch})));
         }
     }
-    tx.commit().await?;
-    WAKE.notify_one();
-    Ok(Json(json!({"ok":true})))
 }
 pub async fn history(
     State(s): State<AppState>,
@@ -319,7 +391,7 @@ pub async fn history(
     let (sources, rows) = tokio::try_join!(
         async {
             sqlx::query_scalar::<_, Value>(
-                "SELECT jsonb_build_object('id',id,'address',address,'phase',phase,'proved',proved_at IS NOT NULL,'token',CASE WHEN expires>now() AND phase='pending' THEN challenge END) FROM import_sources WHERE seller=$1 ORDER BY created DESC",
+                "SELECT jsonb_build_object('id',id,'address',address,'phase',phase,'proved',proved_at IS NOT NULL,'reason',coalesce(reason,''),'token',CASE WHEN expires>now() AND phase='pending' THEN challenge END) FROM import_sources WHERE seller=$1 ORDER BY created DESC",
             )
             .bind(seller)
             .fetch_all(&s.db)
@@ -451,7 +523,7 @@ pub(crate) async fn broadcast_import_snapshot(
     last_notice: &str,
     emit_finished: bool,
 ) {
-    let stats = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64, Option<i64>)>(
+    let stats = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64, i64, i64, Option<i64>)>(
         "SELECT
             count(*)::bigint,
             count(*) FILTER (WHERE phase NOT IN ('queued', 'cancelled'))::bigint,
@@ -460,6 +532,8 @@ pub(crate) async fn broadcast_import_snapshot(
             count(*) FILTER (WHERE phase <> 'cancelled' AND btrim(coalesce(notice, '')) <> '')::bigint,
             coalesce(sum(greatest(0, coalesce(media_imported_count, 0))), 0)::bigint,
             coalesce(sum(greatest(greatest(0, coalesce(media_imported_count, 0)), coalesce(jsonb_array_length(source_images), 0))), 0)::bigint,
+            count(*) FILTER (WHERE ai_seo_status IN ('applied', 'needs_review', 'failed'))::bigint,
+            count(*) FILTER (WHERE ai_seo_rewrite)::bigint,
             min(EXTRACT(EPOCH FROM accepted_at)::bigint)
          FROM import_rows
          WHERE seller = $1 AND batch = $2",
@@ -468,7 +542,7 @@ pub(crate) async fn broadcast_import_snapshot(
     .bind(batch)
     .fetch_optional(&state.db)
     .await;
-    let Ok(Some((total, saved, queued, cancelled, warnings, media_imported, media_total, started_at))) = stats else {
+    let Ok(Some((total, saved, queued, cancelled, warnings, media_imported, media_total, ai_seo_done, ai_seo_total, started_at))) = stats else {
         return;
     };
     if total == 0 {
@@ -501,6 +575,8 @@ pub(crate) async fn broadcast_import_snapshot(
             warnings,
             media_imported,
             media_total,
+            ai_seo_done,
+            ai_seo_total,
             percent,
             started_at,
             last_title: last_title.chars().take(160).collect(),
@@ -1491,11 +1567,246 @@ pub async fn review(
     if !(10..=400).contains(&r.reason.trim().chars().count()) {
         return Err(bad("Укажите основание решения."));
     }
-    let result=sqlx::query("UPDATE import_sources SET challenge=NULL,expires=NULL,phase=CASE WHEN $2 THEN 'verified' ELSE 'revoked' END,reason=$3,reviewed=now(),reviewer=$4 WHERE id=$1 AND (phase='pending' OR (phase='verified' AND NOT $2))").bind(r.id).bind(r.approve).bind(r.reason.trim()).bind(a.user_id).execute(&s.db).await?;
-    if result.rows_affected() != 1 {
+    // PostgreSQL 19 RETURNING OLD.phase, NEW.phase guarantees notifications fire only on actual transitions.
+    let updated: Option<(Uuid, String, bool, String, String)> = sqlx::query_as(
+        "UPDATE import_sources
+         SET challenge=NULL,expires=NULL,phase=CASE WHEN $2 THEN 'verified' ELSE 'revoked' END,reason=$3,reviewed=now(),reviewer=$4
+         WHERE id=$1 AND (phase='pending' OR (phase='verified' AND NOT $2))
+         RETURNING seller, address, (proved_at IS NOT NULL), OLD.phase, NEW.phase",
+    )
+    .bind(r.id)
+    .bind(r.approve)
+    .bind(r.reason.trim())
+    .bind(a.user_id)
+    .fetch_optional(&s.db)
+    .await?;
+    let Some((seller_id_val, address, proved, old_phase, new_phase)) = updated else {
         return Err(bad("Обновите список."));
+    };
+    if old_phase != new_phase {
+        let reason_clean = r.reason.trim().to_owned();
+        s.chat_hub.publish_user_live(
+            seller_id_val,
+            UserLiveEvent::ImportSourceUpdated {
+                id: r.id.to_string(),
+                address: address.clone(),
+                phase: new_phase,
+                proved,
+                reason: reason_clean.clone(),
+            },
+        );
+        let toast_title = if r.approve {
+            format!("Профиль {address} подтверждён — можно начинать перенос модулей.")
+        } else {
+            format!("Заявка на профиль {address} отклонена: {reason_clean}")
+        };
+        s.chat_hub.publish_user_live(
+            seller_id_val,
+            UserLiveEvent::ToastNotice {
+                kind: if r.approve { "success" } else { "warn" }.to_owned(),
+                title: toast_title,
+                href: "/seller/transfer".to_owned(),
+            },
+        );
     }
     Ok(Json(json!({"ok":true})))
+}
+
+#[derive(Deserialize)]
+pub struct ClaimFragmentForm {
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    id: Option<Uuid>,
+}
+
+async fn render_sources_fragment_html(
+    s: &AppState,
+    seller: Uuid,
+    status_msg: &str,
+    status_tone: &str,
+) -> Result<axum::response::Response, AppError> {
+    use askama::Template;
+
+    #[derive(sqlx::FromRow)]
+    struct SrcFragRow {
+        id: Uuid,
+        address: String,
+        phase: String,
+        proved: bool,
+        reason: String,
+        token: Option<String>,
+    }
+    let raw_sources: Vec<SrcFragRow> = sqlx::query_as(
+        "SELECT id, address, phase, (proved_at IS NOT NULL) AS proved, coalesce(reason, '') AS reason,
+                CASE WHEN expires > now() AND phase = 'pending' THEN challenge::text END AS token
+         FROM import_sources
+         WHERE seller = $1
+         ORDER BY created DESC
+         LIMIT 40",
+    )
+    .bind(seller)
+    .fetch_all(&s.db)
+    .await?;
+
+    let sources: Vec<TransferSourceSummary> = raw_sources
+        .into_iter()
+        .map(|src| TransferSourceSummary {
+            id: src.id.to_string(),
+            address: src.address,
+            phase: src.phase,
+            proved: src.proved,
+            token: src.token.unwrap_or_default(),
+            reason: src.reason,
+        })
+        .collect();
+    let verified_count = sources.iter().filter(|x| x.phase == "verified").count();
+
+    let rendered = TransferSourcesPartialTemplate {
+        sources,
+        verified_count,
+        status_msg: status_msg.to_owned(),
+        status_tone: status_tone.to_owned(),
+    }
+    .render()
+    ?;
+
+    let status = if status_tone == "error" {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    };
+    Ok(super::session::no_store((status, Html(rendered)).into_response()))
+}
+
+pub async fn claim_fragment(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    axum::Form(form): axum::Form<ClaimFragmentForm>,
+) -> Result<axum::response::Response, AppError> {
+    require_same_origin(&s, &h)?;
+    let seller = seller_id(&s, &h).await?;
+    let mut tx = s.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,153))")
+        .bind(seller.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let mut live_event: Option<UserLiveEvent> = None;
+    let (msg, tone) = match form.action.as_str() {
+        "dismiss" => {
+            if let Some(id) = form.id {
+                let dismissed_addr: Option<String> = sqlx::query_scalar(
+                    "DELETE FROM import_sources WHERE id=$1 AND seller=$2 AND phase='revoked' RETURNING address",
+                )
+                .bind(id)
+                .bind(seller)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if let Some(address) = dismissed_addr {
+                    live_event = Some(UserLiveEvent::ImportSourceUpdated {
+                        id: id.to_string(),
+                        address,
+                        phase: "dismissed".to_owned(),
+                        proved: false,
+                        reason: String::new(),
+                    });
+                }
+            }
+            ("Отозванная заявка скрыта.", "info")
+        }
+        "revoke" => {
+            if let Some(id) = form.id {
+                let revoked: Option<(String, String, String)> = sqlx::query_as(
+                    "UPDATE import_sources SET phase='revoked',reviewed=now(),reviewer=$2,reason='Отозван автором'
+                     WHERE id=$1 AND seller=$2 AND phase<>'revoked'
+                     RETURNING OLD.phase, NEW.phase, address",
+                )
+                .bind(id)
+                .bind(seller)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if let Some((old_phase, new_phase, address)) = revoked
+                    && old_phase != new_phase
+                {
+                    live_event = Some(UserLiveEvent::ImportSourceUpdated {
+                        id: id.to_string(),
+                        address,
+                        phase: new_phase,
+                        proved: false,
+                        reason: "Отозван автором".to_owned(),
+                    });
+                }
+            }
+            ("Источник отозван.", "info")
+        }
+        _ => {
+            let Some(address) = canonical(&form.address) else {
+                tx.rollback().await.ok();
+                return render_sources_fragment_html(
+                    &s,
+                    seller,
+                    "Укажите открытый HTTPS-адрес без параметров.",
+                    "error",
+                )
+                .await;
+            };
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM import_sources WHERE seller=$1 AND (phase='pending' OR created>now()-interval '1 hour')",
+            )
+            .bind(seller)
+            .fetch_one(&mut *tx)
+            .await?;
+            if count >= 5 {
+                tx.rollback().await.ok();
+                return render_sources_fragment_html(
+                    &s,
+                    seller,
+                    "Дождитесь проверки предыдущих заявок.",
+                    "warn",
+                )
+                .await;
+            }
+            let inserted: Option<(Uuid, String)> = sqlx::query_as(
+                "INSERT INTO import_sources(seller,address) VALUES($1,$2)
+                 ON CONFLICT(seller,address) DO UPDATE
+                 SET phase='pending',created=now(),challenge=NULL,expires=NULL,proved_at=NULL,reason=NULL
+                 WHERE import_sources.phase='revoked'
+                 RETURNING id, phase",
+            )
+            .bind(seller)
+            .bind(&address)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some((src_id, src_phase)) = inserted {
+                live_event = Some(UserLiveEvent::ImportSourceUpdated {
+                    id: src_id.to_string(),
+                    address,
+                    phase: src_phase,
+                    proved: false,
+                    reason: String::new(),
+                });
+                ("Профиль добавлен — получите код подтверждения ниже.", "success")
+            } else {
+                ("Этот профиль уже есть в списке заявок ниже.", "info")
+            }
+        }
+    };
+    tx.commit().await?;
+    WAKE.notify_one();
+    if let Some(ev) = live_event {
+        s.chat_hub.publish_user_live(seller, ev);
+    }
+    render_sources_fragment_html(&s, seller, msg, tone).await
+}
+
+pub async fn proof_fragment(
+    State(s): State<AppState>,
+    h: HeaderMap,
+) -> Result<axum::response::Response, AppError> {
+    let seller = seller_id(&s, &h).await?;
+    render_sources_fragment_html(&s, seller, "", "info").await
 }
 
 struct MediaIngestJob {
@@ -1532,8 +1843,36 @@ struct RowTick {
 
 async fn ingest_module_media(state: &AppState, job: MediaIngestJob) {
     let mut imported_urls: Vec<String> = Vec::new();
-    for url in job.urls.into_iter().take(8) {
-        if !super::live_catalog::is_allowed_image_url(&url) {
+    let allowed_urls: Vec<(String, String)> = job
+        .urls
+        .into_iter()
+        .take(8)
+        .filter(|u| super::live_catalog::is_allowed_image_url(u))
+        .map(|u| {
+            let dk = super::live_catalog::image_dedupe_key(&u);
+            (u, dk)
+        })
+        .collect();
+
+    // Batch-prefetch import_media_cache in 1 query instead of N+1 per-image lookups.
+    let dedupe_keys: Vec<String> = allowed_urls.iter().map(|(_, k)| k.clone()).collect();
+    let cached_map: HashMap<String, String> = if dedupe_keys.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT dedupe_key, stored_url FROM import_media_cache WHERE dedupe_key = ANY($1) AND stored_url <> ''",
+        )
+        .bind(&dedupe_keys)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+    };
+
+    for (url, dedupe_key) in allowed_urls {
+        if let Some(stored_url) = cached_map.get(&dedupe_key) {
+            imported_urls.push(stored_url.clone());
             continue;
         }
         // Stop immediately if the author cancelled this batch/row.
@@ -1546,21 +1885,6 @@ async fn ingest_module_media(state: &AppState, job: MediaIngestJob) {
         .unwrap_or(true);
         if !still_active {
             break;
-        }
-        let dedupe_key = super::live_catalog::image_dedupe_key(&url);
-        let cached: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT stored_url, etag, last_modified FROM import_media_cache WHERE dedupe_key = $1",
-        )
-        .bind(&dedupe_key)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten();
-        if let Some((stored_url, _, _)) = cached
-            && !stored_url.is_empty()
-        {
-            imported_urls.push(stored_url);
-            continue;
         }
         let referer = url::Url::parse(&url).ok().and_then(|u| {
             u.host_str().map(|host| format!("https://{host}/"))
@@ -1846,7 +2170,70 @@ async fn run_ai_seo_rewrite_job(state: &AppState, job: AiSeoRewriteJob) {
 }
 
 static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static MEDIA_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+static AI_SEO_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+
 pub async fn run(s: AppState) {
+    // Decoupled bounded channels prevent slow Stage 2 (AVIF media) or Stage 3 (LLM SEO)
+    // tasks from head-of-line stalling fast Stage 1 draft creation.
+    let (media_tx, mut media_rx) = tokio::sync::mpsc::channel::<MediaIngestJob>(128);
+    let media_state = s.clone();
+    tokio::spawn(async move {
+        while let Some(job) = media_rx.recv().await {
+            if let Ok(permit) = MEDIA_SEM.acquire().await {
+                let st = media_state.clone();
+                tokio::spawn(async move {
+                    let _guard = permit;
+                    ingest_module_media(&st, job).await;
+                });
+            }
+        }
+    });
+
+    let (seo_tx, mut seo_rx) = tokio::sync::mpsc::channel::<AiSeoRewriteJob>(128);
+    let seo_state = s.clone();
+    tokio::spawn(async move {
+        while let Some(seo_job) = seo_rx.recv().await {
+            if let Ok(permit) = AI_SEO_SEM.acquire().await {
+                let st = seo_state.clone();
+                tokio::spawn(async move {
+                    let _guard = permit;
+                    let row_id = seo_job.row_id;
+                    let seller_id = seo_job.seller_id;
+                    let batch = seo_job.batch;
+                    let title = seo_job.title.clone();
+                    let module_id = seo_job.module_id;
+                    if tokio::time::timeout(
+                        Duration::from_secs(45),
+                        run_ai_seo_rewrite_job(&st, seo_job),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        tracing::warn!(row_id = %row_id, "AI SEO rewrite timed out after 45s");
+                        let _ = sqlx::query(
+                            "UPDATE import_rows SET ai_seo_status = 'failed' WHERE id = $1 AND ai_seo_status = 'queued'",
+                        )
+                        .bind(row_id)
+                        .execute(&st.db)
+                        .await;
+                        broadcast_import_snapshot(
+                            &st,
+                            seller_id,
+                            batch,
+                            &title,
+                            "saved",
+                            Some(module_id),
+                            "",
+                            true,
+                        )
+                        .await;
+                    }
+                });
+            }
+        }
+    });
+
     loop {
         let delay = match s.priority.run(next_with_media(&s.db)).await {
             Ok((Some(tick), maybe_job, maybe_seo_job)) => {
@@ -1862,12 +2249,22 @@ pub async fn run(s: AppState) {
                 )
                 .await;
                 if let Some(job) = maybe_job {
-                    ingest_module_media(&s, job).await;
+                    if let Err(tokio::sync::mpsc::error::TrySendError::Full(job)) = media_tx.try_send(job) {
+                        let tx = media_tx.clone();
+                        tokio::spawn(async move {
+                            let _ = tx.send(job).await;
+                        });
+                    }
                 }
                 if let Some(seo_job) = maybe_seo_job {
-                    run_ai_seo_rewrite_job(&s, seo_job).await;
+                    if let Err(tokio::sync::mpsc::error::TrySendError::Full(seo_job)) = seo_tx.try_send(seo_job) {
+                        let tx = seo_tx.clone();
+                        tokio::spawn(async move {
+                            let _ = tx.send(seo_job).await;
+                        });
+                    }
                 }
-                tokio::time::sleep(Duration::from_millis(150)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
                 continue;
             }
             Ok((None, _, _)) => 30,
@@ -1891,9 +2288,20 @@ async fn has_similar_title(
     title: &str,
 ) -> Result<bool, AppError> {
     use futures_util::TryStreamExt;
+    // Matches functional index idx_modules_seller_lower_title (seller_id, lower(btrim(title))).
+    let exact: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM modules WHERE seller_id = $1 AND lower(btrim(title)) = lower(btrim($2)))",
+    )
+    .bind(seller)
+    .bind(title.trim())
+    .fetch_one(&mut **tx)
+    .await?;
+    if exact {
+        return Ok(true);
+    }
     let score = super::live_catalog::title_matcher(title);
     let mut titles = sqlx::query_scalar::<_, String>(
-        "SELECT title FROM modules WHERE seller_id=$1 ORDER BY id DESC",
+        "SELECT title FROM modules WHERE seller_id=$1 ORDER BY id DESC LIMIT 300",
     )
     .bind(seller)
     .fetch(&mut **tx);

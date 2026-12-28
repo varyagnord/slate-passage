@@ -65,12 +65,21 @@
     bookmarkletCopy = get('[data-bookmarklet-copy]'),
     browserJsonInput = get('[data-browser-json]'),
     browserJsonApply = get('[data-browser-json-apply]'),
-    browserStatus = get('[data-browser-status]');
+    browserStatus = get('[data-browser-status]'),
+    submitBar = get('[data-submit-bar]'),
+    emptyReadiness = get('[data-empty-readiness]'),
+    verifiedBar = get('[data-verified-bar]'),
+    verifiedEmpty = get('[data-verified-empty]'),
+    switchFilesBtn = get('[data-switch-files]'),
+    tabPlatformCount = get('#tr-tab-platform-count'),
+    stepItems = [...box.querySelectorAll('[data-step-item]')];
   let rows = [],
     ownModules = [],
     historyRows = [],
     historyFilter = 'all',
     hadActiveQueue = false,
+    verifiedSourceCount = 0,
+    streamedPreviewCount = 0,
     lastValidationMsg = '',
     scanTimer = null,
     scanAbort = null,
@@ -79,6 +88,33 @@
     busy = false,
     timer,
     tick = 0;
+  const transferBc = typeof BroadcastChannel === 'function' ? new BroadcastChannel('miro-transfer') : null;
+  const broadcastTransferSync = (reason) => {
+    try { transferBc?.postMessage({ type: 'sync', reason }); } catch {}
+  };
+  const syncStudioState = () => {
+    const hasRows = rows.length > 0;
+    if (submitBar) submitBar.hidden = !hasRows;
+    if (emptyReadiness) emptyReadiness.hidden = hasRows || streamedPreviewCount > 0;
+    if (verifiedBar) verifiedBar.hidden = verifiedSourceCount === 0;
+    if (verifiedEmpty) verifiedEmpty.hidden = verifiedSourceCount > 0;
+    if (tabPlatformCount) {
+      tabPlatformCount.textContent = String(verifiedSourceCount);
+      tabPlatformCount.hidden = verifiedSourceCount === 0;
+    }
+    if (stepItems.length) {
+      const activeStep = hadActiveQueue ? 3 : hasRows ? 2 : 1;
+      for (const item of stepItems) {
+        const n = Number(item.dataset.stepItem || 0);
+        item.dataset.stepState =
+          n < activeStep || (n === 1 && verifiedSourceCount > 0 && activeStep > 1)
+            ? 'done'
+            : n === activeStep
+              ? 'active'
+              : 'pending';
+      }
+    }
+  };
   const isBoxOpen = () => box.tagName !== 'DETAILS' || box.open;
   const tabBtns = [...box.querySelectorAll('[data-transfer-tab]')];
   const tabPanels = [...box.querySelectorAll('[data-transfer-panel]')];
@@ -111,7 +147,11 @@
       activateTab(tabBtns[nextIdx].dataset.transferTab, true);
     });
   }
+  if (switchFilesBtn) {
+    switchFilesBtn.addEventListener('click', () => activateTab('files', true));
+  }
   box.hidden = false;
+  syncStudioState();
 
   const setToneMsg = (node, msg, tone = '') => {
     if (!node) return;
@@ -794,6 +834,7 @@
       lastValidationMsg = '';
       setStatus(rows.length ? 'Готово к созданию черновиков: ' + selected.length + ' шт.' : '', 'success');
     }
+    syncStudioState();
   }
   box.addEventListener('change', update);
   const applyRowFilter = () => {
@@ -1079,6 +1120,7 @@
     ++revision;
     rows = [];
     ownModules = [];
+    streamedPreviewCount = 0;
     if (filterInput) filterInput.value = '';
     list.replaceChildren();
     rights.checked = false;
@@ -1399,6 +1441,23 @@
           streamState.ok = 0;
           streamState.errors = 0;
           renderScanTick();
+        } else if (evName === 'card') {
+          if (payload?.title && list) {
+            if (streamedPreviewCount === 0 && rows.length === 0) {
+              list.replaceChildren();
+            }
+            streamedPreviewCount += 1;
+            const li = el('li', '', 'tr-stream-row');
+            const titleEl = el('strong', String(payload.title));
+            const metaParts = [];
+            if (payload.price) metaParts.push(String(payload.price) + ' ₽');
+            if (payload.images_count) metaParts.push('фото: ' + Number(payload.images_count));
+            if (payload.via === 'cache' || payload.via === 'cache_304') metaParts.push('из кэша');
+            const metaEl = el('span', metaParts.join(' · ') || 'загружено', 'tr-stream-meta');
+            li.append(titleEl, metaEl);
+            list.append(li);
+            syncStudioState();
+          }
         } else if (evName === 'card_progress') {
           streamState.waitSecs = 0;
           streamState.phase = 'cards';
@@ -2678,7 +2737,12 @@
       const old = source.value,
         claims = get('[data-claims]');
       claims.replaceChildren();
-      source.length = 1;
+      const verifiedList = data.sources.filter((x) => x.phase === 'verified');
+      verifiedSourceCount = verifiedList.length;
+      source.length = 0;
+      if (verifiedList.length > 1) {
+        source.add(new Option('Выберите подтверждённый профиль…', ''));
+      }
       for (const s of data.sources) {
         if (s.phase === 'verified') {
           const opt = new Option(formatSourceOptionLabel(s.address), s.id);
@@ -2686,17 +2750,30 @@
           opt.title = s.address;
           source.add(opt);
         }
-        const li = el(
-          'li',
-          s.address +
-            ' · ' +
-            {
-              pending: 'На проверке',
-              verified: 'Подтверждён',
-              revoked: 'Отозван',
-            }[s.phase],
-          'wrap-anywhere',
+        const li = el('li', '', 'tr-claim-item wrap-anywhere');
+        li.dataset.phase = s.phase;
+        li.dataset.sourceId = s.id;
+        const head = el('div', '', 'tr-claim-head');
+        head.append(
+          el('span', s.address, 'tr-claim-url wrap-anywhere'),
+          (() => {
+            const st = el(
+              'span',
+              s.phase === 'verified'
+                ? 'Подтверждён'
+                : s.phase === 'pending'
+                  ? s.proved
+                    ? 'Код проверен · на модерации'
+                    : 'На проверке'
+                  : 'Отозван',
+              'tr-claim-state',
+            );
+            st.dataset.phase = s.phase;
+            return st;
+          })(),
         );
+        li.append(head);
+        const actionsRow = el('div', '', 'tr-claim-actions');
         if (s.phase === 'pending' && sourceKindLabel(s.address)) {
           if (s.proved)
             li.append(
@@ -2719,6 +2796,7 @@
                       ? 'Первую строку описания любого вашего расширения на внешней странице автора (список filter_member)'
                       : 'Профиль автора → «О себе» (если внешняя площадка временно ограничивает доступ, используйте .ocmod.zip или Консьержа)';
               const copyBtn = btn('Скопировать код', () => {});
+              copyBtn.className = 'tr-text-btn';
               copyBtn.onclick = () => copyTextWithFallback(codeText, copyBtn, 'Скопировать код');
               li.append(
                 el(
@@ -2729,49 +2807,63 @@
                   'text-xs text-(--muted)',
                 ),
                 el('code', codeText, 'font-mono text-xs bg-white border border-(--border) rounded px-2 py-1'),
-                copyBtn,
               );
+              actionsRow.append(copyBtn);
             }
-            li.append(
-              btn(
-                s.token ? 'Проверить код' : 'Получить код для профиля',
-                async () => {
-                  try {
-                    const r = await fetch('/seller/imports/proof', {
-                      method: 'POST',
-                      redirect: 'error',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ id: s.id, issue: !s.token }),
-                    });
-                    if (!r.ok) {
-                      setClaimStatus(
-                        await readError(
-                          r,
-                          'Проверка не завершена. Проверьте код и повторите через минуту.',
-                        ),
-                        'error',
-                      );
-                    } else {
-                      setClaimStatus(
-                        s.token
-                          ? 'Код подтверждён! Заявка отправлена администратору.'
-                          : 'Код создан — скопируйте его и вставьте в профиль.',
-                        'success',
-                      );
-                    }
-                  } catch {
+            const proofBtn = btn(
+              s.token ? 'Проверить код' : 'Получить код для профиля',
+              async () => {
+                try {
+                  const r = await fetch('/seller/imports/proof', {
+                    method: 'POST',
+                    redirect: 'error',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: s.id, issue: !s.token }),
+                  });
+                  if (!r.ok) {
                     setClaimStatus(
-                      'Проверка не завершена. Проверьте код и повторите через минуту.',
+                      await readError(
+                        r,
+                        'Проверка не завершена. Проверьте код и повторите через минуту.',
+                      ),
                       'error',
                     );
+                  } else {
+                    setClaimStatus(
+                      s.token
+                        ? 'Код подтверждён! Заявка отправлена администратору.'
+                        : 'Код создан — скопируйте его и вставьте в профиль.',
+                      'success',
+                    );
+                    broadcastTransferSync('proof');
                   }
-                  await refresh();
-                },
-              ),
+                } catch {
+                  setClaimStatus(
+                    'Проверка не завершена. Проверьте код и повторите через минуту.',
+                    'error',
+                  );
+                }
+                await refresh();
+              },
             );
+            proofBtn.className = 'tr-text-btn';
+            actionsRow.append(proofBtn);
           }
         }
-        if (s.phase !== 'revoked') {
+        if (s.phase === 'revoked') {
+          if (s.reason) {
+            li.append(el('p', 'Причина: ' + s.reason, 'tr-claim-reason'));
+          }
+          const reclaimBtn = btn('Подать повторно', () => {
+            send({ action: 'claim', address: s.address });
+          });
+          reclaimBtn.className = 'tr-text-btn';
+          const dismissBtn = btn('Скрыть', () => {
+            send({ action: 'dismiss', id: s.id });
+          });
+          dismissBtn.className = 'tr-text-btn tr-text-btn--muted';
+          actionsRow.append(reclaimBtn, dismissBtn);
+        } else {
           let armed = false;
           const revokeBtn = btn('Отозвать', () => {
             if (!armed) {
@@ -2785,19 +2877,23 @@
             }
             send({ action: 'revoke', id: s.id });
           });
-          li.append(revokeBtn);
+          revokeBtn.className = 'tr-text-btn tr-text-btn--muted';
+          actionsRow.append(revokeBtn);
         }
+        if (actionsRow.childNodes.length) li.append(actionsRow);
         claims.append(li);
       }
-      if (old) {
+      if (old && [...source.options].some((o) => o.value === old)) {
         source.value = old;
-        if (!source.value) {
-          clear();
-          status.textContent = 'Проверьте источник.';
-          update();
-        }
+      } else if (verifiedList.length === 1) {
+        source.value = verifiedList[0].id;
+      } else if (old) {
+        clear();
+        status.textContent = 'Проверьте источник.';
+        update();
       }
       showLive();
+      syncStudioState();
       historyRows = Array.isArray(data.rows) ? data.rows : [];
       if (vcsModulePick) {
         const prevPick = vcsModulePick.value;
@@ -3029,6 +3125,12 @@
           if (addressInput) addressInput.value = '';
           setClaimStatus('Профиль добавлен — нажмите «Получить код для профиля» ниже.', 'success');
         }
+        broadcastTransferSync('claim');
+      } else if (body.action === 'dismiss') {
+        setClaimStatus('Отозванная заявка скрыта.', 'info');
+        broadcastTransferSync('dismiss');
+      } else if (body.action === 'revoke') {
+        broadcastTransferSync('revoke');
       }
       setStatus('Запрос обработан.', 'success');
       await refresh();
@@ -3380,7 +3482,32 @@
     };
   }
   if (conciergeBox) conciergeBox.ontoggle = () => { if (conciergeBox.open) refreshConcierge(); };
-  if (vcsBox) vcsBox.ontoggle = () => { if (vcsBox.open) refreshVcs(); };
+
+  document.addEventListener('miro:import-source-ws', (ev) => {
+    if (!isBoxOpen()) return;
+    const detail = ev?.detail;
+    if (detail?.phase === 'verified' && detail?.address) {
+      setClaimStatus('Профиль ' + detail.address + ' подтверждён — можно начинать сканирование.', 'success');
+    } else if (detail?.phase === 'revoked' && detail?.address) {
+      setClaimStatus(
+        'Заявка ' + detail.address + ' отозвана' + (detail.reason ? ': ' + detail.reason : '.'),
+        'warn',
+      );
+    }
+    refresh({ skipHistoryDom: true });
+  });
+
+  document.addEventListener('miro:vcs-sync-ws', () => {
+    if (isBoxOpen() && typeof refreshVcs === 'function') refreshVcs();
+  });
+
+  if (transferBc) {
+    transferBc.onmessage = (ev) => {
+      if (ev?.data?.type === 'sync' && isBoxOpen() && !document.hidden) {
+        refresh({ skipHistoryDom: true });
+      }
+    };
+  }
 
   document.addEventListener('miro:import-ws', (ev) => {
     const p = ev?.detail;
@@ -3399,6 +3526,9 @@
       if (Number(p.media_total || 0) > 0) {
         detailParts.push('AVIF: ' + Number(p.media_imported || 0) + '/' + Number(p.media_total || 0));
       }
+      if (Number(p.ai_seo_total || 0) > 0) {
+        detailParts.push('ИИ-SEO: ' + Number(p.ai_seo_done || 0) + '/' + Number(p.ai_seo_total || 0));
+      }
       if (etaStr) detailParts.push('осталось ' + etaStr);
       updateTracker({
         stage: 'processing',
@@ -3416,12 +3546,15 @@
           Number(p.media_total || 0) > 0
             ? 'AVIF галерея: ' + Number(p.media_imported || 0) + ' / ' + Number(p.media_total || 0)
             : 'AVIF галерея: без фото',
-          Number(p.warnings || 0) > 0
-            ? 'С предупреждениями: ' + Number(p.warnings || 0)
-            : 'Без предупреждений',
+          Number(p.ai_seo_total || 0) > 0
+            ? 'ИИ-SEO: ' + Number(p.ai_seo_done || 0) + ' / ' + Number(p.ai_seo_total || 0)
+            : Number(p.warnings || 0) > 0
+              ? 'С предупреждениями: ' + Number(p.warnings || 0)
+              : 'Без предупреждений',
         ],
         cancelBatch: p.batch || '',
       });
+      syncStudioState();
     }
     watchQueue();
     scheduleHistoryMorph();
@@ -3463,6 +3596,7 @@
           warningsCount > 0 ? 'Предупреждений: ' + warningsCount : 'Ошибок: 0',
         ],
       });
+      syncStudioState();
       if (refreshHistoryFragment()) {
         refresh({ skipHistoryDom: true });
       } else {
@@ -3484,19 +3618,21 @@
     if (document.hidden) clearTimeout(timer);
     else if (isBoxOpen()) refresh();
   });
-  box.ontoggle = () => {
-    if (isBoxOpen()) refresh();
-    else {
-      ++tick;
-      clearTimeout(timer);
-      if (scanAbort) {
-        scanAbort.abort();
-        scanAbort = null;
+  if (box.tagName === 'DETAILS') {
+    box.ontoggle = () => {
+      if (isBoxOpen()) refresh();
+      else {
+        ++tick;
+        clearTimeout(timer);
+        if (scanAbort) {
+          scanAbort.abort();
+          scanAbort = null;
+        }
       }
-    }
-  };
+    };
+  }
   window.addEventListener('hashchange', () => {
-    if (location.hash === '#transfer') box.open = true;
+    if (location.hash === '#transfer' && box.tagName === 'DETAILS') box.open = true;
   });
   if (box.tagName !== 'DETAILS') {
     refresh();

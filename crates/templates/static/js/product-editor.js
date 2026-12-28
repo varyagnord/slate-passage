@@ -202,7 +202,8 @@
     const pop = e.target.closest('.pe-more,.pe-help');
     if (e.key === 'Escape' && pop) { pop.open = false; pop.querySelector('summary').focus(); }
   });
-  get('.pe-extra').hidden = get('[data-extra-sections]').hidden;
+  const sections = get('[data-extra-sections]');
+  sections.closest('details').hidden = sections.hidden;
   const wide = matchMedia('(min-width:851px)');
   preview.open = wide.matches;
   wide.addEventListener('change', e => { preview.open = e.matches; });

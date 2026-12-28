@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, OnceLock, RwLock, atomic::{AtomicU64, Ordering}},
     time::Duration,
 };
 
@@ -13,10 +13,32 @@ pub const LIVE_BUS_CHANNEL: &str = "miro_live_events";
 const LIVE_BUS_MAX_PAYLOAD_BYTES: usize = 7_500;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct LiveBusEnvelope {
-    origin: Uuid,
-    user_id: Uuid,
-    event: UserLiveEvent,
+#[serde(untagged)]
+enum LiveBusEnvelope {
+    Scoped(LiveBusScopedEnvelope),
+    LegacyUser {
+        origin: Uuid,
+        user_id: Uuid,
+        event: UserLiveEvent,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+enum LiveBusScopedEnvelope {
+    User {
+        origin: Uuid,
+        user_id: Uuid,
+        event: UserLiveEvent,
+    },
+    Storefront {
+        origin: Uuid,
+        event: StorefrontEvent,
+    },
+    OssCurator {
+        origin: Uuid,
+        event: OssCuratorEvent,
+    },
 }
 
 /// Heartbeat interval kept well below Caddy's 2-minute idle timeout.
@@ -50,6 +72,9 @@ pub enum ThreadEvent {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UserLiveEvent {
     FavoritesChanged,
+    CartSync {
+        slugs: Vec<String>,
+    },
     UnreadSync {
         dm_unread: i64,
         forum_unread: i64,
@@ -84,6 +109,10 @@ pub enum UserLiveEvent {
         last_phase: String,
         last_module: Option<String>,
         last_notice: String,
+        #[serde(default)]
+        ai_seo_done: i64,
+        #[serde(default)]
+        ai_seo_total: i64,
     },
     ImportFinished {
         batch: String,
@@ -92,6 +121,57 @@ pub enum UserLiveEvent {
         cancelled: i64,
         warnings: i64,
         media_imported: i64,
+    },
+    ImportSourceUpdated {
+        id: String,
+        address: String,
+        phase: String,
+        proved: bool,
+        reason: String,
+    },
+    VcsSyncUpdated {
+        module_id: String,
+        repo_slug: String,
+        tag: String,
+        scan_status: String,
+        docs_synced: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StorefrontEvent {
+    ModulePublished {
+        slug: String,
+        title: String,
+    },
+    CatalogUpdated {
+        epoch: u64,
+    },
+}
+
+/// Pre-serialized broadcast item for zero per-subscriber JSON encoding + `Last-Event-ID` support.
+#[derive(Clone, Debug)]
+pub struct StorefrontBroadcast {
+    pub seq: u64,
+    pub payload: Arc<str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OssCuratorEvent {
+    AutopilotCycleFinished {
+        outcome: String,
+        topic: String,
+        candidates_scanned: i32,
+    },
+    DraftUpdated {
+        id: String,
+        status: String,
+    },
+    ClaimUpdated {
+        id: String,
+        status: String,
     },
 }
 
@@ -304,6 +384,9 @@ type RoomMap<T> = RwLock<HashMap<Uuid, broadcast::Sender<T>>>;
 pub struct ChatHub {
     community: broadcast::Sender<CommunityEvent>,
     exchange_feed: broadcast::Sender<ExchangeFeedEvent>,
+    storefront: broadcast::Sender<StorefrontBroadcast>,
+    storefront_seq: AtomicU64,
+    oss_curator_admin: broadcast::Sender<Arc<str>>,
     autopublish: broadcast::Sender<AutopublishEvent>,
     video_admin: broadcast::Sender<VideoGatewayEvent>,
     editorial_admin: broadcast::Sender<EditorialEvent>,
@@ -328,6 +411,8 @@ impl ChatHub {
         let cap = max_connections.clamp(64, 20_000);
         let (community, _) = broadcast::channel(COMMUNITY_CHANNEL_CAPACITY);
         let (exchange_feed, _) = broadcast::channel(EXCHANGE_FEED_CAPACITY);
+        let (storefront, _) = broadcast::channel(EXCHANGE_FEED_CAPACITY);
+        let (oss_curator_admin, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
         let (autopublish, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
         let (video_admin, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
         let (editorial_admin, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
@@ -337,6 +422,9 @@ impl ChatHub {
         Self {
             community,
             exchange_feed,
+            storefront,
+            storefront_seq: AtomicU64::new(0),
+            oss_curator_admin,
             autopublish,
             video_admin,
             editorial_admin,
@@ -587,30 +675,66 @@ impl ChatHub {
         });
     }
 
+    fn send_pg_bus(&self, envelope: &LiveBusScopedEnvelope) {
+        if let Some(tx) = self.pg_live_tx.get()
+            && let Ok(json) = serde_json::to_string(envelope)
+            && json.len() <= LIVE_BUS_MAX_PAYLOAD_BYTES
+        {
+            let _ = tx.try_send(json);
+        }
+    }
+
+    fn emit_storefront_local(&self, event: &StorefrontEvent) {
+        let seq = self.storefront_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let payload: Arc<str> = Arc::from(
+            serde_json::to_string(event).unwrap_or_else(|_| "{}".to_owned()),
+        );
+        let _ = self.storefront.send(StorefrontBroadcast { seq, payload });
+    }
+
+    fn emit_oss_curator_local(&self, event: &OssCuratorEvent) {
+        let payload: Arc<str> = Arc::from(
+            serde_json::to_string(event).unwrap_or_else(|_| "{}".to_owned()),
+        );
+        let _ = self.oss_curator_admin.send(payload);
+    }
+
     pub fn apply_remote_live_event(&self, payload: &str) -> bool {
         let Ok(env) = serde_json::from_str::<LiveBusEnvelope>(payload) else {
             return false;
         };
-        if env.origin == self.instance_id {
-            return false;
+        match env {
+            LiveBusEnvelope::LegacyUser { origin, user_id, event }
+            | LiveBusEnvelope::Scoped(LiveBusScopedEnvelope::User { origin, user_id, event }) => {
+                if origin == self.instance_id {
+                    return false;
+                }
+                Self::publish_map(&self.user_live, user_id, event);
+                true
+            }
+            LiveBusEnvelope::Scoped(LiveBusScopedEnvelope::Storefront { origin, event }) => {
+                if origin == self.instance_id {
+                    return false;
+                }
+                self.emit_storefront_local(&event);
+                true
+            }
+            LiveBusEnvelope::Scoped(LiveBusScopedEnvelope::OssCurator { origin, event }) => {
+                if origin == self.instance_id {
+                    return false;
+                }
+                self.emit_oss_curator_local(&event);
+                true
+            }
         }
-        Self::publish_map(&self.user_live, env.user_id, env.event);
-        true
     }
 
     pub fn publish_user_live(&self, user_id: Uuid, event: UserLiveEvent) {
-        if let Some(tx) = self.pg_live_tx.get() {
-            let envelope = LiveBusEnvelope {
-                origin: self.instance_id,
-                user_id,
-                event: event.clone(),
-            };
-            if let Ok(json) = serde_json::to_string(&envelope)
-                && json.len() <= LIVE_BUS_MAX_PAYLOAD_BYTES
-            {
-                let _ = tx.try_send(json);
-            }
-        }
+        self.send_pg_bus(&LiveBusScopedEnvelope::User {
+            origin: self.instance_id,
+            user_id,
+            event: event.clone(),
+        });
         Self::publish_map(&self.user_live, user_id, event);
     }
 
@@ -627,6 +751,34 @@ impl ChatHub {
 
     pub fn subscribe_exchange_feed(&self) -> broadcast::Receiver<ExchangeFeedEvent> {
         self.exchange_feed.subscribe()
+    }
+
+    pub fn subscribe_storefront(&self) -> broadcast::Receiver<StorefrontBroadcast> {
+        self.storefront.subscribe()
+    }
+
+    pub fn current_storefront_seq(&self) -> u64 {
+        self.storefront_seq.load(Ordering::Acquire)
+    }
+
+    pub fn publish_storefront(&self, event: StorefrontEvent) {
+        self.send_pg_bus(&LiveBusScopedEnvelope::Storefront {
+            origin: self.instance_id,
+            event: event.clone(),
+        });
+        self.emit_storefront_local(&event);
+    }
+
+    pub fn subscribe_oss_curator(&self) -> broadcast::Receiver<Arc<str>> {
+        self.oss_curator_admin.subscribe()
+    }
+
+    pub fn publish_oss_curator(&self, event: OssCuratorEvent) {
+        self.send_pg_bus(&LiveBusScopedEnvelope::OssCurator {
+            origin: self.instance_id,
+            event: event.clone(),
+        });
+        self.emit_oss_curator_local(&event);
     }
 
     pub fn publish_exchange_feed(&self, event: ExchangeFeedEvent) {

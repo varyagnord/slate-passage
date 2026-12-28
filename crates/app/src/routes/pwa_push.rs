@@ -812,7 +812,7 @@ fn oob_unread_badges_html(unread_count: i64) -> String {
         unread_count.max(0).to_string()
     };
     format!(
-        r#"<span id="bell-unread-badge" hx-swap-oob="outerHTML" data-live-counter="inbox" class="live-counter-badge"{hidden_attr}>{label}</span><span id="notif-history-unread" hx-swap-oob="innerHTML">{unread_count}</span>"#
+        r##"<hx-partial hx-target="#bell-unread-badge" hx-swap="outerMorph"><span id="bell-unread-badge" data-live-counter="inbox" class="live-counter-badge"{hidden_attr}>{label}</span></hx-partial><hx-partial hx-target="#notif-history-unread" hx-swap="textContent">{unread_count}</hx-partial>"##
     )
 }
 

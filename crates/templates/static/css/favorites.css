@@ -33,12 +33,16 @@
 }
 .fav-cover {
   position: absolute;
-  inset-block-start: 12px;
-  inset-inline-end: 12px;
+  inset-block-start: 10px;
+  inset-inline-end: 10px;
   z-index: 12;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
-  background: #fffffff2;
-  box-shadow: 0 2px 9px #10285822;
+  background: rgb(255 255 255 / 0.88);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgb(18 18 18 / 0.08);
+  box-shadow: 0 4px 12px -4px rgb(18 18 18 / 0.16);
 }
 .fav-head span {
   position: absolute;

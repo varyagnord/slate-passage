@@ -2,13 +2,42 @@
 {% block title %}Комплекты модулей — Мир OpenCart{% endblock %}
 {% block content %}
 <main class="max-w-5xl mx-auto px-4 py-10 space-y-6">
-  <div class="flex flex-wrap items-baseline justify-between gap-3">
-    <div>
-      <h1 class="text-2xl font-bold tracking-tight text-(--ink)">Готовые комплекты модулей</h1>
-      <p class="mt-1 text-sm text-(--muted)">Проверенные наборы для запуска и роста магазина со скидкой 15–50%.</p>
+  <section class="section-editorial-banner b2b-hero-banner">
+    <div class="section-editorial-copy">
+      <p class="section-editorial-kicker">B2B · ООО и ИП · ЭДО и закрывающие документы</p>
+      <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-(--ink)">Готовые комплекты модулей для магазинов и студий</h1>
+      <p class="mt-2 max-w-2xl text-sm text-(--ink-secondary)">Выберите набор для магазина. Состав и размер скидки указаны в каждой подборке.</p>
+      <div class="mt-4 flex flex-wrap items-center gap-3">
+        <a href="/catalog" class="primary-button min-h-10 text-sm whitespace-nowrap" hx-preload="mousedown">Весь каталог →</a>
+        <a href="/exchange/new" class="text-sm font-medium text-(--accent) hover:underline whitespace-nowrap" hx-preload="mousedown">Запросить подбор под проект</a>
+      </div>
     </div>
-    <a href="/catalog" class="text-sm font-medium text-(--accent) hover:underline whitespace-nowrap" hx-preload="mousedown">Весь каталог →</a>
-  </div>
+    <div class="section-editorial-media" aria-hidden="true">
+      <img src="{{ "/static/brand/b2b-hero-enterprise.webp"|asset }}" alt="" width="1280" height="720" loading="eager" decoding="async" />
+    </div>
+  </section>
+  <section class="b2b-visual-grid" aria-label="Условия для бизнеса и студий">
+    <article class="b2b-visual-card">
+      <img src="{{ "/static/brand/b2b-invoice-edo.webp"|asset }}" alt="Счёт для ООО и ИП, УПД в ЭДО" width="640" height="480" loading="lazy" decoding="async" />
+      <h2>Счёт ООО/ИП и УПД в ЭДО</h2>
+      <p>Перед заказом согласуйте способ обмена документами.</p>
+    </article>
+    <article class="b2b-visual-card">
+      <img src="{{ "/static/brand/b2b-red-sandbox.webp"|asset }}" alt="Проверка на стенде RED и установка под ключ" width="640" height="480" loading="lazy" decoding="async" />
+      <h2>Стенд RED и установка под ключ</h2>
+      <p>Предварительный тест OCMOD и PHP без правок ядра перед установкой на боевую витрину.</p>
+    </article>
+    <article class="b2b-visual-card">
+      <img src="{{ "/static/brand/b2b-agency-bundles.webp"|asset }}" alt="Комплекты и партнёрка для веб-студий" width="640" height="480" loading="lazy" decoding="async" />
+      <h2>Комплекты для студий</h2>
+      <p>Единая скидка на наборы под клиентские проекты и прозрачный кабинет лицензий.</p>
+    </article>
+    <article class="b2b-visual-card">
+      <img src="{{ "/static/brand/b2b-code-watermark.webp"|asset }}" alt="4-слойная маркировка архивов" width="640" height="480" loading="lazy" decoding="async" />
+      <h2>Защита кода и прозрачность</h2>
+      <p>Индивидуальная 4-слойная маркировка релизов и открытая история обновлений.</p>
+    </article>
+  </section>
   {% if bundles.is_empty() %}
     <div class="rounded-xl border border-(--line) bg-white p-6 flex flex-wrap items-center justify-between gap-3">
       <p class="text-sm text-(--muted)">Скоро здесь появятся тематические комплекты модулей.</p>

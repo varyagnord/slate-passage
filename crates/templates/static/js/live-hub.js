@@ -144,17 +144,77 @@
     list.prepend(row);
   }
 
+  const tabId = `tab-${Math.random().toString(36).slice(2, 10)}`;
+  const scope = document.body?.dataset.liveScope || (document.body?.dataset.userSignedIn ? tabId : 'public');
+  let liveBus = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      liveBus = new BroadcastChannel('miro-live-bus:' + scope);
+    }
+  } catch {}
+  const canElectLeader = Boolean(
+    liveBus && typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function',
+  );
+
   let liveWs = null;
   let liveTimer = null;
   let liveBackoff = 1500;
+  let wsLeaderRelease = null;
+  let wsLeaderClaiming = false;
+  let isWsLeader = !canElectLeader;
   window.__miroLiveWsOpen = false;
 
-  function emitLiveWsState(open) {
+  function emitLiveWsState(open, relay = true) {
     window.__miroLiveWsOpen = open;
     document.dispatchEvent(new CustomEvent('miro:live-ws-state', { detail: { open } }));
+    if (relay && liveBus && isWsLeader) {
+      try {
+        liveBus.postMessage({ kind: 'ws_state', origin: tabId, open });
+      } catch {}
+    }
   }
 
-  function connectUserLive() {
+  function dispatchUserLiveFrame(frame) {
+    if (!frame || typeof frame.type !== 'string') return;
+    if (frame.type === 'cart_sync' && Array.isArray(frame.slugs)) {
+      document.dispatchEvent(new CustomEvent('miro:cart-sync', { detail: { slugs: frame.slugs } }));
+      return;
+    }
+    if (frame.type === 'favorites_changed') {
+      document.dispatchEvent(new Event('miro:favorites'));
+      return;
+    }
+    if (frame.type === 'unread_sync') {
+      updateCounters(frame);
+      document.dispatchEvent(new CustomEvent('miro:unread-sync', { detail: frame }));
+      if (document.querySelector('[data-notif-bell][open]') && document.getElementById('notif-bell-body') && typeof window.htmx?.ajax === 'function') {
+        window.htmx.ajax('GET', '/api/v1/notifications/panel', {
+          target: '#notif-bell-body',
+          swap: 'innerHTML',
+        });
+      }
+    } else if (frame.type === 'toast_notice') {
+      showToast(frame.title || 'Новое событие', frame.kind || 'info', frame.href || '');
+    } else if (frame.type === 'inbox_bump') {
+      handleInboxBump(frame);
+      document.dispatchEvent(new Event('miro:inbox'));
+    } else if (frame.type === 'import_progress') {
+      stopImportPoll();
+      renderImportBanner(Number(frame.queued || 0) > 0 ? frame : null);
+      document.dispatchEvent(new CustomEvent('miro:import-ws', { detail: frame }));
+    } else if (frame.type === 'import_finished') {
+      stopImportPoll();
+      lastImportActive = false;
+      renderImportBanner(null);
+      document.dispatchEvent(new CustomEvent('miro:import-ws-done', { detail: frame }));
+    } else if (frame.type === 'import_source_updated') {
+      document.dispatchEvent(new CustomEvent('miro:import-source-ws', { detail: frame }));
+    } else if (frame.type === 'vcs_sync_updated') {
+      document.dispatchEvent(new CustomEvent('miro:vcs-sync-ws', { detail: frame }));
+    }
+  }
+
+  function openUserLiveSocket() {
     if (document.body?.dataset.userSignedIn !== '1' || typeof WebSocket !== 'function' || document.hidden) {
       return;
     }
@@ -172,7 +232,6 @@
     sock.onopen = () => {
       if (liveWs !== sock) return;
       liveBackoff = 1500;
-      // Reconcile progress missed between sockets. Share an in-flight initial GET.
       emitLiveWsState(true);
       if (importPollTimer !== null) clearTimeout(importPollTimer);
       importPollTimer = null;
@@ -183,38 +242,18 @@
       let frame;
       try { frame = JSON.parse(event.data); } catch { return; }
       if (!frame || typeof frame.type !== 'string') return;
-      if (frame.type === 'favorites_changed') { document.dispatchEvent(new Event('miro:favorites')); return; }
-      if (frame.type === 'unread_sync') {
-        updateCounters(frame);
-        document.dispatchEvent(new CustomEvent('miro:unread-sync', { detail: frame }));
-        if (document.querySelector('[data-notif-bell][open]') && document.getElementById('notif-bell-body') && typeof window.htmx?.ajax === 'function') {
-          window.htmx.ajax('GET', '/api/v1/notifications/panel', {
-            target: '#notif-bell-body',
-            swap: 'innerHTML',
-          });
-        }
-      } else if (frame.type === 'toast_notice') {
-        showToast(frame.title || 'Новое событие', frame.kind || 'info', frame.href || '');
-      } else if (frame.type === 'inbox_bump') {
-        handleInboxBump(frame);
-        document.dispatchEvent(new Event('miro:inbox'));
-      } else if (frame.type === 'import_progress') {
-        stopImportPoll();
-        renderImportBanner(Number(frame.queued || 0) > 0 ? frame : null);
-        document.dispatchEvent(new CustomEvent('miro:import-ws', { detail: frame }));
-      } else if (frame.type === 'import_finished') {
-        stopImportPoll();
-        // Backend sends a dedicated ToastNotice alongside import_finished, so suppress duplicate banner toast
-        lastImportActive = false;
-        renderImportBanner(null);
-        document.dispatchEvent(new CustomEvent('miro:import-ws-done', { detail: frame }));
+      if (liveBus && isWsLeader) {
+        try {
+          liveBus.postMessage({ kind: 'ws_frame', origin: tabId, frame });
+        } catch {}
       }
+      dispatchUserLiveFrame(frame);
     };
     sock.onclose = () => {
       if (liveWs !== sock) return;
       liveWs = null;
       emitLiveWsState(false);
-      if (document.hidden) return;
+      if (document.hidden || !isWsLeader) return;
       if (lastImportActive || (() => { try { return sessionStorage.getItem('miro_import_active') === '1'; } catch { return false; } })()) {
         pollImportBanner();
       }
@@ -222,10 +261,188 @@
       liveBackoff = Math.min(20000, liveBackoff * 2);
       liveTimer = window.setTimeout(() => {
         liveTimer = null;
-        connectUserLive();
+        if (isWsLeader) openUserLiveSocket();
       }, delay);
     };
   }
+
+  function releaseWsLeadership() {
+    if (wsLeaderRelease) {
+      const done = wsLeaderRelease;
+      wsLeaderRelease = null;
+      done();
+    }
+    wsLeaderClaiming = false;
+    if (canElectLeader) isWsLeader = false;
+  }
+
+  function connectUserLive() {
+    if (document.body?.dataset.userSignedIn !== '1' || typeof WebSocket !== 'function' || document.hidden) {
+      return;
+    }
+    if (!canElectLeader) {
+      isWsLeader = true;
+      openUserLiveSocket();
+      return;
+    }
+    if (isWsLeader) {
+      openUserLiveSocket();
+      return;
+    }
+    if (wsLeaderClaiming) return;
+    wsLeaderClaiming = true;
+    navigator.locks.request('miro-live-ws-leader:' + scope, () => new Promise((resolve) => {
+      wsLeaderClaiming = false;
+      if (document.hidden || document.body?.dataset.userSignedIn !== '1') {
+        resolve();
+        return;
+      }
+      isWsLeader = true;
+      wsLeaderRelease = resolve;
+      openUserLiveSocket();
+    })).catch(() => {
+      wsLeaderClaiming = false;
+    });
+  }
+
+  // Storefront SSE stream (/sse/storefront) with multi-tab Web Locks leader election
+  let storefrontSse = null;
+  let sseLeaderRelease = null;
+  let sseLeaderClaiming = false;
+  let isSseLeader = !canElectLeader;
+  const liveBanner = document.getElementById('storefront-live-banner');
+
+  function showStorefrontLiveBanner() {
+    if (liveBanner) liveBanner.hidden = false;
+  }
+
+  function closeStorefrontSse() {
+    if (storefrontSse) {
+      try { storefrontSse.close(); } catch {}
+      storefrontSse = null;
+    }
+    if (sseLeaderRelease) {
+      const done = sseLeaderRelease;
+      sseLeaderRelease = null;
+      done();
+    }
+    sseLeaderClaiming = false;
+    if (canElectLeader) isSseLeader = false;
+  }
+
+  function openStorefrontSseStream() {
+    if (!liveBanner || document.hidden || storefrontSse || typeof EventSource === 'undefined') return;
+    try {
+      storefrontSse = new EventSource('/sse/storefront');
+      storefrontSse.addEventListener('catalog_update', () => {
+        showStorefrontLiveBanner();
+        if (liveBus && isSseLeader) {
+          try {
+            liveBus.postMessage({ kind: 'storefront_update', origin: tabId });
+          } catch {}
+        }
+      });
+      storefrontSse.onerror = () => {
+        if (document.hidden) closeStorefrontSse();
+      };
+    } catch {}
+  }
+
+  function connectStorefrontSse() {
+    if (!liveBanner || document.hidden || typeof EventSource === 'undefined') return;
+    if (!canElectLeader) {
+      isSseLeader = true;
+      openStorefrontSseStream();
+      return;
+    }
+    if (isSseLeader) {
+      openStorefrontSseStream();
+      return;
+    }
+    if (sseLeaderClaiming) return;
+    sseLeaderClaiming = true;
+    navigator.locks.request('miro-storefront-sse-leader:' + scope, () => new Promise((resolve) => {
+      sseLeaderClaiming = false;
+      if (document.hidden || !liveBanner) {
+        resolve();
+        return;
+      }
+      isSseLeader = true;
+      sseLeaderRelease = resolve;
+      openStorefrontSseStream();
+    })).catch(() => {
+      sseLeaderClaiming = false;
+    });
+  }
+
+  // Admin OSS Curator live SSE stream (/admin/oss-curator/stream)
+  let ossCuratorSse = null;
+  function closeOssCuratorSse() {
+    if (ossCuratorSse) {
+      try { ossCuratorSse.close(); } catch {}
+      ossCuratorSse = null;
+    }
+  }
+  function connectOssCuratorSse() {
+    const root = document.querySelector('[data-oss-curator-sse]');
+    if (!root || document.hidden || ossCuratorSse || typeof EventSource === 'undefined') return;
+    const url = root.getAttribute('data-oss-curator-sse');
+    if (!url) return;
+    try {
+      ossCuratorSse = new EventSource(url);
+      ossCuratorSse.addEventListener('oss_update', (ev) => {
+        let data = null;
+        try { data = JSON.parse(ev.data); } catch {}
+        if (!data || typeof data.type !== 'string') return;
+        document.dispatchEvent(new CustomEvent('miro:oss-curator-sse', { detail: data }));
+        if (data.type === 'autopilot_cycle_finished') {
+          showToast(
+            `Автопилот OSS: ${data.outcome || 'завершён'}${data.topic ? ` (${data.topic})` : ''}`,
+            data.outcome === 'draft_ready' ? 'success' : 'info',
+            '/admin/oss-curator',
+          );
+        } else if (data.type === 'draft_updated') {
+          showToast(`Черновик OSS обновлён: ${data.title || data.id} → ${data.status}`, 'info');
+        } else if (data.type === 'claim_updated') {
+          showToast(`Заявка «Я автор» обработана (${data.status})`, 'info');
+        }
+      });
+      ossCuratorSse.onerror = () => {
+        if (document.hidden) closeOssCuratorSse();
+      };
+    } catch {}
+  }
+
+  if (liveBus) {
+    liveBus.onmessage = (ev) => {
+      const msg = ev && ev.data;
+      if (!msg || msg.origin === tabId) return;
+      if (msg.kind === 'ws_frame' && msg.frame) {
+        dispatchUserLiveFrame(msg.frame);
+      } else if (msg.kind === 'ws_state') {
+        emitLiveWsState(Boolean(msg.open), false);
+      } else if (msg.kind === 'storefront_update') {
+        showStorefrontLiveBanner();
+      }
+    };
+  }
+
+  document.addEventListener('click', (ev) => {
+    const tab = ev.target?.closest?.('[data-shelf-tab]');
+    if (!tab) return;
+    const nav = tab.closest('[data-shelf-nav]');
+    if (!nav) return;
+    for (const item of nav.querySelectorAll('[data-shelf-tab]')) {
+      item.setAttribute('aria-current', item === tab ? 'true' : 'false');
+    }
+  });
+
+  document.addEventListener('htmx:after:swap', (ev) => {
+    const target = ev.target;
+    if (target && target.id === 'newest-shelf-cards' && liveBanner) {
+      liveBanner.hidden = true;
+    }
+  });
 
   function closeUserLive() {
     if (liveTimer !== null) {
@@ -238,7 +455,8 @@
       old.onopen = old.onmessage = old.onclose = old.onerror = null;
       try { old.close(1000); } catch {}
     }
-    if (window.__miroLiveWsOpen) emitLiveWsState(false);
+    if (window.__miroLiveWsOpen && isWsLeader) emitLiveWsState(false);
+    releaseWsLeadership();
   }
 
   // Live order status WS on cloud_order.html (#order-card[data-order-ws-id])
@@ -403,7 +621,7 @@
     if (importRequest) return;
     stopImportPoll();
     const banner = document.querySelector('[data-import-live-banner]');
-    // When on /seller/modules/new, draft-import.js drives miro:import-progress directly
+    // On /seller/transfer, SSR + draft-import.js + WS drive progress directly.
     if (!banner || document.hidden || document.querySelector('#transfer[data-batch]')) return;
     const controller = new AbortController();
     importRequest = controller;
@@ -435,6 +653,16 @@
       }
     } finally {
       if (controller === importRequest) importRequest = null;
+    }
+  }
+
+  function maybePollImportBannerOnBoot() {
+    const banner = document.querySelector('[data-import-live-banner]');
+    if (!banner || document.querySelector('#transfer[data-batch]')) return;
+    let hintedActive = false;
+    try { hintedActive = sessionStorage.getItem('miro_import_active') === '1'; } catch {}
+    if (hintedActive) {
+      pollImportBanner();
     }
   }
 
@@ -480,28 +708,38 @@
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       closeUserLive();
+      closeStorefrontSse();
+      closeOssCuratorSse();
       closeOrderWs();
       stopImportPoll();
     } else {
       connectUserLive();
+      connectStorefrontSse();
+      connectOssCuratorSse();
       connectOrderWs();
-      pollImportBanner();
+      maybePollImportBannerOnBoot();
     }
   });
   window.addEventListener('online', () => {
     if (!document.hidden) {
       connectUserLive();
+      connectStorefrontSse();
+      connectOssCuratorSse();
       connectOrderWs();
-      pollImportBanner();
+      maybePollImportBannerOnBoot();
     }
   });
   window.addEventListener('pagehide', () => {
     closeUserLive();
+    closeStorefrontSse();
+    closeOssCuratorSse();
     closeOrderWs();
     stopImportPoll();
   });
 
   connectUserLive();
+  connectStorefrontSse();
+  connectOssCuratorSse();
   connectOrderWs();
-  pollImportBanner();
+  maybePollImportBannerOnBoot();
 })();

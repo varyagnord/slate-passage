@@ -1,13 +1,13 @@
 use axum::{
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Redirect, Response, Sse, sse::{Event, KeepAlive}},
 };
 use miropencart_templates::{
     AuthorDetailTemplate, AuthorModuleView, AuthorProfileModule, AuthorView, AuthorsTemplate,
     CatalogResultsBlockTemplate, CatalogSectionResultsBlockTemplate, CatalogSectionTemplate,
-    HomeTemplate, HubLink, IntegrationHubTemplate, Kopecks, ModuleCardView, ModuleDetailTemplate,
-    ModuleGalleryImage, ReviewView, VideoView, VolumeDiscountView, asset_url,
+    HomeShelfPartialTemplate, HomeTemplate, HubLink, NewestMorePartialTemplate, IntegrationHubTemplate, Kopecks, ModuleCardView, ModuleDetailTemplate,
+    ModuleGalleryImage, OssOriginView, ReviewView, VideoView, VolumeDiscountView, asset_url,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -171,10 +171,50 @@ pub(super) fn fallback_search_description(
     joined.chars().take(180).collect()
 }
 
+fn storefront_home_etag(state: &AppState, lang: &str) -> String {
+    static BOOT: std::sync::LazyLock<Uuid> = std::sync::LazyLock::new(Uuid::now_v7);
+    let boot=&*BOOT;
+    let minute=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()/60;
+    format!(
+        "W/\"home-{boot}-{minute}-{}-{}-{}-{}-{}-{}\"",
+        lang,
+        state.cache.catalog_epoch(),
+        state.cache.forum_epoch(),
+        state.cache.content_epoch(),
+        state.cache.locale_epoch(),
+        state.cache.layout_epoch(),
+    )
+}
+
+fn etag_matches(if_none_match: &str, current: &str) -> bool {
+    let target = current.strip_prefix("W/").unwrap_or(current).trim();
+    if_none_match.split(',').any(|raw| {
+        let tag = raw.trim();
+        tag == "*" || tag.strip_prefix("W/").unwrap_or(tag).trim() == target
+    })
+}
+
 pub async fn home(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
-) -> Result<impl IntoResponse, AppError> {
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let is_anonymous = !headers.contains_key(header::COOKIE) && !headers.contains_key(header::AUTHORIZATION)
+        && !headers.contains_key("hx-request");
+    let etag = storefront_home_etag(&state, &lang);
+    if is_anonymous
+        && let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok())
+        && etag_matches(inm, &etag)
+    {
+        return Ok((
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag),
+                (header::VARY, "Accept-Language, HX-Request, Cookie".to_owned()),
+            ],
+        )
+            .into_response());
+    }
     let blocks = super::presentation::CURRENT.with(|layout| layout.blocks("home"));
     let show_featured = blocks.iter().any(|block| block.id == "featured");
     let show_newest = blocks.iter().any(|block| block.id == "newest");
@@ -216,13 +256,14 @@ pub async fn home(
                     },
                     async {
                         if show_newest {
-                            load_module_cards(&st_cards, None, None, 6, None, &lang_cards, None).await
+                            load_module_cards(&st_cards, None, None, 12, None, &lang_cards, None).await
                         } else {
                             Ok(vec![])
                         }
                     },
                 )?;
                 newest_modules.retain(|item| !featured_modules.iter().any(|featured| featured.slug == item.slug));
+                newest_modules.truncate(6);
                 Ok((featured_modules, newest_modules))
             },
         ),
@@ -249,7 +290,7 @@ pub async fn home(
         _ => false,
     }).map(|block| block.id.clone()).unwrap_or_default();
     let hub_links = virtual_hub_links(&lang, None);
-    Ok(HtmlTemplate(HomeTemplate {
+    let html = HtmlTemplate(HomeTemplate {
         first_images,
         lang,
         is_catalog: false,
@@ -267,7 +308,16 @@ pub async fn home(
         hub_links,
         collection_json: String::new(),
         demand_topic_suggestion: String::new(),
-    }))
+    });
+    let mut response = html.into_response();
+    if is_anonymous && let Ok(val) = etag.parse() {
+        response.headers_mut().insert(header::ETAG, val);
+    }
+    response.headers_mut().append(
+        header::VARY,
+        header::HeaderValue::from_static("Accept-Language, HX-Request, Cookie"),
+    );
+    Ok(response)
 }
 
 async fn load_home_editorial(
@@ -530,7 +580,7 @@ pub async fn section(
             |_| 256,
             move || async move {
                 let details: Option<(Uuid, String, String)> = sqlx::query_as(
-                    "SELECT c.id,coalesce(t.title,c.name_ru),coalesce(t.summary,c.description)
+                    "SELECT c.id,coalesce(t.title,c.translations->>$2,c.name_ru),coalesce(t.summary,c.description)
                      FROM categories c LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/catalog/'||c.slug AND t.lang=$2
                      WHERE c.slug=$1 AND c.published",
                 )
@@ -601,7 +651,7 @@ pub async fn section(
     let content_lang = crate::i18n::PAGE.try_with(|page| page.original_language.clone()).unwrap_or_default();
     let content_lang = if content_lang.is_empty() { &lang } else { &content_lang };
     let mut items = load_module_cards(&state,None,None,25,Some(&filters),content_lang,None).await?;
-    if items.is_empty() {return Err(AppError::NotFound);}
+    if items.is_empty() && (page != 1 || slug != "themes") {return Err(AppError::NotFound);}
     let next = (items.len()>24).then(||page_path(page+1));
     items.truncate(24);
     let previous = (page>1).then(||page_path(page-1));
@@ -779,6 +829,8 @@ pub async fn integration_hub(
 
 #[derive(Clone, sqlx::FromRow)]
 struct ModuleDetailRow {
+    has_origin:bool,
+    listing:sqlx::types::Json<(String,String,String,String,String)>,
     specs:sqlx::types::Json<Vec<(String,String)>>,
     pub photo:String,
     archived: bool,
@@ -853,7 +905,7 @@ pub async fn module_detail(
         |row| row.as_ref().map_or(128, |m| (m.description_html.len() + m.changelog_md.len() + 2048).min(u32::MAX as usize) as u32),
         move || async move {
             let mut row: Option<ModuleDetailRow> = sqlx::query_as(
-                "SELECT m.status='archived' AS archived,m.id, coalesce(t.title,m.title) AS title, coalesce(t.summary,m.short_summary) AS short_summary,
+                "SELECT EXISTS(SELECT FROM module_oss_origins WHERE module_id=m.id) AS has_origin,jsonb_build_array(m.listing_kind,coalesce(m.demo_storefront_url,''),coalesce(m.demo_admin_url,''),coalesce(m.pagespeed_mobile::text,''),coalesce(m.pagespeed_desktop::text,'')) AS listing,m.status='archived' AS archived,m.id, coalesce(t.title,m.title) AS title, coalesce(t.summary,m.short_summary) AS short_summary,
                         coalesce(t.body_html,m.description_html) AS description_html, m.changelog_md,
                         coalesce(lp.blocked,ARRAY[]::bytea[]) AS blocked_links,
                         coalesce(copy.body_html,'') AS translated_history, coalesce(copy.fields,'{}') AS translated_copy,m.source_lang,
@@ -1501,6 +1553,51 @@ pub async fn module_detail(
         .into_iter()
         .map(|(cms, php, _)| format!("OpenCart {cms} · PHP {php}"))
         .collect();
+    let oss_origin: Option<OssOriginView> = if module.is_free && module.has_origin {
+        sqlx::query_as::<_, (String, String, String, String, String, String, bool, i16)>(
+            "SELECT m.origin_kind, o.spdx_license, o.upstream_provider, o.upstream_repo_url,
+                    o.upstream_author, o.upstream_commit_sha, o.license_file_present,
+                    o.red_lab_screenshots_count
+             FROM module_oss_origins o
+             JOIN modules m ON m.id = o.module_id
+             JOIN release_candidates rc ON rc.id=o.tested_candidate AND rc.version=m.current_version AND rc.state='published' WHERE o.module_id = $1 AND EXISTS(SELECT FROM current_lab_evidence WHERE module_id=m.id)",
+        )
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .map(
+            |(
+                origin_kind,
+                spdx_license,
+                upstream_provider,
+                upstream_repo_url,
+                upstream_author,
+                upstream_commit_sha,
+                license_file_present,
+                red_lab_screenshots_count,
+            )| {
+                let upstream_repo_display = upstream_repo_url
+                    .trim_start_matches("https://")
+                    .to_owned();
+                OssOriginView {
+                    origin_kind,
+                    spdx_license,
+                    upstream_provider,
+                    upstream_repo_url,
+                    upstream_repo_display,
+                    upstream_author,
+                    upstream_commit_sha,
+                    license_file_present,
+                    red_lab_screenshots_count,
+
+                }
+            },
+        )
+    } else {
+        None
+    };
     let template = HtmlTemplate(ModuleDetailTemplate {
         seller_response_label,
         subscription_plans,
@@ -1581,6 +1678,7 @@ pub async fn module_detail(
         lab_badge_tier,
         lab_badge_label,
         lab_verified_matrix,
+        oss_origin, listing:module.listing.0,
     });
     let mut response = template.into_response();
     let speculative = ["sec-purpose", "purpose"].iter().any(|key| {
@@ -2503,4 +2601,174 @@ cover.and_then(|path| {
                 (!name.contains('/') && !name.is_empty()).then(|| asset.to_owned())
             })
     })
+}
+
+
+#[derive(Deserialize, Default)]
+pub struct HomeShelfQuery {
+    pub hub: Option<String>,
+}
+
+pub async fn home_shelf_partial(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Query(input): Query<HomeShelfQuery>,
+) -> Result<Response, AppError> {
+    let hub = input.hub.as_deref().unwrap_or("all").trim();
+    let mut filters = CatalogQuery::default();
+    let (featured_flag, active_hub) = match hub {
+        "opencart-4" => {
+            filters.builds_any = Some(vec!["oc40".into(), "oc41".into()]);
+            (None, "opencart-4")
+        }
+        "ocstore-3" => {
+            filters.builds_any = Some(vec!["ocstore30".into()]);
+            (None, "ocstore-3")
+        }
+        "opencart-3" => {
+            filters.builds_any = Some(vec!["oc30".into()]);
+            (None, "opencart-3")
+        }
+        "opencart-2-3" => {
+            filters.builds_any = Some(vec!["oc23".into(), "ocstore23".into(), "ocpro23".into()]);
+            (None, "opencart-2-3")
+        }
+        "free" => {
+            filters.free_only = Some(true);
+            (None, "free")
+        }
+        _ => (Some(true), "all"),
+    };
+    let modules = load_module_cards(
+        &state,
+        featured_flag,
+        None,
+        6,
+        if active_hub == "all" { None } else { Some(&filters) },
+        &lang,
+        None,
+    )
+    .await?;
+    let mut response = HtmlTemplate(HomeShelfPartialTemplate {
+        lang,
+        active_hub: active_hub.to_owned(),
+        modules,
+    })
+    .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("public, max-age=15, stale-while-revalidate=60"),
+    );
+    response.headers_mut().append(
+        header::VARY,
+        header::HeaderValue::from_static("Accept-Language, HX-Request, Cookie"),
+    );
+    Ok(response)
+}
+
+#[derive(Deserialize, Default)]
+pub struct HomeNewestQuery {
+    pub limit: Option<i64>,
+}
+
+pub async fn home_newest_partial(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Query(input): Query<HomeNewestQuery>,
+) -> Result<Response, AppError> {
+    let limit = input.limit.unwrap_or(6).clamp(6, 18);
+    let (featured_modules, mut newest_modules) = tokio::try_join!(
+        load_module_cards(&state, Some(true), None, 6, None, &lang, None),
+        load_module_cards(&state, None, None, limit + 7, None, &lang, None),
+    )?;
+    newest_modules.retain(|item| !featured_modules.iter().any(|f| f.slug == item.slug));
+    let has_more = (newest_modules.len() as i64) > limit && limit < 18;
+    newest_modules.truncate(limit as usize);
+    let mut response = HtmlTemplate(NewestMorePartialTemplate {
+        lang,
+        modules: newest_modules,
+        has_more,
+        next_limit: (limit + 6).min(18),
+    })
+    .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("public, max-age=15, stale-while-revalidate=60"),
+    );
+    response.headers_mut().append(
+        header::VARY,
+        header::HeaderValue::from_static("Accept-Language, HX-Request, Cookie"),
+    );
+    Ok(response)
+}
+
+pub async fn storefront_sse(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(permit) = state.chat_hub.acquire_slot() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let rx = state.chat_hub.subscribe_storefront();
+    let current_seq = state.chat_hub.current_storefront_seq();
+    let client_last_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    let catchup = if client_last_id.is_some_and(|last| last > 0 && last < current_seq) {
+        let payload = serde_json::json!({
+            "type": "catalog_updated",
+            "epoch": state.cache.catalog_epoch(),
+        })
+        .to_string();
+        Some((current_seq, payload))
+    } else {
+        None
+    };
+
+    let stream = futures_util::stream::unfold(
+        (rx, permit, catchup),
+        |(mut rx, permit, mut catchup)| async move {
+            if let Some((seq, payload)) = catchup.take() {
+                let sse_ev = Event::default()
+                    .id(seq.to_string())
+                    .event("catalog_update")
+                    .retry(std::time::Duration::from_secs(3))
+                    .data(payload);
+                return Some((
+                    Ok::<Event, std::convert::Infallible>(sse_ev),
+                    (rx, permit, None),
+                ));
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(item) => {
+                        let sse_ev = Event::default()
+                            .id(item.seq.to_string())
+                            .event("catalog_update")
+                            .retry(std::time::Duration::from_secs(3))
+                            .data(item.payload.as_ref());
+                        return Some((
+                            Ok::<Event, std::convert::Infallible>(sse_ev),
+                            (rx, permit, None),
+                        ));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+    let mut response = Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25)))
+        .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-cache, no-store"),
+    );
+    response.headers_mut().insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        header::HeaderValue::from_static("no"),
+    );
+    response
 }

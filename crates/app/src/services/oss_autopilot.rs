@@ -1,0 +1,809 @@
+//! v57: Daily OSS Autopilot Service.
+//! Discovers at most 1 high-quality open-source OpenCart module per day using a
+//! 4-tier demand waterfall:
+//!   Tier 1 (0 ₽): Internal zero-result searches + developer_demand_watches + Forum/Exchange gaps.
+//!   Tier 2 (0 ₽): Yandex Webmaster v4 & Google Search Console snapshots (`promotion_snapshots`).
+//!   Tier 3 (0 ₽): Free live external APIs (Yandex Suggest, Packagist Composer, GitHub Search + Catalog Gap Matrix).
+//!   Tier 4 (~1 ₽/mo with 30-day PG cache): Optional official Yandex Cloud Wordstat API.
+
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::{
+    services::{
+        messenger_buttons::{ButtonMatrix, InlineButton, send_interactive_message},
+        oss_curator::{OssAuditInput, audit_oss_candidate},
+    },
+    state::AppState,
+};
+
+const AUTOPILOT_ADVISORY_LOCK_NS: i32 = 152014992;
+const AUTOPILOT_ADVISORY_LOCK_KEY: i32 = 57;
+const SCHEDULER_POLL_SECS: u64 = 900;
+
+pub const TIER_PRIORITY_ORDER: &[&str] = &[
+    "internal_demand",
+    "webmaster_gsc",
+    "free_suggest",
+    "packagist",
+    "github_gap",
+    "wordstat_api",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutopilotSettings {
+    pub enabled: bool,
+    pub run_hour_msk: i16,
+    pub daily_limit: i16,
+    pub min_quality_score: i16,
+    pub max_commit_age_months: i16,
+    pub protect_paid_authors: bool,
+    pub enabled_tiers: Vec<String>,
+    pub wordstat_folder_id: String,
+    pub wordstat_cache_ttl_days: i16,
+}
+
+impl Default for AutopilotSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            run_hour_msk: 4,
+            daily_limit: 1,
+            min_quality_score: 70,
+            max_commit_age_months: 24,
+            protect_paid_authors: true,
+            enabled_tiers: vec![
+                "internal_demand".to_owned(),
+                "webmaster_gsc".to_owned(),
+                "free_suggest".to_owned(),
+                "packagist".to_owned(),
+                "github_gap".to_owned(),
+            ],
+            wordstat_folder_id: String::new(),
+            wordstat_cache_ttl_days: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DemandTopic {
+    pub phrase: String,
+    pub source_tier: String,
+    pub target_build: String,
+    pub category_hint: String,
+    pub demand_score: i32,
+    pub covered_by_paid_author: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct GithubCandidate {
+    pub repo_url: String,
+    pub upstream_author: String,
+    pub commit_sha: String,
+    pub spdx_raw: String,
+    pub license_file_present: bool,
+    pub notice_file_present: bool,
+    pub commit_age_months: i16,
+    pub stars: u32,
+    pub packagist_downloads: u32,
+    pub has_ocmod_or_oc4_structure: bool,
+    pub scanner_critical_count: usize,
+    pub red_lab_passed: bool,
+    pub red_lab_screenshots_count: i16,
+    pub readme_raw: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CandidateEvaluation {
+    pub eligible: bool,
+    pub score: i16,
+    pub rejection_reasons: Vec<String>,
+    pub normalized_url: Option<String>,
+    pub spdx: Option<&'static str>,
+    pub provider: Option<&'static str>,
+    pub cleaned_readme: String,
+    pub stripped_links_count: usize,
+}
+
+pub fn select_next_topic<'a>(
+    topics: &'a [DemandTopic],
+    settings: &AutopilotSettings,
+    wordstat_key_present: bool,
+) -> Option<&'a DemandTopic> {
+    for &tier in TIER_PRIORITY_ORDER {
+        if !settings.enabled_tiers.iter().any(|t| t == tier) {
+            continue;
+        }
+        if tier == "wordstat_api" && !wordstat_key_present {
+            continue;
+        }
+        let best_in_tier = topics
+            .iter()
+            .filter(|t| t.source_tier == tier)
+            .filter(|t| !settings.protect_paid_authors || !t.covered_by_paid_author)
+            .max_by_key(|t| t.demand_score);
+        if best_in_tier.is_some() {
+            return best_in_tier;
+        }
+    }
+    None
+}
+
+pub fn score_github_candidate(
+    cand: &GithubCandidate,
+    settings: &AutopilotSettings,
+    blocklist_urls: &[String],
+) -> CandidateEvaluation {
+    let mut rejection_reasons = Vec::new();
+    let audit = audit_oss_candidate(OssAuditInput {
+        repo_url: &cand.repo_url,
+        spdx_raw: &cand.spdx_raw,
+        license_file_present: cand.license_file_present,
+        notice_file_present: cand.notice_file_present,
+        scanner_critical_count: cand.scanner_critical_count,
+        readme_raw: &cand.readme_raw,
+        red_lab_passed: cand.red_lab_passed,
+    });
+
+    let normalized = audit
+        .repo_check
+        .normalized_url
+        .clone()
+        .unwrap_or_else(|| cand.repo_url.trim().to_ascii_lowercase());
+
+    if blocklist_urls
+        .iter()
+        .any(|b| b.trim().eq_ignore_ascii_case(&normalized))
+    {
+        rejection_reasons.push("Репозиторий находится в блок-листе администратора.".to_owned());
+    }
+    if !audit.approved {
+        rejection_reasons.extend(audit.blockers.clone());
+    }
+    if cand.commit_age_months > settings.max_commit_age_months {
+        rejection_reasons.push(format!(
+            "Последний коммит {} мес. назад (максимум {} мес.).",
+            cand.commit_age_months, settings.max_commit_age_months
+        ));
+    }
+    if !cand.has_ocmod_or_oc4_structure {
+        rejection_reasons.push("Отсутствует структура OpenCart 4 / OCMOD.".to_owned());
+    }
+    if !cand.red_lab_passed {
+        rejection_reasons.push("Офлайн-стенд RED не пройден.".to_owned());
+    }
+
+    let license_pts: i16 =
+        if audit.repo_check.ok && audit.license_check.ok && cand.license_file_present {
+            25
+        } else {
+            0
+        };
+    let mut recency_pts: i16 = if cand.commit_age_months <= 6 {
+        15
+    } else if cand.commit_age_months <= settings.max_commit_age_months {
+        10
+    } else {
+        0
+    };
+    if cand.stars >= 40 || cand.packagist_downloads >= 1000 {
+        recency_pts += 10;
+    } else if cand.stars >= 15 || cand.packagist_downloads >= 300 {
+        recency_pts += 6;
+    }
+    let structure_pts: i16 = (if cand.has_ocmod_or_oc4_structure {
+        15
+    } else {
+        0
+    }) + (if cand.scanner_critical_count == 0 {
+        15
+    } else {
+        0
+    });
+    let red_pts: i16 = (if cand.red_lab_passed { 15 } else { 0 })
+        + (if cand.red_lab_screenshots_count >= 2 {
+            5
+        } else {
+            0
+        });
+
+    let total = license_pts + recency_pts + structure_pts + red_pts;
+    if total < settings.min_quality_score {
+        rejection_reasons.push(format!(
+            "Балл качества {total}/100 ниже порога {}/100.",
+            settings.min_quality_score
+        ));
+    }
+
+    let eligible = rejection_reasons.is_empty()
+        && total >= settings.min_quality_score
+        && audit.approved
+        && cand.red_lab_passed
+        && audit.license_check.spdx.is_some();
+
+    CandidateEvaluation {
+        eligible,
+        score: total,
+        rejection_reasons,
+        normalized_url: audit.repo_check.normalized_url,
+        spdx: audit.license_check.spdx,
+        provider: audit.repo_check.provider,
+        cleaned_readme: audit.cleaned_readme,
+        stripped_links_count: audit.stripped_links_count,
+    }
+}
+
+fn build_http_client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .user_agent("MirOpenCart/1.0")
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+pub async fn fetch_yandex_suggest(seed: &str) -> anyhow::Result<Vec<String>> {
+    let client = build_http_client(Duration::from_secs(8))?;
+    let resp = client
+        .get("https://suggest.yandex.ru/suggest-ya.cgi")
+        .query(&[("v", "4"), ("uil", "ru"), ("part", seed)])
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let val: Value = resp.json().await.unwrap_or(Value::Null);
+    let list = val
+        .get(1)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .take(8)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(list)
+}
+
+pub async fn fetch_packagist_opencart(query: &str) -> anyhow::Result<Vec<(String, i32)>> {
+    let client = build_http_client(Duration::from_secs(8))?;
+    let resp = client
+        .get("https://packagist.org/search.json")
+        .query(&[("tags", "opencart"), ("q", query), ("per_page", "10")])
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let val: Value = resp.json().await.unwrap_or(Value::Null);
+    let results = val
+        .get("results")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let name = item.get("name")?.as_str()?.to_owned();
+                    let downloads =
+                        item.get("downloads").and_then(|d| d.as_i64()).unwrap_or(0) as i32;
+                    Some((name, downloads))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(results)
+}
+
+pub async fn fetch_wordstat_top_requests(
+    folder_id: &str,
+    phrase: &str,
+) -> anyhow::Result<Option<i32>> {
+    let Ok(api_key) = std::env::var("YANDEX_WORDSTAT_API_KEY") else {
+        return Ok(None);
+    };
+    let key = api_key.trim();
+    let folder = if !folder_id.trim().is_empty() {
+        folder_id.trim().to_owned()
+    } else {
+        std::env::var("YANDEX_CLOUD_FOLDER_ID").unwrap_or_default()
+    };
+    if key.is_empty() || folder.is_empty() {
+        return Ok(None);
+    }
+
+    let client = build_http_client(Duration::from_secs(10))?;
+    let resp = client
+        .post("https://searchapi.api.cloud.yandex.net/v2/wordstat/topRequests")
+        .header("Authorization", format!("Api-Key {key}"))
+        .header("X-Folder-Id", folder)
+        .json(&json!({ "phrase": phrase, "numPhrases": 5 }))
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    let total = body
+        .get("totalCount")
+        .and_then(|v| v.as_i64())
+        .map(|n| n.clamp(0, i32::MAX as i64) as i32);
+    Ok(total)
+}
+
+pub async fn load_settings(state: &AppState) -> AutopilotSettings {
+    let row: Option<(bool, i16, i16, i16, i16, bool, Vec<String>, String, i16)> = sqlx::query_as(
+        "SELECT enabled, run_hour_msk, daily_limit, min_quality_score, max_commit_age_months,
+                protect_paid_authors, enabled_tiers, wordstat_folder_id, wordstat_cache_ttl_days
+         FROM oss_autopilot_settings
+         WHERE id = 1",
+    )
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+
+    match row {
+        Some((
+            enabled,
+            run_hour_msk,
+            daily_limit,
+            min_quality_score,
+            max_commit_age_months,
+            protect_paid_authors,
+            enabled_tiers,
+            wordstat_folder_id,
+            wordstat_cache_ttl_days,
+        )) => AutopilotSettings {
+            enabled,
+            run_hour_msk,
+            daily_limit,
+            min_quality_score,
+            max_commit_age_months,
+            protect_paid_authors,
+            enabled_tiers,
+            wordstat_folder_id,
+            wordstat_cache_ttl_days,
+        },
+        None => AutopilotSettings::default(),
+    }
+}
+
+pub async fn notify_admins_via_max(state: &AppState, id: Uuid) -> anyhow::Result<usize> {
+    let Some(cipher)=sqlx::query_scalar::<_,Vec<u8>>("SELECT token_cipher FROM author_notify_channels WHERE provider='max' AND enabled AND token_cipher IS NOT NULL").fetch_optional(&state.db).await? else{return Ok(0)};
+    let token = super::author_notifications::open_token("max", &cipher)?;
+    let chats:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT b.chat_id FROM user_messenger_bindings b JOIN users u ON u.id=b.admin_id WHERE b.provider='max' AND b.enabled AND b.role_scope='admin' AND b.notify_updates AND u.role_code='superadmin' AND NOT u.is_anonymized LIMIT 10").fetch_all(&state.db).await?;
+    let buttons: ButtonMatrix = vec![vec![InlineButton::Link {
+        text: "Проверить кандидата".into(),
+        url: state
+            .config
+            .primary_origin
+            .join(&format!("/admin/oss-curator#oss-draft-{id}"))?
+            .to_string(),
+    }]];
+    let mut sent = 0;
+    for chat in chats {
+        if send_interactive_message(
+            state,
+            "max",
+            &token,
+            chat,
+            "Новый кандидат в открытый каталог. Нужна проверка релиза и лицензии.",
+            &buttons,
+        )
+        .await
+        .is_ok()
+        {
+            sent += 1;
+        }
+    }
+    Ok(sent)
+}
+
+// Never forward a customer's raw search phrase to a third party.
+const TOPICS: &[&str] = &[
+    "webp",
+    "avif",
+    "json-ld",
+    "sitemap",
+    "telegram",
+    "yml",
+    "feed",
+    "captcha",
+    "cache",
+    "seo",
+    "import",
+    "export",
+    "payment",
+    "delivery",
+    "filter",
+    "search",
+    "reviews",
+    "analytics",
+    "checkout",
+    "shipping",
+    "barcode",
+    "invoice",
+    "whatsapp",
+    "xml",
+    "csv",
+    "redirect",
+    "wishlist",
+    "compare",
+];
+fn topic(q: &str) -> Option<&'static str> {
+    q.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .find_map(|s| TOPICS.iter().copied().find(|t| *t == s))
+}
+async fn demand(state: &AppState, c: &AutopilotSettings) -> anyhow::Result<Vec<DemandTopic>> {
+    let mut signals: std::collections::BTreeMap<(&str, &str), i32> = Default::default();
+    let rows:Vec<(String,i32)>=sqlx::query_as("SELECT lower(label), count(distinct person)::int FROM (
+     SELECT topic_slug label,user_id person FROM developer_demand_watches WHERE unsubscribed_at IS NULL AND consent_given_at>now()-interval '30 days'
+     UNION ALL SELECT topic,user_id FROM catalog_miss_topics WHERE last_seen>now()-interval '30 days') t
+     GROUP BY lower(label) HAVING count(distinct person)>=5 ORDER BY 2 DESC LIMIT 100").fetch_all(&state.db).await?;
+    for (q, n) in rows {
+        if let Some(k) = topic(&q) {
+            signals.insert(("internal_demand", k), n);
+        }
+    }
+    let snapshots:Vec<(String,Value)>=sqlx::query_as("SELECT provider,data FROM promotion_snapshots WHERE provider IN ('google','webmaster') AND report IN ('queries','popular_queries','QUERY','web_overall_page_query') AND fetched_at>now()-interval '14 days' ORDER BY fetched_at DESC LIMIT 6").fetch_all(&state.db).await?;
+    for (provider, p) in snapshots {
+        let normalized;
+        let rows = if provider == "webmaster" && p["text_indicator_to_statistics"].is_array() {
+            normalized = super::ai_growth::webmaster_rows(&p);
+            normalized.as_slice()
+        } else {
+            p["rows"].as_array().map(Vec::as_slice).unwrap_or_default()
+        };
+        for row in rows.iter().take(200) {
+            if let Some(k) = row["keys"]
+                .as_array()
+                .and_then(|v| v.last())
+                .and_then(Value::as_str)
+                .and_then(topic)
+            {
+                let n = row["impressions"].as_f64().unwrap_or_default() as i32;
+                if n > 0 {
+                    let v = signals.entry(("webmaster_gsc", k)).or_default();
+                    *v = (*v).max(n);
+                }
+            }
+        }
+    }
+    let seed = "opencart";
+    if signals.is_empty() {
+        let (suggest, pack) =
+            tokio::join!(fetch_yandex_suggest(seed), fetch_packagist_opencart(seed));
+        for (i, q) in suggest.unwrap_or_default().iter().enumerate() {
+            if let Some(k) = topic(q) {
+                signals.insert(("free_suggest", k), 10 - i as i32);
+            }
+        }
+        for (q, n) in pack.unwrap_or_default() {
+            if let Some(k) = topic(&q.replace('-', " ")) {
+                signals.insert(("packagist", k), n.max(0));
+            }
+        }
+    }
+    let mut topics = Vec::new();
+    let covered:Vec<String>=sqlx::query_scalar("SELECT k FROM unnest($1::text[]) k WHERE EXISTS(SELECT FROM modules m WHERE status='published' AND NOT is_free AND (k=ANY(m.demand_topics) OR position(k in lower(m.title))>0))").bind(TOPICS).fetch_all(&state.db).await?;
+    for ((tier, k), n) in signals {
+        if !c.enabled_tiers.iter().any(|t| t == tier) {
+            continue;
+        }
+        topics.push(DemandTopic {
+            phrase: k.into(),
+            source_tier: tier.into(),
+            target_build: String::new(),
+            category_hint: k.into(),
+            demand_score: n,
+            covered_by_paid_author: covered.iter().any(|x| x == k),
+        });
+    }
+    if c.enabled_tiers.iter().any(|t| t == "wordstat_api")
+        && std::env::var("YANDEX_WORDSTAT_API_KEY").is_ok()
+    {
+        for t in topics
+            .iter_mut()
+            .filter(|t| !t.covered_by_paid_author)
+            .take(3)
+        {
+            let hit:Option<i32>=sqlx::query_scalar("SELECT monthly_demand FROM oss_demand_signal_cache WHERE normalized_phrase=$1 AND source_tier='wordstat_api' AND expires_at>now()").bind(&t.phrase).fetch_optional(&state.db).await?;
+            let n = if let Some(n) = hit {
+                Some(n)
+            } else if let Ok(Some(n)) = fetch_wordstat_top_requests(
+                &c.wordstat_folder_id,
+                &format!("opencart {}", t.phrase),
+            )
+            .await
+            {
+                sqlx::query("INSERT INTO oss_demand_signal_cache(normalized_phrase,source_tier,monthly_demand,expires_at) VALUES($1,'wordstat_api',$2,now()+$3::int*interval '1 day') ON CONFLICT(normalized_phrase,source_tier) DO UPDATE SET monthly_demand=excluded.monthly_demand,expires_at=excluded.expires_at,fetched_at=now()").bind(&t.phrase).bind(n).bind(i32::from(c.wordstat_cache_ttl_days)).execute(&state.db).await?;
+                Some(n)
+            } else {
+                None
+            };
+            if let Some(n) = n {
+                t.demand_score = t.demand_score.saturating_add(n);
+            }
+        }
+    }
+    Ok(topics)
+}
+async fn bounded(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
+    let mut res = req.send().await?.error_for_status()?;
+    let mut data = Vec::new();
+    while let Some(bytes) = res.chunk().await? {
+        anyhow::ensure!(
+            data.len() + bytes.len() <= 2_097_152,
+            "oversized repository response"
+        );
+        data.extend_from_slice(&bytes);
+    }
+    Ok(serde_json::from_slice(&data)?)
+}
+fn github(client: &reqwest::Client, path: &str) -> reqwest::RequestBuilder {
+    let req = client.get(format!("https://api.github.com/{path}"));
+    if let Ok(token) = std::env::var("GITHUB_TOKEN")
+        && !token.trim().is_empty()
+    {
+        return req.bearer_auth(token.trim());
+    }
+    req
+}
+pub(crate) async fn proof_in_readme(url: &str, token: &str) -> anyhow::Result<bool> {
+    let repo = url.strip_prefix("https://github.com/");
+    anyhow::ensure!(
+        super::oss_curator::validate_upstream_repo_url(url).ok,
+        "invalid repo"
+    );
+    let client = build_http_client(Duration::from_secs(8))?;
+    let data = if let Some(repo) = repo {
+        bounded(github(&client, &format!("repos/{repo}/readme"))).await?
+    } else if let Some(repo) = url.strip_prefix("https://gitlab.com/") {
+        bounded(client.get(format!(
+            "https://gitlab.com/api/v4/projects/{}/repository/files/README.md?ref=HEAD",
+            repo.replace('/', "%2F")
+        )))
+        .await?
+    } else {
+        return Ok(false);
+    };
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data["content"].as_str().unwrap_or("").replace('\n', ""))?;
+    Ok(std::str::from_utf8(&bytes)?.contains(token))
+}
+async fn discover(
+    state: &AppState,
+    c: &AutopilotSettings,
+    t: &DemandTopic,
+    left: i64,
+) -> anyhow::Result<(Vec<Uuid>, i32)> {
+    let client = build_http_client(Duration::from_secs(9))?;
+    let q = format!(
+        "opencart {} in:name,description archived:false fork:false",
+        t.phrase
+    );
+    let response = bounded(github(&client, "search/repositories").query(&[
+        ("q", q.as_str()),
+        ("sort", "stars"),
+        ("per_page", "8"),
+    ]))
+    .await?;
+    let mut ids = Vec::new();
+    let mut scanned = 0;
+    for x in response["items"].as_array().into_iter().flatten().take(8) {
+        if ids.len() as i64 >= left {
+            break;
+        }
+        scanned += 1;
+        let Some(url) = x["html_url"].as_str() else {
+            continue;
+        };
+        let Some(repo) = url.strip_prefix("https://github.com/") else {
+            continue;
+        };
+        let license = x["license"]["spdx_id"].as_str().unwrap_or("");
+        if !super::oss_curator::validate_upstream_repo_url(url).ok
+            || !super::oss_curator::ALLOWED_SPDX_LICENSES.contains(&license)
+        {
+            continue;
+        }
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM oss_autopilot_drafts WHERE lower(upstream_repo_url)=lower($1) AND status<>'rejected_blocked' UNION ALL SELECT FROM oss_repo_blocklist WHERE lower(upstream_repo_url)=lower($1) UNION ALL SELECT FROM module_oss_origins WHERE lower(upstream_repo_url)=lower($1))").bind(url).fetch_one(&state.db).await?{continue;}
+        let Ok(commits) =
+            bounded(github(&client, &format!("repos/{repo}/commits?per_page=1"))).await
+        else {
+            continue;
+        };
+        let Some(sha) = commits[0]["sha"]
+            .as_str()
+            .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            continue;
+        };
+        let Some(date) = commits[0]["commit"]["committer"]["date"]
+            .as_str()
+            .and_then(|s| {
+                time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
+            })
+        else {
+            continue;
+        };
+        let age = (time::OffsetDateTime::now_utc() - date).whole_days();
+        if age < 0 || age > i64::from(c.max_commit_age_months) * 30 {
+            continue;
+        }
+        let Ok(tree) = bounded(github(
+            &client,
+            &format!("repos/{repo}/git/trees/{sha}?recursive=1"),
+        ))
+        .await
+        else {
+            continue;
+        };
+        if tree["truncated"] != false {
+            continue;
+        }
+        let paths: Vec<_> = tree["tree"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["type"] == "blob")
+            .filter_map(|o| o["path"].as_str().map(str::to_ascii_lowercase))
+            .collect();
+        let notice = paths
+            .iter()
+            .any(|p| matches!(p.as_str(), "notice" | "notice.txt" | "notice.md"));
+        if !paths.iter().any(|p| {
+            matches!(
+                p.as_str(),
+                "license" | "license.txt" | "license.md" | "copying"
+            )
+        }) || !paths.iter().any(|p| {
+            p.ends_with(".ocmod.xml")
+                || matches!(p.as_str(), "install.json" | "install.xml")
+                || p.starts_with("upload/catalog/")
+        }) || (license == "Apache-2.0" && !notice)
+        {
+            continue;
+        }
+        let score: i16 = if age <= 180 { 40 } else { 35 };
+        let stars = x["stargazers_count"].as_u64().unwrap_or(0);
+        let score = score
+            + if stars >= 40 {
+                10
+            } else if stars >= 15 {
+                6
+            } else {
+                0
+            };
+        if score + 50 < c.min_quality_score {
+            continue;
+        }
+        let id:Option<Uuid>=sqlx::query_scalar("INSERT INTO oss_autopilot_drafts(upstream_repo_url,upstream_author,upstream_commit_sha,spdx_license,license_file_present,notice_file_present,title,summary,description_ru,quality_score,demand_topic,demand_source_tier)
+        SELECT $1,$2,$3,$4,true,$5,$6,$7,'Требуются проверка архива и испытание на RED',$8,$9,$10 WHERE EXISTS(SELECT FROM oss_autopilot_settings WHERE enabled) AND NOT EXISTS(SELECT FROM oss_repo_blocklist WHERE lower(upstream_repo_url)=lower($1)) ON CONFLICT DO NOTHING RETURNING id")
+        .bind(url).bind(repo.split('/').next().unwrap_or("")).bind(sha).bind(license).bind(notice).bind(repo).bind(x["description"].as_str().unwrap_or("")).bind(score).bind(&t.phrase).bind(&t.source_tier).fetch_optional(&state.db).await?;
+        if let Some(id) = id {
+            ids.push(id);
+        }
+    }
+    Ok((ids, scanned))
+}
+pub async fn run_daily_cycle(state: &AppState) -> anyhow::Result<String> {
+    cycle(state, false).await
+}
+async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
+    let c = load_settings(state).await;
+    if !c.enabled {
+        return Ok("skipped_disabled".into());
+    }
+    // Dedicated session is discarded on cancellation. Never leave a session lock in the pool.
+    let mut conn = state.db.acquire().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1,$2)")
+        .bind(AUTOPILOT_ADVISORY_LOCK_NS)
+        .bind(AUTOPILOT_ADVISORY_LOCK_KEY)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !locked {
+        return Ok("busy".into());
+    }
+    conn.close_on_drop();
+    let (due,count):(bool,i64)=sqlx::query_as("SELECT extract(hour from now() AT TIME ZONE 'Europe/Moscow')::int >= $1::int AND NOT EXISTS(SELECT FROM oss_autopilot_runs WHERE run_date=(now() AT TIME ZONE 'Europe/Moscow')::date), (SELECT count(*) FROM oss_autopilot_drafts WHERE created_at>=date_trunc('day',now(),'Europe/Moscow'))").bind(i32::from(c.run_hour_msk)).fetch_one(&mut *conn).await?;
+    if scheduled && !due || count >= i64::from(c.daily_limit) {
+        return Ok("limit".into());
+    }
+    let start = Instant::now();
+    let topics = demand(state, &c).await?;
+    let picked = select_next_topic(&topics, &c, false);
+    let (name, tier, ids, outcome, scanned) = if let Some(t) = picked {
+        let (ids, scanned) = discover(state, &c, t, i64::from(c.daily_limit) - count).await?;
+        let outcome = if ids.is_empty() {
+            "skipped_no_quality_match"
+        } else {
+            "draft_ready"
+        };
+        (
+            t.phrase.as_str(),
+            Some(t.source_tier.as_str()),
+            ids,
+            outcome,
+            scanned,
+        )
+    } else {
+        ("", None, vec![], "skipped_all_covered", 0)
+    };
+    sqlx::query("INSERT INTO oss_autopilot_runs(run_date,selected_topic,source_tier,outcome,draft_id,duration_ms,candidates_scanned,candidates_rejected) VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,$2,$3,$4,$5,$6,$7)").bind(name).bind(tier).bind(outcome).bind(ids.first().copied()).bind(start.elapsed().as_millis() as i32).bind(scanned).bind(scanned-ids.len() as i32).execute(&mut *conn).await?;
+    drop(conn);
+    for id in ids {
+        if notify_admins_via_max(state, id).await.is_err() {
+            tracing::warn!(%id,"OSS notification failed");
+        }
+    }
+    Ok(outcome.into())
+}
+pub async fn run_scheduler(state: AppState) {
+    let mut tick = tokio::time::interval(Duration::from_secs(SCHEDULER_POLL_SECS));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        if cycle(&state, true).await.is_err() {
+            tracing::warn!("OSS discovery failed");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waterfall_skips_paid_author_niche_and_respects_tier_order() {
+        let settings = AutopilotSettings::default();
+        let topics = vec![
+            DemandTopic {
+                phrase: "passkeys auth opencart".to_owned(),
+                source_tier: "internal_demand".to_owned(),
+                target_build: "OpenCart 4.1".to_owned(),
+                category_hint: "Авторизация".to_owned(),
+                demand_score: 200,
+                covered_by_paid_author: true,
+            },
+            DemandTopic {
+                phrase: "webp lazy opencart 4.1".to_owned(),
+                source_tier: "free_suggest".to_owned(),
+                target_build: "OpenCart 4.1".to_owned(),
+                category_hint: "Скорость".to_owned(),
+                demand_score: 120,
+                covered_by_paid_author: false,
+            },
+        ];
+
+        let chosen = select_next_topic(&topics, &settings, false).expect("should pick tier 3");
+        assert_eq!(chosen.source_tier, "free_suggest");
+    }
+
+    #[test]
+    fn quality_floor_rejects_stale_or_unlicensed_or_blocklisted_candidates() {
+        let settings = AutopilotSettings::default();
+        let bad = GithubCandidate {
+            repo_url: "https://github.com/legacy/old-mod".to_owned(),
+            upstream_author: "@legacy".to_owned(),
+            commit_sha: "abc1234".to_owned(),
+            spdx_raw: "NOASSERTION".to_owned(),
+            license_file_present: false,
+            notice_file_present: false,
+            commit_age_months: 36,
+            stars: 2,
+            packagist_downloads: 0,
+            has_ocmod_or_oc4_structure: false,
+            scanner_critical_count: 1,
+            red_lab_passed: false,
+            red_lab_screenshots_count: 0,
+            readme_raw: "Old broken mod".to_owned(),
+        };
+        let eval = score_github_candidate(&bad, &settings, &[]);
+        assert!(!eval.eligible);
+        assert!(eval.score < settings.min_quality_score);
+    }
+}

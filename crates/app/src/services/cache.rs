@@ -1305,6 +1305,10 @@ fn allowed_query_params(on_docs: bool, path: &str) -> &'static [&'static str] {
         } else {
             &[]
         }
+    } else if path == "/catalog/shelf" {
+        &["hub"]
+    } else if path == "/catalog/newest" {
+        &["limit"]
     } else if path == "/catalog" || path.starts_with("/catalog/") {
         &["build", "free_only", "page", "php", "preset", "q"]
     } else if path.starts_with("/integrations/") {
@@ -1339,6 +1343,16 @@ pub fn normalize_query_for_route(on_docs: bool, path: &str, query: Option<&str>)
         }
         let val = v.trim();
         if val.is_empty() {
+            continue;
+        }
+        // Bound fragment cache cardinality to the variants the handlers actually render.
+        if key == "hub" && !matches!(val, "free"|"opencart-4"|"opencart-3"|"opencart-2-3"|"ocstore-3") {
+            continue;
+        }
+        if key == "limit" {
+            if let Ok(n) = val.parse::<i64>() && n > 6 {
+                sorted.insert(key.to_owned(), n.min(18).to_string());
+            }
             continue;
         }
         if key == "page" && val == "1" {
@@ -1479,6 +1493,18 @@ mod tests {
         assert_eq!(Encoding::negotiate(&h), Encoding::Gzip);
 
         assert_eq!(Encoding::negotiate(&HeaderMap::new()), Encoding::Identity);
+    }
+
+    #[test]
+    fn shelf_filters_survive_guest_cache() {
+        for hub in ["free","opencart-4","opencart-3","opencart-2-3","ocstore-3"] {
+            let q=format!("hub={hub}");
+            assert_eq!(normalize_query_for_route(false,"/catalog/shelf",Some(&q)),q);
+        }
+        assert_eq!(normalize_query_for_route(false,"/catalog/shelf",Some("hub=junk&limit=18")),"");
+        for (q, expected) in [("limit=6",""),("limit=12&ref=x","limit=12"),("limit=500","limit=18")] {
+            assert_eq!(normalize_query_for_route(false,"/catalog/newest",Some(q)),expected);
+        }
     }
 
     #[test]

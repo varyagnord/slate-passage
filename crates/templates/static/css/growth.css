@@ -299,7 +299,7 @@ body:has(.home-chat-dock) footer{padding-bottom:3.75rem}
   .home-chat-dock{inset-inline-end:.75rem;bottom:.75rem}
 }
 @media(max-width:420px){
-  .task-search form>button[type=submit]{display:none}
+  .task-search .module-search-field>button[type=submit]{display:none}
   .task-search input[type=search]{padding-inline-start:.85rem}
   .task-search input[type=search]:placeholder-shown{padding-inline-end:.4rem;font-size:1rem}
   .tasks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 .75rem}

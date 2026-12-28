@@ -1,0 +1,16 @@
+{% if ok %}
+<div role="status" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-950">
+  <strong>{{ heading }}:</strong> {{ detail }}
+</div>
+{% else %}
+<div role="alert" class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-950">
+  <strong>{{ heading }}:</strong>
+  {% if !blockers.is_empty() %}
+  <ul class="mt-1 list-disc pl-4">
+    {% for b in blockers %}<li>{{ b }}</li>{% endfor %}
+  </ul>
+  {% else %}
+  <span>{{ detail }}</span>
+  {% endif %}
+</div>
+{% endif %}

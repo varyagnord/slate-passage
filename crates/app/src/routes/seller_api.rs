@@ -189,6 +189,11 @@ struct Changes {
 impl Changes {
     fn apply(self, current: Card) -> ProductForm {
         ProductForm {
+            listing_kind:None,
+            demo_storefront_url:None,
+            demo_admin_url:None,
+            pagespeed_mobile:None,
+            pagespeed_desktop:None,
             changelog_md: self.changelog_md,
             specs: None,
             extra_categories: None,

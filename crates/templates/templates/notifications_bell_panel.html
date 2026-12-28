@@ -70,4 +70,6 @@
   <a href="/account/notifications" class="font-semibold text-(--accent) hover:underline">Настройки и все уведомления →</a>
   <button type="button" data-pwa-install-trigger hidden class="font-semibold text-(--ink-secondary) hover:text-(--accent)">Установить PWA</button>
 </div>
-<span id="bell-unread-badge" hx-swap-oob="outerHTML" data-live-counter="inbox" class="live-counter-badge"{% if unread_count <= 0 %} hidden{% endif %}>{% if unread_count > 99 %}99+{% else %}{{ unread_count }}{% endif %}</span>
+<hx-partial hx-target="#bell-unread-badge" hx-swap="outerMorph">
+  <span id="bell-unread-badge" data-live-counter="inbox" class="live-counter-badge"{% if unread_count <= 0 %} hidden{% endif %}>{% if unread_count > 99 %}99+{% else %}{{ unread_count }}{% endif %}</span>
+</hx-partial>

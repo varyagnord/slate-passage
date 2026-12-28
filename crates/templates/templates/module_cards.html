@@ -1,19 +1,23 @@
 {% macro module_cards(modules, warm, is_catalog, priority = false) %}
 {% let previews = ""|card_previews %}
-<ul class="grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-3">
+<ul class="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
   {% for m in modules %}
-  <li {% if previews %}data-card-preview{% endif %} class="{% if is_catalog && loop.index > 9 %}cv-auto-card {% endif %}group relative flex min-w-0 flex-col overflow-hidden rounded-(--brand-radius) border border-(--border) {% if warm %}bg-(--surface-warm){% else %}bg-white{% endif %} focus-within:border-(--accent)">
-    <div data-card-picture class="card-media-frame relative z-[4] aspect-[4/3] overflow-hidden border-b border-(--border)">
+  <li {% if previews %}data-card-preview{% endif %} class="{% if is_catalog && loop.index > 9 %}cv-auto-card {% endif %}storefront-card{% if warm %} storefront-card--on-peach{% endif %} group relative flex min-w-0 flex-col overflow-hidden focus-within:border-(--accent)">
+    <div data-card-picture class="card-media-frame relative z-[4] aspect-[16/10] overflow-hidden border-b border-(--border)">
     <button type="button" class="fav-heart fav-cover" data-fav="{{ m.slug }}" aria-label="{{ "В избранное"|tr }} · {{ m.title }}" aria-pressed="false"></button>
-    <a data-cover-link href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" aria-label="{{ m.title }}" class="block h-full w-full">
+    <a data-cover-link href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" aria-label="{{ m.title }}" class="relative block h-full w-full overflow-hidden">
       {% if let Some(cover) = m.cover_url %}
-      <img data-card-cover src="{{ cover.source }}" {% if !cover.srcset.is_empty() %}srcset="{{ cover.srcset }}" sizes="(min-width: 1024px) 384px, (min-width: 768px) 46vw, calc(100vw - 2rem)"{% endif %} alt="{{ m.title }} — {{ m.category }}" width="1024" height="768" {% if (priority || is_catalog) && loop.first %}loading="eager" fetchpriority="high"{% else %}loading="lazy"{% endif %} decoding="async" class="h-full w-full object-contain" />
+      <img data-card-ambient aria-hidden="true" src="{{ cover.source }}" alt="" width="640" height="400" loading="lazy" decoding="async" class="card-media-ambient" />
+      <img data-card-cover src="{{ cover.source }}" {% if !cover.srcset.is_empty() %}srcset="{{ cover.srcset }}" sizes="(min-width: 1024px) 384px, (min-width: 768px) 46vw, calc(100vw - 2rem)"{% endif %} alt="{{ m.title }} — {{ m.category }}" width="1024" height="640" {% if (priority || is_catalog) && loop.first %}loading="eager" fetchpriority="high"{% else %}loading="lazy"{% endif %} decoding="async" class="card-media-fg" />
       {% if previews %}
       {% for image in m.preview_images %}<span data-card-frame="{{ image.source }}" data-crop="{{ image.crop }}"{% if !image.srcset.is_empty() %} data-card-srcset="{{ image.srcset }}"{% endif %} hidden></span>{% endfor %}
       {% if let Some((animation, duration)) = m.preview_animation %}<span data-card-animation="{{ animation }}" data-duration="{{ duration }}" hidden></span>{% endif %}
       {% endif %}
       {% endif %}
     </a>
+    {% if let Some(video) = m.video %}
+    <a data-card-open class="card-video-chip" href="{{ ""|locale_prefix }}/module/{{ m.slug }}#{{ video.anchor }}" aria-label="{{ "Смотреть обзор"|tr }} · {{ m.title }}"><span aria-hidden="true">▷</span> {{ "Обзор"|tr }}</a>
+    {% endif %}
     {% if previews && m.video_mode != "off" %}{% if let Some(video) = m.video %}
     <div data-card-video="{{ video.embed_url }}" data-unavailable="{{ "Плеер временно недоступен"|tr }}" data-poster="{{ video.thumbnail }}" data-ratio="{{ video.aspect_ratio }}" data-mode="{{ m.video_mode }}" {% if video.rutube %}data-rutube{% endif %} hidden class="card-movie">
       <div class="card-movie-stage" data-player-stage></div>
@@ -23,21 +27,26 @@
     {% endif %}{% endif %}
     </div>
     <div class="flex flex-1 flex-col p-4 sm:p-5">
-      <p class="truncate text-[0.8125rem] leading-snug text-(--muted) tabular-nums" title="{{ m.builds_label }}{% if !m.php_label.is_empty() %} · {{ m.php_label }}{% endif %}">{{ m.builds_label }}{% if !m.php_label.is_empty() %} · {{ m.php_label }}{% endif %}</p>
-      {% if is_catalog %}<h2{% else %}<h3{% endif %} class="mt-1.5 line-clamp-2 min-h-[2.6rem] text-[1.0625rem] leading-snug font-bold text-(--ink)" title="{{ m.title }}">{{ m.title }}{% if is_catalog %}</h2>{% else %}</h3>{% endif %}
-      <p class="mt-1.5 text-sm leading-relaxed text-(--ink-secondary)">{{ m.summary }}</p>
+      <div class="flex items-baseline justify-between gap-2.5 min-w-0">
+        <p class="font-mono truncate text-[0.75rem] leading-snug text-(--muted) tabular-nums" title="{{ m.builds_label }}{% if !m.php_label.is_empty() %} · {{ m.php_label }}{% endif %}">{{ m.builds_label }}{% if !m.php_label.is_empty() %} · {{ m.php_label }}{% endif %}</p>
+        <span class="shrink-0 whitespace-nowrap text-[0.75rem] font-semibold tabular-nums {% if m.has_reviews() %}text-(--ink-secondary){% else %}card-status-fresh{% endif %}">{% if m.is_demo %}{{ "Демо"|tr }}{% else %}{{ m.trust_label() }}{% endif %}</span>
+      </div>
+      {% if is_catalog %}<h2{% else %}<h3{% endif %} class="mt-2 line-clamp-2 min-h-[2.65rem] text-[1.0625rem] leading-snug font-bold tracking-[-0.015em] text-(--ink)" title="{{ m.title }}"><a href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" class="card-title-link">{{ m.title }}</a>{% if is_catalog %}</h2>{% else %}</h3>{% endif %}
+      <p class="mt-2 line-clamp-3 min-h-[3.9rem] text-[0.875rem] leading-relaxed text-(--ink-secondary)">{{ m.summary }}</p>
       <p class="mt-2.5 truncate text-[0.8125rem] text-(--muted)" title="{{ m.category }} · {{ m.author }}">{% if !m.photo.is_empty() %}<img class="profile-icon" alt="" loading="lazy" src="/photos/{{ m.photo }}?w=32" srcset="/photos/{{ m.photo }}?w=64 2x" width="21" height="21">{% endif %}{{ m.category }} · {{ m.author }}</p>
-      <div class="mt-auto pt-3">
-        <div class="flex min-h-10 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-(--border) pt-2.5">
-          {% if m.is_demo || m.has_reviews() %}<span class="text-[0.8125rem] text-(--ink-secondary) tabular-nums">{% if m.is_demo %}{{ "Демо"|tr }}{% else %}{{ m.trust_label() }}{% endif %}</span>{% endif %}
-          {% if let Some(video) = m.video %}<a data-card-open class="relative z-10 me-auto inline-flex min-h-10 items-center gap-1 text-sm font-medium text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/module/{{ m.slug }}#{{ video.anchor }}"><span aria-hidden="true">▷</span> {{ "Смотреть обзор"|tr }}</a>{% endif %}
-          <span class="ms-auto text-base font-bold tabular-nums {% if m.price.0 <= 0 %}card-price-free{% else %}text-(--ink){% endif %}">{{ m.price }}</span>
-        </div>
-        <div class="mt-1 flex items-center justify-between gap-x-2 text-sm font-semibold">
-          {% if m.has_docs && "docs"|page_enabled %}
-          <a href="{{ m.docs_url }}" hx-preload="mousedown" aria-label="{{ "Документация"|tr }} · {{ m.title }}" class="card-docs-link relative z-10 inline-flex min-h-10 items-center gap-1.5 rounded-sm focus-visible:outline-2 focus-visible:outline-(--accent)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>{{ "Документация"|tr }}</a>
-          {% endif %}
-          <a href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" aria-label="{{ "Подробнее"|tr }} · {{ m.title }}" class="ms-auto inline-flex min-h-10 items-center rounded-sm text-(--accent) after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-(--accent)">{{ "Подробнее →"|tr }}</a>
+      <div class="mt-auto pt-3.5">
+        <div class="card-action-bar">
+          <span class="text-[1.125rem] leading-none font-extrabold tracking-[-0.02em] tabular-nums whitespace-nowrap {% if m.price.0 <= 0 %}card-price-free{% else %}text-(--ink){% endif %}">{{ m.price }}</span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            {% if m.has_docs && "docs"|page_enabled %}
+            <a href="{{ m.docs_url }}" hx-preload="mousedown" aria-label="{{ "Документация"|tr }} · {{ m.title }}" title="{{ "Документация"|tr }}" class="card-docs-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg></a>
+            {% endif %}
+            {% if m.price.0 > 0 %}
+            <a href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" data-cart-add="{{ m.slug }}" data-add="{{ "В корзину"|tr }}" data-open="{{ "В корзине"|tr }}" data-cart="{{ ""|locale_prefix }}/cart" data-buy="{{ ""|locale_prefix }}/module/{{ m.slug }}" aria-label="{{ "В корзину"|tr }} · {{ m.title }}" class="card-cta-btn card-cta-btn--primary">{{ "В корзину"|tr }}</a>
+            {% else %}
+            <a href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" aria-label="{{ "Скачать"|tr }} · {{ m.title }}" class="card-cta-btn card-cta-btn--free">{{ "Скачать"|tr }}</a>
+            {% endif %}
+          </div>
         </div>
       </div>
     </div>

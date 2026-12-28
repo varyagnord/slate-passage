@@ -205,6 +205,11 @@ async fn render_dynamic(
         admin_viewer.as_ref().map(|a|a.3.clone()).unwrap_or_default()
     } else { customer.as_ref().map(|u|u.photo.clone()).unwrap_or_default() };
     page.viewer_name = viewer_name;
+    if signed_in && let Some(key) = routes::session::Kind::Customer.digest(&st,req.headers()) {
+        use sha2::{Digest,Sha256};
+        page.live_scope = Sha256::new().chain_update(b"miro:live:v1").chain_update(key)
+            .finalize()[..16].iter().map(|b|format!("{b:02x}")).collect();
+    }
     // Private authoring routes only. Never expose a cookie or its authentication digest.
     if reading && (path.starts_with("/seller/modules/") || path.starts_with("/admin/modules/")
         || matches!(path.as_str(), "/admin/blog" | "/admin/news") || path.starts_with("/admin/blog/")) {
@@ -721,6 +726,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(services::ai_growth::run(worker_state.clone()));
     tokio::spawn(services::forum_ai::run(worker_state.clone()));
     tokio::spawn(routes::author_notifications::check_existing(worker_state.clone()));
+    tokio::spawn(services::oss_autopilot::run_scheduler(worker_state.clone()));
     tokio::spawn(services::author_notifications::worker(worker_state.clone()));
     tokio::spawn(services::dm_bridge::email_worker(worker_state.clone()));
     tokio::spawn(services::autopublish::worker(worker_state.clone()));

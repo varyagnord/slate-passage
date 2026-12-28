@@ -1,24 +1,52 @@
 {% extends "base.html" %}
 {% block title %}Перенос модулей — Мир OpenCart{% endblock %}
-{% block head_scripts %}<link rel="stylesheet" href="{{ "/static/css/product-editor.css"|asset }}">{% endblock %}
+{% block head_scripts %}
+<link rel="stylesheet" href="{{ "/static/css/product-editor.css"|asset }}">
+<link rel="stylesheet" href="{{ "/static/css/transfer.css"|asset }}">
+{% endblock %}
 {% block content %}
-<section class="pe tr-page mx-auto max-w-6xl space-y-6">
+<section class="tr-page mx-auto max-w-6xl space-y-6">
   {% include "workspace_nav.html" %}
-  <div class="tr-shell" data-batch hidden id="transfer" data-worker="{{ "/static/js/zip-worker.min.js"|asset }}" data-zip="{{ "/static/js/import-manifest.min.js"|asset }}">
-    <header class="tr-head">
-      <div class="min-w-0">
-        <a href="{{ "/seller/modules"|local_path }}" class="pe-back">← Мои модули</a>
-        <h1 class="tr-title">Перенос модулей</h1>
-        <p class="tr-subtitle">До 120 карточек за партию в приватные черновики</p>
+  <div class="tr-shell" data-batch id="transfer" data-worker="{{ "/static/js/zip-worker.min.js"|asset }}" data-zip="{{ "/static/js/import-manifest.min.js"|asset }}">
+    <!-- Branded Vivid Peach-Cobalt Header Band (0 KB CSS dot-grid) -->
+    <header class="tr-header-band">
+      <div class="tr-head-top">
+        <div class="min-w-0">
+          <a href="{{ "/seller/modules"|local_path }}" class="tr-back">← Мои модули</a>
+          <h1 class="tr-title">Перенос модулей</h1>
+          <p class="tr-subtitle">До 120 карточек за партию в приватные черновики — с обложками, таблицей совместимости и аккуратной ИИ-уникализацией</p>
+        </div>
+        <a class="tr-alt-link" href="{{ "/seller/modules/new"|local_path }}" hx-preload="mousedown">Создать один модуль →</a>
       </div>
-      <a class="tr-alt-link" href="{{ "/seller/modules/new"|local_path }}" hx-preload="mousedown">Создать вручную →</a>
+
+      <ol class="tr-stepper" aria-label="Этапы переноса">
+        <li class="tr-step-item" data-step-item="1" data-step-state="{% if verified_count > 0 %}done{% else %}active{% endif %}">
+          <span class="tr-step-code">01</span>
+          <span>Источник или файлы</span>
+        </li>
+        <li class="tr-step-item" data-step-item="2" data-step-state="{% if verified_count > 0 %}active{% else %}pending{% endif %}">
+          <span class="tr-step-code">02</span>
+          <span>Проверка карточек и цен</span>
+        </li>
+        <li class="tr-step-item" data-step-item="3" data-step-state="{% if active_queued > 0 %}active{% else %}pending{% endif %}">
+          <span class="tr-step-code">03</span>
+          <span>Черновики в кабинете</span>
+        </li>
+      </ol>
     </header>
 
+    <!-- Warm Segmented Tabs -->
     <div class="tr-tabs" role="tablist" aria-label="Способ переноса">
-      <button type="button" class="tr-tab" role="tab" id="tr-tab-platform" aria-controls="tr-panel-platform" aria-selected="true" data-transfer-tab="platform">С площадки</button>
+      <button type="button" class="tr-tab" role="tab" id="tr-tab-platform" aria-controls="tr-panel-platform" aria-selected="true" data-transfer-tab="platform">
+        <span>С площадки</span>
+        <span id="tr-tab-platform-count" class="tr-tab-count"{% if verified_count == 0 %} hidden{% endif %}>{{ verified_count }}</span>
+      </button>
       <button type="button" class="tr-tab" role="tab" id="tr-tab-files" aria-controls="tr-panel-files" aria-selected="false" tabindex="-1" data-transfer-tab="files">Файлы</button>
       <button type="button" class="tr-tab" role="tab" id="tr-tab-browser" aria-controls="tr-panel-browser" aria-selected="false" tabindex="-1" data-transfer-tab="browser">Из браузера</button>
-      <button type="button" class="tr-tab" role="tab" id="tr-tab-vcs" aria-controls="tr-panel-vcs" aria-selected="false" tabindex="-1" data-transfer-tab="vcs">GitHub / GitLab</button>
+      <button type="button" class="tr-tab" role="tab" id="tr-tab-vcs" aria-controls="tr-panel-vcs" aria-selected="false" tabindex="-1" data-transfer-tab="vcs">
+        <span>GitHub / GitLab</span>
+        <span id="tr-tab-vcs-count" class="tr-tab-count"{% if vcs_count == 0 %} hidden{% endif %}>{{ vcs_count }}</span>
+      </button>
     </div>
 
     <div class="tr-layout">
@@ -33,19 +61,44 @@
               </label>
               <button type="button" class="primary-button tr-url-btn" data-claim>Проверить</button>
             </div>
-            <p class="tr-hint" data-address-hint>Вставьте адрес страницы со списком ваших разработок с любого популярного каталога, форума OpenCart или личного сайта — формат распознаётся автоматически.</p>
-            <p class="text-xs font-medium wrap-anywhere" data-claim-status role="status" aria-live="polite"></p>
-            <ul data-claims class="tr-claims"></ul>
+            <p class="tr-hint mt-2" data-address-hint>Вставьте адрес страницы со списком ваших разработок с любого популярного каталога, форума OpenCart или личного сайта — формат распознаётся автоматически.</p>
+            <div id="tr-sources-fragment" data-sources-fragment hx-get="/seller/imports/proof-fragment" hx-trigger="miro:import-source-ws from:document" hx-target="this" hx-swap="outerMorph transition:true">
+              <p class="tr-status-msg text-xs font-medium wrap-anywhere mt-2" data-claim-status role="status" aria-live="polite"></p>
+              <ul data-claims class="tr-claims">
+                {% for src in sources %}
+                <li class="tr-claim-item" data-phase="{{ src.phase }}" data-source-id="{{ src.id }}">
+                  <div class="tr-claim-head">
+                    <span class="tr-claim-url wrap-anywhere">{{ src.address }}</span>
+                    <span class="tr-claim-state" data-phase="{{ src.phase }}">
+                      {% if src.phase == "verified" %}Подтверждён{% else if src.phase == "pending" %}{% if src.proved %}Код проверен · на модерации{% else %}Ожидает подтверждения{% endif %}{% else %}Отозван{% endif %}
+                    </span>
+                  </div>
+                  {% if src.phase == "revoked" %}
+                    {% if !src.reason.is_empty() %}
+                    <p class="tr-claim-reason">Причина: {{ src.reason }}</p>
+                    {% endif %}
+                    <div class="tr-claim-actions">
+                      <button type="button" class="tr-text-btn" hx-post="/seller/imports/claim-fragment" hx-vals='{"action":"claim","address":"{{ src.address }}"}' hx-target="#tr-sources-fragment" hx-swap="outerMorph transition:true" data-reclaim-address="{{ src.address }}">Подать повторно</button>
+                      <button type="button" class="tr-text-btn tr-text-btn--muted" hx-post="/seller/imports/claim-fragment" hx-vals='{"action":"dismiss","id":"{{ src.id }}"}' hx-target="#tr-sources-fragment" hx-swap="outerMorph transition:true" data-dismiss-id="{{ src.id }}">Скрыть</button>
+                    </div>
+                  {% else if src.phase == "pending" && !src.token.is_empty() %}
+                    <div class="tr-claim-code"><code class="font-mono text-xs">miro-verify-{{ src.token }}</code></div>
+                  {% endif %}
+                </li>
+                {% endfor %}
+              </ul>
+            </div>
           </div>
 
-          <div class="tr-confirmed-row">
+          <div id="tr-verified-bar" class="tr-confirmed-row" data-verified-bar{% if verified_count == 0 %} hidden{% endif %}>
             <label class="block flex-1 min-w-0 text-sm font-medium">
-              Подтверждённый профиль или локальные файлы
+              Подтверждённый профиль для сканирования
               <select class="field-input mt-1.5" data-source>
-                <option value="">Мои файлы (.ocmod.zip, install.xml, .html, JSON, CSV)</option>
+                {% if verified_count > 1 %}<option value="">Выберите подтверждённый профиль…</option>{% endif %}
+                {% for src in sources %}{% if src.phase == "verified" %}<option value="{{ src.id }}" data-url="{{ src.address }}">{{ src.address }}</option>{% endif %}{% endfor %}
               </select>
             </label>
-            <label class="block text-sm font-medium tr-mode-select" data-live-mode-wrap hidden>
+            <label class="block text-sm font-medium tr-mode-select" data-live-mode-wrap{% if verified_count == 0 %} hidden{% endif %}>
               Режим
               <select class="field-input mt-1.5" data-live-mode>
                 <option value="careful">Полный (до 120)</option>
@@ -53,10 +106,16 @@
               </select>
             </label>
             <div class="tr-live-actions">
-              <button class="primary-button" type="button" data-live hidden>Найти модули</button>
+              <button class="primary-button" type="button" data-live{% if verified_count == 0 %} hidden{% endif %}>Найти модули</button>
               <button class="tr-text-btn" type="button" data-live-resume hidden>Продолжить</button>
             </div>
           </div>
+
+          <div class="tr-verified-empty" data-verified-empty{% if verified_count > 0 %} hidden{% endif %}>
+            <span>Нет подтверждённых профилей? Подтвердите ссылку выше или загрузите локальные архивы прямо сейчас.</span>
+            <button type="button" class="tr-text-btn" data-switch-files>Перейти к загрузке файлов →</button>
+          </div>
+
           <p class="tr-checkpoint-note" data-live-checkpoint-hint hidden role="status" aria-live="polite"></p>
         </section>
 
@@ -112,7 +171,7 @@
           <ul id="import-vcs-list" class="divide-y divide-(--border) text-sm" data-vcs-list></ul>
         </section>
 
-        <!-- Shared settings: single clean hairline section, zero nested boxes -->
+        <!-- Shared settings: balanced 2x2 grid + featured full-width AI-SEO row -->
         <div class="tr-settings">
           <div class="tr-settings-head">
             <label class="block text-sm font-medium max-w-sm">
@@ -129,7 +188,7 @@
               <input type="checkbox" data-import-media checked>
               <span>
                 <strong>Обложки и скриншоты</strong>
-                <small>До 8 изображений в галерею карточки</small>
+                <small>До 8 изображений в галерею карточки в AVIF</small>
               </span>
             </label>
             <label class="tr-option transition-opacity" data-branded-cover-wrap>
@@ -150,14 +209,14 @@
               <input type="checkbox" data-import-enrich checked>
               <span>
                 <strong>Таблица совместимости</strong>
-                <small>Соберём версии OpenCart и базовый FAQ</small>
+                <small>Соберём версии OpenCart, PHP и базовый FAQ</small>
               </span>
             </label>
-            <label class="tr-option">
+            <label class="tr-option tr-option--featured">
               <input type="checkbox" data-import-ai-seo checked>
               <span>
-                <strong>Аккуратная ИИ-уникализация SEO</strong>
-                <small>Мягкий рерайт описания через наш ИИ + двойная проверка фактов, версий и кода (оригинал сохраняется)</small>
+                <strong>Аккуратная ИИ-уникализация SEO (+30% к весу в поиске при отличии ≥ 70%)</strong>
+                <small>Мягкий рерайт описания через наш ИИ с двойной проверкой фактов, версий OpenCart и кода. Оригинал сохраняется для отката в один клик.</small>
               </span>
             </label>
           </div>
@@ -189,12 +248,12 @@
           <p class="text-xs font-medium text-(--ink-secondary) pt-1" data-bulk-status role="status" aria-live="polite" hidden></p>
         </div>
 
-        <!-- Progress tracker (shown when scanning / submitting) -->
-        <section class="import-tracker" data-import-tracker hidden aria-label="Ход переноса">
+        <!-- Progress tracker (shown when scanning / submitting / active background queue) -->
+        <section class="import-tracker" data-import-tracker{% if active_queued == 0 %} hidden{% endif %} aria-label="Ход переноса">
           <div class="import-tracker-head">
             <div class="min-w-0">
-              <strong class="import-tracker-title" data-tracker-headline>Подготовка</strong>
-              <p class="import-tracker-detail" data-tracker-detail></p>
+              <strong class="import-tracker-title" data-tracker-headline>{% if active_queued > 0 %}Идёт фоновый перенос ({{ active_queued }} в очереди из {{ active_total }}){% else %}Подготовка{% endif %}</strong>
+              <p class="import-tracker-detail" data-tracker-detail>{% if active_queued > 0 %}Обновляется в реальном времени по WebSocket{% endif %}</p>
             </div>
             <div class="import-tracker-right">
               <span class="import-tracker-pct" data-tracker-pct>0%</span>
@@ -218,13 +277,18 @@
 
         <ol data-rows-list class="tr-rows-list"></ol>
 
-        <!-- Clean non-overlapping action footer (position: static) -->
-        <div class="import-submit-bar">
+        <!-- Empty-state readiness notice (shown until at least 1 card is loaded) -->
+        <div class="tr-empty-readiness" data-empty-readiness>
+          <span>Выберите подтверждённый профиль и нажмите «Найти модули» или перетащите архивы во вкладке «Файлы» — после загрузки появится панель создания черновиков.</span>
+        </div>
+
+        <!-- Smart sticky action bar (appears cleanly once cards are loaded) -->
+        <div class="tr-submit-bar" data-submit-bar hidden>
           <label class="tr-rights">
             <input type="checkbox" data-rights>
             <span>Подтверждаю, что являюсь автором или правообладателем переносимых модулей, текстов и изображений и переношу собственные материалы</span>
           </label>
-          <p class="text-xs text-(--muted)">Импорт выполняется по инициативе правообладателя исключительно в приватные черновики. Платформа не аффилирована со сторонними каталогами.</p>
+          <p class="tr-submit-legal text-xs text-(--muted)">Импорт выполняется по инициативе правообладателя исключительно в приватные черновики. Платформа не аффилирована со сторонними каталогами.</p>
           <div class="tr-submit-actions">
             <button type="button" class="primary-button" data-start disabled>Создать черновики</button>
             <button type="button" class="tr-text-btn" data-fix-slugs hidden>Исправить дубли slug</button>
@@ -233,21 +297,21 @@
         </div>
       </div>
 
-      <!-- Quiet hairline right sidebar -->
+      <!-- Warm Sticky Right Rail (single focused helper & concierge, no duplicate editor CTA) -->
       <aside class="tr-aside">
         <section class="tr-aside-block">
           <h2 class="tr-aside-title">Как это работает</h2>
           <ol class="tr-steps" data-steps>
-            <li><span class="tr-step-num">1</span><span>Укажите профиль или загрузите файлы</span></li>
-            <li><span class="tr-step-num">2</span><span>Проверьте названия, цены и разделы</span></li>
-            <li><span class="tr-step-num">3</span><span>Сохраните всё в черновики перед публикацией</span></li>
+            <li><span class="tr-step-num">1</span><span>Подтвердите ссылку на профиль или загрузите <code>.ocmod.zip</code> / JSON / CSV</span></li>
+            <li><span class="tr-step-num">2</span><span>Карточки появятся потоком в реальном времени — проверьте цены и разделы</span></li>
+            <li><span class="tr-step-num">3</span><span>Сохраните партию в приватные черновики и опубликуйте после проверки</span></li>
           </ol>
         </section>
 
         <section class="tr-aside-block">
-          <h2 class="tr-aside-title">10+ модулей?</h2>
-          <p class="tr-hint">Отправьте ссылку на профиль — бесплатно перенесём карточки, обложки и документацию.</p>
-          <button type="button" class="tr-text-btn mt-2" data-open-concierge>Оставить заявку →</button>
+          <h2 class="tr-aside-title">10+ модулей? Перенесём за вас</h2>
+          <p class="tr-hint">Отправьте ссылку на профиль — бесплатно перенесём карточки, обложки 1280×720, FAQ и документацию.</p>
+          <button type="button" class="tr-text-btn mt-2" data-open-concierge>Оставить заявку на бесплатный перенос →</button>
           <details class="tr-concierge" data-concierge>
             <summary class="sr-only">Заявка на бесплатный перенос</summary>
             <div class="space-y-3 pt-3">
@@ -265,11 +329,6 @@
             </div>
           </details>
         </section>
-
-        <section class="tr-aside-block">
-          <p class="tr-hint">Нужен один модуль с нуля?</p>
-          <a class="tr-text-btn mt-1 inline-flex" href="{{ "/seller/modules/new"|local_path }}" hx-preload="mousedown">Открыть редактор →</a>
-        </section>
       </aside>
     </div>
 
@@ -277,23 +336,38 @@
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="tr-section-title">История переносов</h2>
         <div class="import-history-filters" role="group" aria-label="Фильтр партий">
-          <button type="button" class="import-filter-btn" data-history-filter="all" aria-pressed="true" hx-get="/seller/imports/history-fragment?filter=all" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">Все</button>
-          <button type="button" class="import-filter-btn" data-history-filter="warnings" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=warnings" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">С предупреждениями</button>
-          <button type="button" class="import-filter-btn" data-history-filter="queued" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=queued" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">В очереди</button>
-          <button type="button" class="import-filter-btn" data-history-filter="saved" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=saved" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">Готовые</button>
+          <button type="button" class="import-filter-btn" data-history-filter="all" aria-pressed="true" hx-get="/seller/imports/history-fragment?filter=all" hx-preload="mouseover" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">Все</button>
+          <button type="button" class="import-filter-btn" data-history-filter="warnings" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=warnings" hx-preload="mouseover" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">С предупреждениями</button>
+          <button type="button" class="import-filter-btn" data-history-filter="queued" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=queued" hx-preload="mouseover" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">В очереди</button>
+          <button type="button" class="import-filter-btn" data-history-filter="saved" aria-pressed="false" hx-get="/seller/imports/history-fragment?filter=saved" hx-preload="mouseover" hx-target="#import-history-fragment" hx-swap="outerMorph transition:true" hx-sync="closest .import-history-filters:replace">Готовые</button>
         </div>
       </div>
       <div id="import-history-fragment" class="space-y-3" data-history-batches></div>
     </section>
   </div>
-  <section id="listing-quality-policy" aria-labelledby="quality-policy-title" class="mt-6 border-t border-(--border) pt-5">
+
+  <!-- Editorial 2x2 Quality Checklist -->
+  <section id="listing-quality-policy" aria-labelledby="quality-policy-title" class="tr-quality-section">
     <h2 id="quality-policy-title" class="text-lg font-bold text-(--ink)">{{ "Что проверить перед публикацией"|tr }}</h2>
-    <ul class="mt-3 list-disc space-y-2 pl-5 text-sm text-(--ink-secondary)">
-      <li>{{ "Просмотрите описание. Ссылки на чужие витрины, сокращатели и файлообменники удаляются. Ссылки на документацию, GitHub и docs.miropencart.ru можно оставить."|tr }}</li>
-      <li>{{ "Для подтверждённых авторов совпадение с собственным исходным текстом само по себе не снижает место в поиске."|tr }}</li>
-      <li>{{ "Если описание отличается от исходного на 70% или больше, документация открыта, а релиз вышел не более 90 дней назад, вес карточки в поиске повышается на 30%."|tr }}</li>
-      <li>{{ "Чтобы получать обновления из репозитория после переноса, подключите GitHub / GitLab в разделе интеграций."|tr }}</li>
-    </ul>
+    <div class="tr-quality-grid">
+      <article class="tr-quality-card tr-quality-card--boost">
+        <span class="tr-quality-metric">+30%</span>
+        <h3>{{ "Повышение веса в поиске"|tr }}</h3>
+        <p>{{ "Если описание отличается от исходного на 70% или больше, документация открыта, а релиз вышел не более 90 дней назад, вес карточки в поиске повышается на 30%."|tr }}</p>
+      </article>
+      <article class="tr-quality-card">
+        <h3>{{ "Чистота внешних ссылок"|tr }}</h3>
+        <p>{{ "Просмотрите описание. Ссылки на чужие витрины, сокращатели и файлообменники удаляются. Ссылки на документацию, GitHub и docs.miropencart.ru можно оставить."|tr }}</p>
+      </article>
+      <article class="tr-quality-card">
+        <h3>{{ "Оригинал автора без штрафов"|tr }}</h3>
+        <p>{{ "Для подтверждённых авторов совпадение с собственным исходным текстом само по себе не снижает место в поиске."|tr }}</p>
+      </article>
+      <article class="tr-quality-card">
+        <h3>{{ "Авторелизы из репозитория"|tr }}</h3>
+        <p>{{ "Чтобы получать обновления из репозитория после переноса, подключите GitHub / GitLab в разделе интеграций или во вкладке «GitHub / GitLab»."|tr }}</p>
+      </article>
+    </div>
   </section>
   <script src="{{ "/static/js/draft-import.js"|asset }}" defer></script>
 </section>

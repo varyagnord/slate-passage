@@ -50,7 +50,7 @@ def check_runtime_safeguards() -> None:
 
     hub = (ROOT / "crates/app/src/services/chat_hub.rs").read_text(encoding="utf-8")
     assert "LIVE_BUS_CHANNEL" in hub and "live_bus_listener" in hub, "Missing PG live bus"
-    assert "env.origin == self.instance_id" in hub, "Missing echo loop guard"
+    assert hub.count("origin == self.instance_id") >= 3, "Missing echo loop guard"
 
     gp = (ROOT / "crates/app/src/routes/growth_program.rs").read_text(encoding="utf-8")
     assert "is_test_channel = true" in gp, "Test rollout must restrict to is_test_channel = true"

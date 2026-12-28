@@ -11,11 +11,32 @@
 {% block before_footer %}{% include "author_invite.html" %}{% endblock %}
 {% block content %}
 {% if ""|card_previews %}<span hidden data-card-preview-src="{{ "/static/js/card-preview.js"|asset }}"></span>{% endif %}
+{% if page.is_catalog_section("themes") %}
+<section class="section-editorial-banner">
+  <div class="section-editorial-copy">
+    <p class="section-editorial-kicker">{{ "OpenCart 3.0–4.1 · ocStore 3.0 · Twig и OCMOD"|tr }}</p>
+    <h1 class="text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight">{{ name }}{% if page.page_number > 1 %} <span class="font-normal text-(--muted)">— {{ "Страница"|tr }} {{ page.page_number }}</span>{% endif %}</h1>
+    {% if !description.is_empty() %}<p class="mt-3 max-w-2xl text-(--ink-secondary)">{{ description }}</p>{% endif %}
+    <div class="mt-5 flex flex-wrap gap-3">
+      <a class="primary-button min-h-11" href="{{ ""|locale_prefix }}/seller/modules/new?kind=theme" hx-preload="mousedown">{{ "Добавить свой шаблон →"|tr }}</a>
+      <a class="secondary-button min-h-11" href="{{ ""|locale_prefix }}/exchange/new?category=themes" hx-preload="mousedown">{{ "Заказать адаптацию"|tr }}</a>
+    </div>
+  </div>
+  <div class="section-editorial-media" aria-hidden="true">
+    <img src="{{ "/static/brand/section-themes-banner.webp"|asset }}" alt="" width="1200" height="675" loading="eager" decoding="async" />
+  </div>
+</section>
+{% else %}
 <h1 class="text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight">{{ name }}{% if page.page_number > 1 %} <span class="font-normal text-(--muted)">— {{ "Страница"|tr }} {{ page.page_number }}</span>{% endif %}</h1>
 {% if !description.is_empty() %}<p class="mt-3 max-w-3xl text-(--ink-secondary)">{{ description }}</p>{% endif %}
+{% endif %}
 {% block section_results %}
 <div id="section-results" class="mt-7">
+  {% if items.is_empty() %}
+  <p class="py-5 text-(--ink-secondary)">{{ "В этой подборке пока нет модулей."|tr }}</p>
+  {% else %}
   {{ cards::module_cards(items, false, true) }}
+  {% endif %}
   {% if previous.is_some() || next.is_some() %}
   <nav class="mt-6 flex gap-4" aria-label="{{ "Страницы каталога"|tr }}">
     {% if let Some(url) = previous %}<a class="admin-link" href="{{ url }}" hx-get="{{ url }}" hx-target="#section-results" hx-swap="outerMorph transition:true" hx-push-url="true" hx-preload="mousedown">{{ "← Назад"|tr }}</a>{% endif %}

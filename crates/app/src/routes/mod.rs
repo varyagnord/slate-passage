@@ -410,6 +410,16 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/auth/{provider}", post(oauth::save))
         .route("/admin/auth/sber/certificate", post(oauth::save_sber_certificate)
             .layer(DefaultBodyLimit::max(crate::services::sber_identity::MAX_UPLOAD + 16_384)))
+        .route("/admin/oss-curator", get(oss_curator::admin_index))
+        .route("/admin/oss-curator/stream", get(oss_curator::admin_stream))
+        .route("/admin/oss-curator/check", post(oss_curator::admin_check_candidate).layer(DefaultBodyLimit::max(32_768)))
+        .route("/admin/oss-curator/publish", post(oss_curator::admin_publish_candidate).layer(DefaultBodyLimit::max(32_768)))
+        .route("/admin/oss-curator/claims/{id}/decide", post(oss_curator::admin_decide_claim).layer(DefaultBodyLimit::max(2048)))
+        .route("/admin/oss-curator/autopilot/settings", post(oss_curator::admin_save_autopilot_settings).layer(DefaultBodyLimit::max(4096)))
+        .route("/admin/oss-curator/autopilot/run-now", post(oss_curator::admin_run_autopilot_now).layer(DefaultBodyLimit::max(1024)))
+        .route("/admin/oss-curator/autopilot/drafts/{id}/publish", post(oss_curator::admin_publish_autopilot_draft).layer(DefaultBodyLimit::max(1024)))
+        .route("/admin/oss-curator/autopilot/drafts/{id}/reject", post(oss_curator::admin_reject_autopilot_draft).layer(DefaultBodyLimit::max(1024)))
+        .route("/admin/oss-curator/autopilot/blocklist/remove", post(oss_curator::admin_remove_blocklist_repo).layer(DefaultBodyLimit::max(2048)))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_admin,
@@ -423,6 +433,9 @@ pub fn main_router(state: AppState) -> Router {
         .route("/api/v1/promotion/attribution", post(promotion::capture).layer(DefaultBodyLimit::max(2048)))
         .route("/", get(catalog::home))
         .route("/catalog", get(catalog::catalog_list))
+        .route("/catalog/shelf", get(catalog::home_shelf_partial))
+        .route("/catalog/newest", get(catalog::home_newest_partial))
+        .route("/sse/storefront", get(catalog::storefront_sse))
         .route("/catalog/{slug}", get(catalog::section))
         .route("/integrations/{slug}", get(catalog::integration_hub))
         .route("/indexnow-key.txt", get(crate::i18n::indexnow_key))
@@ -532,6 +545,7 @@ pub fn main_router(state: AppState) -> Router {
             post(ai::ask).layer(DefaultBodyLimit::max(8_192)),
         )
         .route("/module/{slug}/reviews", post(reviews::post).layer(DefaultBodyLimit::max(16_384)))
+        .route("/module/{slug}/oss-claim", post(oss_curator::submit_public_claim).layer(DefaultBodyLimit::max(4096)))
         .route(
             "/module/{slug}/reviews/{review_id}/reply",
             post(reviews::reply).layer(DefaultBodyLimit::max(16_384)),
@@ -581,6 +595,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/favorites", get(favorites::page))
         .route("/api/favorites", axum::routing::post(favorites::api).layer(DefaultBodyLimit::max(98304)))
         .route("/cart", get(basket::show).post(basket::place).layer(DefaultBodyLimit::max(32768)))
+        .route("/api/v1/cart/sync", post(basket::sync_live).layer(DefaultBodyLimit::max(4096)))
         .route("/checkout/demo/{id}", get(payments::result))
         .route(
             "/admin/login",
@@ -743,6 +758,8 @@ pub fn main_router(state: AppState) -> Router {
         .route("/seller/imports/live-stream", post(live_catalog::preview_stream).layer(DefaultBodyLimit::max(1024)))
         .route("/seller/imports/checkpoint", get(live_catalog::checkpoint_status))
         .route("/seller/imports", get(transfers::history).post(transfers::submit).layer(DefaultBodyLimit::max(2 * 1024 * 1024)))
+        .route("/seller/imports/claim-fragment", post(transfers::claim_fragment).layer(DefaultBodyLimit::max(2048)))
+        .route("/seller/imports/proof-fragment", get(transfers::proof_fragment))
         .route("/seller/imports/history-fragment", get(transfers::history_fragment))
         .route("/seller/imports/concierge", get(transfers::concierge_list).post(transfers::concierge_create).layer(DefaultBodyLimit::max(4096)))
         .route("/seller/imports/concierge-fragment", get(transfers::concierge_fragment))
@@ -820,3 +837,4 @@ pub mod specs;
 pub mod newsroom;
 pub mod newsletter;
 pub mod maturity_v40;
+pub mod oss_curator;

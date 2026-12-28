@@ -749,7 +749,7 @@ async fn finish_run(
 // ============================================================================
 // Webmaster emits one observation per field and date. Weight position only
 // by impressions from the same date, never by market-wide demand.
-fn webmaster_rows(payload: &Value) -> Vec<Value> {
+pub(crate) fn webmaster_rows(payload: &Value) -> Vec<Value> {
     let mut out=Vec::new();
     for row in payload["text_indicator_to_statistics"].as_array().into_iter().flatten().take(200) {
         let Some(query)=row["text_indicator"]["value"].as_str() else {continue};

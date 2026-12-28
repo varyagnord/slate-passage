@@ -2,6 +2,7 @@
 {% import "module_search.html" as finder %}
 {% macro site_nav(marketplace, desktop) %}
 {% let sections = ""|catalog_navigation %}
+{% let megamenu = ""|catalog_megamenu %}
 {% let page = ""|page %}
 <nav aria-label="{{ "Основная навигация"|tr }}" class="{% if desktop %}header-sections hidden items-center lg:flex{% else %}header-menu grid gap-x-4 sm:grid-cols-2{% endif %}">
   {% for link in marketplace|nav_links %}
@@ -12,8 +13,49 @@
     <details data-catalog-menu>
       <summary aria-label="{{ "Разделы каталога"|tr }}"><span aria-hidden="true"></span></summary>
       <div class="catalog-nav-panel">
-        <a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog" hx-preload="mousedown">{{ "Все модули"|tr }}</a>
-        {% for (slug,title) in sections.iter() %}<a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog/{{ slug }}" hx-preload="mousedown" data-catalog-section="{{ slug }}"{% if page.is_catalog_section(slug) %} aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}
+        <div class="catalog-mega-grid">
+          <div class="catalog-mega-sections">
+            <div class="catalog-mega-head">
+              <span class="catalog-mega-kicker">{{ "Разделы каталога"|tr }}</span>
+              <a class="catalog-mega-all" href="{{ marketplace }}{{ ""|locale_prefix }}/catalog" hx-preload="mousedown">{{ "Все модули и шаблоны →"|tr }}</a>
+            </div>
+            <div class="catalog-mega-list">
+              {% for item in megamenu.iter() %}
+              <a class="catalog-mega-item" href="{{ marketplace }}{{ ""|locale_prefix }}/catalog/{{ item.slug }}" hx-preload="mousedown" data-catalog-section="{{ item.slug }}"{% if page.is_catalog_section(item.slug) %} aria-current="page"{% endif %}>
+                <span class="catalog-mega-icon" aria-hidden="true">
+                  <svg width="24" height="24"><use href="{{ "/static/icons/sections-sprite.svg"|asset }}#icon-sec-{{ item.icon_key }}"></use></svg>
+                </span>
+                <span class="catalog-mega-copy">
+                  <span class="catalog-mega-title">
+                    <strong>{{ item.title }}</strong>
+                    {% if item.count > 0 %}<span class="catalog-mega-count">{{ item.count }}</span>{% endif %}
+                  </span>
+                  {% if !item.description.is_empty() %}<small>{{ item.description }}</small>{% endif %}
+                </span>
+              </a>
+              {% endfor %}
+            </div>
+          </div>
+          <aside class="catalog-mega-rail" aria-label="{{ "Подборки и B2B"|tr }}">
+            <span class="catalog-mega-kicker">{{ "Подборки"|tr }}</span>
+            <a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog?preset=free" hx-preload="mousedown">
+              <svg width="18" height="18" aria-hidden="true"><use href="{{ "/static/icons/sections-sprite.svg"|asset }}#icon-sec-oss"></use></svg>
+              <span>{{ "Бесплатные и OSS"|tr }}</span>
+            </a>
+            <a href="{{ marketplace }}{{ ""|locale_prefix }}/catalog?preset=oc4" hx-preload="mousedown">
+              <svg width="18" height="18" aria-hidden="true"><use href="{{ "/static/icons/sections-sprite.svg"|asset }}#icon-sec-all"></use></svg>
+              <span>OpenCart 4.x</span>
+            </a>
+            <a href="{{ marketplace }}{{ ""|locale_prefix }}/bundles" hx-preload="mousedown">
+              <svg width="18" height="18" aria-hidden="true"><use href="{{ "/static/icons/sections-sprite.svg"|asset }}#icon-sec-bundles"></use></svg>
+              <span>{{ "Комплекты и B2B"|tr }}</span>
+            </a>
+            <a href="{{ marketplace }}{{ ""|locale_prefix }}/exchange" hx-preload="mousedown">
+              <svg width="18" height="18" aria-hidden="true"><use href="{{ "/static/icons/sections-sprite.svg"|asset }}#icon-sec-b2b"></use></svg>
+              <span>{{ "Счёт ИП/ООО и ЭДО"|tr }}</span>
+            </a>
+          </aside>
+        </div>
       </div>
     </details>
   </div>
@@ -73,7 +115,7 @@
   {% block head_scripts %}{% endblock %}
   <script src="{{ "/static/js/navigation.js"|asset }}" defer data-peer="{% if page.on_docs %}{{ page.market_origin }}{% else %}{{ page.docs_origin }}{% endif %}" data-search-src="{{ "/static/js/module-search.js"|asset }}"{% if !page.vitals_group().is_empty() %} data-vitals-page="{{ page.vitals_group() }}" data-vitals-src="{{ "/static/js/web-vitals.js"|asset }}" data-analytics-src="{{ "/static/js/promotion-analytics.js"|asset }}"{% endif %}></script>
 </head>
-<body{% if !page.signed_in && !page.on_docs %} data-public-replay{% endif %}{% if page.signed_in && !page.on_docs %} data-user-signed-in="1"{% endif %} class="antialiased selection:bg-[#E9E7DF] selection:text-(--accent)">
+<body{% if !page.signed_in && !page.on_docs %} data-public-replay{% endif %}{% if page.signed_in && !page.on_docs %} data-user-signed-in="1" data-live-scope="{{ page.live_scope }}"{% endif %} class="antialiased selection:bg-[#E9E7DF] selection:text-(--accent)">
   <div id="hx-top-progress" class="hx-top-progress" aria-hidden="true"></div>
   {% let is_checkout_flow = !page.on_docs && (page.route == "/cart" || page.route.starts_with("/checkout/")) %}
   <header class="site-header sticky top-0 z-30 border-b border-(--border) bg-white{% if is_checkout_flow %} site-header--checkout{% endif %}" data-site-header>
