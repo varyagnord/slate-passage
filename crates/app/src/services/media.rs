@@ -857,6 +857,23 @@ pub async fn import_diagram(state: &AppState, user: Uuid, bytes: &[u8]) -> anyho
     convert(state, Some(user), bytes, false, true).await
 }
 
+async fn cached_image<'a>(
+    db: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    user: Option<Uuid>,
+    digest: &[u8],
+    photo: bool,
+) -> anyhow::Result<Option<StoredImage>> {
+    let previous: Option<(Uuid, String, i32, i32, i32, i64, f64, bool)> = sqlx::query_as(
+        "SELECT id,extension,width,height,frame_count,size_bytes,min_quality,original_kept
+         FROM media_images WHERE uploaded_by IS NOT DISTINCT FROM $1 AND source_sha256=$2
+           AND (original_kept OR source_photo=$3) ORDER BY original_kept DESC LIMIT 1"
+    ).bind(user).bind(digest).bind(photo).fetch_optional(db).await?;
+    if let Some((id, extension, width, height, frames, bytes, score, original)) = previous {
+        return Ok(Some(StoredImage::new(id, &extension, (width, height, frames), bytes, score, original)));
+    }
+    Ok(None)
+}
+
 async fn convert(
     state: &AppState,
     user: Option<Uuid>,
@@ -873,18 +890,9 @@ async fn convert(
         ensure!(format == Format::Png, "Для схемы нужен кадр холста");
         Sha256::new().chain_update(b"blog-diagram-v1").chain_update(bytes).finalize()
     } else { Sha256::digest(bytes) };
-    let mut transaction = state.db.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(i64::from_be_bytes(digest[..8].try_into()?))
-        .execute(&mut *transaction).await?;
-    let previous: Option<(Uuid, String, i32, i32, i32, i64, f64, bool)> = sqlx::query_as(
-        "SELECT id,extension,width,height,frame_count,size_bytes,min_quality,original_kept
-         FROM media_images WHERE uploaded_by IS NOT DISTINCT FROM $1 AND source_sha256=$2
-           AND (original_kept OR source_photo=$3) ORDER BY original_kept DESC LIMIT 1"
-    ).bind(user).bind(digest.as_slice()).bind(photo).fetch_optional(&mut *transaction).await?;
-    if let Some((id, extension, width, height, frames, bytes, score, original)) = previous {
-        transaction.commit().await?;
-        return Ok(StoredImage::new(id, &extension, (width, height, frames), bytes, score, original));
+    // Encoding can outlive the pool's idle transaction timeout.
+    if let Some(image) = cached_image(&state.db, user, digest.as_slice(), photo).await? {
+        return Ok(image);
     }
     let root = Workspace::new()?;
     let metadata = normalize(&root.0, bytes, format).await?;
@@ -967,6 +975,10 @@ async fn convert(
     let dimensions = (metadata.width as i32, metadata.height as i32, metadata.delays.len() as i32);
     let duration = metadata.duration_ms();
     let size = encoded.len() as i64;
+    enum ImportOutcome<'a> {
+        Inserted(sqlx::Transaction<'a, sqlx::Postgres>, Vec<String>),
+        Existing(StoredImage),
+    }
     let result = async {
         let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&pending).await?;
         file.write_all(&encoded).await?;
@@ -1012,6 +1024,15 @@ async fn convert(
                 }
             }
         }
+        // A concurrent importer may have finished while we encoded our private files.
+        let mut transaction = state.db.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(i64::from_be_bytes(digest[..8].try_into()?))
+            .execute(&mut *transaction).await?;
+        if let Some(image) = cached_image(&mut *transaction, user, digest.as_slice(), photo).await? {
+            transaction.rollback().await?;
+            return Ok(ImportOutcome::Existing(image));
+        }
         sqlx::query("INSERT INTO media_images(id,uploaded_by,width,height,frame_count,size_bytes,min_quality,
                      extension,source_sha256,source_photo,original_kept,poster_ready,duration_ms,
                      catalog_preview_480,catalog_preview_832,catalog_preview_checked,filmstrip_widths,social_preview_ready)
@@ -1020,17 +1041,21 @@ async fn convert(
             .bind(size).bind(score).bind(extension).bind(digest.as_slice()).bind(photo).bind(original_kept)
             .bind(poster_ready).bind(duration).bind(small).bind(large).bind(preview_checked).bind(filmstrip).bind(social_preview_ready)
             .execute(&mut *transaction).await?;
-        Ok::<Vec<String>, anyhow::Error>(created_files)
+        Ok::<_, anyhow::Error>(ImportOutcome::Inserted(transaction, created_files))
     }.await;
-    let created_files = match result {
-        Ok(files) => files,
-        Err(error) => {
+    let (transaction, created_files) = match result {
+        Ok(ImportOutcome::Inserted(tx, files)) => (tx, files),
+        other => {
             let _ = fs::remove_file(&pending).await;
             let _ = fs::remove_file(&path).await;
             let _ = fs::remove_file(dir.join(format!("{id}-poster.avif"))).await;
             let _ = fs::remove_file(dir.join(format!("{id}-social.jpg"))).await;
             for width in [216,324,480,832] { let _ = fs::remove_file(dir.join(format!("{id}-card-{width}.avif"))).await; }
-            return Err(error);
+            return match other {
+                Ok(ImportOutcome::Existing(existing)) => Ok(existing),
+                Err(error) => Err(error),
+                _ => unreachable!(),
+            };
         }
     };
     transaction.commit().await?;
