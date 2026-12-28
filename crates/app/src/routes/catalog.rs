@@ -2314,7 +2314,7 @@ async fn load_module_cards_uncached(
                             url.to_owned()
                         },
                         Some(&(_, true, size, Some(duration),_,_)) => {
-                            if previews && size <= 800_000 && duration <= 4_000 && animation.is_none() {
+                            if previews && size <= 800_000 && (1..=15_000).contains(&duration) && animation.is_none() {
                                 animation = Some((url.to_owned(), duration));
                             }
                             media::poster_url(id)
@@ -2338,14 +2338,14 @@ async fn load_module_cards_uncached(
                 let srcset=low.as_ref().map_or_else(String::new,|low| {
                     format!("{low} 1x, {} 2x",high.as_deref().unwrap_or(&display))
                 });
-                if !images.iter().any(|image|image.source==source) {
+                if images.len()<5 && !images.iter().any(|image|image.source==source) {
                     let crop = module.gallery_media.as_array().into_iter().flatten()
                         .find(|entry| entry["type"] == "image" && entry["url"] == url)
                         .and_then(|entry| entry.get("crop")).filter(|crop| crop.is_array())
                         .map_or_else(String::new, ToString::to_string);
                     images.push(miropencart_templates::CardImage { source:source.to_owned(), srcset, crop });
                 }
-                if images.len() == 5 { break; }
+                if images.len() == 5 && (!previews || animation.is_some()) { break; }
             }
             let cover_url = if images.is_empty() { None } else { Some(images.remove(0)) };
             let video = gallery_videos(&module.gallery_media,&module.description_videos).into_iter().find(|v|v.in_gallery);

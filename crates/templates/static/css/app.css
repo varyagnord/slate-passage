@@ -299,7 +299,9 @@ h1, h2, h3, h4 {
   .card-preview-indicator i.video::after { content:"▶"; position:absolute; bottom:.1rem; right:0; color:white; text-shadow:0 1px 3px black; font-size:.7rem }
   .card-preview-indicator i.active { background: var(--accent); }
   [data-card-preview] a::after { z-index: 3; }
-  [data-card-preview] a.relative { z-index: 4; }
+  [data-card-preview] a.relative:not([data-cover-link]) { z-index: 4; }
+  /* Keep the cover and its shadow below the hover frames and progress bar. */
+  [data-card-picture] > [data-cover-link] { z-index: 0; }
 }
 
 .gallery-stage {
@@ -691,7 +693,7 @@ h1, h2, h3, h4 {
   width:min(100cqw,calc(100cqh * var(--video-ratio,1.777778)));
   height:min(100cqh,calc(100cqw / var(--video-ratio,1.777778)));
 }
-.card-movie {position:absolute;inset:0;z-index:5;display:grid;grid-template-rows:minmax(0,1fr) auto;background:var(--surface-subtle)}
+.card-movie {position:absolute;inset:0;z-index:7;display:grid;grid-template-rows:minmax(0,1fr) auto;background:var(--surface-subtle)}
 .card-movie-stage {position:relative}
 .card-movie[data-preparing] {opacity:0;pointer-events:none}
 .card-movie-poster {position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
