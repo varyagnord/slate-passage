@@ -56,8 +56,8 @@ pub(super) async fn write(
  }
     let evidence:Vec<_>=sources.iter().map(|s|json!({"title":s["title"],"publisher":s["publisher"],"date":s["date"],"passages":passages(s["excerpt"].as_str().unwrap_or_default()).iter().enumerate().map(|(i,t)|json!([i+1,t])).collect::<Vec<_>>()})).collect();
     let mut feedback = String::new();
-    for attempt in 0..2 {
-        let v=ask(state,p,format!("desk-edit-{id}-{attempt}"),format!(r#"{DESK} Собери цельный авторский разбор из sections. В первой фразе сразу ситуация покупателя или продавца. Без общих вступлений, лозунгов, пафоса, канцелярита, параллельных отрицаний и резюме. Сверь детали с sources. Короткие абзацы, конкретные действия и проверяемый результат. Отличай рекомендации от фактов. Никакого HTML, URL, изображений или раздела источников. Обязательны отдельные маркеры [1] и [2] рядом с соответствующими фактами. Верни {{"title":"до 95 символов","excerpt":"анонс до 180 символов","content":"Markdown 4000–6500 знаков, лид и минимум три предметных заголовка ## с пробелом в начале отдельных строк"}}."#),json!({"context":context,"sources":sources,"sections":sections,"feedback":feedback})).await?;
+    for attempt in 0..3 {
+        let v=ask(state,p,format!("desk-edit-{id}-{attempt}"),format!(r#"{DESK} Собери цельный авторский разбор из sections. В первой фразе сразу ситуация покупателя или продавца. Без общих вступлений, лозунгов, пафоса, канцелярита, параллельных отрицаний и резюме. Сверь детали с sources. Сохрани границы применимости. Личный опыт автора не выдавай за требование. Подтверждаемые факты изложи в двух отдельных коротких абзацах с маркерами. Всё остальное — практическое применение и явно условный пример без ссылок. На этапе исправлений устрани все замечания feedback, сохрани проверенные фразы, никаких новых фактов. Короткие абзацы, конкретные действия и проверяемый результат. Отличай рекомендации от фактов. Никакого HTML, URL, изображений или раздела источников. Обязательны отдельные маркеры [1] и [2] рядом с соответствующими фактами. Верни {{"title":"до 95 символов","excerpt":"анонс до 180 символов","content":"Markdown 4000–6500 знаков, лид и минимум три предметных заголовка ## с пробелом в начале отдельных строк"}}."#),json!({"context":context,"sources":sources,"sections":sections,"feedback":feedback})).await?;
         let parsed = parse_story_with_limits(v, 2, 8500).and_then(|d| {
             quality(&d)?;
             Ok(d)
@@ -71,7 +71,11 @@ pub(super) async fn write(
                 continue;
             }
         };
-        let check=ask(state,p,format!("desk-review-{id}-{attempt}"),format!(r#"{DESK} Независимо сверь по passages каждое утверждение, заголовок, анонс, даты и маркеры. Запрети неподтверждённые факты, подмену условий, рекламу, повтор history, копирование, штампы и случайную связь тем. Нужны пример и способ проверить результат. Советы и явно условные примеры не требуют цитат. При дефекте верни {{"ok":false,"reason":"точные исправления"}}. Иначе выбери подтверждающий фрагмент для каждого источника в порядке sources. Верни {{"ok":true,"quotes":[3,1]}} где числа — номера фрагментов внутри своего источника."#),json!({"draft":d,"sources":evidence,"history":context["history"],"today":context["today"]})).await?;
+        let mut check=ask(state,p,format!("desk-review-{id}-{attempt}"),format!(r#"{DESK} Независимо сверь по passages каждое утверждение, заголовок, анонс, даты и маркеры. Запрети неподтверждённые факты, подмену условий, рекламу, повтор history, копирование, штампы и случайную связь тем. Нужны пример и способ проверить результат. Советы и явно условные примеры не требуют цитат. Оценивай точность по смыслу, без требования буквального перевода или совпадения стилистики. При дефекте верни {{"ok":false,"reason":"точные исправления"}}. Иначе выбери подтверждающий фрагмент для каждого источника в порядке sources. Верни {{"ok":true,"quotes":[3,1]}} где числа — номера фрагментов внутри своего источника."#),json!({"draft":d,"sources":evidence,"history":context["history"],"today":context["today"]})).await?;
+        if check["ok"] == true && validate_evidence(&check, sources).is_err() {
+            // Repair only the mapping, without changing the reviewed article.
+            check=ask(state,p,format!("desk-evidence-{id}-{attempt}"),format!(r#"{DESK} Для каждого источника отдельно найди фрагмент passages, подтверждающий утверждение статьи с его маркером. Если оба подтверждены, верни только объект {{"ok":true,"quotes":[1,2]}}. В quotes ровно два целых числа — номер фрагмента из первого источника, затем номер из второго. Без подтверждения верни {{"ok":false,"reason":"какое утверждение исправить"}}."#),json!({"draft":d,"sources":evidence})).await?;
+        }
         if let Ok(quotes) = validate_evidence(&check, sources) {
             *report += " · проверены факты и обе выдержки";
             return Ok((d, quotes));
@@ -80,10 +84,14 @@ pub(super) async fn write(
             check["reason"]
                 .as_str()
                 .unwrap_or("Сверь факты с оригиналами"),
-            420,
+            2000,
         );
         sections = vec![d.content];
-        *report += &format!(" · правка: {feedback}");
+        *report += &format!(
+            " · проверка {}: {}",
+            attempt + 1,
+            truncate_words(&feedback, 210)
+        );
     }
     anyhow::bail!("review")
 }
