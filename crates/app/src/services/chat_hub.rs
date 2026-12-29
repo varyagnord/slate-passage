@@ -54,6 +54,7 @@ const EXCHANGE_FEED_CAPACITY: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommunityEvent {
+    Private { uid: Uuid, notice: String },
     NewMessage { id: Uuid },
     HideMessage { id: Uuid },
     Reset { generation: i64, enabled: bool },
@@ -516,6 +517,7 @@ impl ChatHub {
         self.community.subscribe()
     }
 
+    pub fn notify_member(&self,uid:Uuid,notice:&str){let _=self.community.send(CommunityEvent::Private{uid,notice:notice.to_owned()});}
     pub fn publish_community_message(&self, id: Uuid) {
         let _ = self.community.send(CommunityEvent::NewMessage { id });
     }

@@ -53,6 +53,8 @@ pub struct Upload {
     photo: bool,
     #[serde(default)]
     diagram: bool,
+    #[serde(default)]
+    cover: bool,
 }
 
 async fn upload_for(
@@ -61,7 +63,9 @@ async fn upload_for(
     bytes: Bytes,
     options: Upload,
 ) -> Result<impl IntoResponse + use<>, AppError> {
-    let result = if options.diagram {
+    let result = if options.cover {
+        media::import_cover(state, user, &bytes).await
+    } else if options.diagram {
         media::import_diagram(state, user, &bytes).await
     } else {
         media::import(state, Some(user), &bytes, options.photo).await
@@ -133,7 +137,7 @@ pub async fn upload_seller(
 ) -> Result<impl IntoResponse, AppError> {
     require_same_origin(&state, &headers)?;
     let user = seller_id(&state, &headers).await?;
-    upload_for(&state, user, bytes, Upload {diagram:false,..options}).await
+    upload_for(&state, user, bytes, Upload {diagram:false,cover:false,..options}).await
 }
 
 #[derive(Deserialize)]

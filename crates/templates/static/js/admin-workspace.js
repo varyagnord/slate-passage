@@ -157,3 +157,33 @@ document.addEventListener('click', event => {
   field.setRangeText(text, pos, pos, 'end');
   field.dispatchEvent(new Event('input', { bubbles: true }));
 });
+
+// Deep links remain usable without JavaScript.
+(() => {
+  function showChatSection() {
+    const nav = document.querySelector('nav a[href="#keeper"]')?.parentElement;
+    if (!nav || !document.querySelector('#keeper form[action="/admin/chat/guard"]')) return;
+    const sections = {
+      feed: [document.querySelector('#feed')?.closest('section'), document.querySelector('#archives')],
+      checks: [document.querySelector('#checks')],
+      limits: [document.querySelector('#limits')],
+      keeper: [document.querySelector('#keeper')],
+      settings: [document.querySelector('#settings')?.nextElementSibling, document.querySelector('#messengers')]
+    };
+    const hash = location.hash.slice(1);
+    const active = Object.hasOwn(sections, hash) ? hash :
+      hash === 'messengers' || sections.settings[0]?.querySelector('[role=status]') ? 'settings' : 'feed';
+    for (const [name,nodes] of Object.entries(sections)) {
+      for (const node of nodes) if (node) node.hidden = active !== name;
+      const link = nav.querySelector('a[href="#'+name+'"]');
+      if (!link) continue;
+      if (active === name) link.setAttribute('aria-current','page');
+      else link.removeAttribute('aria-current');
+    }
+    if (active === 'keeper') sections.keeper[0].querySelector('details').open = true;
+    if (hash && !['messengers','archives'].includes(hash)) nav.scrollIntoView({block:'nearest'});
+  }
+  showChatSection();
+  window.addEventListener('hashchange', showChatSection);
+  document.addEventListener('htmx:afterSwap', showChatSection);
+})();

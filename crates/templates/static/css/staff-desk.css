@@ -426,3 +426,14 @@ details.staff-nav-group:not([open]) .staff-nav-caret{transform:rotate(-90deg)}
 .oss-prompt-tools button{min-height:44px;color:var(--accent)}
 .oss-prompt-tools button:disabled{color:inherit;opacity:.65;cursor:default}
 .oss-prompt-tools span{font-variant-numeric:tabular-nums}
+#oss-preview [data-library] canvas,#oss-preview .art-grid img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px}
+#oss-preview [hidden]{display:none!important}
+.art-actions{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}
+.art-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(110px,100%),1fr));gap:8px;max-height:300px;overflow:auto;padding:4px}
+.art-grid button{font-size:13px;border:2px solid transparent;padding:4px;border-radius:12px;overflow-wrap:anywhere}
+.art-grid button[aria-pressed=true]{border-color:var(--accent)}
+.art-grid button:hover{background:#fff1e7}
+nav:has(a[href="#keeper"]) a{display:inline-flex;align-items:center;min-height:44px;border-bottom:3px solid transparent}
+nav:has(a[href="#keeper"]) a[aria-current]{border-color:currentColor;font-weight:700}
+#keeper textarea{width:100%;resize:vertical}
+#keeper label{min-width:0}

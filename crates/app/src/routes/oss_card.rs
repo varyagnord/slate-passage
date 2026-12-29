@@ -19,6 +19,7 @@ pub async fn read(
 ) -> Result<Response, AppError> {
     owner(actor)?;
     let data:Value=sqlx::query_scalar("SELECT jsonb_build_object('copy',c.copy,'revision',coalesce(c.revision,0),'pending',coalesce(c.attempted_at>now()-interval '85 seconds',false) AND c.revision=0,
+ 'topic',d.demand_topic,'backdrop',c.backdrop,'backgrounds',(SELECT jsonb_agg(jsonb_build_object('key',b.image,'label',b.label,'topic',b.topic,'url','/media/images/'||i.id||'.'||i.extension) ORDER BY b.added DESC) FROM oss_backgrounds b JOIN media_images i ON b.image=i.id),
  'module',m.id,'slug',m.slug,'cover',coalesce(m.cover_url,c.cover_url),'prompt',coalesce(c.art_prompt,c.cover_prompt),'drawing',c.art_job IS NOT NULL,'artFailed',c.art_failed,'autoDocs',(select auto_docs from oss_autopilot_settings where id=1),'status',m.status,'candidate',r.id,'state',r.state,'version',r.version,
  'screens',array(select name from lab_screens where candidate_id=r.id and octet_length(png)>0 order by name limit 24))
  FROM oss_autopilot_drafts d LEFT JOIN oss_cards c ON c.draft_id=d.id LEFT JOIN modules m ON m.id=c.module_id AND m.seller_id=$2
@@ -31,6 +32,8 @@ pub async fn read(
 pub struct Edit {
     revision: i64,
     prepare: bool,
+    cover_id: Option<Uuid>,
+    backdrop: Option<String>,
     copy: Copy,
 }
 pub async fn save(
@@ -54,6 +57,13 @@ pub async fn save(
         .execute(&mut *tx)
         .await?;
     let rev:i64=sqlx::query_scalar("UPDATE oss_cards SET copy=$2,editor=$3,revision=revision+1,updated_at=now() WHERE draft_id=$1 AND revision=$4 AND module_id IS NULL RETURNING revision").bind(id).bind(json!(data.copy)).bind(actor.user_id).bind(data.revision).fetch_optional(&mut *tx).await?.ok_or(AppError::EditConflict)?;
+    if let Some(image) = data.cover_id {
+        let key = data.backdrop.as_deref().unwrap_or("auto");
+        if key.len() > 50 || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+            return Err(AppError::BadRequest("Выберите фон.".into()));
+        }
+        if sqlx::query("UPDATE oss_cards c SET cover_url='/media/images/'||i.id||'.'||i.extension,backdrop=$4 FROM media_images i WHERE c.draft_id=$1 AND c.art_job IS NULL AND i.id=$2 AND i.uploaded_by=$3 AND i.frame_count=1 AND i.width=1280 AND i.height=720").bind(id).bind(image).bind(actor.user_id).bind(key).execute(&mut *tx).await?.rows_affected()!=1{return Err(AppError::EditConflict)}
+    }
     let mut module = None;
     if data.prepare {
         if sqlx::query_scalar::<_, bool>(
@@ -200,4 +210,41 @@ pub async fn generate(
     .map_err(|_| AppError::BadRequest("Проверьте настройки ИИ и материалы автора.".into()))?;
     if sqlx::query("UPDATE oss_cards SET ai_started_at=NULL WHERE draft_id=$1 AND revision=$2 AND module_id IS NULL").bind(id).bind(data.revision).execute(&st.db).await?.rows_affected()!=1{return Err(AppError::EditConflict)}
     Ok(Json(json!({"copy":copy})).into_response())
+}
+
+#[derive(serde::Deserialize)]
+pub struct Background {
+    image: Uuid,
+    label: String,
+    topic: String,
+}
+pub async fn add_background(
+    State(st): State<AppState>,
+    Extension(actor): Extension<AdminSession>,
+    headers: HeaderMap,
+    Json(data): Json<Background>,
+) -> Result<Json<Value>, AppError> {
+    require_same_origin(&st, &headers)?;
+    owner(actor)?;
+    if !(1..=60).contains(&data.label.trim().chars().count())
+        || !matches!(
+            data.topic.as_str(),
+            "auth"
+                | "pay"
+                | "ship"
+                | "seo"
+                | "speed"
+                | "catalog"
+                | "sync"
+                | "support"
+                | "analytics"
+                | "design"
+        )
+    {
+        return Err(AppError::BadRequest("Укажите тему и название фона.".into()));
+    }
+    let url:String=sqlx::query_scalar("WITH saved AS (INSERT INTO oss_backgrounds(image,label,topic) SELECT id,$2,$3 FROM media_images WHERE id=$1 AND uploaded_by=$4 AND frame_count=1 AND width>=640 AND height>=360 ON CONFLICT(image) DO UPDATE SET label=$2,topic=$3 RETURNING image) SELECT '/media/images/'||id||'.'||extension FROM saved JOIN media_images ON id=image").bind(data.image).bind(data.label.trim()).bind(&data.topic).bind(actor.user_id).fetch_optional(&st.db).await?.ok_or_else(||AppError::BadRequest("Нужна статичная картинка от 640 × 360.".into()))?;
+    Ok(Json(
+        json!({"key":data.image,"label":data.label,"topic":data.topic,"url":url}),
+    ))
 }

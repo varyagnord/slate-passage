@@ -255,9 +255,10 @@ pub async fn ws_homepage_chat(
         "Достигнут лимит активных подключений чата.",
         "chat_ws_capacity",
     ))?;
+    let member=match super::customer::current(&state,&headers).await? {Some(c)=>Some(c.id),None=>visitor::current(&state,&headers).await?};
     Ok(ws
         .max_message_size(4 * 1024)
-        .on_upgrade(move |socket| serve_community_ws(socket, state, lang, query, permit)))
+        .on_upgrade(move |socket| serve_community_ws(socket, state, lang, query, member, permit)))
 }
 
 async fn serve_community_ws(
@@ -265,6 +266,7 @@ async fn serve_community_ws(
     state: AppState,
     lang: String,
     query: ChatWsQuery,
+    member:Option<Uuid>,
     _permit: OwnedSemaphorePermit,
 ) {
     // Subscribe before loading DB catch-up so no message is lost in the handshake window.
@@ -314,6 +316,7 @@ async fn serve_community_ws(
         tokio::select! {
             event = rx.recv() => {
                 let outbound = match event {
+                    Ok(CommunityEvent::Private{uid,notice}) => (Some(uid)==member).then(||json!({"type":"notice","notice":notice})),
                     Ok(CommunityEvent::NewMessage { id }) => {
                         match fetch_message_by_id(&state, id, &lang).await {
                             Ok(Some(msg)) => Some(json!({ "type": "message", "message": msg })),
@@ -499,9 +502,9 @@ pub async fn post_homepage_chat(
         .await?;
     let recent: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM homepage_chat_messages
-         WHERE user_id = $1 AND created_at >= now() - make_interval(secs=>$2::int))",
+         WHERE user_id = $1 AND created_at >= now() - make_interval(secs=>CASE WHEN EXISTS(SELECT FROM homepage_chat_messages WHERE created_at>now()-interval '1 minute' AND archive_id IS NULL AND NOT is_deleted OFFSET $3) THEN greatest($2::int,$4::int) ELSE $2::int END))",
     )
-    .bind(uid).bind(p.slow)
+    .bind(uid).bind(p.slow).bind(p.burst-1).bind(p.pause)
     .fetch_one(&mut *tx)
     .await?;
     if recent {
@@ -528,6 +531,9 @@ pub async fn post_homepage_chat(
     tx.commit().await?;
     if held.is_some(){return visitor.respond((StatusCode::ACCEPTED,Json(serde_json::json!({"notice":"Сообщение на проверке. После одобрения оно появится в чате."}))))}
     state.chat_hub.publish_community_message(msg_id);
+    if let Some(parent)=form.reply_id && let Ok(Some(target))=sqlx::query_scalar::<_,Uuid>("SELECT user_id FROM homepage_chat_messages WHERE id=$1 AND user_id<>$2 AND NOT is_deleted AND archive_id IS NULL").bind(parent).bind(uid).fetch_optional(&state.db).await {
+        state.chat_hub.notify_member(target,"Вам ответили в чате сообщества.");
+    }
 
     if wants_status {
         return visitor.respond(StatusCode::NO_CONTENT);
@@ -559,7 +565,9 @@ pub async fn admin_chat(
         review:sqlx::query_as("SELECT m.id::text,m.nickname,m.body,r.reason,coalesce(m.attachment,''),r.kind FROM chat_review r JOIN chat_public m ON m.id=r.msg WHERE kind NOT IN ('ask','suggest') ORDER BY (SELECT count(*) FROM chat_feedback WHERE msg=m.id AND kind='report') DESC,r.due LIMIT 50").fetch_all(&state.db).await?,
         limits:sqlx::query_as("SELECT target,coalesce(a.name,case when u.username='guest_'||u.id then chat_alias(u.id) else u.display_name end,'Гостевая сеть'),to_char(expires AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),reason FROM chat_limits l LEFT JOIN users u ON u.id=case when target not like 'net-%' then target::uuid end LEFT JOIN chat_aliases a ON a.author=u.id WHERE expires>now() ORDER BY expires LIMIT 100").fetch_all(&state.db).await?,
         appeals:sqlx::query_as("SELECT r.id::text,coalesce(a.name,case when u.username='guest_'||u.id then chat_alias(u.id) else u.display_name end),r.body FROM chat_requests r JOIN users u ON u.id=r.author LEFT JOIN chat_aliases a ON a.author=u.id ORDER BY ts LIMIT 50").fetch_all(&state.db).await?,
-        log:sqlx::query_as("SELECT to_char(ts AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),coalesce(u.display_name,'Хранитель'),reason FROM chat_guard_events e LEFT JOIN users u ON u.id=e.subject ORDER BY ts DESC LIMIT 50").fetch_all(&state.db).await?,
+        log:sqlx::query_as("SELECT to_char(ts AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),coalesce(u.display_name,'Участник'),reason||coalesce(' · '||round(confidence*100)::text||'%','')||CASE WHEN actor IS NULL THEN ' · автоматически' ELSE ' · модератор' END FROM chat_guard_events e LEFT JOIN users u ON u.id=e.subject ORDER BY ts DESC LIMIT 50").fetch_all(&state.db).await?,
+        weekly:sqlx::query_as("SELECT day::text,summary FROM chat_summaries ORDER BY day DESC LIMIT 8").fetch_all(&state.db).await?,
+        usage:sqlx::query_as("SELECT count(*),coalesce(sum(used),0)::bigint,coalesce(sum(reserved) FILTER(WHERE used IS NULL),0)::bigint FROM chat_ai_usage WHERE ts>now()-interval '1 day'").fetch_one(&state.db).await?,
         digest:sqlx::query_as("SELECT m.nickname,left(m.body,160),(SELECT count(*) FROM homepage_chat_messages WHERE reply_id=m.id AND NOT is_deleted AND archive_id IS NULL)+(SELECT count(*) FROM chat_feedback WHERE msg=m.id AND kind<>'report') n FROM chat_public m WHERE NOT guardian AND NOT is_deleted AND archive_id IS NULL AND created_at>now()-interval '7 days' ORDER BY n DESC,m.created_at DESC LIMIT 10").fetch_all(&state.db).await?,
         enabled: settings.enabled,
         delivery_issues:sqlx::query_as("SELECT o.message_id::text,o.provider,o.state,left(m.body,160) FROM chat_bridge_outbox o

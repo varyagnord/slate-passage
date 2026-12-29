@@ -222,6 +222,13 @@
     b.addEventListener('click', fn);
     return b;
   }
+  let unbound = false;
+  function bindMember() {
+    if (!unbound) return;
+    unbound = false;
+    closeWs();
+    connectWs();
+  }
   async function act(op, id, text) {
     const args = new URLSearchParams({op});
     if (id) args.set('id', id);
@@ -230,7 +237,10 @@
       const r = await fetch('/chat/action', {method:'POST', body:args});
       if (!r.ok) throw Error();
       prefs = await r.json();
+      if (prefs.newVisitor) unbound = true;
+      else bindMember();
       if (prefs.notice) status.textContent = prefs.notice;
+      rules.textContent = prefs.rules || '';
       document.getElementById('chat-image-control').hidden = !prefs.images;
       alias.hidden = !prefs.guest;
       ask.hidden = !prefs.mentions;
@@ -260,7 +270,8 @@
   const options = document.createElement('details');
   const title = document.createElement('summary');
   title.textContent = labels.more;
-  options.append(title, alias, restore, button(labels.appeal, () => {
+  const rules = document.createElement("p");
+  options.append(title, rules, alias, restore, button(labels.appeal, () => {
     const text = window.prompt(labels.appeal)?.trim();
     if (text) act('appeal', null, text);
   }));
@@ -297,9 +308,37 @@
       const summary = document.createElement('summary');
       summary.textContent = message.body.slice(0, 68) + '…';
       const code = document.createElement('code');
-      code.textContent = message.body;
+      for (const token of message.body.split(/(\b(?:function|return|class|select|from|where|const|let|public|private|echo|new|throw|if|else|true|false|null)\b|\$\w+)/gi)) {
+        if (/^(?:function|return|class|select|from|where|const|let|public|private|echo|new|throw|if|else|true|false|null|\$\w+)$/i.test(token)) {
+          const mark = document.createElement('b');
+          mark.textContent = token;
+          code.append(mark);
+        } else code.append(token);
+      }
       details.append(summary,code);
       body.replaceWith(details);
+    }
+    const product = message.body.match(/(?:^|\s)(?:https:\/\/miropencart\.ru)?(\/module\/([a-z0-9-]+))(?=\s|$)/);
+    if (product && !message.guardian) {
+      const link = document.createElement('a');
+      link.href = product[1];
+      link.textContent = '▣ ' + product[2].replaceAll('-', ' ') + ' ↗';
+      row.append(link);
+      const preview = async () => {
+        if (link.dataset.checked) return;
+        link.dataset.checked = '1';
+        try {
+          const response = await fetch('/api/v1/catalog/suggestions?q='+encodeURIComponent(product[2].replaceAll('-', ' ')), {signal:AbortSignal.timeout(3500)});
+          if (!response.ok) return;
+          const item = (await response.json()).find(x => x.slug === product[2]);
+          if (item && link.isConnected) {
+            link.textContent = '▣ ' + item.title + ' ↗';
+            link.title = item.summary || '';
+          }
+        } catch { delete link.dataset.checked; }
+      };
+      link.addEventListener('pointerenter',preview);
+      link.addEventListener('focus',preview);
     }
     const bar = document.createElement('div');
     bar.className = 'chat-tools';
@@ -309,7 +348,7 @@
       reply.hidden = false;
       input.focus();
     }));
-    for (const icon of ['👍','❤️','💡']) {
+    for (const icon of ['👍','❤️','💡','🔥','✅']) {
       const b = button(icon + (message.reactions?.[icon] || ''), () => act(icon,message.id));
       b.className = 'chat-reaction';
       bar.append(b);
@@ -327,12 +366,27 @@
       }));
     for (const [label, url] of [[labels.forum,'/forum/new'],[labels.task,'/exchange/new']]) {
       menu.append(button(label, () => {
-        try { sessionStorage.setItem('chat-transfer',JSON.stringify({url,body:message.body,at:Date.now()})); } catch {}
+        const related = [message];
+        const available = (displayed?.messages || []).filter(m => !muted.has(m.handle) && m.body);
+        for (let i=0;i<4;i++) {
+          const parent = available.find(m => m.id === related[0].reply_id);
+          if (!parent || related.includes(parent)) break;
+          related.unshift(parent);
+        }
+        for (const child of available) {
+          if (related.length >= 8) break;
+          if (!related.includes(child) && related.some(m => m.id === child.reply_id)) related.push(child);
+        }
+        const body = related.map(m=>m.body).join('\n\n').slice(0,2000);
+        try { sessionStorage.setItem('chat-transfer',JSON.stringify({url,body,at:Date.now()})); } catch {}
         location.assign(url+'#chat-transfer');
       }));
     }
     if (!message.guardian) {
       menu.append(button('@' + message.author, () => {
+        replyId = message.id;
+        reply.textContent = '↩ ' + message.author + ' ×';
+        reply.hidden = false;
         input.value = '@[' + message.author.replace(/[[\]]/g,'') + '] ' + input.value;
         menu.open = false;
         input.focus();
@@ -350,7 +404,28 @@
     const meta = document.createElement('div');
     meta.className = 'chat-message-meta';
     const author = document.createElement('strong');
-    author.textContent = (message.guardian ? '🛡️ ' : ['🌱','🌿','🌞','🌙','🌊','🍀'][parseInt(message.handle?.[0],16)%6] + ' ') + message.author;
+    const avatar = document.createElement('canvas');
+    avatar.width = avatar.height = 48;
+    avatar.style.width = avatar.style.height = '24px';
+    avatar.style.verticalAlign = 'middle';
+    avatar.setAttribute('aria-hidden','true');
+    const ctx = avatar.getContext('2d');
+    const seed = parseInt(message.handle?.slice(0,4),16)||0;
+    ctx.translate(24,24);
+    ctx.fillStyle = message.guardian ? '#2549ce' : ['#ffc85b','#75d8ba','#ff956b','#9ebcff'][seed%4];
+    ctx.strokeStyle='#13233e';ctx.lineWidth=2.5;
+    ctx.beginPath();ctx.arc(0,0,17,0,7);ctx.fill();ctx.stroke();
+    ctx.beginPath();ctx.ellipse(0,0,23,7,-0.5,0,Math.PI);ctx.stroke();
+    if (message.guardian) {
+      ctx.strokeStyle='white';ctx.lineWidth=4;
+      ctx.beginPath();ctx.moveTo(-8,-2);ctx.lineTo(-2,4);ctx.lineTo(8,-7);ctx.stroke();
+    } else {
+      ctx.fillStyle='#13233e';
+      for(const x of [-6,6]){ctx.beginPath();ctx.arc(x,-5,2.4,0,7);ctx.fill();}
+      ctx.beginPath();ctx.arc(0,-2,5,0.2,2.8);ctx.stroke();
+      ctx.fillStyle='white';ctx.beginPath();ctx.arc((seed%12)-6,-12,2,0,7);ctx.fill();
+    }
+    author.append(avatar,' '+message.author);
     const time = document.createElement('span');
     time.className = 'tabular-nums';
     time.textContent = message.written_at;
@@ -375,6 +450,21 @@
       image.className = 'max-h-40 rounded';
       link.append(image);
       row.append(link);
+      const preview = async () => {
+        if (link.dataset.checked) return;
+        link.dataset.checked = '1';
+        try {
+          const response = await fetch('/api/v1/catalog/suggestions?q='+encodeURIComponent(product[2].replaceAll('-', ' ')), {signal:AbortSignal.timeout(3500)});
+          if (!response.ok) return;
+          const item = (await response.json()).find(x => x.slug === product[2]);
+          if (item && link.isConnected) {
+            link.textContent = '▣ ' + item.title + ' ↗';
+            link.title = item.summary || '';
+          }
+        } catch { delete link.dataset.checked; }
+      };
+      link.addEventListener('pointerenter',preview);
+      link.addEventListener('focus',preview);
     }
     decorate(row,message,body,batch);
     return row;
@@ -643,6 +733,7 @@
       try { msg = JSON.parse(event.data); } catch { return; }
       if (!msg || typeof msg.type !== 'string') return;
 
+      if (msg.type === 'notice') { status.textContent = msg.notice; return; }
       if (msg.type === 'hello') {
         if (displayed && (displayed.generation !== msg.generation || displayed.enabled !== msg.enabled)) {
           read('latest', null, true);
@@ -839,6 +930,7 @@
         body: payload
       });
       if (response.status === 204 || response.status === 202) {
+        bindMember();
         reply.click();
         if (input.value.trim() === body) { form.reset(); input.required = true; uploadedId = undefined; }
         status.textContent = response.status === 202 ? (await response.json()).notice : panel.dataset.sent;

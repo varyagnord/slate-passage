@@ -76,7 +76,132 @@
     const message = get('[data-result]');
     const layout = get('.oss-layout');
     let active, revision, dirty, saving;
-    const title = () => {get('.oss-mock strong').textContent = fields.title.value;};
+    const themes=[
+      ['auth','Авторизация','395be8','79dbc4',/auth|security|login|captcha|вход|авторизац|защит/i,'M-108 -28V-91A108 108 0 0 1 108 -91V-28','M-143 -34H143V149H-143Z','M0 37V84'],
+      ['pay','Оплата','1958c7','ffbc42',/payment|stripe|invoice|paypal|sberbank|pay|оплат|плат[её]ж|касс/i,'M-166 -118H166V118H-166Z','M-166 -65H166V-23H-166Z','M-106 48H-45M82 34L100 52L139 13'],
+      ['ship','Доставка','e34c25','ffd563',/delivery|shipping|достав|транспорт|сдэк/i,'M-184 -102H47V76H-184Z','M47 -49H119L184 21V76H47Z','M-133 -34H-45M-110 8H-72'],
+      ['seo','Поиск и SEO','0b897c','b6ef67',/search|seo|sitemap|redirect|поиск/i,'M72 72L166 166','M100 -37A136 136 0 1 1 -172 -37A136 136 0 1 1 100 -37','M-104 -18L-58 -58L-17 -21L39 -81'],
+      ['speed','Скорость','782ac9','ff9755',/speed|cache|webp|avif|ускор|кеш|кэш/i,'M-127 118A173 173 0 1 1 127 118Z','M-25 16L121 -101L24 59Z','M-121 13H-97M-76 -82L-60 -61M0 -120V-92'],
+      ['catalog','Каталог','3253b2','ff995b',/catalog|каталог|товар/i,'M-160 -90L0 -179L160 -90V82L0 178L-160 82Z','M-160 -90L0 -179L160 -90L0 2Z','M0 2V170M-80 -134L79 -45V23'],
+      ['sync','Обмен данными','126dad','61e6db',/import|sync|export|xml|csv|обмен|импорт|выгруз/i,'M-150 -19A158 158 0 0 1 117 -110L151 -151V-29H30L71 -69A88 88 0 0 0 -81 -19Z','M150 19A158 158 0 0 1 -117 110L-151 151V29H-30L-71 69A88 88 0 0 0 81 19Z',''],
+      ['support','Общение','713fc6','f7a4da',/support|chat|telegram|sms|whatsapp|чат|отзыв|сообщ|поддерж/i,'M-174 -124H110V56H-63L-134 121V56H-174Z','M-41 -37H171V112H141V165L80 112H-41Z','M14 37H16M64 37H66M114 37H116'],
+      ['analytics','Аналитика','147360','ffca46',/analytics|report|метрик|отч[её]т|аналит/i,'M-152 142V34H-80V142ZM-35 142V-13H38V142Z','M83 142V-76H156V142Z','M-162 -44L-49 -131L12 -85L136 -178M67 -178H136V-116'],
+      ['design','Дизайн','bd3278','ffbd7e',/design|theme|banner|шаблон|дизайн|баннер/i,'M-167 -131H167V131H-167Z','M-167 -131H167V-53H-167ZM-114 80L-31 6L20 50L68 -7L117 80Z','M-116 -93H-115M-72 -93H-71']
+    ].map(([key,label,ink,accent,pattern,...paths])=>({key,label,ink:'#'+ink,accent:'#'+accent,pattern,paths}));
+    const library=get('[data-library]'),canvas=library.querySelector("canvas"),grid=get('.art-grid'),selector=get('[data-theme]');
+    let catalog=[],selected=null,original='',topic='',paintId=0,painted,choice='auto',savedArt='';
+    for(const theme of themes)selector.add(new Option(theme.label,theme.key));
+    function paint(c,bg,img,name){
+      const ctx=c.getContext('2d'),ink='#14213d';
+      ctx.save();ctx.scale(c.width/1280,c.height/720);
+      const grad=ctx.createLinearGradient(0,0,1240,650);
+      grad.addColorStop(0,'#fffdf9');grad.addColorStop(1,(bg.ink||ink)+'40');
+      ctx.fillStyle=grad;ctx.fillRect(0,0,1280,720);
+      if(img){
+        const scale=Math.max(1280/img.width,720/img.height);
+        ctx.drawImage(img,(1280-img.width*scale)/2,(720-img.height*scale)/2,img.width*scale,img.height*scale);
+        if(name){const fade=ctx.createLinearGradient(0,0,920,0);fade.addColorStop(0,'#fffffff8');fade.addColorStop(.64,'#ffffffe6');fade.addColorStop(1,'#ffffff00');ctx.fillStyle=fade;ctx.fillRect(0,0,920,720);}
+      }else{
+        ctx.save();ctx.translate(994,356);ctx.rotate(-.16);
+        function disk(x,y,r,color){ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();}
+        disk(0,0,249,bg.ink);disk(-174,-207,42,bg.accent);
+        ctx.lineWidth=4;ctx.strokeStyle=bg.ink;ctx.beginPath();ctx.ellipse(0,0,335,261,-.65,0,7);ctx.stroke();
+        disk(171,209,24,bg.accent);disk(-278,120,14,bg.ink);
+        ctx.strokeStyle=ink;ctx.lineWidth=17;ctx.lineJoin='round';ctx.lineCap='round';
+        for(const [i,path] of bg.paths.entries()){
+          const shape=new Path2D(path);
+          if(i<2){ctx.fillStyle=i?bg.accent:'#fffdf7';ctx.fill(shape);}
+          ctx.stroke(shape);
+        }
+        if(bg.key==='ship')for(const x of [-104,112]){disk(x,82,42,ink);disk(x,82,20,'white');}
+        if(bg.key==='auth')disk(0,37,23,ink);
+        ctx.restore();
+      }
+      if(name){
+        const font=' "Manrope", "Arial", sans-serif';
+        let size=66,lines;
+        do{
+          ctx.font='800 '+size+'px'+font;lines=[''];
+          for(const word of name.trim().split(/\s+/)){
+            const last=lines.length-1, full=(lines[last]+' '+word).trim();
+            if(ctx.measureText(full).width<630)lines[last]=full;
+            else {if(lines[last])lines.push('');for(const ch of word){if(ctx.measureText(lines.at(-1)+ch).width>630)lines.push('');lines[lines.length-1]+=ch;}}
+          }
+          if(lines.length*size*1.17<=465)break;
+          size-=2;
+        }while(size>18);
+        ctx.fillStyle=ink;ctx.textBaseline='middle';
+        lines.forEach((v,i)=>ctx.fillText(v,68,335+(i-(lines.length-1)/2)*size*1.17,632));
+        ctx.font='bold 34px'+font;ctx.fillText('Мир OpenCart',68,640);
+        ctx.fillStyle=bg.ink||ink;ctx.fillRect(68,76,105,12);
+      }
+      ctx.restore();
+    }
+    function choose(key){
+      const seq=++paintId;
+      choice=key;
+      get('.oss-mock').hidden=true;
+      canvas.hidden=key==='original';
+      get('[data-cover]').hidden=!canvas.hidden;
+      if(canvas.hidden){selected=null;get('[data-cover]').src=original;get('[data-cover-label]').textContent='Обложка карточки';return;}
+      const auto=themes.find(x=>x.pattern.test(topic))||themes.find(x=>x.pattern.test(fields.title.value))||themes[5];
+      selected=catalog.find(x=>x.key===key)||auto;
+      const bg=selected;
+      selector.value=bg.topic||bg.key;
+      get('[data-cover-label]').textContent=(key==='auto'?'Автоподбор · ':'Обложка · ')+bg.label;
+      for(const b of grid.children)b.setAttribute('aria-pressed',String(b.dataset.key===bg.key));
+      canvas.getContext('2d').clearRect(0,0,1280,720);
+      painted=(async()=>{
+        const img=bg.url?new Image():null;
+        if(img){img.src=bg.url;await img.decode();}
+        if(seq!==paintId)return false;
+        paint(canvas,bg,img,fields.title.value);return true;
+      })().catch(()=>{get('[data-bg-note]').textContent='Фон не загрузился. Выберите другой.';return false;});
+    }
+    function tiles(){
+      grid.replaceChildren();
+      for(const bg of catalog){
+        const b=document.createElement('button');b.type='button';b.dataset.key=bg.key;
+        const thumb=document.createElement(bg.url?'img':'canvas');
+        if(bg.url){thumb.src=bg.url;thumb.alt='';thumb.loading='lazy';}
+        else {thumb.width=256;thumb.height=144;paint(thumb,bg);}
+        b.append(thumb,bg.label);b.onclick=()=>{dirty=true;choose(bg.key);};grid.append(b);
+      }
+    }
+    function setupArt(data){
+      library.hidden=Boolean(data.module||data.drawing);selected=null;canvas.hidden=true;
+      if(library.hidden)return;
+      savedArt=data.backdrop?JSON.stringify([data.backdrop,fields.title.value]):'';original=data.cover||'';topic=data.topic||'';catalog=[...themes,...(data.backgrounds||[])];
+      get('[data-original]').hidden=!original;get('[data-bg-note]').textContent='';
+      library.querySelector('details').open=false;
+      get('[data-bg-name]').value='';tiles();choose(data.backdrop||(original?'original':'auto'));
+    }
+    get('[data-auto-art]').onclick=()=>{dirty=true;choose('auto');};
+    get('[data-original]').onclick=()=>{dirty=true;choose('original');};
+    async function upload(blob){
+      const res=await fetch('/admin/media/upload?cover=true',{method:'POST',body:blob,signal:AbortSignal.timeout(90000)});
+      if(!res.ok||res.redirected)throw Error();
+      return res.json();
+    }
+    get('[data-bg-file]').onchange=async e=>{
+      const file=e.target.files[0];if(!file)return;
+      const note=get('[data-bg-note]'),start=session;
+      e.target.value='';
+      if(file.size>20971520){note.textContent='Выберите файл меньше 20 МБ.';return;}
+      const label=get('[data-bg-name]').value.trim()||file.name.split('.')[0].slice(0,60)||'Фон';
+      const topic=selector.value;
+      note.textContent='Добавляем фон…';library.inert=true;
+      try{
+        const {id}=await upload(file);
+        const bg=await post('/admin/oss-curator/backgrounds',{image:id,label,topic});
+        if(start!==session)return;
+        catalog=[bg,...catalog.filter(x=>x.key!==bg.key)];tiles();choose(bg.key);dirty=true;
+        note.textContent='Фон добавлен. Сохраните изменения, чтобы применить его.';
+      }catch{if(start===session)note.textContent='Не удалось добавить фон. Нужна статичная картинка от 640 × 360.';}
+      finally{library.inert=false;}
+    };
+
+    const title = () => {if(selected)choose(choice);get('.oss-mock strong').textContent = fields.title.value;};
     edit.addEventListener('input', e => { dirty = true; title(); if(e.isTrusted) message.textContent='Изменения пока не сохранены.'; });
     function close() {
       if (saving && !layout.dataset.generating) return;
@@ -116,6 +241,8 @@
       const pending=!!data.drawing;
       const button=get('[data-generate="cover"]');
       const status=get('[data-art-status]');
+      if(pending){library.hidden=true;canvas.hidden=true;selected=null;}
+      else if(library.hidden && !data.module && !edit.inert)setupArt(data);
       const cycle=++polling;
       button.disabled=get('[data-prepare]').disabled=pending;
       button.textContent=pending?'Обложка в работе…':data.cover?'Перегенерировать обложку':'Создать обложку';
@@ -200,7 +327,7 @@
       }
     });
     function show(row, data) {
-      revision = data.revision;
+      selected=null;revision = data.revision;
       const copy = data.copy || {};
       describe({...copy,title:copy.title || row.querySelector('h3').innerText.replace(' ↗','')});
       write(fields.docs,copy.docs);
@@ -246,7 +373,7 @@
       message.textContent = linked ? 'Текст перенесён. Дальнейшие правки вносите в карточке.' :
         revision ? 'Сверьте описание с данными автора перед созданием карточки.' :
         data.pending ? 'ИИ готовит текст. Можно начать писать самостоятельно.' : 'Текст пока не готов. Заполните поля вручную или проверьте настройки ИИ для черновиков.';
-      drawing(row,data);
+      drawing(row,data);setupArt(data);
       layout.hidden = false;
     }
     async function read(row) {
@@ -277,14 +404,22 @@
       saving = true; layout.inert = true;
       const prepare = e.submitter?.hasAttribute('data-prepare') || false;
       try {
-        const result = await post(active.dataset.card,{revision,copy,prepare});
+        let composed;
+        const fingerprint=JSON.stringify([choice,fields.title.value]);
+        if(selected && fingerprint!==savedArt){
+          message.textContent='Готовим обложку…';
+          if(!await painted)throw Error();
+          composed=await upload(await new Promise(resolve=>canvas.toBlob(resolve,'image/png')));
+        }
+        const result = await post(active.dataset.card,{revision,copy,prepare,cover_id:composed?.id,backdrop:choice});
+        if(composed){savedArt=fingerprint;original=composed.url;get('[data-original]').hidden=false;}
         revision = result.revision; dirty = false;
         active.querySelector('[data-short]').textContent = copy.brief;
         active.querySelector('[data-copy-state]').textContent = '';
         if (prepare) {
           active.querySelector('[data-open-card]').textContent = 'Карточка и проверка';
-          show(active,{...result,copy,cover:get("[data-cover]").hidden?null:get("[data-cover]").getAttribute("src")});
-        } else message.textContent = 'Текст сохранён.';
+          show(active,{...result,copy,cover:original||get("[data-cover]").getAttribute("src")});
+        } else message.textContent = 'Изменения сохранены.';
       } catch {message.textContent = 'Не удалось сохранить. Проверьте поля и скопируйте правки перед обновлением страницы. Возможно, текст уже изменился.';}
       finally {saving = false; layout.inert = false; message.scrollIntoView({block:'nearest'});}
     });

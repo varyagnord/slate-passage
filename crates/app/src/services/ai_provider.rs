@@ -384,8 +384,11 @@ impl Provider {
     }
 
     pub async fn complete(&self, key: &str, system: &str, input: &str) -> anyhow::Result<String> {
+        Ok(self.complete_metered(key,system,input).await?.0)
+    }
+    pub async fn complete_metered(&self,key:&str,system:&str,input:&str)->anyhow::Result<(String,Option<i64>)>{
         if let Some((client,external)) = &self.external {
-            return external.complete(client, system, input, self.settings.output_tokens).await;
+            return external.complete(client, system, input, self.settings.output_tokens).await.map(|v|(v,None));
         }
         let url = format!("{}/chat/completions", self.origin);
         let response = self.client.post(url).bearer_auth(&self.key).header("Idempotency-Key", key)
@@ -397,12 +400,12 @@ impl Provider {
             payload["choices"][0]["finish_reason"] != "length",
             "EasyTokens output reached token limit"
         );
-        Ok(payload["choices"][0]["message"]["content"]
+        Ok((payload["choices"][0]["message"]["content"]
             .as_str()
             .filter(|text| !text.trim().is_empty())
             .ok_or_else(|| anyhow::anyhow!("Empty EasyTokens response"))?
             .trim()
-            .to_owned())
+            .to_owned(),payload["usage"]["total_tokens"].as_i64()))
     }
 
     pub async fn embeddings(&self, key: &str, inputs: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {

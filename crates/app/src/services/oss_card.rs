@@ -269,7 +269,7 @@ pub fn watch(st: AppState, id: Uuid, job: Uuid, user: Uuid) {
                     else {
                         break;
                     };
-                    if sqlx::query("UPDATE oss_cards SET cover_url=$2,cover_prompt=art_prompt,updated_at=now(),art_job=NULL,art_prompt=NULL WHERE draft_id=$1 AND art_job=$3 AND module_id IS NULL").bind(id).bind(image.url).bind(job).execute(&st.db).await.is_err(){tracing::warn!(%id,"OSS cover save failed");}
+                    if sqlx::query("UPDATE oss_cards SET backdrop=NULL,cover_url=$2,cover_prompt=art_prompt,updated_at=now(),art_job=NULL,art_prompt=NULL WHERE draft_id=$1 AND art_job=$3 AND module_id IS NULL").bind(id).bind(image.url).bind(job).execute(&st.db).await.is_err(){tracing::warn!(%id,"OSS cover save failed");}
                     return;
                 }
             }

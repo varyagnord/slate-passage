@@ -28,12 +28,23 @@
           <label for="oss-docs">Текст инструкции</label>
           <textarea id="oss-docs" class="field-input" name="docs" data-editor-kind="markdown" maxlength="12000" rows="8"></textarea>
         </details>
-        <div class="oss-buttons"><button type="submit" class="btn">Сохранить текст</button><button type="submit" class="primary-button" data-prepare>Создать черновик</button></div>
+        <div class="oss-buttons"><button type="submit" class="btn">Сохранить изменения</button><button type="submit" class="primary-button" data-prepare>Создать черновик</button></div>
       </form>
       <section>
         <h3 data-cover-label>Макет обложки</h3>
         <div class="oss-mock"><img alt="" src="{{ "/static/brand/hero-peach-backdrop.avif"|asset }}"><strong></strong><span>Мир OpenCart</span></div>
         <img data-cover alt="Обложка модуля" hidden>
+        <div data-library>
+          <canvas width="1280" height="720" hidden aria-label="Обложка с заголовком"></canvas>
+          <div class="art-actions"><button type="button" class="admin-link" data-auto-art>Автоподбор</button><button type="button" class="admin-link" data-original hidden>Вернуть сохранённую</button></div>
+          <details><summary>Выбрать или добавить фон</summary>
+            <div class="art-grid"></div>
+            <label>Тема<select data-theme class="field-input"></select></label>
+            <label>Название фона<input class="field-input" maxlength="60" data-bg-name placeholder="Например, Оплата по QR"></label>
+            <label>Добавить фон без текста<input type="file" accept="image/jpeg,image/png,image/webp,image/avif" data-bg-file></label>
+            <small>От 640 × 360 до 4096 × 4096. Лучше 1280 × 720 с иллюстрацией справа. После загрузки фон доступен для всех модулей.</small>
+          </details><p data-bg-note role="status"></p>
+        </div>
         <div data-art>
           <label>Задание для обложки<textarea class="field-input" data-prompt maxlength="900" rows="4"></textarea></label>
           <button type="button" class="btn" data-generate="cover">Создать обложку</button>
