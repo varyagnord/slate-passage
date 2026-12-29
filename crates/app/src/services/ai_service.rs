@@ -246,6 +246,15 @@ async fn process_next_job(state: &AppState) -> anyhow::Result<bool> {
                 return Ok(true)
             }
             tracing::warn!(job = %job_id, kind = %job_type, "Запрос ИИ завершился ошибкой");
+            let reason=if job_type=="translate_public_locale" {
+                match e.to_string().as_str(){
+                    "Daily translation limit reached"=>"Исчерпан дневной лимит переводов",
+                    "Invalid translation batch"=>"Не совпали числа, ссылки или структура перевода",
+                    "EasyTokens output reached token limit"=>"Достигнут предел длины ответа",
+                    "Public translation is disabled"=>"Переводы отключены",
+                    _=>"Не удалось получить или сохранить перевод"
+                }
+            }else{"Ошибка выполнения задачи"};
             let retry = attempts < MAX_ATTEMPTS
                 && (matches!(job_type.as_str(),"translate_public_locale"|"translate_dm") || e.chain().any(|cause| {
                     cause
@@ -255,9 +264,9 @@ async fn process_next_job(state: &AppState) -> anyhow::Result<bool> {
             let mut finalize = state.db.begin().await?;
             let changed = sqlx::query("UPDATE background_jobs
                 SET status=CASE WHEN $3 THEN 'queued' ELSE 'failed' END,
-                    run_after=now()+ interval '45 seconds', lease_until=NULL, last_error='Ошибка выполнения задачи'
+                    run_after=now()+ interval '45 seconds', lease_until=NULL, last_error=$4
                 WHERE id=$1 AND attempts=$2 AND status='running'")
-                .bind(job_id).bind(attempts).bind(retry).execute(&mut *finalize).await?;
+                .bind(job_id).bind(attempts).bind(retry).bind(reason).execute(&mut *finalize).await?;
             if !retry
                 && changed.rows_affected() != 0
                 && job_type == "ai_blog_draft"

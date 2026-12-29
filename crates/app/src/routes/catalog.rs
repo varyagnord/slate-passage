@@ -865,6 +865,7 @@ struct ModuleDetailRow {
     author: String,
     author_slug: String,
     cover_social_ready: bool,
+    localized_social: Option<String>,
     category_slug: String,
     seller_id: Uuid,
     search_title: String,
@@ -909,7 +910,7 @@ pub async fn module_detail(
                         coalesce(t.body_html,m.description_html) AS description_html, m.changelog_md,
                         coalesce(lp.blocked,ARRAY[]::bytea[]) AS blocked_links,
                         coalesce(copy.body_html,'') AS translated_history, coalesce(copy.fields,'{}') AS translated_copy,m.source_lang,
-                        coalesce(ct.title,c.name_ru) AS category, m.cover_url, m.is_free, m.is_demo, m.price_kopecks,
+                        coalesce(ct.title,c.name_ru) AS category, coalesce(localized_art(m.id,$2,'wide'),m.cover_url) AS cover_url, m.is_free, m.is_demo, m.price_kopecks,
                         module_public_unit_price(m.id,m.price_kopecks) AS public_price,m.gallery_media,coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos,
                         ARRAY(
                             SELECT coalesce(cms.label, build.code)
@@ -930,7 +931,7 @@ pub async fn module_detail(
                         to_char(greatest(m.updated_at,source_copy.updated_at,e.updated_at) AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY') AS updated_label,
                         coalesce(u.photo_id::text,'') AS photo, CASE WHEN u.username='alfa_it' THEN 'OpenCarter' ELSE u.display_name END AS author,
                         CASE WHEN u.is_seller AND u.seller_status='approved' AND NOT u.is_anonymized THEN coalesce(u.author_slug,'') ELSE '' END AS author_slug,
-                        coalesce(mi.social_preview_ready,false) AS cover_social_ready,
+                        localized_art(m.id,$2,'social') AS localized_social, coalesce(mi.social_preview_ready,false) AS cover_social_ready,
                         c.slug AS category_slug,
                         first_docs_chapter(m.id,m.slug,$2) AS chapter,
                         coalesce((
@@ -1315,7 +1316,7 @@ pub async fn module_detail(
     let canonical = crate::i18n::PAGE.try_with(|page| page.canonical.clone()).unwrap_or_default();
     let canonical = state.config.primary_origin.join(&if canonical.is_empty() { format!("/module/{slug}") } else { canonical }).map_err(anyhow::Error::from)?;
     let image_urls: Vec<_> = images.iter().take(6).filter_map(|image| canonical.join(&image.stage).ok()).collect();
-    let social_image = social_cover(module.cover_url.as_deref(),module.cover_social_ready).and_then(|path| canonical.join(&path).ok())
+    let social_image = module.localized_social.clone().or_else(||social_cover(module.cover_url.as_deref(),module.cover_social_ready)).and_then(|path| canonical.join(&path).ok())
     .or_else(|| image_urls.first().cloned()).map(|url| url.to_string()).unwrap_or_default();
     let origin_base = state.config.primary_origin.as_str().trim_end_matches('/');
     let identity = format!("{}#software-{id}", state.config.primary_origin.as_str());
@@ -2121,7 +2122,7 @@ async fn load_module_cards_uncached(
              )
              SELECT m.slug, m.title, m.short_summary,
                     coalesce(LEAST(m.price_kopecks, COALESCE(td.fixed_unit_kopecks, m.price_kopecks - trunc(m.price_kopecks::numeric * td.discount_percent / 100)::bigint)), m.price_kopecks) AS price_kopecks,
-                    m.cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
+                    coalesce(localized_art(m.id,'ru','wide'),m.cover_url) AS cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
                     m.compatible_builds AS builds,
                     m.compatible_php, c.name_ru AS category, m.rating_avg::float8 AS rating,
                     m.reviews_count, m.sales_count,
@@ -2162,7 +2163,7 @@ async fn load_module_cards_uncached(
         sqlx::query_as(
             "SELECT m.slug, coalesce(l.title,t.title,m.title) AS title, coalesce(l.summary,t.short_summary,m.short_summary) AS short_summary,
                     coalesce(LEAST(m.price_kopecks, COALESCE(td.fixed_unit_kopecks, m.price_kopecks - trunc(m.price_kopecks::numeric * td.discount_percent / 100)::bigint)), m.price_kopecks) AS price_kopecks,
-                    m.cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
+                    coalesce(localized_art(m.id,$3,'wide'),m.cover_url) AS cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
                     m.compatible_builds AS builds,
                     m.compatible_php, coalesce(ct.title,c.name_ru) AS category, m.rating_avg::float8 AS rating,
                     m.reviews_count, m.sales_count,
@@ -2222,7 +2223,7 @@ async fn load_module_cards_uncached(
         sqlx::query_as(
             "SELECT m.slug, coalesce(l.title,t.title,m.title) AS title, coalesce(l.summary,t.short_summary,m.short_summary) AS short_summary,
                     coalesce(LEAST(m.price_kopecks, COALESCE(td.fixed_unit_kopecks, m.price_kopecks - trunc(m.price_kopecks::numeric * td.discount_percent / 100)::bigint)), m.price_kopecks) AS price_kopecks,
-                    m.cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
+                    coalesce(localized_art(m.id,$4,'wide'),m.cover_url) AS cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
                     m.compatible_builds AS builds,
                     m.compatible_php, coalesce(ct.title,c.name_ru) AS category, m.rating_avg::float8 AS rating,
                     m.reviews_count, m.sales_count,

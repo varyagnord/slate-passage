@@ -77,101 +77,144 @@
     const layout = get('.oss-layout');
     let active, revision, dirty, saving;
     const themes=[
-      ['auth','Авторизация','395be8','79dbc4',/auth|security|login|captcha|вход|авторизац|защит/i,'M-108 -28V-91A108 108 0 0 1 108 -91V-28','M-143 -34H143V149H-143Z','M0 37V84'],
-      ['pay','Оплата','1958c7','ffbc42',/payment|stripe|invoice|paypal|sberbank|pay|оплат|плат[её]ж|касс/i,'M-166 -118H166V118H-166Z','M-166 -65H166V-23H-166Z','M-106 48H-45M82 34L100 52L139 13'],
-      ['ship','Доставка','e34c25','ffd563',/delivery|shipping|достав|транспорт|сдэк/i,'M-184 -102H47V76H-184Z','M47 -49H119L184 21V76H47Z','M-133 -34H-45M-110 8H-72'],
-      ['seo','Поиск и SEO','0b897c','b6ef67',/search|seo|sitemap|redirect|поиск/i,'M72 72L166 166','M100 -37A136 136 0 1 1 -172 -37A136 136 0 1 1 100 -37','M-104 -18L-58 -58L-17 -21L39 -81'],
-      ['speed','Скорость','782ac9','ff9755',/speed|cache|webp|avif|ускор|кеш|кэш/i,'M-127 118A173 173 0 1 1 127 118Z','M-25 16L121 -101L24 59Z','M-121 13H-97M-76 -82L-60 -61M0 -120V-92'],
-      ['catalog','Каталог','3253b2','ff995b',/catalog|каталог|товар/i,'M-160 -90L0 -179L160 -90V82L0 178L-160 82Z','M-160 -90L0 -179L160 -90L0 2Z','M0 2V170M-80 -134L79 -45V23'],
-      ['sync','Обмен данными','126dad','61e6db',/import|sync|export|xml|csv|обмен|импорт|выгруз/i,'M-150 -19A158 158 0 0 1 117 -110L151 -151V-29H30L71 -69A88 88 0 0 0 -81 -19Z','M150 19A158 158 0 0 1 -117 110L-151 151V29H-30L-71 69A88 88 0 0 0 81 19Z',''],
-      ['support','Общение','713fc6','f7a4da',/support|chat|telegram|sms|whatsapp|чат|отзыв|сообщ|поддерж/i,'M-174 -124H110V56H-63L-134 121V56H-174Z','M-41 -37H171V112H141V165L80 112H-41Z','M14 37H16M64 37H66M114 37H116'],
-      ['analytics','Аналитика','147360','ffca46',/analytics|report|метрик|отч[её]т|аналит/i,'M-152 142V34H-80V142ZM-35 142V-13H38V142Z','M83 142V-76H156V142Z','M-162 -44L-49 -131L12 -85L136 -178M67 -178H136V-116'],
-      ['design','Дизайн','bd3278','ffbd7e',/design|theme|banner|шаблон|дизайн|баннер/i,'M-167 -131H167V131H-167Z','M-167 -131H167V-53H-167ZM-114 80L-31 6L20 50L68 -7L117 80Z','M-116 -93H-115M-72 -93H-71']
-    ].map(([key,label,ink,accent,pattern,...paths])=>({key,label,ink:'#'+ink,accent:'#'+accent,pattern,paths}));
-    const library=get('[data-library]'),canvas=library.querySelector("canvas"),grid=get('.art-grid'),selector=get('[data-theme]');
-    let catalog=[],selected=null,original='',topic='',paintId=0,painted,choice='auto',savedArt='';
+      ['auth','Авторизация',/auth|security|login|captcha|вход|авторизац|защит/i],
+      ['pay','Оплата',/payment|stripe|invoice|paypal|sberbank|pay|оплат|плат[её]ж|касс/i],
+      ['ship','Доставка',/delivery|shipping|достав|транспорт|сдэк/i],
+      ['seo','Поиск и SEO',/search|seo|sitemap|redirect|поиск/i],
+      ['speed','Скорость',/speed|cache|webp|avif|ускор|кеш|кэш/i],
+      ['catalog','Каталог',/catalog|каталог|товар/i],
+      ['sync','Обмен данными',/import|sync|export|xml|csv|обмен|импорт|выгруз/i],
+      ['support','Общение',/support|chat|telegram|sms|whatsapp|чат|отзыв|сообщ|поддерж/i],
+      ['analytics','Аналитика',/analytics|report|метрик|отч[её]т|аналит/i],
+      ['design','Дизайн',/design|theme|banner|шаблон|дизайн|баннер/i]
+    ].map(([key,label,pattern])=>({key,label,pattern}));
+    const library=get('[data-library]'),proofImage=get("[data-photo]"),grid=get('.art-grid'),selector=get('[data-theme]');
+    let catalog=[],selected=null,original='',topic='',choice='auto',savedArt='';
     for(const theme of themes)selector.add(new Option(theme.label,theme.key));
-    function paint(c,bg,img,name){
-      const ctx=c.getContext('2d'),ink='#14213d';
-      ctx.save();ctx.scale(c.width/1280,c.height/720);
-      const grad=ctx.createLinearGradient(0,0,1240,650);
-      grad.addColorStop(0,'#fffdf9');grad.addColorStop(1,(bg.ink||ink)+'40');
-      ctx.fillStyle=grad;ctx.fillRect(0,0,1280,720);
-      if(img){
-        const scale=Math.max(1280/img.width,720/img.height);
-        ctx.drawImage(img,(1280-img.width*scale)/2,(720-img.height*scale)/2,img.width*scale,img.height*scale);
-        if(name){const fade=ctx.createLinearGradient(0,0,920,0);fade.addColorStop(0,'#fffffff8');fade.addColorStop(.64,'#ffffffe6');fade.addColorStop(1,'#ffffff00');ctx.fillStyle=fade;ctx.fillRect(0,0,920,720);}
-      }else{
-        ctx.save();ctx.translate(994,356);ctx.rotate(-.16);
-        function disk(x,y,r,color){ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();}
-        disk(0,0,249,bg.ink);disk(-174,-207,42,bg.accent);
-        ctx.lineWidth=4;ctx.strokeStyle=bg.ink;ctx.beginPath();ctx.ellipse(0,0,335,261,-.65,0,7);ctx.stroke();
-        disk(171,209,24,bg.accent);disk(-278,120,14,bg.ink);
-        ctx.strokeStyle=ink;ctx.lineWidth=17;ctx.lineJoin='round';ctx.lineCap='round';
-        for(const [i,path] of bg.paths.entries()){
-          const shape=new Path2D(path);
-          if(i<2){ctx.fillStyle=i?bg.accent:'#fffdf7';ctx.fill(shape);}
-          ctx.stroke(shape);
-        }
-        if(bg.key==='ship')for(const x of [-104,112]){disk(x,82,42,ink);disk(x,82,20,'white');}
-        if(bg.key==='auth')disk(0,37,23,ink);
-        ctx.restore();
-      }
-      if(name){
-        const font=' "Manrope", "Arial", sans-serif';
-        let size=66,lines;
-        do{
-          ctx.font='800 '+size+'px'+font;lines=[''];
-          for(const word of name.trim().split(/\s+/)){
-            const last=lines.length-1, full=(lines[last]+' '+word).trim();
-            if(ctx.measureText(full).width<630)lines[last]=full;
-            else {if(lines[last])lines.push('');for(const ch of word){if(ctx.measureText(lines.at(-1)+ch).width>630)lines.push('');lines[lines.length-1]+=ch;}}
-          }
-          if(lines.length*size*1.17<=465)break;
-          size-=2;
-        }while(size>18);
-        ctx.fillStyle=ink;ctx.textBaseline='middle';
-        lines.forEach((v,i)=>ctx.fillText(v,68,335+(i-(lines.length-1)/2)*size*1.17,632));
-        ctx.font='bold 34px'+font;ctx.fillText('Мир OpenCart',68,640);
-        ctx.fillStyle=bg.ink||ink;ctx.fillRect(68,76,105,12);
-      }
-      ctx.restore();
+    const endpoint='/admin/oss-curator/covers';
+    function preview(node,notice){
+      let timer,seq=0,url,controller;
+      return (data,ready)=>{
+        clearTimeout(timer);controller?.abort();
+        const key=++seq;
+        if(!data){if(url)URL.revokeObjectURL(url);return;}
+        notice.textContent='Готовим предварительный просмотр…';
+        timer=setTimeout(async()=>{
+          try{
+            controller=new AbortController();
+            const r=await fetch(endpoint+'/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])});
+            if(!r.ok||!r.headers.get('Content-Type')?.startsWith('image/avif'))throw Error();
+            const blob=await r.blob();
+            if(seq!==key)return;
+            if(url)URL.revokeObjectURL(url);
+            node.src=url=URL.createObjectURL(blob);
+            await node.decode();
+            if(seq===key){notice.textContent='';ready?.(url);}
+          }catch{if(seq===key)notice.textContent='Не удалось обновить обложку. Проверьте фон, длину текста и символы.';}
+        },420);
+      };
     }
+    const renderPreview=preview(proofImage,get('[data-bg-note]'));
+    const headline=get('[data-headline]'),tagline=get('[data-tagline]');
+    const recipe=()=>({theme:selected.key,title:headline.value.trim()||fields.title.value.trim(),subtitle:tagline.value.trim()});
+    const redraw=()=>{dirty=true;if(selected)choose(choice)};
+    for(const input of [headline,tagline])input.oninput=redraw;
+    const panel=oss.querySelector('.cover-studio'),find=s=>panel.querySelector(s),field=n=>find('[name="'+n+'"]');
+    const notify=find('[data-feedback]'),download=find('[data-download]'),sample=preview(find('[data-sample]'),notify);
+    const select=field('module'),language=field('lang'),format=field('shape'),theme=field('theme');
+    const names=['brand','quality','enabled','social','portrait','square','prompt'];
+    let state,record;
+    function settings(){
+      return Object.fromEntries(names.map(n=>[n,field(n).type==='checkbox'?field(n).checked:n==='quality'?Number(field(n).value):field(n).value]));
+    }
+    function draft(){return {theme:theme.value,title:field('headline').value.trim(),subtitle:field('tagline').value.trim()};}
+    function draw(){
+      download.hidden=true;
+      sample({layout:draft(),shape:format.value,brand:field('brand').value,quality:Number(field('quality').value)},src=>{download.href=src;download.hidden=false;});
+    }
+    function display(){
+      record=state.modules?.find(m=>m.id===select.value);if(!record)return;
+      const lang=language.value,lock=record.overrides?.[lang],versions=record.versions||[];
+      const current=lock||versions.find(v=>v.lang===lang&&v.shape==='wide')?.caption||record.layout||{title:record.title,theme:'catalog'};
+      theme.value=current.theme;field('headline').value=current.title;field('tagline').value=current.subtitle||'';
+      find('[data-hint]').textContent=lang?(lock?'Ручная версия закреплена.':'Сохранение закрепит этот текст только для выбранного языка. Если перевод ещё не готов, показан исходный текст.'):'Общий текст переведём после публикации. Закреплённые версии сохранятся. Оригинал останется доступен.';
+      find('[data-reset]').textContent=lang?'Переводить автоматически':'Вернуть оригинал';
+      find('[data-reset]').disabled=lang?!lock:!record.layout;
+      find('[data-apply]').disabled=!!lang&&!record.layout;
+      const grid=find('.cover-versions');grid.replaceChildren();
+      for(const [code,label] of state.languages){
+        const version=versions.find(v=>v.lang===code&&v.shape===format.value);
+        const tile=document.createElement('button');tile.type='button';
+        tile.textContent=label+(record.overrides?.[code]?' · закреплено':'');
+        const status=document.createElement('small');
+        if(version?.url){const img=new Image();img.loading='lazy';img.src=version.url;img.alt='';tile.prepend(img);}
+        status.textContent=version?.error||(version?.url?Math.ceil(version.bytes/1024)+' КБ':record.layout?'Ещё не создана':'Нет макета');
+        tile.append(status);tile.onclick=()=>{language.value=code;display();field('headline').focus();};grid.append(tile);
+      }
+      draw();
+    }
+    async function load(){
+      try{
+        const r=await fetch(endpoint,{cache:'no-store'});if(!r.ok)throw Error();
+        state=await r.json();
+        const id=select.value,lang=language.value;
+        select.replaceChildren(...(state.modules||[]).map(m=>new Option(m.title,m.id)));
+        if(id)select.value=id;
+        language.replaceChildren(new Option('Общий макет',''),...state.languages.map(([c,n])=>new Option(n,c)));
+        language.value=lang;
+        theme.replaceChildren(...themes.map(t=>new Option(t.label,t.key)),...(state.backgrounds||[]).map(([id,n])=>new Option(n,id)));
+        for(const n of names)field(n)[field(n).type==='checkbox'?'checked':'value']=state.settings[n];
+        find('[data-controls]').hidden=false;display();
+      }catch{notify.textContent='Не удалось получить список обложек.';}
+    }
+    async function apply(data){
+      find('[data-controls]').inert=true;
+      try{await post(endpoint,data);await load();notify.textContent='Сохранено.';}
+      catch{notify.textContent='Не удалось сохранить. Проверьте поля и актуальность версии.';}
+      finally{find('[data-controls]').inert=false;}
+    }
+    panel.ontoggle=()=>{if(panel.open&&!state)load();};
+    select.onchange=()=>{language.value='';display();};language.onchange=display;
+    format.onchange=()=>{const l=draft();display();theme.value=l.theme;field('headline').value=l.title;field('tagline').value=l.subtitle;draw();};
+    for(const n of ['headline','tagline','theme','brand','quality'])field(n).oninput=draw;
+    find('[data-settings]').onclick=()=>apply({settings:settings()});
+    find('[data-reload]').onclick=load;
+    const update=l=>record&&apply({module:record.id,revision:record.revision,lang:language.value,layout:l});
+    find('[data-apply]').onclick=()=>update(draft());
+    find('[data-reset]').onclick=()=>{if(language.value||confirm('Вернуть первоначальную обложку и удалить индивидуальные макеты этого модуля?'))update(null);};
     function choose(key){
-      const seq=++paintId;
+
       choice=key;
       get('.oss-mock').hidden=true;
-      canvas.hidden=key==='original';
-      get('[data-cover]').hidden=!canvas.hidden;
-      if(canvas.hidden){selected=null;get('[data-cover]').src=original;get('[data-cover-label]').textContent='Обложка карточки';return;}
+      proofImage.hidden=key==='original';
+      get('[data-cover]').hidden=!proofImage.hidden;
+      get('[data-lettering]').hidden=proofImage.hidden;
+      if(proofImage.hidden){renderPreview(null);selected=null;get('[data-cover]').src=original;get('[data-cover-label]').textContent='Обложка карточки';return;}
       const auto=themes.find(x=>x.pattern.test(topic))||themes.find(x=>x.pattern.test(fields.title.value))||themes[5];
       selected=catalog.find(x=>x.key===key)||auto;
       const bg=selected;
       selector.value=bg.topic||bg.key;
       get('[data-cover-label]').textContent=(key==='auto'?'Автоподбор · ':'Обложка · ')+bg.label;
       for(const b of grid.children)b.setAttribute('aria-pressed',String(b.dataset.key===bg.key));
-      canvas.getContext('2d').clearRect(0,0,1280,720);
-      painted=(async()=>{
-        const img=bg.url?new Image():null;
-        if(img){img.src=bg.url;await img.decode();}
-        if(seq!==paintId)return false;
-        paint(canvas,bg,img,fields.title.value);return true;
-      })().catch(()=>{get('[data-bg-note]').textContent='Фон не загрузился. Выберите другой.';return false;});
+      renderPreview({layout:recipe(),shape:'wide'});
     }
     function tiles(){
       grid.replaceChildren();
       for(const bg of catalog){
         const b=document.createElement('button');b.type='button';b.dataset.key=bg.key;
-        const thumb=document.createElement(bg.url?'img':'canvas');
-        if(bg.url){thumb.src=bg.url;thumb.alt='';thumb.loading='lazy';}
-        else {thumb.width=256;thumb.height=144;paint(thumb,bg);}
+        const thumb=new Image();
+        thumb.src=bg.url||'/static/cover-themes/'+bg.key+'.avif';thumb.alt='';thumb.loading='lazy';
+
         b.append(thumb,bg.label);b.onclick=()=>{dirty=true;choose(bg.key);};grid.append(b);
       }
     }
     function setupArt(data){
-      library.hidden=Boolean(data.module||data.drawing);selected=null;canvas.hidden=true;
+      library.hidden=Boolean(data.module||data.drawing);selected=null;proofImage.hidden=true;
       if(library.hidden)return;
-      savedArt=data.backdrop?JSON.stringify([data.backdrop,fields.title.value]):'';original=data.cover||'';topic=data.topic||'';catalog=[...themes,...(data.backgrounds||[])];
+      headline.value=data.layout?.title||data.copy?.headline||'';
+      tagline.value=data.layout?.subtitle||data.copy?.tagline||'';
+      headline.placeholder=fields.title.value;
+      savedArt=data.layout?JSON.stringify([data.backdrop,data.layout]):'';original=data.cover||'';topic=data.topic||'';catalog=[...themes,...(data.backgrounds||[])];
       get('[data-original]').hidden=!original;get('[data-bg-note]').textContent='';
       library.querySelector('details').open=false;
       get('[data-bg-name]').value='';tiles();choose(data.backdrop||(original?'original':'auto'));
@@ -201,8 +244,8 @@
       finally{library.inert=false;}
     };
 
-    const title = () => {if(selected)choose(choice);get('.oss-mock strong').textContent = fields.title.value;};
-    edit.addEventListener('input', e => { dirty = true; title(); if(e.isTrusted) message.textContent='Изменения пока не сохранены.'; });
+    const title = () => {headline.placeholder=fields.title.value;if(selected&&!headline.value)choose(choice);get('.oss-mock strong').textContent = fields.title.value;};
+    edit.addEventListener('input', e => { dirty = true; if(e.target===fields.title)title(); if(e.isTrusted) message.textContent='Изменения пока не сохранены.'; });
     function close() {
       if (saving && !layout.dataset.generating) return;
       if (saving && !confirm('Закрыть окно? Задание уже отправлено. Несохранённые правки и ответ с текстом будут потеряны.')) return;
@@ -229,7 +272,7 @@
     prompt.addEventListener('input',()=>{customPrompt=true;});
     fields.title.addEventListener('input',()=>{if(!customPrompt)prompt.value=suggest();});
     modal.addEventListener('close',()=>{
-      delete layout.dataset.generating;
+      renderPreview(null);delete layout.dataset.generating;
       session++;
       polling++;
       clearTimeout(pollTimer);
@@ -241,7 +284,7 @@
       const pending=!!data.drawing;
       const button=get('[data-generate="cover"]');
       const status=get('[data-art-status]');
-      if(pending){library.hidden=true;canvas.hidden=true;selected=null;}
+      if(pending){library.hidden=true;proofImage.hidden=true;selected=null;}
       else if(library.hidden && !data.module && !edit.inert)setupArt(data);
       const cycle=++polling;
       button.disabled=get('[data-prepare]').disabled=pending;
@@ -404,15 +447,11 @@
       saving = true; layout.inert = true;
       const prepare = e.submitter?.hasAttribute('data-prepare') || false;
       try {
-        let composed;
-        const fingerprint=JSON.stringify([choice,fields.title.value]);
-        if(selected && fingerprint!==savedArt){
-          message.textContent='Готовим обложку…';
-          if(!await painted)throw Error();
-          composed=await upload(await new Promise(resolve=>canvas.toBlob(resolve,'image/png')));
-        }
-        const result = await post(active.dataset.card,{revision,copy,prepare,cover_id:composed?.id,backdrop:choice});
-        if(composed){savedArt=fingerprint;original=composed.url;get('[data-original]').hidden=false;}
+        const art=selected?recipe():null;
+        const fingerprint=JSON.stringify([choice,art]);
+        const changed=art && fingerprint!==savedArt;
+        const result = await post(active.dataset.card,{revision,copy,prepare,layout:changed?art:null,backdrop:choice});
+        if(changed){savedArt=fingerprint;original=result.cover;get('[data-original]').hidden=false;}
         revision = result.revision; dirty = false;
         active.querySelector('[data-short]').textContent = copy.brief;
         active.querySelector('[data-copy-state]').textContent = '';

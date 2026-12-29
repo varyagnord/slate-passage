@@ -10,7 +10,7 @@ const symbols=data('ru').filter(x=>x.group!=null).sort((a,b)=>a.order-b.order).f
   return [[x.emoji,x.label,tags,x.group],...(x.skins||[]).map(s=>[s.emoji,s.label,"skin тон кожи",10])];
 });
 const extra='→←↗↘⇒⇔↑↓•◦▪◆★☆✓✕₽$€₸₴¥£©®™§«»„“—…№×÷±≈≠≥≤';
-for(const lang of 'ru en de es fr uk kk be uz az hy ka'.split(' ')){
+for(const lang of 'ru en de es fr uk kk be uz az hy ka ro sr'.split(' ')){
   const read=(pkg,section)=>JSON.parse(readFileSync('node_modules/'+pkg+'/'+section+'/'+lang+'/annotations.json'))[section].annotations;
   const labels={...read('cldr-annotations-full','annotations'),...read('cldr-annotations-derived-full','annotationsDerived')};
   function title(g){

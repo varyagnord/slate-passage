@@ -2,7 +2,7 @@ WITH hits AS MATERIALIZED (
  SELECT hit.module_id,hit.rank FROM catalog_search_matches($1,$2,$3,$4,$5,
    CASE WHEN $6::text IS NULL THEN least($7*3,96) ELSE 96 END) hit
 ), ranked AS MATERIALIZED (
- SELECT m.id, m.slug, m.title, m.short_summary, m.cover_url, m.price_kopecks, m.compatible_builds,
+ SELECT m.id, m.slug, m.title, m.short_summary, coalesce(localized_art(m.id,'ru','wide'),m.cover_url) AS cover_url, m.price_kopecks, m.compatible_builds,
         h.rank * coalesce(lp.weight,100) / 100.0 AS score
  FROM hits h
  JOIN LATERAL (SELECT id,slug,title,short_summary,cover_url,price_kopecks,compatible_builds

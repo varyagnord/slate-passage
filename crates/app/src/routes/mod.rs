@@ -420,6 +420,8 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/oss-curator/rejected", get(oss_curator::rejected_page))
         .route("/admin/oss-curator/autopilot/settings", post(oss_curator::admin_save_autopilot_settings).layer(DefaultBodyLimit::max(24576)))
         .route("/admin/oss-curator/autopilot/run-now", post(oss_curator::admin_run_autopilot_now).layer(DefaultBodyLimit::max(1024)))
+        .route("/admin/oss-curator/covers",get(covers::list).post(covers::save).layer(DefaultBodyLimit::max(16384)))
+        .route("/admin/oss-curator/covers/preview",post(covers::preview).layer(DefaultBodyLimit::max(8192)))
         .route("/admin/oss-curator/backgrounds",post(oss_card::add_background).layer(DefaultBodyLimit::max(2048)))
         .route("/admin/oss-curator/autopilot/drafts/{id}/card",get(oss_card::read).post(oss_card::save).layer(DefaultBodyLimit::max(98304)))
         .route("/admin/oss-curator/autopilot/drafts/{id}/card/generate",post(oss_card::generate).layer(DefaultBodyLimit::max(12288)))
@@ -847,3 +849,4 @@ pub mod newsletter;
 pub mod maturity_v40;
 pub mod oss_curator;
 mod oss_card;
+pub mod covers;

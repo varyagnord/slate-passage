@@ -134,7 +134,7 @@ data-writing-key="${'12'.repeat(32)}" data-writing-style="/writing.css"></script
   });
   await page.waitForFunction(()=>!document.querySelector('.mw-doc').textContent);
   assert.equal(await page.locator('.mw').count(),4);
-  for(locale of 'ru en de es fr uk kk be uz az hy ka'.split(' ')){
+  for(locale of 'ru en de es fr uk kk be uz az hy ka ro sr'.split(' ')){
     await page.reload();
     await face(1);
     const annotations=require('node:fs').readFileSync('node_modules/cldr-annotations-full/annotations/'+locale+'/annotations.json','utf8');

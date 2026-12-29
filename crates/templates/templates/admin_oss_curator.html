@@ -10,6 +10,47 @@
       <button type="submit" class="primary-button">Подобрать сейчас</button>
     </form>
   </header>
+  <details class="cover-studio">
+    <summary>Обложки на 14 языках</summary>
+    <p role="status" data-feedback></p>
+    <div data-controls hidden>
+      <div class="art-row">
+        <label>Модуль<select name="module"></select></label>
+        <label>Изменить<select name="lang"><option value="">Общий макет</option></select></label>
+        <label>Размер<select name="shape"><option value="wide">Витрина · 1280 × 720</option><option value="social">Ссылки · 1200 × 630</option><option value="square">Квадрат · 1080 × 1080</option><option value="portrait">Вертикальный · 1080 × 1350</option></select></label>
+      </div>
+      <div class="art-row">
+        <div>
+          <label>Заголовок<input name="headline" maxlength="160"></label>
+          <label>Вторая строка<input name="tagline" maxlength="100"></label>
+          <label>Фон<select name="theme"></select></label>
+          <p data-hint></p>
+          <div class="art-actions"><button class="primary-button" type="button" data-apply>Сохранить макет</button><button type="button" class="admin-link" data-reset>Вернуть оригинал</button></div>
+        </div>
+        <div><img data-sample alt="Предпросмотр обложки"><a class="admin-link" data-download download="cover.avif" hidden>Скачать AVIF</a></div>
+      </div>
+      <details><summary>Языковые версии и состояние обработки</summary>
+        <button class="admin-link" type="button" data-reload>Обновить список</button>
+        <div class="cover-versions"></div>
+      </details>
+      <details><summary>Настройки для всех модулей</summary>
+        <div class="art-row">
+          <div>
+            <label><input type="checkbox" name="enabled"> Готовить обложки после публикации</label>
+            <label><input type="checkbox" name="social"> Обложки ссылок</label>
+            <label><input type="checkbox" name="square"> Квадратные версии</label>
+            <label><input type="checkbox" name="portrait"> Вертикальные версии</label>
+          </div>
+          <div>
+            <label>Подпись бренда<input name="brand" maxlength="26"></label>
+            <label>Качество AVIF (60–95)<input name="quality" type="number" min="60" max="95"></label>
+            <label>Указания переводчику<textarea name="prompt" rows="3" maxlength="900"></textarea></label>
+          </div>
+        </div>
+        <button class="btn" type="button" data-settings>Сохранить настройки</button>
+      </details>
+    </div>
+  </details>
   <div data-access-status role="status"></div>
   <dialog id="oss-preview" aria-labelledby="oss-heading">
     <header><h2 id="oss-heading">Обзор модуля</h2><button type="button" class="btn" data-close>Закрыть ×</button></header>
@@ -35,13 +76,18 @@
         <div class="oss-mock"><img alt="" src="{{ "/static/brand/hero-peach-backdrop.avif"|asset }}"><strong></strong><span>Мир OpenCart</span></div>
         <img data-cover alt="Обложка модуля" hidden>
         <div data-library>
-          <canvas width="1280" height="720" hidden aria-label="Обложка с заголовком"></canvas>
+          <img data-photo width="1280" height="720" hidden alt="Обложка с заголовком">
+          <div data-lettering>
+            <label>Заголовок на обложке<input class="field-input" data-headline maxlength="160"></label>
+            <label>Вторая строка<input class="field-input" data-tagline maxlength="100" placeholder="Например, Принимайте оплату по QR-коду"></label>
+            <small>Без заголовка используем название модуля. После публикации переведём обе строки. Закреплённые версии сохранятся.</small>
+          </div>
           <div class="art-actions"><button type="button" class="admin-link" data-auto-art>Автоподбор</button><button type="button" class="admin-link" data-original hidden>Вернуть сохранённую</button></div>
           <details><summary>Выбрать или добавить фон</summary>
             <div class="art-grid"></div>
             <label>Тема<select data-theme class="field-input"></select></label>
             <label>Название фона<input class="field-input" maxlength="60" data-bg-name placeholder="Например, Оплата по QR"></label>
-            <label>Добавить фон без текста<input type="file" accept="image/jpeg,image/png,image/webp,image/avif" data-bg-file></label>
+            <label>Добавить фон без текста<input type="file" accept="image/jpeg,image/png,image/avif" data-bg-file></label>
             <small>От 640 × 360 до 4096 × 4096. Лучше 1280 × 720 с иллюстрацией справа. После загрузки фон доступен для всех модулей.</small>
           </details><p data-bg-note role="status"></p>
         </div>

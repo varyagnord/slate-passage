@@ -730,6 +730,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(services::ai_growth::run(worker_state.clone()));
     tokio::spawn(services::forum_ai::run(worker_state.clone()));
     tokio::spawn(routes::author_notifications::check_existing(worker_state.clone()));
+    tokio::spawn(routes::covers::worker(worker_state.clone()));
     tokio::spawn(routes::guardian::knowledge::worker(worker_state.clone()));
     tokio::spawn(routes::guardian::worker(worker_state.clone()));
     tokio::spawn(services::oss_autopilot::run_scheduler(worker_state.clone()));

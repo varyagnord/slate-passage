@@ -19,7 +19,7 @@ pub async fn read(
 ) -> Result<Response, AppError> {
     owner(actor)?;
     let data:Value=sqlx::query_scalar("SELECT jsonb_build_object('copy',c.copy,'revision',coalesce(c.revision,0),'pending',coalesce(c.attempted_at>now()-interval '85 seconds',false) AND c.revision=0,
- 'topic',d.demand_topic,'backdrop',c.backdrop,'backgrounds',(SELECT jsonb_agg(jsonb_build_object('key',b.image,'label',b.label,'topic',b.topic,'url','/media/images/'||i.id||'.'||i.extension) ORDER BY b.added DESC) FROM oss_backgrounds b JOIN media_images i ON b.image=i.id),
+ 'layout',c.cover_layout,'topic',d.demand_topic,'backdrop',c.backdrop,'backgrounds',(SELECT jsonb_agg(jsonb_build_object('key',b.image,'label',b.label,'topic',b.topic,'url','/media/images/'||i.id||'.'||i.extension) ORDER BY b.added DESC) FROM oss_backgrounds b JOIN media_images i ON b.image=i.id),
  'module',m.id,'slug',m.slug,'cover',coalesce(m.cover_url,c.cover_url),'prompt',coalesce(c.art_prompt,c.cover_prompt),'drawing',c.art_job IS NOT NULL,'artFailed',c.art_failed,'autoDocs',(select auto_docs from oss_autopilot_settings where id=1),'status',m.status,'candidate',r.id,'state',r.state,'version',r.version,
  'screens',array(select name from lab_screens where candidate_id=r.id and octet_length(png)>0 order by name limit 24))
  FROM oss_autopilot_drafts d LEFT JOIN oss_cards c ON c.draft_id=d.id LEFT JOIN modules m ON m.id=c.module_id AND m.seller_id=$2
@@ -32,7 +32,7 @@ pub async fn read(
 pub struct Edit {
     revision: i64,
     prepare: bool,
-    cover_id: Option<Uuid>,
+    layout: Option<super::covers::Layout>,
     backdrop: Option<String>,
     copy: Copy,
 }
@@ -50,6 +50,9 @@ pub async fn save(
             "Проверьте текст и список возможностей.".into(),
         ));
     }
+    let prepared=if let Some(layout)=&data.layout{
+        Some(super::covers::source(&st,layout).await?)
+    }else{None};
     let mut tx = st.db.begin().await?;
     let topic:String=sqlx::query_scalar("SELECT demand_topic FROM oss_autopilot_drafts WHERE id=$1 AND status='draft_ready' AND NOT EXISTS(SELECT FROM oss_repo_blocklist b WHERE lower(b.upstream_repo_url)=lower(oss_autopilot_drafts.upstream_repo_url)) FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     sqlx::query("INSERT INTO oss_cards(draft_id) VALUES($1) ON CONFLICT DO NOTHING")
@@ -57,12 +60,9 @@ pub async fn save(
         .execute(&mut *tx)
         .await?;
     let rev:i64=sqlx::query_scalar("UPDATE oss_cards SET copy=$2,editor=$3,revision=revision+1,updated_at=now() WHERE draft_id=$1 AND revision=$4 AND module_id IS NULL RETURNING revision").bind(id).bind(json!(data.copy)).bind(actor.user_id).bind(data.revision).fetch_optional(&mut *tx).await?.ok_or(AppError::EditConflict)?;
-    if let Some(image) = data.cover_id {
-        let key = data.backdrop.as_deref().unwrap_or("auto");
-        if key.len() > 50 || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
-            return Err(AppError::BadRequest("Выберите фон.".into()));
-        }
-        if sqlx::query("UPDATE oss_cards c SET cover_url='/media/images/'||i.id||'.'||i.extension,backdrop=$4 FROM media_images i WHERE c.draft_id=$1 AND c.art_job IS NULL AND i.id=$2 AND i.uploaded_by=$3 AND i.frame_count=1 AND i.width=1280 AND i.height=720").bind(id).bind(image).bind(actor.user_id).bind(key).execute(&mut *tx).await?.rows_affected()!=1{return Err(AppError::EditConflict)}
+    if let Some(url)=&prepared{
+        if sqlx::query("UPDATE oss_cards SET cover_url=$2,backdrop=$3,cover_layout=$4 WHERE draft_id=$1 AND art_job IS NULL")
+        .bind(id).bind(url).bind(data.backdrop).bind(json!(data.layout)).execute(&mut *tx).await?.rows_affected()!=1{return Err(AppError::EditConflict)}
     }
     let mut module = None;
     if data.prepare {
@@ -94,6 +94,8 @@ pub async fn save(
             .bind(mid)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("INSERT INTO cover_recipes(module_id,layout,original) SELECT module_id,cover_layout,cover_url FROM oss_cards WHERE draft_id=$1 AND cover_layout IS NOT NULL")
+            .bind(id).execute(&mut *tx).await?;
         if !data.copy.docs.is_empty() {
             let html = crate::services::docs_markup::answer(&data.copy.docs);
             sqlx::query("INSERT INTO module_docs_pages(module_id,slug,title,content_html,content_json) VALUES($1,'guide','Руководство по модулю',$2,$3)").bind(mid).bind(html).bind(json!({"markdown":data.copy.docs})).execute(&mut *tx).await?;
@@ -104,7 +106,7 @@ pub async fn save(
     if data.prepare {
         st.cache.bump_content();
     }
-    Ok(Json(json!({"revision":rev,"module":module})).into_response())
+    Ok(Json(json!({"revision":rev,"module":module,"cover":prepared})).into_response())
 }
 
 pub async fn screen(

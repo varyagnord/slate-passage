@@ -55,7 +55,7 @@
 
 ## 3. Карта агентской документации (читать профильный файл ДО изменений в зоне)
 - `docs/agents/01-postgres-19.md` — протокол проверок БД, полный перечень современных фич PostgreSQL 17/18/19, поиск, очереди, граф совместимостей.
-- `docs/agents/02-backend-askama-ui.md` — Axum 0.8+, Askama 0.16+ (`block =`, `#[askama::filter_fn]`, `FastWritable`), HTMX/SSE/WS, TipTap, видеохостинги (Rutube, YouTube, VK Video, Дзен, Vimeo), медиа (AVIF/GIF/WebP/MP4), авторизация (Пароль, Яндекс ID, VK ID, Passkeys), RBAC.
+- `docs/agents/02-backend-askama-ui.md` — Axum 0.8+, Askama 0.16+ (`block =`, `#[askama::filter_fn]`, `FastWritable`), HTMX/SSE/WS, TipTap, видеохостинги (Rutube, YouTube, VK Video, Дзен, Vimeo), медиа (AVIF/MP4), авторизация (Пароль, Яндекс ID, VK ID, Passkeys), RBAC.
 - `docs/agents/03-marketplace-payments-legal.md` — каталог, матрица версий OC/ocStore/PHP, скидки от количества и по времени, неизменяемый ledger + холд, CloudPayments / ЮKassa 54-ФЗ (агентская схема), рефералка, 152-ФЗ, правила возврата ПО.
 - `docs/agents/04-community-chat-ai.md` — чат на главной, ЛС покупатель↔продавец с `module_id`, форум на Rust, блог, стена авторов, связь с администрацией, EasyTokens, подбор модулей, черновики и архив чата.
 - `docs/agents/05-devops-docker-domains.md` — Docker Compose, multi-stage Dockerfile, Caddy (`miropencart.ru`, 301 с `миропенкарт.рф`, `docs.miropencart.ru`), S3-бэкапы, 152-ФЗ РФ-хостинг и переносимость.
@@ -232,3 +232,7 @@ miropencart/
 
 - `docs/agents/38-docs-image-lightbox-v58.md` — Нативный `<dialog>` Lightbox и Zoom изображений для документации, блога и форума (v58: HTMX 4 delegation, zoom/pan, gallery swipe, strict CSP).
 - `docs/agents/39-storefront-cards-htmx4-sse-v59.md` — Storefront cards redesign, ambient Vivid Peach band, HTMX 4 instant shelf morphing, weak ETag/304, `/sse/storefront`, and cross-tab cart sync (v59).
+
+## Обложки и изображения
+- Растровые изображения для сайта, включая загружаемые фоны, превью и локализованные обложки, сохраняйте и отдавайте только в AVIF. WebP не используйте для выдачи, хранения новых изображений и запасных вариантов. Старые ссылки не ломайте. Входные файлы других форматов конвертируйте на сервере.
+- Всю отрисовку обложек, включая предпросмотр в админке, выполняйте только на сервере. В браузере отображайте полученный AVIF. Сверяйте локализацию во всех 14 языках, включая ro (Молдова) и sr (кириллица).

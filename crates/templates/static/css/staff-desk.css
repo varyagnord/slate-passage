@@ -426,7 +426,7 @@ details.staff-nav-group:not([open]) .staff-nav-caret{transform:rotate(-90deg)}
 .oss-prompt-tools button{min-height:44px;color:var(--accent)}
 .oss-prompt-tools button:disabled{color:inherit;opacity:.65;cursor:default}
 .oss-prompt-tools span{font-variant-numeric:tabular-nums}
-#oss-preview [data-library] canvas,#oss-preview .art-grid img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px}
+#oss-preview [data-library] [data-photo],#oss-preview .art-grid img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px}
 #oss-preview [hidden]{display:none!important}
 .art-actions{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}
 .art-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(110px,100%),1fr));gap:8px;max-height:300px;overflow:auto;padding:4px}
@@ -437,3 +437,13 @@ nav:has(a[href="#keeper"]) a{display:inline-flex;align-items:center;min-height:4
 nav:has(a[href="#keeper"]) a[aria-current]{border-color:currentColor;font-weight:700}
 #keeper textarea{width:100%;resize:vertical}
 #keeper label{min-width:0}
+.cover-studio{padding:14px 0;border-bottom:1px solid var(--rule);margin-bottom:20px}
+.cover-studio summary{font-weight:700;cursor:pointer;padding:12px 0}
+.cover-studio .art-row,.cover-versions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:20px;margin-block:16px}
+.cover-studio label,#oss-preview [data-lettering] label{display:block;font-weight:600;margin:12px 0;min-width:0}
+.cover-studio :is(input:not([type=checkbox]),textarea,select){display:block;width:100%;margin-top:5px;border:1px solid #becae0;padding:10px;border-radius:8px;min-height:44px;background:white;font-weight:400}
+.cover-studio img{max-height:380px;width:100%;object-fit:contain;border-radius:12px}
+.cover-studio button,.cover-studio a{min-height:44px;padding:10px}
+.cover-studio p,.cover-studio small{display:block;font-size:.92rem;color:var(--muted);margin:8px 0}
+.cover-versions button{border:1px solid var(--rule);border-radius:12px;text-align:left}
+.cover-versions button:hover{border-color:var(--accent)}

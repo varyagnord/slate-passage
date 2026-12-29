@@ -4,6 +4,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("ru", "Русский"), ("en", "English"), ("de", "Deutsch"), ("es", "Español"),
     ("fr", "Français"), ("uk", "Українська"), ("kk", "Қазақша"), ("be", "Беларуская"),
     ("uz", "Oʻzbekcha"), ("az", "Azərbaycan"), ("hy", "Հայերեն"), ("ka", "ქართული"),
+    ("ro", "Română (Moldova)"), ("sr", "Српски"),
 ];
 
 #[derive(Clone, Debug)]

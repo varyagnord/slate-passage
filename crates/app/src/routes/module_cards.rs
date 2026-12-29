@@ -71,7 +71,7 @@ pub(super) async fn cards(
          )
          SELECT jsonb_build_object('id',m.id,'slug',m.slug,'title',coalesce(l.title,t.title,m.title),
             'summary',coalesce(l.summary,t.short_summary,m.short_summary),'version',m.current_version,
-            'category',coalesce(c.translations->>$4,c.name_ru),'cover',m.cover_url,
+            'category',coalesce(c.translations->>$4,c.name_ru),'cover',coalesce(localized_art(m.id,$4,'wide'),m.cover_url),
             'price',p.price,'old',CASE WHEN m.previous_price_kopecks>p.price THEN m.previous_price_kopecks END,
             'compatibility',m.compatible_builds,'rating',m.rating_avg,'reviews',m.reviews_count,
             'author',u.display_name,'verified',u.seller_status='approved','authorSlug',u.author_slug,

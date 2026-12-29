@@ -55,14 +55,7 @@ impl Format {
     }
 
     fn web_extension(self) -> Option<&'static str> {
-        match self {
-            Self::Jpeg => Some("jpg"),
-            Self::Png => Some("png"),
-            Self::Gif => Some("gif"),
-            Self::Webp => Some("webp"),
-            Self::Avif => Some("avif"),
-            Self::Bmp | Self::Tiff => None,
-        }
+        (self == Self::Avif).then_some("avif")
     }
 
     fn magick(self) -> &'static str {
@@ -548,7 +541,7 @@ async fn make_poster(root: &Path, directory: &Path, id: Uuid) -> anyhow::Result<
     Ok(())
 }
 
-async fn read_media_source(state: &AppState, rel_name: &str) -> anyhow::Result<Vec<u8>> {
+pub(crate) async fn read_media_source(state: &AppState, rel_name: &str) -> anyhow::Result<Vec<u8>> {
     let local = state.config.media_dir.join("images").join(rel_name);
     if let Ok(bytes) = fs::read(&local).await {
         return Ok(bytes);
