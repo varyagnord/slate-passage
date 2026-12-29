@@ -537,7 +537,16 @@ pub async fn process_outbox_batch(state: &AppState) -> usize {
     .execute(&state.db)
     .await;
 
-    let rows = sqlx::query(
+    // Keep leases uncommitted until sqlx has decoded the whole batch.
+    // In particular, a bare 180 in COALESCE promotes the i16 offset to int4.
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            tracing::warn!(%error, "Cannot begin Web Push batch");
+            return 0;
+        }
+    };
+    let rows = match sqlx::query(
         "WITH expired AS (
              SELECT id FROM web_push_outbox
              WHERE state IN ('pending','failed') AND attempts < 6 AND next_retry_at<=now()
@@ -574,7 +583,7 @@ pub async fn process_outbox_batch(state: &AppState) -> usize {
                    COALESCE(pref.quiet_hours_enabled, TRUE),
                    COALESCE(pref.quiet_start_hour, $2),
                    COALESCE(pref.quiet_end_hour, $3),
-                   COALESCE(pref.timezone_offset_min, 180),
+                   COALESCE(pref.timezone_offset_min, 180::smallint),
                    CASE
                      WHEN o.is_broadcast THEN (
                        SELECT count(*)::bigint FROM web_push_outbox b
@@ -592,9 +601,18 @@ pub async fn process_outbox_batch(state: &AppState) -> usize {
     .bind(cfg.default_quiet_start)
     .bind(cfg.default_quiet_end)
     .try_map(|row: sqlx::postgres::PgRow| { use sqlx::Row; Ok((row.try_get::<Uuid,_>(0)?,row.try_get::<Uuid,_>(1)?,row.try_get::<String,_>(2)?,row.try_get::<String,_>(3)?,row.try_get::<String,_>(4)?,row.try_get::<String,_>(5)?,row.try_get::<String,_>(6)?,row.try_get::<String,_>(7)?,row.try_get::<i32,_>(8)?,row.try_get::<bool,_>(9)?,row.try_get::<i32,_>(10)?,row.try_get::<String,_>(11)?,row.try_get::<String,_>(12)?,row.try_get::<String,_>(13)?,row.try_get::<bool,_>(14)?,row.try_get::<i16,_>(15)?,row.try_get::<i16,_>(16)?,row.try_get::<i16,_>(17)?,row.try_get::<i64,_>(18)?,row.try_get::<i64,_>(19)?)) })
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    .fetch_all(&mut *tx)
+    .await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::error!(%error, "Cannot claim Web Push batch");
+            return 0;
+        }
+    };
+    if let Err(error) = tx.commit().await {
+        tracing::error!(%error, "Cannot commit Web Push batch");
+        return 0;
+    }
 
     let count = rows.len();
     let now = time::OffsetDateTime::now_utc();
