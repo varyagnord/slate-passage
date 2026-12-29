@@ -112,3 +112,81 @@ mod tests {
         );
     }
 }
+
+// A relevant manual is a comparison candidate, never proof of the news event.
+pub(super) fn reference(lead: &Value, pool: &[Value]) -> Option<usize> {
+    let title = lead["title"].as_str()?.to_lowercase();
+    let topics: &[(&[&str], &[&str])] = &[
+        (
+            &["product description", "описани", "карточк"],
+            &[
+                "description text",
+                "ai-generated content",
+                "product form tabs",
+            ],
+        ),
+        (
+            &[
+                "ai visibility",
+                "ai search",
+                "genai search",
+                "нейропоиск",
+                "ии-поиск",
+            ],
+            &[
+                "generative ai features",
+                "search console",
+                "marketing | opencart",
+            ],
+        ),
+        (
+            &["coupon", "скидк", "промокод", "купон"],
+            &["coupons | opencart"],
+        ),
+        (
+            &["shipping", "delivery", "доставк", "отгруз"],
+            &["orders | opencart", "sales | opencart"],
+        ),
+        (
+            &["product data", "товарн", "product feed", "merchant center"],
+            &["share your product data", "product structured data"],
+        ),
+        (&["вариант", "размеры", "variant"], &["product variants"]),
+        (
+            &["analytics", "аналитик", "атрибуц"],
+            &["marketing | opencart", "search console"],
+        ),
+        (&["выручк", "продаж", "возврат"], &["sales | opencart"]),
+    ];
+    for (keys, targets) in topics {
+        if !keys.iter().any(|k| title.contains(k)) {
+            continue;
+        }
+        for target in *targets {
+            if let Some(a) = pool.iter().find(|a| {
+                matches!(
+                    host(a),
+                    "docs.opencart.com" | "support.google.com" | "developers.google.com"
+                ) && host(a) != host(lead)
+                    && a["title"]
+                        .as_str()
+                        .is_some_and(|t| t.to_lowercase().contains(target))
+            }) {
+                return a["id"].as_u64().map(|v| v as usize);
+            }
+        }
+    }
+    None
+}
+#[test]
+fn references_must_fit_the_task() {
+    let lead =
+        json!({"title":"Writing Product Descriptions at Scale","url":"https://example.org/a"});
+    let pool = [
+        json!({"id":1,"title":"Description text","url":"https://other.org/a"}),
+        json!({"id":2,"title":"Description text too short","url":"https://support.google.com/merchants/help"}),
+    ];
+    assert_eq!(reference(&lead, &pool), Some(2));
+    assert_eq!(reference(&lead, &pool[..1]), None);
+    assert_eq!(reference(&json!({"title":"PHP released"}), &pool), None);
+}
