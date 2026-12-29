@@ -230,7 +230,7 @@ def github_installation(api, app, repository):
         jwt,
         data={
             "repository_ids": [int(repository)],
-            "permissions": {"issues": "write", "contents": "read"},
+            "permissions": {"issues": "write"},
         },
     )[0]
     return grant["token"]
@@ -354,8 +354,6 @@ def check(job):
             and not job["issue"],
             "Проверьте разрешение на обращения и ключ сервиса",
         )
-        if gh and job.get("app"):
-            token = github_installation(api, job["app"], job["provider_id"])
         if job["settings"]["contact"] == "auto":
             for name in ("CONTRIBUTING.md", ".github/CONTRIBUTING.md", "SECURITY.md"):
                 route = (
@@ -369,6 +367,14 @@ def check(job):
         title = "OpenCart compatibility report · " + job["current_version"]
         body = job["message"] + "\n\n<!-- miro:" + job["module_id"] + " -->"
         data = {"title": title, ("body" if gh else "description"): body}
+        # No issue request has been attempted if installation access fails.
+        if gh and job.get("app"):
+            try:
+                token = github_installation(api, job["app"], job["provider_id"])
+            except Stop as exc:
+                return dict(error=str(exc), not_sent=True)
+            except Exception:
+                return dict(error="Проверьте доступ GitHub App. Обращение не отправлено", not_sent=True)
         result, _ = read(api + "/issues", token, data=data)
         return dict(
             issue=int(result["number" if gh else "iid"]), note="Обращение отправлено"

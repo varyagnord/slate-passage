@@ -118,7 +118,44 @@
     const headline=get('[data-headline]'),tagline=get('[data-tagline]');
     const recipe=()=>({theme:selected.key,title:headline.value.trim()||fields.title.value.trim(),subtitle:tagline.value.trim()});
     const redraw=()=>{dirty=true;if(selected)choose(choice)};
-    for(const input of [headline,tagline])input.oninput=redraw;
+    // Keep saved lettering and manual edits separate from the AI suggestion.
+    function coverLines(copy) {
+      const clean = (value, limit) => {
+        if(typeof value !== 'string' || /[<>\u0000-\u001f]|:\/\//.test(value))return '';
+        const text=value.trim().replace(/\s+/gu,' ').replace(/[.。]$/u,'');
+        return [...text].length<=limit ? text : '';
+      };
+      const title=clean(copy.title,160);
+      const parts=title.split(/:\s+|\s+[—–-]\s+/u);
+      const name=clean(copy.headline,35)||clean(parts[0],35)||title;
+      const candidates=[copy.tagline,parts.slice(1).join(' — '),copy.brief,...(Array.isArray(copy.features)?copy.features:[])];
+      const benefit=candidates.map(v=>clean(v,60)).find(v=>v && ![name,title].some(n=>n && v.toLowerCase()===n.toLowerCase()) && !(name && v.toLowerCase().startsWith(name.toLowerCase()+' ')))||'';
+      return {headline:name,tagline:benefit};
+    }
+    const applyLines=get('[data-apply-lines]');
+    let suggested, keepLines=false;
+    function propose(copy, saved) {
+      suggested=coverLines(copy);
+      if(saved!==undefined)keepLines=Boolean(saved);
+      if(saved || !keepLines){
+        headline.value=saved?.title??suggested.headline;
+        tagline.value=saved?.subtitle??suggested.tagline;
+      }
+      syncLines();
+    }
+    function syncLines(){
+      applyLines.hidden=!suggested?.headline || (headline.value===suggested.headline && tagline.value===suggested.tagline);
+    }
+    applyLines.onclick=()=>{
+      if(!suggested)return;
+      headline.value=suggested.headline;
+      tagline.value=suggested.tagline;
+      keepLines=false;
+      syncLines();
+      redraw();
+    };
+    for(const input of [headline,tagline])input.oninput=()=>{keepLines=true;syncLines();redraw();};
+
     const panel=oss.querySelector('.cover-studio'),find=s=>panel.querySelector(s),field=n=>find('[name="'+n+'"]');
     const notify=find('[data-feedback]'),download=find('[data-download]'),sample=preview(find('[data-sample]'),notify);
     const select=field('module'),language=field('lang'),format=field('shape'),theme=field('theme');
@@ -210,9 +247,8 @@
     }
     function setupArt(data){
       library.hidden=Boolean(data.module||data.drawing);selected=null;proofImage.hidden=true;
+      propose(data.copy||{},data.layout||null);
       if(library.hidden)return;
-      headline.value=data.layout?.title||data.copy?.headline||'';
-      tagline.value=data.layout?.subtitle||data.copy?.tagline||'';
       headline.placeholder=fields.title.value;
       savedArt=data.layout?JSON.stringify([data.backdrop,data.layout]):'';original=data.cover||'';topic=data.topic||'';catalog=[...themes,...(data.backgrounds||[])];
       get('[data-original]').hidden=!original;get('[data-bg-note]').textContent='';
@@ -354,6 +390,11 @@
           if(kind==='docs') write(fields.docs,result.copy.docs);
           else {
             describe(result.copy);
+            if(!library.hidden){
+              propose(result.copy);
+              headline.placeholder=fields.title.value;
+              redraw();
+            }
             if(!fields.docs.value && result.copy.docs){write(fields.docs,result.copy.docs); guide.open=true;}
           }
           message.textContent='Проверьте новый текст и сохраните изменения.';
@@ -440,7 +481,7 @@
       e.preventDefault();
       if (saving) return;
       const features = fields.features.value.split('\n').map(s=>s.trim()).filter(Boolean);
-      const copy = {title:fields.title.value.trim(),brief:fields.brief.value.trim(),body:fields.body.value.trim(),docs:fields.docs.value.trim(),features};
+      const copy = {headline:suggested?.headline||'',tagline:suggested?.tagline||'',title:fields.title.value.trim(),brief:fields.brief.value.trim(),body:fields.body.value.trim(),docs:fields.docs.value.trim(),features};
       if ((copy.docs && copy.docs.length<40) || !features.length || features.length>6 || features.some(s=>s.length<3 || s.length>180) || [copy.title,copy.body,copy.brief,...features].some(v=>/[<>]|:\/\//.test(v))) {
         message.textContent='Укажите 1–6 возможностей по 3–180 символов. В инструкции нужно минимум 40 символов. Уберите ссылки и HTML.'; message.scrollIntoView(); return;
       }
@@ -451,7 +492,7 @@
         const fingerprint=JSON.stringify([choice,art]);
         const changed=art && fingerprint!==savedArt;
         const result = await post(active.dataset.card,{revision,copy,prepare,layout:changed?art:null,backdrop:choice});
-        if(changed){savedArt=fingerprint;original=result.cover;get('[data-original]').hidden=false;}
+        if(changed){keepLines=true;savedArt=fingerprint;original=result.cover;get('[data-original]').hidden=false;}
         revision = result.revision; dirty = false;
         active.querySelector('[data-short]').textContent = copy.brief;
         active.querySelector('[data-copy-state]').textContent = '';

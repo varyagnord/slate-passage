@@ -653,7 +653,9 @@ async fn poll(st: &AppState, data: Value) -> anyhow::Result<()> {
         cfg.hours
     };
     let contact = if send {
-        if fail {
+        if fail && result["not_sent"] == true {
+            "draft"
+        } else if fail {
             note = "Доставка не подтверждена. Проверьте репозиторий до повторного обращения".into();
             "uncertain"
         } else {

@@ -59,7 +59,7 @@ class Watch(unittest.TestCase):
                     api.call_args.kwargs["data"],
                     {
                         "repository_ids": [123],
-                        "permissions": {"issues": "write", "contents": "read"},
+                        "permissions": {"issues": "write"},
                     },
                 )
                 self.assertEqual(len(api.call_args.args[1].split(".")), 3)
@@ -187,6 +187,28 @@ class Watch(unittest.TestCase):
                 with self.assertRaises(watch.Stop):
                     watch.check({**job, **bad})
             self.assertEqual(watch.check(job)["issue"], 123)
+
+    def test_missing_installation_is_not_uncertain(self):
+        job = dict(
+            self.job,
+            consent=True,
+            refused=False,
+            send=True,
+            message="notice",
+            token="",
+            app={"id": "42"},
+            settings={"contact": "review"},
+        )
+        with (
+            patch.object(watch, "read", side_effect=self.get) as read,
+            patch.object(
+                watch, "github_installation", side_effect=watch.Stop("not installed")
+            ),
+        ):
+            self.assertTrue(watch.check(job)["not_sent"])
+            self.assertFalse(
+                any(c.args[0].endswith("/issues") for c in read.call_args_list)
+            )
 
     def test_rejections(self):
         for repo in [

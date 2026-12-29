@@ -85,9 +85,10 @@
         <div data-library>
           <img data-photo width="1280" height="720" hidden alt="Обложка с заголовком">
           <div data-lettering>
-            <label>Заголовок на обложке<input class="field-input" data-headline maxlength="160"></label>
-            <label>Вторая строка<input class="field-input" data-tagline maxlength="100" placeholder="Например, Принимайте оплату по QR-коду"></label>
-            <small>Без заголовка используем название модуля. После публикации переведём обе строки. Закреплённые версии сохранятся.</small>
+            <label>Название на обложке<input class="field-input" data-headline maxlength="160"></label>
+            <label>Польза для магазина<input class="field-input" data-tagline maxlength="100" placeholder="Например, Принимайте оплату по QR-коду"></label>
+            <small>Обе строки можно изменить. После публикации переведём их вместе с карточкой. Если оставить вторую строку пустой, на обложке будет только название.</small>
+            <button type="button" class="admin-link" data-apply-lines hidden>Подставить предложенные строки</button>
           </div>
           <div class="art-actions"><button type="button" class="admin-link" data-auto-art>Автоподбор</button><button type="button" class="admin-link" data-original hidden>Вернуть сохранённую</button></div>
           <details><summary>Выбрать или добавить фон</summary>
