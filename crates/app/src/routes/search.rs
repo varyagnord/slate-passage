@@ -100,9 +100,9 @@ pub(super) async fn module_results(
         include_str!("search_modules_ru.sql")
     } else {
             "SELECT m.slug,coalesce(l.title,t.title,m.title) AS title,coalesce(l.summary,t.short_summary,m.short_summary) AS summary,
-                    CASE WHEN image.frame_count>1 THEN
+                    coalesce(localized_art(m.id,$2,'wide'),CASE WHEN image.frame_count>1 THEN
                         CASE WHEN image.poster_ready THEN '/media/images/'||image.id||'-poster.avif' END
-                        ELSE coalesce(localized_art(m.id,$2,'wide'),m.cover_url) END AS cover_url,module_public_unit_price(m.id,m.price_kopecks) AS price,
+                        ELSE m.cover_url END) AS cover_url,module_public_unit_price(m.id,m.price_kopecks) AS price,
                     m.compatible_builds
              FROM modules m LEFT JOIN catalog_search_matches($1,$2,$3,$4,$5,
                     CASE WHEN $6::text IS NULL THEN least($7*3,96) ELSE 96 END) hit ON m.id=hit.module_id

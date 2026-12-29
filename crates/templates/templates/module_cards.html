@@ -29,7 +29,7 @@
     <div class="flex flex-1 flex-col p-4 sm:p-5">
       <div class="flex items-baseline justify-between gap-2.5 min-w-0">
         <p class="font-mono truncate text-[0.75rem] leading-snug text-(--muted) tabular-nums" title="{{ m.builds_label }}{% if !m.php_label.is_empty() %} · {{ m.php_label }}{% endif %}">{{ m.builds_label }}{% if !m.php_label.is_empty() %} · {{ m.php_label }}{% endif %}</p>
-        <span class="shrink-0 whitespace-nowrap text-[0.75rem] font-semibold tabular-nums {% if m.has_reviews() %}text-(--ink-secondary){% else %}card-status-fresh{% endif %}">{% if m.is_demo %}{{ "Демо"|tr }}{% else %}{{ m.trust_label() }}{% endif %}</span>
+        <span class="shrink-0 whitespace-nowrap text-[0.75rem] font-semibold tabular-nums {% if m.has_reviews() %}text-(--ink-secondary){% else %}card-status-fresh{% endif %}">{% if m.is_demo %}{{ "Демо"|tr }}{% else %}{% if m.has_reviews() %}{{ m.trust_label() }}{% else %}{{ "Новинка"|tr }}{% endif %}{% endif %}</span>
       </div>
       {% if is_catalog %}<h2{% else %}<h3{% endif %} class="mt-2 line-clamp-2 min-h-[2.65rem] text-[1.0625rem] leading-snug font-bold tracking-[-0.015em] text-(--ink)" title="{{ m.title }}"><a href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown" class="card-title-link">{{ m.title }}</a>{% if is_catalog %}</h2>{% else %}</h3>{% endif %}
       <p class="mt-2 line-clamp-3 min-h-[3.9rem] text-[0.875rem] leading-relaxed text-(--ink-secondary)">{{ m.summary }}</p>

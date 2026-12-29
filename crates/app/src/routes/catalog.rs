@@ -1983,6 +1983,7 @@ struct ModuleCardRow {
     short_summary: String,
     price_kopecks: i64,
     cover_url: Option<String>,
+    localized_cover: Option<String>,
     gallery_media: serde_json::Value,
     description_videos: Vec<String>,
     is_demo: bool,
@@ -2122,7 +2123,7 @@ async fn load_module_cards_uncached(
              )
              SELECT m.slug, m.title, m.short_summary,
                     coalesce(LEAST(m.price_kopecks, COALESCE(td.fixed_unit_kopecks, m.price_kopecks - trunc(m.price_kopecks::numeric * td.discount_percent / 100)::bigint)), m.price_kopecks) AS price_kopecks,
-                    coalesce(localized_art(m.id,'ru','wide'),m.cover_url) AS cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
+                    m.cover_url, localized_art(m.id,'ru','wide') AS localized_cover, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
                     m.compatible_builds AS builds,
                     m.compatible_php, c.name_ru AS category, m.rating_avg::float8 AS rating,
                     m.reviews_count, m.sales_count,
@@ -2163,7 +2164,7 @@ async fn load_module_cards_uncached(
         sqlx::query_as(
             "SELECT m.slug, coalesce(l.title,t.title,m.title) AS title, coalesce(l.summary,t.short_summary,m.short_summary) AS short_summary,
                     coalesce(LEAST(m.price_kopecks, COALESCE(td.fixed_unit_kopecks, m.price_kopecks - trunc(m.price_kopecks::numeric * td.discount_percent / 100)::bigint)), m.price_kopecks) AS price_kopecks,
-                    coalesce(localized_art(m.id,$3,'wide'),m.cover_url) AS cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
+                    m.cover_url, localized_art(m.id,$3,'wide') AS localized_cover, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
                     m.compatible_builds AS builds,
                     m.compatible_php, coalesce(ct.title,c.name_ru) AS category, m.rating_avg::float8 AS rating,
                     m.reviews_count, m.sales_count,
@@ -2223,7 +2224,7 @@ async fn load_module_cards_uncached(
         sqlx::query_as(
             "SELECT m.slug, coalesce(l.title,t.title,m.title) AS title, coalesce(l.summary,t.short_summary,m.short_summary) AS short_summary,
                     coalesce(LEAST(m.price_kopecks, COALESCE(td.fixed_unit_kopecks, m.price_kopecks - trunc(m.price_kopecks::numeric * td.discount_percent / 100)::bigint)), m.price_kopecks) AS price_kopecks,
-                    coalesce(localized_art(m.id,$4,'wide'),m.cover_url) AS cover_url, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
+                    m.cover_url, localized_art(m.id,$4,'wide') AS localized_cover, m.gallery_media, coalesce(m.description_videos,ARRAY[]::text[]) AS description_videos, m.is_demo,
                     m.compatible_builds AS builds,
                     m.compatible_php, coalesce(ct.title,c.name_ru) AS category, m.rating_avg::float8 AS rating,
                     m.reviews_count, m.sales_count,
@@ -2290,7 +2291,7 @@ async fn load_module_cards_uncached(
     };
 
     let ids: Vec<_> = rows.iter().flat_map(|row| {
-        card_cover(&row.gallery_media, row.cover_url.as_deref()).into_iter().chain(gallery_images(&row.gallery_media))
+        row.localized_cover.as_deref().or_else(|| card_cover(&row.gallery_media, row.cover_url.as_deref())).into_iter().chain(gallery_images(&row.gallery_media))
     }).filter_map(|url| media::image_location(url).map(|(id, _)| id)).collect();
     let details = if ids.is_empty() { std::collections::HashMap::new() } else {
         sqlx::query_as::<_, (Uuid, i32, bool, i64, Option<i32>,bool,bool)>(
@@ -2304,7 +2305,7 @@ async fn load_module_cards_uncached(
         .map(|module| {
             let mut images:Vec<miropencart_templates::CardImage> = Vec::new();
             let mut animation = None;
-            for url in card_cover(&module.gallery_media, module.cover_url.as_deref()).into_iter().chain(gallery_images(&module.gallery_media)) {
+            for url in module.localized_cover.as_deref().or_else(|| card_cover(&module.gallery_media, module.cover_url.as_deref())).into_iter().chain(gallery_images(&module.gallery_media)) {
                 let mut low = None;
                 let mut high = None;
                 let display = match media::image_location(url) {
