@@ -2141,6 +2141,7 @@ pub struct NewsConfig {
  #[serde(default)] pub follow:bool,
  #[serde(default="covers_default")] pub covers:bool,
  #[serde(default)] pub daily:bool,
+ #[serde(default)] pub publish_daily:bool,
  #[serde(default="digest_weekly_default")] pub digest_weekly:bool,
  #[serde(default="digest_weekday_default")] pub digest_weekday:i32,
  pub hour:i32,pub days:i32,

@@ -33,8 +33,13 @@
 
         <label class="flex items-start gap-2.5">
           <input name="daily" type="checkbox" value="true" class="mt-1" {% if c.daily %}checked{% endif %}>
-          <span>Ежедневно готовить один черновик (2600–4800 знаков)</span>
+          <span>Готовить материал каждый день</span>
         </label>
+        <label class="flex items-start gap-2.5">
+          <input name="publish_daily" type="checkbox" value="true" class="mt-1" {% if c.publish_daily %}checked{% endif %}>
+          <span>Публиковать в новостях после проверки фактов</span>
+        </label>
+        <p class="text-sm">Только по ежедневному расписанию. Нужны два источника. При неудаче повторим до двух раз. Ручной запуск и дайджест останутся в черновиках.</p>
 
         <label class="flex items-start gap-2.5">
           <input name="digest_weekly" type="checkbox" value="true" class="mt-1" {% if c.digest_weekly %}checked{% endif %}>

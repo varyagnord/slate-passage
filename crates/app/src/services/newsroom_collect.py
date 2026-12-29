@@ -486,7 +486,7 @@ def collect(cfg):
                 text = plain(page.text)
             d = date(page.published) if page.published else d
             title = plain([t] if t else page.title)
-            if recent(d) and title and len(text) > 200 and url not in cfg['exclude']:
+            if (recent(d or '') or (cfg.get('background') and (not d or d <= cfg['today']))) and title and len(text) > 200 and url not in cfg['exclude']:
                 refs = []
                 if c.get('follow'):
                     for href in page.refs:
@@ -507,7 +507,7 @@ def collect(cfg):
                     channel=channel,
                     url=url,
                     title=title[:180],
-                    date=d,
+                    date=d or '',
                     text=text[:7000],
                     sha256=hashlib.sha256(text[:7000].encode()).hexdigest(),
                 )

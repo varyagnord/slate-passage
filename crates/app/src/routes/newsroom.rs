@@ -139,8 +139,8 @@ async fn load_desk_snapshot(state: &AppState, admin_id: Uuid) -> Result<DeskSnap
 
     let stats_fut = sqlx::query_as::<_, (i64, i64, i64, bool)>(
         "SELECT
-            count(*) FILTER (WHERE created_at >= now() - interval '7 days' AND status='done' AND draft_id IS NOT NULL),
-            count(*) FILTER (WHERE created_at >= now() - interval '7 days' AND status='done' AND mode <> 'preview' AND draft_id IS NULL),
+            count(*) FILTER (WHERE created_at >= now() - interval '7 days' AND status='done' AND (draft_id IS NOT NULL OR news_slug IS NOT NULL)),
+            count(*) FILTER (WHERE created_at >= now() - interval '7 days' AND status='done' AND mode <> 'preview' AND draft_id IS NULL AND news_slug IS NULL),
             count(*) FILTER (WHERE created_at >= now() - interval '7 days' AND status='failed'),
             EXISTS(SELECT FROM newsroom_runs WHERE status IN ('queued','running'))
          FROM newsroom_runs",
@@ -155,6 +155,7 @@ async fn load_desk_snapshot(state: &AppState, admin_id: Uuid) -> Result<DeskSnap
                     WHEN 'queued' THEN 'В очереди'
                     WHEN 'done' THEN CASE
                         WHEN mode='preview' THEN 'Обзор'
+                        WHEN news_slug IS NOT NULL THEN 'Опубликовано'
                         WHEN draft_id IS NULL THEN 'Пропуск'
                         WHEN mode='digest' THEN 'Дайджест'
                         ELSE 'Черновик'
@@ -166,13 +167,14 @@ async fn load_desk_snapshot(state: &AppState, admin_id: Uuid) -> Result<DeskSnap
                     WHEN 'queued' THEN 'active'
                     WHEN 'done' THEN CASE
                         WHEN mode='preview' THEN 'preview'
+                        WHEN news_slug IS NOT NULL THEN 'ready'
                         WHEN draft_id IS NULL THEN 'skip'
                         WHEN mode='digest' THEN 'digest'
                         ELSE 'ready'
                     END
                 END,
                 note,
-                CASE WHEN owner_id=$1 THEN coalesce(draft_id::text,'') ELSE '' END,
+                CASE WHEN owner_id=$1 THEN coalesce(news_slug,draft_id::text,'') ELSE '' END,
                 sources
          FROM newsroom_runs ORDER BY created_at DESC LIMIT 20",
     )
@@ -322,6 +324,8 @@ pub struct FormData {
     #[serde(default)]
     daily: bool,
     #[serde(default)]
+    publish_daily: bool,
+    #[serde(default)]
     digest_weekly: bool,
     digest_weekday: Option<i32>,
     #[serde(default)]
@@ -433,6 +437,7 @@ pub async fn save(
                 follow: f.follow,
                 covers: f.covers,
                 daily: f.daily,
+                publish_daily: f.publish_daily,
                 digest_weekly: f.digest_weekly,
                 digest_weekday,
                 hour: f.hour.ok_or_else(bad)?,
