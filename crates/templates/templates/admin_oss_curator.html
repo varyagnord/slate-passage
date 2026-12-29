@@ -85,8 +85,14 @@
           <summary>Тексты и документация</summary>
           <label><input type="checkbox" name="auto_docs" value="1"{% if auto_docs %} checked{% endif %}> Готовить инструкцию вместе с описанием</label>
           <p>Для новых модулей. Проверьте текст в обзоре перед созданием карточки.</p>
-          <label>Задание для ИИ<textarea class="field-input" name="copy_prompt" rows="4" maxlength="2000" placeholder="Например, начни с задачи владельца магазина и покажи, как её решить.">{{ copy_prompt }}</textarea></label>
-          <p>Сохраните изменения. Для уже найденного модуля нажмите «Написать описание заново» в обзоре.</p>
+          <label for="oss-copy-prompt">Промпт для описания модуля</label>
+          <p id="oss-prompt-help">Один текст для ручного подбора, запуска по расписанию и кнопки «Написать описание заново».</p>
+          <textarea id="oss-copy-prompt" class="field-input" name="copy_prompt" rows="13" required maxlength="2000" aria-describedby="oss-prompt-help oss-prompt-note" data-default="{{ default_copy_prompt }}">{{ copy_prompt }}</textarea>
+          <div class="oss-prompt-tools">
+            <button type="button" class="admin-link" data-reset-prompt hidden>Вернуть исходный текст</button>
+            <span data-prompt-count></span>
+          </div>
+          <p id="oss-prompt-note" role="status">Изменения вступят в силу после сохранения. Готовые описания останутся прежними.</p>
         </details>
         <button type="submit" class="btn">Сохранить настройки</button>
         <div id="oss-settings-status" role="status"></div>

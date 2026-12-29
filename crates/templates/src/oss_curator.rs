@@ -83,6 +83,7 @@ pub struct AdminOssCuratorTemplate {
     pub autopilot_protect_paid: bool,
     pub auto_docs: bool,
     pub copy_prompt: String,
+    pub default_copy_prompt: &'static str,
     pub autopilot_wordstat_folder_id: String,
     pub report: OssReportTemplate,
     pub sources: Vec<(String, String, bool, String)>,

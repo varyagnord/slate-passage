@@ -420,4 +420,9 @@ details.staff-nav-group:not([open]) .staff-nav-caret{transform:rotate(-90deg)}
 #oss-preview .mw strong{font:inherit;font-weight:bold;letter-spacing:normal}
 #oss-preview .mw .mw-doc{min-height:10rem;max-height:42vh;overflow:auto;overflow-wrap:anywhere}
 #oss-preview .mw .mw-doc p{color:inherit;font-size:inherit}
-[data-oss-curator-root] textarea[name=copy_prompt]{display:block;width:100%;margin-top:8px;min-height:108px;resize:vertical;font:inherit}
+[data-oss-curator-root] textarea[name=copy_prompt]{display:block;width:100%;margin-top:8px;min-height:12rem;height:clamp(16rem,39vh,28rem);resize:vertical;font:inherit;line-height:1.55;padding:12px}
+
+.oss-prompt-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:14px}
+.oss-prompt-tools button{min-height:44px;color:var(--accent)}
+.oss-prompt-tools button:disabled{color:inherit;opacity:.65;cursor:default}
+.oss-prompt-tools span{font-variant-numeric:tabular-nums}

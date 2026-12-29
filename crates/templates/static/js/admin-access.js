@@ -31,6 +31,44 @@
   const list = oss || document.querySelector('[data-access-list]');
   if (!list) return;
   if (oss) {
+    const promptField = oss.querySelector('#oss-copy-prompt');
+    if (promptField) {
+      const reset = oss.querySelector('[data-reset-prompt]');
+      const note = oss.querySelector('#oss-prompt-note');
+      const count = oss.querySelector('[data-prompt-count]');
+      const hint = note.textContent;
+      let previous;
+      function updatePrompt() {
+        promptField.setCustomValidity(promptField.value.trim() ? '' : 'Введите задание или верните исходный текст.');
+        count.textContent = promptField.value.length + ' / ' + promptField.maxLength;
+        reset.disabled = previous === undefined && promptField.value === promptField.dataset.default;
+        reset.textContent = previous === undefined ? 'Вернуть исходный текст' : 'Отменить сброс';
+        note.textContent = previous === undefined ? hint : 'Исходный текст восстановлен. Нажмите «Сохранить настройки», чтобы применить его.';
+      }
+      reset.hidden = false;
+      reset.addEventListener('click', () => {
+        if (previous === undefined) {
+          previous = promptField.value;
+          promptField.value = promptField.dataset.default;
+        } else {
+          promptField.value = previous;
+          previous = undefined;
+        }
+        promptField.scrollTop = 0;
+        oss.querySelector('#oss-settings-status').textContent = '';
+        updatePrompt();
+      });
+      promptField.addEventListener('input', () => {
+        previous = undefined;
+        oss.querySelector('#oss-settings-status').textContent = '';
+        updatePrompt();
+      });
+      promptField.form.addEventListener('submit', () => {
+        previous = undefined;
+        updatePrompt();
+      });
+      updatePrompt();
+    }
     const modal = oss.querySelector('#oss-preview');
     const get = selector => modal.querySelector(selector);
     const edit = get('[data-copy]');

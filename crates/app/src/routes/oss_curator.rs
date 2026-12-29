@@ -186,7 +186,8 @@ pub async fn admin_index(
     ].into_iter().map(|(k,text)|(k.into(),source_name(k).into(),ap_settings.enabled_tiers.iter().any(|t|t==k),text.into())).collect();
     let (auto_docs,copy_prompt):(bool,String)=sqlx::query_as("SELECT auto_docs,copy_prompt FROM oss_autopilot_settings WHERE id=1").fetch_one(&state.db).await?;
     Ok(HtmlTemplate(AdminOssCuratorTemplate {
-        auto_docs,copy_prompt,
+        auto_docs,copy_prompt:crate::services::oss_card::copy_prompt(&copy_prompt).to_owned(),
+        default_copy_prompt:crate::services::oss_card::DEFAULT_COPY_PROMPT,
         lang: "ru".to_owned(),
         curated_modules,
         claims,
@@ -784,7 +785,10 @@ pub async fn admin_save_autopilot_settings(
 ) -> Result<Response, AppError> {
     super::auth::require_same_origin(&state, &headers)?;
     super::admin_access::owner(actor)?;
-    if form.copy_prompt.as_ref().is_some_and(|s| s.chars().count()>2000 || s.contains('\0')) {return Err(AppError::BadRequest("Сократите инструкцию до 2000 символов.".into()));}
+    let normalized=form.copy_prompt.as_deref().map(|s|s.replace("\r\n","\n"));
+    let copy_prompt=normalized.as_deref().map(str::trim);
+    if copy_prompt==Some("") {return Err(AppError::BadRequest("Введите задание или верните исходный текст.".into()));}
+    if copy_prompt.is_some_and(|s| s.chars().count()>2000 || s.contains('\0')) {return Err(AppError::BadRequest("Сократите инструкцию до 2000 символов.".into()));}
     let tiers = form.edit_sources.map(|_| {
         [
             ("internal_demand", form.internal_demand),
@@ -824,7 +828,7 @@ pub async fn admin_save_autopilot_settings(
     .bind(run_hour)
     .bind(form.protect_paid_authors.is_some())
     .bind(form.wordstat_folder_id.trim())
-    .bind(form.daily_limit.clamp(1, 3)).bind(tiers).bind(form.copy_prompt.as_deref().map(str::trim)).bind(form.auto_docs.is_some())
+    .bind(form.daily_limit.clamp(1, 3)).bind(tiers).bind(copy_prompt.map(|s|if s==crate::services::oss_card::DEFAULT_COPY_PROMPT {""} else {s})).bind(form.auto_docs.is_some())
     .execute(&state.db)
     .await?;
 
