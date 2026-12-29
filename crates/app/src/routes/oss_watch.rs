@@ -1,3 +1,5 @@
+#[path = "oss_outreach.rs"]
+mod outreach;
 use super::{
     admin_access::owner,
     auth::{AdminSession, require_same_origin},
@@ -90,7 +92,7 @@ fn github_app() -> Option<Value> {
 fn delivery(provider: &str) -> bool {
     secret("OSS_WATCH_ALLOW_SEND").as_deref() == Some("1")
         && matches!(provider, "github" | "gitlab")
-        && ((provider == "github" && github_app().is_some())
+        && ((provider == "github" && (github_app().is_some() || outreach::machine().is_some()))
             || secret(&format!(
                 "OSS_{}_ISSUES_TOKEN",
                 provider.to_ascii_uppercase()
@@ -114,13 +116,19 @@ pub async fn desk(
     Extension(actor): Extension<AdminSession>,
 ) -> Result<Response, AppError> {
     owner(actor)?;
-    let mut state:Value=sqlx::query_scalar("SELECT jsonb_build_object('settings',settings,'revision',revision,'lab_seen',(SELECT to_char(seen_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') FROM lab_heartbeat LIMIT 1),
+    let mut state:Value=sqlx::query_scalar("SELECT jsonb_build_object('settings',settings,'revision',revision,
+ 'telegram_ready',EXISTS(SELECT FROM author_notify_channels WHERE provider='telegram' AND enabled AND token_cipher IS NOT NULL) AND (EXISTS(SELECT FROM user_messenger_bindings b JOIN users u ON u.id=b.admin_id WHERE b.provider='telegram' AND b.enabled AND b.role_scope='admin' AND b.notify_updates AND u.role_code='superadmin' AND NOT u.is_anonymized) OR EXISTS(SELECT FROM author_notification_prefs WHERE seller_id='019af100-0000-7000-8000-000000000001' AND telegram_enabled AND telegram_chat_id IS NOT NULL AND notify_moderation)),
+ 'push_ready',EXISTS(SELECT FROM web_push_subscriptions WHERE user_id='019af100-0000-7000-8000-000000000001' AND revoked_at IS NULL),
+ 'outreach',(SELECT prefs FROM oss_outreach),'halted',(SELECT halted FROM oss_outreach),
+ 'stats',(SELECT jsonb_build_object('sent',count(issue),'answered',count(*) FILTER(WHERE replies>0),'closed',count(*) FILTER(WHERE issue_state='closed'),'today',count(*) FILTER(WHERE sent_at>now()-interval '24 hours'),'first',(SELECT count(issue) FROM oss_first_delivery)) FROM oss_watches),'lab_seen',(SELECT to_char(seen_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI') FROM lab_heartbeat LIMIT 1),
  'rows',coalesce((SELECT jsonb_agg(data ORDER BY data->>'title') FROM (
  SELECT jsonb_build_object('id',w.module_id,'title',m.title,'version',m.current_version,'slug',m.slug,'repo',w.repo,
  'policy',release_lab_mode(w.module_id),'accepted',(SELECT count(*) FROM oss_changes WHERE module_id=w.module_id AND state='published'),'watchers',(SELECT count(*) FROM oss_follow WHERE module_id=w.module_id),'tag',w.snapshot->>'tag','author',o.upstream_author,'provider',o.upstream_provider,'mode',w.mode,'checked',to_char(w.checked AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),
  'next',to_char(w.next_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),'blocked',a.module_id IS NULL,
  'revision',w.revision,'trusted',w.trusted,'consent',w.consent,'refused',w.refused,'result',w.result,'pending',w.requested OR w.lease IS NOT NULL,
  'message',coalesce(nullif(w.message,''),settings_message(w.module_id)),'template',settings_message(w.module_id),'custom',w.message<>'','contact',w.contact,'issue',w.issue,'replies',w.replies,'issue_state',w.issue_state,
+ 'first',CASE WHEN w.snapshot->'first'->'evidence'=(SELECT evidence FROM oss_first_evidence WHERE module_id=w.module_id LIMIT 1) THEN w.snapshot->'first' END,
+ 'discussions',w.snapshot->'discussions','sent_report',(SELECT body FROM oss_first_delivery WHERE module_id=w.module_id LIMIT 1),
  'rules',w.snapshot->'rules','issues',w.snapshot->'issues','hook',w.hook_at IS NOT NULL,'updates',(
  SELECT jsonb_agg(d) FROM (SELECT jsonb_build_object('id',u.id,'version',u.version,'sha',u.commit_sha,'state',u.state,'phase',c.state,'report',u.report-'files',
  'ready',ok.id IS NOT NULL,'lab',lab_matrix_ok(c.id),'candidate',c.id,'shots',(SELECT jsonb_agg(name ORDER BY name) FROM lab_screens WHERE candidate_id=c.id),'screens',(SELECT count(*) FROM lab_screens WHERE candidate_id=c.id),
@@ -130,7 +138,7 @@ pub async fn desk(
  'events',(SELECT jsonb_agg(e) FROM(SELECT to_char(at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI')||' · '||note e FROM oss_events WHERE module_id=w.module_id ORDER BY id DESC LIMIT 8)y)) data
  FROM oss_watches w JOIN modules m ON m.id=w.module_id JOIN module_oss_origins o USING(module_id)
  LEFT JOIN oss_active_watch a USING(module_id) WHERE m.origin_kind='curated_oss' AND m.status='published' ORDER BY w.module_id LIMIT 40 OFFSET $1)items),'[]'::jsonb)) FROM oss_watch_config").bind(i64::from(page.page.unwrap_or(0))*40).fetch_one(&st.db).await?;
-    state["services"] = json!({"app":github_app().is_some(),"hook":hook_key(Uuid::nil()).is_some(),"github":delivery("github"),"gitlab":delivery("gitlab")});
+    state["services"] = json!({"machine":outreach::machine().map(|x|x.0),"app":github_app().is_some(),"hook":hook_key(Uuid::nil()).is_some(),"github":delivery("github"),"gitlab":delivery("gitlab")});
     Ok(([(header::CACHE_CONTROL, "private,no-store")], Json(state)).into_response())
 }
 #[derive(Deserialize)]
@@ -141,6 +149,8 @@ pub struct Action {
     id: Option<Uuid>,
     revision: i64,
     settings: Option<Settings>,
+    outreach: Option<outreach::Prefs>,
+    resume: Option<bool>,
     mode: Option<String>,
     message: Option<String>,
     trusted: Option<bool>,
@@ -174,8 +184,19 @@ pub async fn change(
         {
             return Err(AppError::EditConflict);
         }
+        if let Some(prefs) = x.outreach {
+            if !prefs.valid() {
+                return Err(bad());
+            }
+            sqlx::query("UPDATE oss_outreach SET prefs=$1,halted=halted AND NOT $2")
+                .bind(json!(prefs))
+                .bind(x.resume.unwrap_or(false))
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE oss_watches SET snapshot=snapshot-'first',revision=revision+1,next_at=now() WHERE snapshot ? 'first' AND contact='draft'").execute(&mut *tx).await?;
+        }
         sqlx::query(
-            "UPDATE oss_watches SET contact='draft',revision=revision+1 WHERE contact='queued'",
+            "UPDATE oss_watches SET contact='draft',snapshot=snapshot-'first',revision=revision+1 WHERE contact='queued'",
         )
         .execute(&mut *tx)
         .await?;
@@ -200,6 +221,7 @@ pub async fn change(
                         return Err(bad());
                     }
                     if sqlx::query("UPDATE oss_watches SET contact='sent',issue=$3,revision=revision+1,sent_at=now(),result='Обращение найдено',next_at=now() WHERE module_id=$1 AND revision=$2 AND contact='uncertain' AND lease IS NULL").bind(id).bind(x.revision).bind(iid).execute(&st.db).await?.rows_affected()!=1{return Err(AppError::EditConflict)}
+                    sqlx::query("UPDATE oss_first_delivery SET issue=$2 WHERE module_id=$1 AND issue IS NULL").bind(id).bind(iid).execute(&st.db).await?;
                     json!({"ok":true})
                 } else {
                     if row["issue"].is_null() || row["refused"] == true {
@@ -257,6 +279,14 @@ pub async fn change(
                     sqlx::query("UPDATE oss_watches SET requested=true,next_at=now(),result='В очереди',snapshot=jsonb_set(snapshot,'{prepare}',to_jsonb($2::boolean)) WHERE module_id=$1").bind(id).bind(x.action=="prepare").execute(&mut *tx).await?;
                     "Запрошена проверка"
                 }
+                "first" => {
+                    let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM oss_first_evidence e JOIN oss_active_watch w USING(module_id) CROSS JOIN oss_outreach o WHERE module_id=$1 AND NOT o.halted AND o.prefs->>'mode'<>'off' AND w.settings->>'contact' IN ('review','auto') AND NOT (w.settings->>'paused')::bool AND w.contact='draft' AND e.evidence=w.snapshot->'first'->'evidence' AND NOT EXISTS(SELECT FROM oss_first_delivery WHERE repo_id=w.provider_id))").bind(id).fetch_one(&mut *tx).await?;
+                    if !allowed || outreach::machine().is_none() || !delivery("github") {
+                        return Err(bad());
+                    }
+                    sqlx::query("UPDATE oss_watches SET contact='queued',next_at=now(),snapshot=jsonb_set(snapshot,'{first,approved}','true') WHERE module_id=$1").bind(id).execute(&mut *tx).await?;
+                    "Подтверждена отправка отчёта RED"
+                }
                 "save" | "send" => {
                     let mode = x
                         .mode
@@ -283,7 +313,7 @@ pub async fn change(
                     {
                         return Err(bad());
                     }
-                    sqlx::query("UPDATE oss_watches SET mode=$2,message=$3,consent=$4,refused=$5,trusted=$6,contact=CASE WHEN $7 THEN 'queued' WHEN contact='queued' THEN 'draft' ELSE contact END,next_at=now() WHERE module_id=$1")
+                    sqlx::query("UPDATE oss_watches SET snapshot=snapshot-'first',mode=$2,message=$3,consent=$4,refused=$5,trusted=$6,contact=CASE WHEN $7 THEN 'queued' WHEN contact='queued' THEN 'draft' ELSE contact END,next_at=now() WHERE module_id=$1")
  .bind(id).bind(mode).bind(text).bind(consent).bind(refused).bind(x.trusted.unwrap_or(false)&&!refused).bind(x.action=="send").execute(&mut *tx).await?;
                     if x.action == "send" {
                         "Обращение согласовано"
@@ -426,10 +456,19 @@ async fn inspect(mut data: Value) -> anyhow::Result<Value> {
     } else {
         "GITLAB"
     };
-    if write && prefix == "GITHUB" {
-        data["app"] = json!(github_app());
+    if write && prefix == "GITHUB" && data["machine_key"].is_null() {
+        if let Some((login, id, key)) = outreach::machine() {
+            anyhow::ensure!(data["consent"] == true);
+            data["account"] = json!({"login":login,"id":id,"key":key});
+        } else {
+            data["app"] = json!(github_app());
+        }
     }
-    let scope = if write { "ISSUES" } else { "READ" };
+    let scope = if write && data["machine_key"].is_null() && data["account"].is_null() {
+        "ISSUES"
+    } else {
+        "READ"
+    };
     data["token"] = json!(secret(&format!("OSS_{prefix}_{scope}_TOKEN")).unwrap_or_default());
     let input = serde_json::to_vec(&data)?;
     let mut child = Command::new("python3")
@@ -487,7 +526,7 @@ async fn acquire(st: &AppState) -> anyhow::Result<Option<Value>> {
         return Ok(None);
     }
     let row:Option<Value>=sqlx::query_scalar("WITH task AS (
- SELECT a.module_id, a.contact='queued' AND a.provider_id IS NOT NULL AND EXISTS(SELECT FROM current_lab_evidence ev WHERE ev.module_id=a.module_id) AND coalesce(a.checked>now()-interval '24 hours',false) AND a.failures=0 AND a.consent AND NOT a.refused AND a.issue IS NULL AND a.settings->>'contact' IN ('auto','review') AND (SELECT count(*) FROM oss_watches WHERE sent_at>now()-interval '24 hours')<(a.settings->>'daily')::int AS send
+ SELECT a.module_id, a.contact='queued' AND a.provider_id IS NOT NULL AND EXISTS(SELECT FROM current_lab_evidence ev WHERE ev.module_id=a.module_id) AND coalesce(a.checked>now()-interval '24 hours',false) AND a.failures=0 AND (a.consent OR a.snapshot->'first' IS NOT NULL) AND NOT a.refused AND a.issue IS NULL AND a.settings->>'contact' IN ('auto','review') AND (SELECT count(*) FROM oss_watches WHERE sent_at>now()-interval '24 hours')<(a.settings->>'daily')::int AS send
  FROM oss_active_watch a JOIN oss_watches w USING(module_id)
  WHERE NOT (a.settings->>'paused')::boolean AND a.policy<>'off' AND (a.policy<>'manual' OR a.requested OR a.contact='queued')
  AND a.next_at<=now() AND w.lease IS NULL AND NOT EXISTS(SELECT FROM oss_watches WHERE until_at>now()) AND a.contact<>'sending'
@@ -495,6 +534,9 @@ async fn acquire(st: &AppState) -> anyhow::Result<Option<Value>> {
  picked AS (UPDATE oss_watches w SET lease=uuidv7(),until_at=now()+interval '5 minutes',
  contact=CASE WHEN task.send THEN 'sending' ELSE w.contact END,requested=false FROM task WHERE task.module_id=w.module_id RETURNING w.module_id,w.lease,task.send)
  SELECT to_jsonb(a)||jsonb_build_object('lease',p.lease,'send',p.send,'message',coalesce(nullif(a.message,''),settings_message(a.module_id)),
+ 'prefs',(SELECT prefs FROM oss_outreach),'halted',(SELECT halted FROM oss_outreach),
+ 'first_count',(SELECT count(issue) FROM oss_first_delivery),
+ 'evidence',(SELECT evidence FROM oss_first_evidence WHERE module_id=a.module_id LIMIT 1),
  'prepare',a.policy IN ('prepare','review','auto') OR a.snapshot->>'prepare'='true',
  'stage',a.policy IN ('review','auto') OR a.snapshot->>'prepare'='true',
  'known',(SELECT commit_sha FROM oss_changes WHERE module_id=p.module_id AND (state IN ('lab','skipped','published') OR state='review' AND NOT coalesce((a.snapshot->>'prepare')::bool,false)) ORDER BY created DESC LIMIT 1))
@@ -502,16 +544,45 @@ async fn acquire(st: &AppState) -> anyhow::Result<Option<Value>> {
     tx.commit().await?;
     Ok(row)
 }
-async fn poll(st: &AppState, data: Value) -> anyhow::Result<()> {
+async fn poll(st: &AppState, mut data: Value) -> anyhow::Result<()> {
     let id: Uuid = serde_json::from_value(data["module_id"].clone())?;
     let lease: Uuid = serde_json::from_value(data["lease"].clone())?;
     let cfg: Settings = serde_json::from_value(data["settings"].clone())?;
     let send = data["send"] == true;
+    let prefs: outreach::Prefs = serde_json::from_value(data["prefs"].clone())?;
+    data["track"] = json!(prefs.track || prefs.stop);
+    data["stop"] = json!(true);
+    let first = send && data["consent"] == false;
+    let blocked = data["halted"] == true
+        || data["upstream_provider"] == "github"
+            && !prefs.allows(data["repo"].as_str().unwrap_or(""));
+    let auto = prefs.mode == "auto"
+        && cfg.contact == "auto"
+        && data["first_count"].as_i64().unwrap_or(0) >= prefs.warmup;
     if send {
-        let eligible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM oss_active_watch WHERE module_id=$1 AND lease=$2 AND config_rev=$3 AND revision=$4 AND consent AND NOT refused AND contact='sending' AND policy<>'off' AND NOT (settings->>'paused')::boolean)")
-            .bind(id).bind(lease).bind(data["config_rev"].as_i64()).bind(data["revision"].as_i64()).fetch_one(&st.db).await?;
-        if !eligible {
-            sqlx::query("UPDATE oss_watches SET contact='draft',lease=NULL,until_at=NULL,revision=revision+1 WHERE module_id=$1 AND lease=$2").bind(id).bind(lease).execute(&st.db).await?;
+        let eligible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM oss_active_watch WHERE module_id=$1 AND lease=$2 AND config_rev=$3 AND revision=$4 AND NOT refused AND contact='sending' AND (consent OR EXISTS(SELECT FROM oss_first_evidence WHERE module_id=$1 AND evidence=$5)) AND policy<>'off' AND NOT (settings->>'paused')::boolean)")
+            .bind(id).bind(lease).bind(data["config_rev"].as_i64()).bind(data["revision"].as_i64()).bind(&data["evidence"]).fetch_one(&st.db).await?;
+        let mut allowed =
+            eligible && !blocked && (!first || prefs.mode != "off" && delivery("github"));
+        if first && allowed {
+            let f = &data["snapshot"]["first"];
+            let approved = f["approved"] == true;
+            allowed = false;
+            if let Some((login, account, key)) = outreach::machine()
+                && f["evidence"] == data["evidence"]
+                && (approved || auto && data["evidence"]["attempt"].as_i64().unwrap_or(0) >= 2)
+                && let Some(body) = f[if approved { "body" } else { "automatic" }].as_str()
+            {
+                allowed=sqlx::query("INSERT INTO oss_first_delivery(repo_id,module_id,login,version,body) SELECT provider_id,module_id,$2,$3,$4 FROM oss_active_watch WHERE module_id=$1 AND lease=$5 AND contact='sending' AND NOT refused AND config_rev=$6 AND EXISTS(SELECT FROM oss_first_evidence WHERE module_id=$1 AND evidence=$7) ON CONFLICT DO NOTHING")
+                .bind(id).bind(&login).bind(data["evidence"]["version"].as_str()).bind(body).bind(lease).bind(data["config_rev"].as_i64()).bind(&data["evidence"]).execute(&st.db).await?.rows_affected()==1;
+                data["message"] = json!(body);
+                data["machine_login"] = json!(login);
+                data["machine_id"] = json!(account);
+                data["machine_key"] = json!(key);
+            }
+        }
+        if !allowed {
+            sqlx::query("UPDATE oss_watches SET contact='draft',result='Отправка остановлена. Проверьте доступ, ограничения и отчёт',next_at=now()+interval '24 hours',lease=NULL,until_at=NULL,revision=revision+1 WHERE module_id=$1 AND lease=$2").bind(id).bind(lease).execute(&st.db).await?;
             return Ok(());
         }
     }
@@ -570,6 +641,21 @@ async fn poll(st: &AppState, data: Value) -> anyhow::Result<()> {
                         "Не удалось подготовить обзор. Проверьте настройки ИИ.".into()
                     })
             )
+        }
+    }
+    if !send && result["snapshot"].is_object() {
+        let snap = &mut result["snapshot"];
+        if prefs.mode != "off"
+            && cfg.contact != "off"
+            && !blocked
+            && !data["evidence"].is_null()
+            && data["evidence"]["sha"] == snap["sha"]
+        {
+            if snap["first"]["evidence"] != data["evidence"] {
+                snap["first"] = outreach::draft(st, &prefs, &data["evidence"], snap).await;
+            }
+        } else if let Some(o) = snap.as_object_mut() {
+            o.remove("first");
         }
     }
     let mut tx = st.db.begin().await?;
@@ -652,6 +738,48 @@ async fn poll(st: &AppState, data: Value) -> anyhow::Result<()> {
     } else {
         cfg.hours
     };
+    let complaint = !send && !fail && snap["complaint"] == true && data["refused"] == false;
+    let reply = !send
+        && !fail
+        && snap["replies"].as_i64().unwrap_or(0) > data["replies"].as_i64().unwrap_or(0);
+    if complaint {
+        sqlx::query("UPDATE oss_watches SET refused=true,consent=false WHERE module_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        if prefs.stop {
+            sqlx::query("UPDATE oss_outreach SET halted=true")
+                .execute(&mut *tx)
+                .await?;
+        }
+        note = "Автор попросил прекратить обращения".into();
+    } else if reply {
+        note = "Новый ответ в обсуждении".into();
+    }
+    if first {
+        if result["not_sent"] == true {
+            sqlx::query("DELETE FROM oss_first_delivery WHERE module_id=$1 AND issue IS NULL")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            snap["first"]["blocked"] = json!(true);
+        } else if let Some(issue) = result["issue"].as_i64() {
+            sqlx::query("UPDATE oss_first_delivery SET issue=$2 WHERE module_id=$1")
+                .bind(id)
+                .bind(issue)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    let delay = if prefs.track
+        && !data["issue"].is_null()
+        && !fail
+        && !data["refused"].as_bool().unwrap_or(true)
+    {
+        delay.min(prefs.interval)
+    } else {
+        delay
+    };
     let contact = if send {
         if fail && result["not_sent"] == true {
             "draft"
@@ -662,6 +790,20 @@ async fn poll(st: &AppState, data: Value) -> anyhow::Result<()> {
             "sent"
         }
     } else if !fail
+        && !blocked
+        && auto
+        && data["contact"] == "draft"
+        && !snap["first"].is_null()
+        && snap["first"]["blocked"] != true
+        && data["evidence"]["attempt"].as_i64().unwrap_or(0) >= 2
+        && snap["issues"] == true
+        && snap["rules"].as_array().is_some_and(Vec::is_empty)
+        && outreach::machine().is_some()
+        && delivery("github")
+    {
+        "queued"
+    } else if !fail
+        && !blocked
         && cfg.contact == "auto"
         && delivery(data["upstream_provider"].as_str().unwrap_or(""))
         && data["contact"] == "draft"
@@ -686,6 +828,10 @@ async fn poll(st: &AppState, data: Value) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    if (reply && prefs.track || complaint) && outreach::notify(st, &prefs, complaint).await.is_err()
+    {
+        tracing::warn!("OSS reply notification failed");
+    }
     st.chat_hub
         .publish_oss_curator(crate::services::chat_hub::OssCuratorEvent::DraftUpdated {
             id: id.to_string(),

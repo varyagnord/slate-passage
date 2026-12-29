@@ -1,4 +1,4 @@
--- Only for disposable PostgreSQL after migration 233. Rolls back all writes.
+-- Only for disposable PostgreSQL after migration 234. Rolls back all writes.
 \set ON_ERROR_STOP on
 BEGIN;
 DO $$
@@ -32,6 +32,22 @@ BEGIN
   INSERT INTO oss_changes(module_id,source,base,version,commit_sha,digest,report,candidate,state)
    VALUES(mid,repo,repeat('a',40),'oss-test',repeat('b',40),'hash','{}',test_id,'lab');
   ASSERT NOT EXISTS(SELECT FROM oss_ready_updates WHERE module_id=mid);
+  UPDATE oss_watches SET provider_id='423',snapshot=jsonb_build_object('tag','v1.0.2','sha',repeat('b',40)),next_at=now()+interval '24 hours' WHERE module_id=mid;
+  UPDATE oss_changes SET version='1.0.2',report=jsonb_build_object('archive_sha',repeat('e',64)) WHERE candidate=test_id;
+  INSERT INTO release_inputs(candidate_id,variant,filename,sha) VALUES(test_id,'legacy','module.ocmod.zip',repeat('e',64));
+  UPDATE release_candidates c SET state='running',version='1.0.2',revision=m.edit_revision,previous_version=m.current_version FROM modules m WHERE c.id=test_id AND m.id=mid;
+  UPDATE release_candidates SET state='failed',report='{"runs":[{"cms":"3.0.3.8","php":"8.2","network_isolation":"loopback_only","passed":false,"phase":"install","scenario":"clean"}]}' WHERE id=test_id;
+  ASSERT EXISTS(SELECT FROM oss_first_evidence WHERE module_id=mid AND evidence->>'attempt'='1');
+  UPDATE release_candidates SET state='running' WHERE id=test_id;
+  ASSERT NOT EXISTS(SELECT FROM oss_first_evidence WHERE module_id=mid);
+  UPDATE release_candidates SET state='failed' WHERE id=test_id;
+  ASSERT EXISTS(SELECT FROM oss_first_evidence WHERE module_id=mid AND evidence->>'attempt'='2');
+  UPDATE oss_watches SET refused=true WHERE module_id=mid;
+  ASSERT NOT EXISTS(SELECT FROM oss_first_evidence WHERE module_id=mid);
+  UPDATE oss_watches SET refused=false WHERE module_id=mid;
+  UPDATE release_candidates SET report=jsonb_set(report,'{runs,0,phase}','"network_check"') WHERE id=test_id;
+  ASSERT NOT EXISTS(SELECT FROM oss_first_evidence WHERE module_id=mid);
+  UPDATE release_candidates SET state='queued' WHERE id=test_id;
   INSERT INTO oss_claim_requests(module_id,claim_kind,requester_handle,contact_email,verify_token,requester_id)
    VALUES(mid,'claim_ownership','fixture','fixture@example.org',uuidv7()::text,seller) RETURNING id INTO request_id;
   ASSERT NOT EXISTS(SELECT FROM oss_active_watch WHERE module_id=mid);

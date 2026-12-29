@@ -75,13 +75,20 @@
     } else {
       if (typeof v === "number") {
         input.type = "number";
-        input.min = { trust: 3 }[key] || 1;
+        input.min = { trust: 3, warmup: 0 }[key] ?? 1;
         input.max =
-          { trust: 100, daily: 20, limit: 32, expanded: 250 }[key] || 2160;
+          {
+            warmup: 100,
+            interval: 168,
+            trust: 100,
+            daily: 20,
+            limit: 32,
+            expanded: 250,
+          }[key] || 2160;
       }
       if (input.tagName === "TEXTAREA") input.rows = key === "message" ? 5 : 3;
       input.value = v;
-      input.required = key !== "message";
+      input.required = !["message", "blocked"].includes(key);
       l.append(title, input);
     }
     input.oninput = () => {
@@ -103,6 +110,8 @@
   }
   function settings(d) {
     const s = { ...d.settings };
+    const o = { ...d.outreach },
+      flags = { resume: false };
     let g = group(
       body,
       "Как работать с новыми версиями",
@@ -134,13 +143,13 @@
     g = group(
       body,
       "Работа с авторами",
-      "Обращение видно всем в репозитории. Для отправки нужно согласие автора и подключённый сервис. Оставьте в тексте {module}, {version} и {url} для подстановки данных.",
+      "Пауза и общий лимит действуют для обоих способов отправки. Шаблон для подключённых авторов поддерживает {module}, {version} и {url}.",
     );
-    field(g, s, "contact", "Первое обращение", {
+    field(g, s, "contact", "Общий режим", {
       off: "Не связываться",
       draft: "Только черновик",
       review: "После моего подтверждения",
-      auto: "Автоматически при согласии",
+      auto: "По правилам ниже",
     });
     const setup = el("details", null, "ow-full");
     setup.append(
@@ -151,7 +160,7 @@
       ),
       el(
         "p",
-        "Для отправки нужны отдельный ключ с правом работы с обращениями (OSS_GITHUB_ISSUES_TOKEN или OSS_GITLAB_ISSUES_TOKEN) и OSS_WATCH_ALLOW_SEND=1. Ключи храните только на сервере.",
+        "Пишем от служебного аккаунта. Подключать приложение в проекте автора не требуется. Ключ хранится только на сервере.",
       ),
       el(
         "p",
@@ -160,7 +169,73 @@
     );
     g.append(setup);
     field(g, s, "daily", "Максимум за 24 часа");
-    field(g, s, "message", "Текст обращения", null, true);
+    field(g, s, "message", "Для авторов, разрешивших контакт", null, true);
+    g = group(
+      body,
+      "Первый контакт в GitHub",
+      d.services.machine
+        ? "Отправитель @" + d.services.machine
+        : "Служебный аккаунт не подключён. Можно готовить отчёты без отправки.",
+    );
+    field(g, o, "mode", "При сбое на RED", {
+      off: "Не готовить отчёты",
+      review: "Сначала показать мне",
+      auto: "После повторного сбоя",
+    });
+    field(g, o, "warmup", "Сколько первых отчётов согласовать");
+    g.append(
+      el(
+        "p",
+        "Автоотправка требует общего режима «По правилам ниже». Один отчёт на проект. При наличии правил участия автоматическая отправка останавливается.",
+        "ow-full",
+      ),
+    );
+    field(g, o, "language", "Язык отчёта", {
+      auto: "По описанию проекта",
+      en: "Английский",
+      ru: "Русский",
+    });
+    field(g, o, "ai", "Предлагать вступление с ИИ");
+    field(g, o, "prompt", "Задание для черновика", null, true);
+    g.append(
+      el(
+        "p",
+        "Перед отправкой без согласования используем проверенный шаблон. Версии и этап проверки всегда берём из отчёта RED.",
+        "ow-full",
+      ),
+    );
+    const names = field(
+      g,
+      o,
+      "blocked",
+      "Не писать этим владельцам GitHub",
+      null,
+      true,
+    );
+    names.placeholder = "Логины без @ через пробел или с новой строки";
+    field(g, o, "track", "Следить за ответами");
+    field(g, o, "interval", "Интервал проверки, ч");
+    field(g, o, "telegram", "Telegram");
+    field(g, o, "push", "Уведомления в браузере");
+    if (!d.telegram_ready)
+      g.append(
+        link("Подключить Telegram для модерации", "/seller/notifications"),
+      );
+    if (!d.push_ready)
+      g.append(
+        link("Включить уведомления браузера", "/admin/announcements#pwa-push"),
+      );
+    field(g, o, "stop", "При жалобе остановить все отправки", null, true);
+    if (d.halted)
+      field(
+        g,
+        flags,
+        "resume",
+        "Возобновить отправку после разбора жалобы",
+        null,
+        true,
+      );
+
     g = group(
       body,
       "Проверка архива",
@@ -185,7 +260,13 @@
           if (s.message.trim().length < 20)
             return notice("Напишите обращение длиной от 20 символов.");
           post(
-            { action: "settings", revision: d.revision, settings: s },
+            {
+              action: "settings",
+              revision: d.revision,
+              settings: s,
+              outreach: o,
+              resume: flags.resume,
+            },
             "Настройки сохранены",
           );
         },
@@ -362,6 +443,63 @@
           ),
         );
       const base = { id: r.id, revision: r.revision };
+      if (r.sent_report || r.first) {
+        const report = el("section", null, "ow-full");
+        report.append(
+          el(
+            "h3",
+            r.sent_report ? "Отчёт RED · журнал" : "Первый контакт · отчёт RED",
+          ),
+        );
+        const preview = el("div", r.sent_report || r.first.body, "ow-report");
+        report.append(preview);
+        if (
+          !r.sent_report &&
+          r.contact === "draft" &&
+          !r.refused &&
+          !d.halted &&
+          d.services.machine &&
+          d.services.github &&
+          !d.settings.paused &&
+          ["auto", "review"].includes(d.settings.contact) &&
+          d.outreach.mode !== "off"
+        ) {
+          report.append(
+            button(
+              "Подтвердить публикацию отчёта",
+              () => {
+                if (dirty) return notice("Сначала сохраните изменения.");
+                if (
+                  confirm(
+                    "Опубликовать этот отчёт от @" +
+                      d.services.machine +
+                      " в " +
+                      r.repo +
+                      "?",
+                  )
+                )
+                  post({ ...base, action: "first" }, "Отчёт в очереди");
+              },
+              true,
+            ),
+          );
+        }
+        g.append(report);
+      } else if (r.provider === "github" && !r.issue && !r.refused) {
+        g.append(
+          el(
+            "p",
+            "Нет подтверждённого сбоя для первого обращения. Проверьте правила проекта перед обсуждением.",
+            "ow-full",
+          ),
+        );
+        if (r.discussions)
+          g.append(link("Обсуждения проекта", r.repo + "/discussions"));
+      }
+      if (r.issue && r.provider === "github")
+        g.append(
+          link("Открыть переписку №" + r.issue, r.repo + "/issues/" + r.issue),
+        );
       if (r.contact === "uncertain") {
         const num = field(
           g,
@@ -435,7 +573,7 @@
           g,
           opts,
           "message",
-          "Публичное обращение",
+          "Сообщение при согласии автора",
           null,
           true,
         );
@@ -739,6 +877,33 @@
       settings(d);
       return;
     }
+    if (view === "authors") {
+      const stats = d.stats;
+      body.append(
+        el(
+          "p",
+          "Отправлено " +
+            stats.sent +
+            " · За сутки " +
+            stats.today +
+            " из " +
+            d.settings.daily +
+            " · Ответили " +
+            stats.answered +
+            " · Закрыто " +
+            stats.closed +
+            " · Первых отчётов " +
+            stats.first,
+        ),
+      );
+      if (d.halted)
+        body.append(
+          el(
+            "strong",
+            "Отправка остановлена после жалобы. Проверьте историю и настройки.",
+          ),
+        );
+    }
     if (view === "authors")
       body.append(
         el(
@@ -748,7 +913,10 @@
             (d.services.github ? "подключён" : "отключён") +
             " · GitLab " +
             (d.services.gitlab ? "подключён" : "отключён") +
-            ". Без согласия автора обращения не публикуются.",
+            ". Первый контакт · " +
+            (d.services.machine
+              ? "@" + d.services.machine
+              : "только черновики"),
         ),
       );
     if (page || d.rows.length === 40) {

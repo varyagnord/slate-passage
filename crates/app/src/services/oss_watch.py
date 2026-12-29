@@ -279,6 +279,111 @@ def feedback(api, token, gh, job):
     return {"comments": texts[:6]}
 
 
+def verified_account(login, account, file):
+    with open(file, encoding="ascii") as f:
+        token = f.read(256).strip()
+    require(
+        re.fullmatch(r"ghp_[A-Za-z0-9_]{36,200}", token),
+        "Проверьте ключ отправителя",
+    )
+    who, _ = read("https://api.github.com/user", token)
+    require(
+        who["login"].casefold() == login.casefold()
+        and str(who["id"]) == account
+        and login.casefold() != "varyagnord",
+        "Служебный аккаунт не совпадает",
+    )
+
+    return token
+
+
+def first_contact(api, job, project):
+    """Only this path receives the machine account credential. Never fall back."""
+    try:
+        ev = job["evidence"]
+        login = job["machine_login"]
+        require(
+            job["send"]
+            and not job["issue"]
+            and not job["refused"]
+            and not job["consent"]
+            and job["settings"]["contact"] in ("review", "auto")
+            and project.get("has_issues")
+            and not project.get("disabled")
+            and project.get("private") is False
+            and not project.get("fork")
+            and not project.get("archived")
+            and project.get("visibility") == "public"
+            and str(project["id"]) == job["provider_id"]
+            and SHA.fullmatch(ev["sha"])
+            and number(ev["version"]),
+            "Проверьте доступность проекта и версию",
+        )
+        token = verified_account(login, job["machine_id"], job["machine_key"])
+
+        def fetch(path):
+            return read(api + path, token)[0]
+
+        tag = job["snapshot"]["tag"]
+        require(
+            number(tag) == number(ev["version"])
+            and fetch("/commits/" + urllib.parse.quote(tag, safe="")).get("sha")
+            == ev["sha"],
+            "Версия в репозитории изменилась",
+        )
+        for path in (
+            "CONTRIBUTING",
+            "CONTRIBUTING.md",
+            "docs/CONTRIBUTING.md",
+            ".github/CONTRIBUTING.md",
+            ".github/ISSUE_TEMPLATE",
+            ".github/ISSUE_TEMPLATE.md",
+            "SECURITY.md",
+            ".github/SECURITY.md",
+        ):
+            require(
+                not fetch("/contents/" + path),
+                "У проекта есть свои правила. Проверьте их вручную",
+            )
+        existing = fetch(
+            "/issues?state=all&per_page=1&creator=" + urllib.parse.quote(login, safe="")
+        )
+        require(existing == [], "Проверьте предыдущие обращения в проекте")
+        recent = fetch("/issues?state=open&per_page=100")
+        require(
+            isinstance(recent, list)
+            and len(recent) < 100
+            and not any(
+                ev["version"] in str(i.get("title", ""))
+                or "opencart compatibility" in str(i.get("title", "")).lower()
+                for i in recent
+            ),
+            "Проверьте похожие обращения в проекте",
+        )
+        require(
+            project.get("full_name") == fetch("")["full_name"]
+            and job["message"].strip()
+            and len(job["message"]) < 3000,
+            "Проверьте получателя и текст",
+        )
+    except Stop as e:
+        return dict(error=str(e), not_sent=True)
+    except Exception:
+        return dict(
+            error="Не удалось проверить служебный аккаунт или репозиторий",
+            not_sent=True,
+        )
+    result = read(
+        api + "/issues",
+        token,
+        data={
+            "title": f"OpenCart {ev['cms']} · {ev['phase']} check failed on {ev['version']}",
+            "body": job["message"] + "\n\n<!-- miro:" + job["module_id"] + " -->",
+        },
+    )[0]
+    return dict(issue=int(result["number"]), note="Отправлен отчёт RED")
+
+
 def check(job):
     repo = job["repo"]
     url = urllib.parse.urlsplit(repo)
@@ -313,6 +418,7 @@ def check(job):
         prev.get("etag", "") if not job["requested"] and not job["send"] else "",
     )
     snap = dict(prev)
+    snap.pop("complaint", None)
     if project is not None:
         key = "full_name" if gh else "path_with_namespace"
         require(
@@ -330,6 +436,8 @@ def check(job):
         snap.update(
             etag=etag,
             provider_id=pid,
+            description=str(project.get("description") or "")[:300],
+            discussions=bool(project.get("has_discussions")),
             archived=project.get("archived", False),
             branch=project["default_branch"],
             pushed=project.get("pushed_at" if gh else "last_activity_at", ""),
@@ -343,7 +451,50 @@ def check(job):
     require(not snap["archived"], "Репозиторий в архиве. Публикация приостановлена")
     if job.get("resolve") or job.get("feedback"):
         return feedback(api, token, gh, job)
+    if job.get("machine_key"):
+        require(gh, "Только GitHub")
+        return first_contact(api, job, project)
     if job["send"]:
+        if gh and job.get("account"):
+            try:
+                acc = job["account"]
+                require(
+                    job["consent"]
+                    and not job["refused"]
+                    and not job["issue"]
+                    and project.get("private") is False
+                    and project.get("visibility") == "public"
+                    and job["provider_id"] == str(project["id"])
+                    and snap["issues"]
+                    and job["settings"]["contact"] in ("review", "auto"),
+                    "Нет разрешения",
+                )
+                token = verified_account(acc["login"], acc["id"], acc["key"])
+                require(
+                    get(
+                        "/issues?state=all&per_page=1&creator="
+                        + urllib.parse.quote(acc["login"], safe="")
+                    )
+                    == [],
+                    "Обращение уже существует",
+                )
+                if job["settings"]["contact"] == "auto":
+                    for path in (
+                        ".github/ISSUE_TEMPLATE",
+                        ".github/ISSUE_TEMPLATE.md",
+                        "docs/CONTRIBUTING.md",
+                        "CONTRIBUTING.md",
+                        ".github/CONTRIBUTING.md",
+                        "SECURITY.md",
+                    ):
+                        require(not get("/contents/" + path), "Изучите правила проекта")
+            except Stop as exc:
+                return dict(error=str(exc), not_sent=True)
+            except Exception:
+                return dict(
+                    error="Проверьте служебный аккаунт и доступ к репозиторию",
+                    not_sent=True,
+                )
         require(job["settings"]["contact"] in ("review", "auto"), "Отправка отключена")
         require(
             job["provider_id"]
@@ -354,7 +505,7 @@ def check(job):
             and not job["issue"],
             "Проверьте разрешение на обращения и ключ сервиса",
         )
-        if job["settings"]["contact"] == "auto":
+        if job["settings"]["contact"] == "auto" and not job.get("account"):
             for name in ("CONTRIBUTING.md", ".github/CONTRIBUTING.md", "SECURITY.md"):
                 route = (
                     "/contents/" + name
@@ -368,23 +519,41 @@ def check(job):
         body = job["message"] + "\n\n<!-- miro:" + job["module_id"] + " -->"
         data = {"title": title, ("body" if gh else "description"): body}
         # No issue request has been attempted if installation access fails.
-        if gh and job.get("app"):
+        if gh and job.get("app") and not job.get("account"):
             try:
                 token = github_installation(api, job["app"], job["provider_id"])
             except Stop as exc:
                 return dict(error=str(exc), not_sent=True)
             except Exception:
-                return dict(error="Проверьте доступ GitHub App. Обращение не отправлено", not_sent=True)
+                return dict(
+                    error="Проверьте доступ GitHub App. Обращение не отправлено",
+                    not_sent=True,
+                )
         result, _ = read(api + "/issues", token, data=data)
         return dict(
             issue=int(result["number" if gh else "iid"]), note="Обращение отправлено"
         )
-    if job["issue"]:
+    if job["issue"] and job.get("track", True) and not job.get("refused"):
         issue = get("/issues/" + str(int(job["issue"])))
         snap.update(
             replies=int(issue.get("comments" if gh else "user_notes_count", 0)),
             issue_state=issue.get("state", ""),
         )
+        if gh and job.get("stop") and snap["replies"] > job.get("replies", 0):
+            comments = get(
+                "/issues/"
+                + str(int(job["issue"]))
+                + "/comments?per_page=100&page="
+                + str((snap["replies"] - 1) // 100 + 1)
+            )
+            snap["complaint"] = any(
+                item.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR")
+                and re.search(
+                    r"(?i)\b(spam|unsubscribe|stop contacting|do not contact|don't contact|stop posting|спам|не пишите|не присылайте|отписаться)\b",
+                    str(item.get("body", "")),
+                )
+                for item in comments
+            )
     if job["settings"]["contact"] != "off" and (
         not snap.get("rules_checked") or job["requested"] or job["consent"]
     ):

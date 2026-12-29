@@ -167,6 +167,116 @@ class Watch(unittest.TestCase):
                 with self.assertRaises(watch.Stop):
                     watch.check(dict(job, provider_id="2"))
 
+    def test_isolated_machine(self):
+        from unittest.mock import mock_open
+
+        job = dict(
+            self.job,
+            settings={"contact": "auto"},
+            send=True,
+            consent=False,
+            refused=False,
+            machine_login="testrobot",
+            machine_id="71",
+            machine_key="/run/secrets/test",
+            snapshot={"tag": "v1.0.1"},
+            message="notice",
+            evidence={
+                "version": "1.0.1",
+                "sha": "c" * 40,
+                "phase": "install",
+                "cms": "3.0",
+            },
+        )
+        posts = []
+        problem = ""
+
+        def fake(url, token="", *args, **kw):
+            if url.endswith("/user"):
+                return dict(login="testrobot", id=71), ""
+            if "/contents/" in url:
+                return {"name": "security"} if problem == "rules" else {}, ""
+            if "/issues?" in url:
+                return [{"title": "1.0.1"}] if problem == "duplicate" else [], ""
+            if kw.get("data"):
+                posts.append(url)
+                self.assertEqual(token, "ghp_" + "x" * 36)
+            return self.get(url, token, *args, **kw)
+
+        with (
+            patch("builtins.open", mock_open(read_data="ghp_" + "x" * 36)),
+            patch.object(watch, "read", fake),
+        ):
+            for bad in (
+                dict(machine_login="other"),
+                dict(machine_id="72"),
+                dict(consent=True),
+                dict(refused=True),
+                dict(issue=2),
+                dict(settings={"contact": "off"}),
+                dict(snapshot={"tag": "1.0.2"}),
+            ):
+                self.assertTrue(watch.check(dict(job, **bad))["not_sent"])
+            for problem in ("rules", "duplicate"):
+                self.assertTrue(watch.check(job)["not_sent"])
+            self.assertFalse(posts)
+            problem = ""
+            self.assertEqual(watch.check(job)["issue"], 123)
+            self.assertEqual(posts, ["https://api.github.com/repos/acme/demo/issues"])
+
+    def test_account_replaces_app_only_for_authorized_messages(self):
+        job = dict(
+            self.job,
+            settings={"contact": "review"},
+            send=True,
+            consent=True,
+            refused=False,
+            account={"login": "robot", "id": "123", "key": "unused"},
+            app={"key": "unused"},
+            message="notice",
+        )
+
+        def fake(url, token="", *args, **kw):
+            if "creator=" in url:
+                return [], ""
+            if kw.get("data"):
+                self.assertEqual(token, "mock")
+            return self.get(url, token, *args, **kw)
+
+        with (
+            patch.object(watch, "read", fake),
+            patch.object(watch, "verified_account", return_value="mock"),
+            patch.object(watch, "github_installation") as app,
+        ):
+            self.assertEqual(watch.check(job)["issue"], 123)
+            self.assertTrue(watch.check(dict(job, consent=False))["not_sent"])
+            app.assert_not_called()
+        with (
+            patch.object(watch, "verified_account", side_effect=watch.Stop("expired")),
+            patch.object(watch, "read", fake),
+        ):
+            self.assertTrue(watch.check(job)["not_sent"])
+
+    def test_complaint_must_be_from_maintainer(self):
+        def fake(url, *args, **kw):
+            if "/comments?" in url:
+                return [
+                    {"author_association": role, "body": "Please do not contact us"}
+                ], ""
+            if url.endswith("/issues/10"):
+                return dict(comments=1, state="open"), ""
+            return self.get(url, *args, **kw)
+
+        job = dict(self.job, issue=10, stop=True, track=True, refused=False)
+        with patch.object(watch, "read", fake):
+            for role in ["NONE", "OWNER", "MEMBER", "COLLABORATOR"]:
+                state = watch.check(job)["snapshot"]
+                self.assertEqual(state["complaint"], role != "NONE")
+            self.assertNotIn(
+                "complaint",
+                watch.check(dict(job, snapshot=state, replies=1))["snapshot"],
+            )
+
     def test_contacts(self):
         job = dict(
             self.job,
