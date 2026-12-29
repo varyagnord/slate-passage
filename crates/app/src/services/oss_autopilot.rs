@@ -1039,13 +1039,36 @@ async fn discover(
         "opencart {} in:name,description,topics archived:false fork:false is:public pushed:>={cutoff}",
         t.phrase
     );
-    let response = bounded(github(&client, "search/repositories").query(&[
-        ("q", q.as_str()),
-        ("sort", "updated"),
-        ("per_page", "100"),
-        ("page", &page.to_string()),
-    ]))
-    .await?;
+    let fetch = || {
+        bounded(
+            github(&client, "search/repositories")
+                .timeout(Duration::from_secs(7))
+                .query(&[
+                    ("q", q.as_str()),
+                    ("sort", "updated"),
+                    ("per_page", "100"),
+                    ("page", &page.to_string()),
+                ]),
+        )
+    };
+    let response = match fetch().await {
+        Err(err)
+            if start.elapsed() < Duration::from_secs(10)
+                && err.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+                    e.is_timeout()
+                        || e.is_connect()
+                        || e.status().is_some_and(|s| matches!(s.as_u16(), 502..=504))
+                }) =>
+        {
+            log.push("GitHub · Повторяем запрос после временного сбоя".into());
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            fetch().await?
+        }
+        other => other?,
+    };
+    if response["incomplete_results"] == true {
+        log.push("GitHub · Не удалось получить все результаты, проверяем доступные".into());
+    }
     let total = response["total_count"].as_u64().unwrap_or(0);
     let mut pool = response["items"]
         .as_array()
@@ -1102,15 +1125,9 @@ async fn discover(
     for x in items {
         if ids.len() as i64 >= left || inspected >= 8 || start.elapsed() > Duration::from_secs(19) {
             next = page;
-        }
-        if ids.len() as i64 >= left {
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(19) {
-            log.push("GitHub · Истекло время проверки, часть проектов пропущена".into());
-            break;
-        }
-        if inspected >= 8 {
+            if ids.is_empty() && start.elapsed() > Duration::from_secs(19) {
+                log.push("GitHub · Истекло время проверки, часть проектов пропущена".into());
+            }
             break;
         }
         let Some(url) = x["html_url"].as_str() else {
@@ -1301,6 +1318,9 @@ async fn discover(
         SELECT url,$1,'metadata','deny',rule,reason,meta,$2 FROM jsonb_to_recordset($3) AS x(url text,rule text,reason text,meta text)
         ON CONFLICT(url) DO UPDATE SET version=$1,fingerprint='metadata',verdict='deny',rule=excluded.rule,reason=excluded.reason,evidence=excluded.evidence,topic=$2,checked_at=now(),revisit=false
         WHERE c.version<$1 OR (c.version=$1 AND (c.evidence<>excluded.evidence OR c.revisit OR c.fingerprint<>'metadata'))").bind(filter.version).bind(&t.phrase).bind(json!(quick)).execute(&state.db).await?;
+    }
+    if reasons[2] > 0 || response["incomplete_results"] == true {
+        next = page;
     }
     save_reviews(state, notes).await?;
     sqlx::query("INSERT INTO oss_search_progress(phrase,next_page,policy_version) VALUES($1,$2,$3) ON CONFLICT(phrase) DO UPDATE SET next_page=excluded.next_page,policy_version=excluded.policy_version,searched_at=now()").bind(&t.phrase).bind(next).bind(filter.version).execute(&state.db).await?;
