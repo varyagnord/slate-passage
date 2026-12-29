@@ -28,13 +28,14 @@ class Release(unittest.TestCase):
         rows[1]['Containers'] = 1
         rows[2]['Names'] = ['docker.io/pgvector/pgvector:stable']
         rows[3]['Names'].append('localhost/miropencart:before-merge42')
+        rows[4]['Names'].append('localhost/miropencart:pin-before-0123456789ab')
         active = rows[11]['Id']
-        self.assertEqual(list(retain['candidates'](rows, active, 100)), [])
-        old = list(retain['candidates'](rows + rows, active, 200000))
-        self.assertEqual([k for k, _ in old], [rows[n]['Id'] for n in [3, 4, 5]])
+        self.assertEqual(list(retain['candidates'](rows, active, set())), [])
+        old = list(retain['candidates'](rows + rows, active, {r["Id"] for r in rows if r != rows[8]}))
+        self.assertEqual([k for k, _ in old], [rows[n]['Id'] for n in [3, 4, 5, 6, 7, 9, 10]])
         self.assertEqual(len(old[0][1]), 2)
         with self.assertRaises(RuntimeError):
-            list(retain['candidates'](rows, 'unknown', 200000))
+            list(retain['candidates'](rows, 'unknown', set()))
 
     def test_disk(self):
         size = 400 << 20
