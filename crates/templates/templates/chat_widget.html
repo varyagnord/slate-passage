@@ -1,4 +1,4 @@
-<section id="homepage-chat" data-chat-src="{{ "/static/js/community-chat.js"|asset }}" class="overflow-visible rounded-xl border border-slate-200 bg-white"
+<section id="homepage-chat" data-keeper="{{ "@Хранитель"|tr }}" data-reply="{{ "Ответить"|tr }}" data-report="{{ "Пожаловаться"|tr }}" data-ignore="{{ "Скрыть автора"|tr }}" data-restore="{{ "Показать всех"|tr }}" data-alias="{{ "Сменить имя"|tr }}" data-appeal="{{ "Отправить обращение"|tr }}" data-more="{{ "Подробнее"|tr }}" data-remove="{{ "Убрать контакты"|tr }}" data-forum="{{ "Новая тема на форуме"|tr }}" data-task="{{ "Создать задачу"|tr }}" data-chat-src="{{ "/static/js/community-chat.js"|asset }}" class="overflow-visible rounded-xl border border-slate-200 bg-white"
   data-latest="{{ "К последним"|tr }}" data-unread="{{ "Новые сообщения ↓"|tr }}" data-unread-tpl="{{ "Новые сообщения ({n}) ↓"|tr }}" data-reload="{{ "Обновить"|tr }}"
   data-sound-on="{{ "Звук вкл"|tr }}" data-sound-off="{{ "Звук выкл"|tr }}"
   data-sound-aria-on="{{ "Выключить звук новых сообщений"|tr }}" data-sound-aria-off="{{ "Включить звук новых сообщений"|tr }}"
@@ -45,6 +45,8 @@
         <input id="chat-image" type="file" class="sr-only" aria-label="{{ "Прикрепить изображение"|tr }}" accept="image/png,image/jpeg,image/webp,image/gif,image/avif"></label>
       <button id="chat-send" class="primary-button shrink-0">{{ "Отправить"|tr }}</button>
     </div>
+    <div id="chat-tools" class="chat-tools"></div>
+    <small class="block text-slate-600">{{ "Не отправляйте контакты, ключи и пароли. Чат проверяет ИИ."|tr }}</small>
     <p id="chat-status" role="status" class="chat-status"></p>
   </form>
   <noscript><p class="px-4 pb-3 text-sm text-slate-600">{{ "Для просмотра чата включите JavaScript."|tr }}</p></noscript>

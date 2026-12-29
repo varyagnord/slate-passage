@@ -890,6 +890,12 @@ pub struct CommunityMessage {
 #[derive(Template)]
 #[template(path = "admin_chat.html")]
 pub struct AdminChatTemplate {
+    pub policy: GuardianPolicy,
+    pub review: Vec<(String,String,String,String,String,String)>,
+    pub limits: Vec<(String,String,String,String)>,
+    pub appeals: Vec<(String,String,String)>,
+    pub log: Vec<(String,String,String)>,
+    pub digest: Vec<(String,String,i64)>,
     pub delivery_issues:Vec<(String,String,String,String)>,
     pub is_owner: bool,
     pub bridges: Vec<(String,String,bool,bool,String,i64)>,
@@ -2619,4 +2625,55 @@ pub struct LabReview {
 pub struct SellerLabTemplate {
     pub lang:String,
     pub reviews:Vec<LabReview>,
+}
+
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
+#[serde(default)]
+pub struct GuardianPolicy {
+    pub ai: bool,
+    pub mentions: bool,
+    pub suggest: bool,
+    pub delay: i32,
+    pub hourly: i32,
+    pub images: bool,
+    pub aliases: bool,
+    pub reactions: bool,
+    pub links: bool,
+    pub ip: bool,
+    pub auto: bool,
+    pub threshold: i32,
+    pub period: i32,
+    pub minutes: i32,
+    pub slow: i32,
+    pub days: i32,
+    pub reports: i32,
+    pub domains: String,
+    pub banned: String,
+    pub voice: String,
+}
+impl Default for GuardianPolicy {
+    fn default() -> Self {
+        Self {
+            ai: true,
+            mentions: true,
+            suggest: true,
+            delay: 180,
+            hourly: 4,
+            images: true,
+            aliases: true,
+            reactions: true,
+            links: true,
+            ip: true,
+            auto: true,
+            threshold: 3,
+            period: 24,
+            minutes: 15,
+            slow: 3,
+            days: 30,
+            reports: 3,
+            domains: "miropencart.ru,docs.miropencart.ru,github.com,opencart.com".into(),
+            banned: "-".into(),
+            voice: "Спокойно,коротко,доброжелательно".into(),
+        }
+    }
 }

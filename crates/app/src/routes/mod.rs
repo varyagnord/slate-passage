@@ -49,6 +49,7 @@ mod avatar;
 mod reviews;
 mod categories;
 pub mod chat;
+pub mod guardian;
 pub mod chat_bridge;
 pub(crate) mod cloud_checkout;
 mod basket;
@@ -335,6 +336,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/video-gateway/jobs/{id}/reject", post(video_gateway::admin_reject_job).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/video-gateway/ws", get(video_gateway::ws_admin_jobs))
         .route("/admin/chat", get(chat::admin_chat).post(chat::save_chat))
+        .route("/admin/chat/policy",post(guardian::settings)).route("/admin/chat/guard",post(guardian::moderate))
         .route("/admin/chat/{id}/hide", post(chat::hide_message))
         .route("/admin/chat/archive", post(chat::archive))
         .route("/admin/chat/archives/{id}/restore", post(chat::restore))
@@ -560,6 +562,7 @@ pub fn main_router(state: AppState) -> Router {
         )
         .route("/chat/images",post(media::upload_chat).layer(DefaultBodyLimit::max(crate::services::media::MAX_INPUT)))
         .route("/chat/window", get(chat::window))
+        .route("/chat/action",post(guardian::action))
         .route("/chat/ws", get(chat::ws_homepage_chat))
         .route("/ws/live", get(messages::live_ws))
         .route("/messages/module/{module_id}/docs-search", get(messages::module_docs_search))

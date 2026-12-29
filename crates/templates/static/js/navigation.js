@@ -526,3 +526,19 @@ whenActivated(() => {
     }
   }
 });
+
+if (location.hash === '#chat-transfer') {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem('chat-transfer'));
+    sessionStorage.removeItem('chat-transfer');
+    if (draft && draft.url === location.pathname && Date.now()-draft.at < 120000) {
+      const field = document.querySelector('textarea[name="summary"], textarea[name="body"]');
+      const title = field?.form?.querySelector('input[name="title"]');
+      if (title && !title.value && !field.value.trim()) {
+        title.value = draft.body.split('\n')[0].slice(0,110);
+        field.value = draft.body;
+        field.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+    }
+  } catch {}
+}

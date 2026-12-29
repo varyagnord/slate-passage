@@ -92,7 +92,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-dkim python3-dnspython ca-certificates curl tzdata imagemagick openssl libaom3 libdav1d7 libjpeg62-turbo libmp3lame0 libopus0 libpng16-16t64 libvpx9 \
+    tesseract-ocr tesseract-ocr-rus zbar-tools python3 python3-dkim python3-dnspython ca-certificates curl tzdata imagemagick openssl libaom3 libdav1d7 libjpeg62-turbo libmp3lame0 libopus0 libpng16-16t64 libvpx9 \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 10001 appuser
 WORKDIR /app

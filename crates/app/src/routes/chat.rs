@@ -72,6 +72,7 @@ pub(super) async fn home_settings(state: &AppState) -> Result<ChatSettings, AppE
 
 #[derive(serde::Serialize, sqlx::FromRow)]
 struct ChatMessage {
+    guardian:bool,badge:String,handle:String,reply_id:Option<Uuid>,reactions:serde_json::Value,
     id: Uuid,
     author: String,
     attachment: Option<String>,
@@ -95,11 +96,11 @@ async fn messages(
     limit: i64,
 ) -> sqlx::Result<Vec<ChatMessage>> {
     let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
-        "SELECT m.id, coalesce(u.display_name,m.external_author) AS author, m.attachment,m.source_lang,
+        "SELECT m.id, m.nickname AS author,m.guardian,m.badge,m.handle,m.reply_id,coalesce((SELECT jsonb_object_agg(kind,n) FROM (SELECT kind,count(*) n FROM chat_feedback WHERE msg=m.id and kind<>'report' group by kind) z),'{}') reactions, m.attachment,m.source_lang,
                 coalesce(t.translated_body, m.body) AS body,
                 to_char(m.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI') AS written_at,
                 t.translated_body IS NOT NULL AS translated
-         FROM homepage_chat_messages m LEFT JOIN users u ON u.id = m.user_id
+         FROM chat_public m LEFT JOIN users u ON u.id = m.user_id
          LEFT JOIN homepage_chat_translations t ON t.message_id = m.id AND t.lang = ",
     );
     query.push_bind(lang).push(
@@ -216,11 +217,11 @@ async fn fetch_message_by_id(
     lang: &str,
 ) -> sqlx::Result<Option<ChatMessage>> {
     sqlx::query_as(
-        "SELECT m.id, coalesce(u.display_name, m.external_author) AS author, m.attachment, m.source_lang,
+        "SELECT m.id, m.nickname AS author,m.guardian,m.badge,m.handle,m.reply_id,coalesce((SELECT jsonb_object_agg(kind,n) FROM (SELECT kind,count(*) n FROM chat_feedback WHERE msg=m.id and kind<>'report' group by kind) z),'{}') reactions, m.attachment, m.source_lang,
                 coalesce(t.translated_body, m.body) AS body,
                 to_char(m.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI') AS written_at,
                 t.translated_body IS NOT NULL AS translated
-         FROM homepage_chat_messages m
+         FROM chat_public m
          LEFT JOIN users u ON u.id = m.user_id
          LEFT JOIN homepage_chat_translations t
            ON t.message_id = m.id AND t.lang = $2 AND m.source_lang <> t.lang
@@ -427,6 +428,7 @@ pub async fn list_homepage_chat(
 
 #[derive(Deserialize)]
 pub struct ChatPostForm {
+    reply_id:Option<Uuid>,
     image_id: Option<Uuid>,
     body: String,
 }
@@ -468,6 +470,10 @@ pub async fn post_homepage_chat(
         Some(crate::services::media::image_url(id,&ext))
     }else{None};
     let visitor = visitor::get_or_create(&state, &headers).await?;
+    let (uid,net)=super::guardian::identity(&state,&headers,visitor.id).await?;
+    let p=super::guardian::policy(&state).await?;
+    if attachment.is_some()&&!p.images{return Err(AppError::Forbidden)}
+    let held=if attachment.is_some(){Some("Проверка вложения")}else{super::guardian::classify(body,&p)};
     let mut tx = state.db.begin().await?;
     let enabled: bool = sqlx::query_scalar(
         "SELECT value = 'true'::jsonb FROM site_settings WHERE key = $1 FOR SHARE",
@@ -488,14 +494,14 @@ pub async fn post_homepage_chat(
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
-        .bind(visitor.id)
+        .bind(uid)
         .execute(&mut *tx)
         .await?;
     let recent: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM homepage_chat_messages
-         WHERE user_id = $1 AND created_at >= now() - interval '3 seconds')",
+         WHERE user_id = $1 AND created_at >= now() - make_interval(secs=>$2::int))",
     )
-    .bind(visitor.id)
+    .bind(uid).bind(p.slow)
     .fetch_one(&mut *tx)
     .await?;
     if recent {
@@ -504,16 +510,23 @@ pub async fn post_homepage_chat(
             "Попробуйте через несколько секунд.",
         )));
     }
+    if let Some(notice)=super::guardian::screen(&mut tx,uid,&net,body,&p).await? {
+        tx.commit().await?;
+        return visitor.respond((StatusCode::UNPROCESSABLE_ENTITY,Json(serde_json::json!({"notice":notice}))));
+    }
+    if let Some(parent)=form.reply_id && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM homepage_chat_messages WHERE id=$1 AND NOT is_deleted AND archive_id IS NULL)").bind(parent).fetch_one(&mut *tx).await?{return Err(AppError::BadRequest("Сообщение уже скрыто".into()))}
     let msg_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO homepage_chat_messages (user_id, source_lang, body, attachment) VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO homepage_chat_messages (user_id, source_lang, body, attachment,reply_id,guest_network,is_deleted) VALUES ($1, $2, $3, $4,$5,$6,$7) RETURNING id",
     )
-    .bind(visitor.id)
+    .bind(uid)
     .bind(&lang)
     .bind(body)
-    .bind(attachment)
+    .bind(&attachment).bind(form.reply_id).bind(net).bind(held.is_some())
     .fetch_one(&mut *tx)
     .await?;
+    super::guardian::queue(&mut tx,msg_id,body,held,attachment.is_some(),&p).await?;
     tx.commit().await?;
+    if held.is_some(){return visitor.respond((StatusCode::ACCEPTED,Json(serde_json::json!({"notice":"Сообщение на проверке. После одобрения оно появится в чате."}))))}
     state.chat_hub.publish_community_message(msg_id);
 
     if wants_status {
@@ -542,6 +555,12 @@ pub async fn admin_chat(
 ) -> Result<impl IntoResponse, AppError> {
     let settings = read_settings(&state).await?;
     Ok(HtmlTemplate(AdminChatTemplate {
+        policy:super::guardian::policy(&state).await?,
+        review:sqlx::query_as("SELECT m.id::text,m.nickname,m.body,r.reason,coalesce(m.attachment,''),r.kind FROM chat_review r JOIN chat_public m ON m.id=r.msg WHERE kind NOT IN ('ask','suggest') ORDER BY (SELECT count(*) FROM chat_feedback WHERE msg=m.id AND kind='report') DESC,r.due LIMIT 50").fetch_all(&state.db).await?,
+        limits:sqlx::query_as("SELECT target,coalesce(a.name,case when u.username='guest_'||u.id then chat_alias(u.id) else u.display_name end,'Гостевая сеть'),to_char(expires AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),reason FROM chat_limits l LEFT JOIN users u ON u.id=case when target not like 'net-%' then target::uuid end LEFT JOIN chat_aliases a ON a.author=u.id WHERE expires>now() ORDER BY expires LIMIT 100").fetch_all(&state.db).await?,
+        appeals:sqlx::query_as("SELECT r.id::text,coalesce(a.name,case when u.username='guest_'||u.id then chat_alias(u.id) else u.display_name end),r.body FROM chat_requests r JOIN users u ON u.id=r.author LEFT JOIN chat_aliases a ON a.author=u.id ORDER BY ts LIMIT 50").fetch_all(&state.db).await?,
+        log:sqlx::query_as("SELECT to_char(ts AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),coalesce(u.display_name,'Хранитель'),reason FROM chat_guard_events e LEFT JOIN users u ON u.id=e.subject ORDER BY ts DESC LIMIT 50").fetch_all(&state.db).await?,
+        digest:sqlx::query_as("SELECT m.nickname,left(m.body,160),(SELECT count(*) FROM homepage_chat_messages WHERE reply_id=m.id AND NOT is_deleted AND archive_id IS NULL)+(SELECT count(*) FROM chat_feedback WHERE msg=m.id AND kind<>'report') n FROM chat_public m WHERE NOT guardian AND NOT is_deleted AND archive_id IS NULL AND created_at>now()-interval '7 days' ORDER BY n DESC,m.created_at DESC LIMIT 10").fetch_all(&state.db).await?,
         enabled: settings.enabled,
         delivery_issues:sqlx::query_as("SELECT o.message_id::text,o.provider,o.state,left(m.body,160) FROM chat_bridge_outbox o
             JOIN homepage_chat_messages m ON m.id=o.message_id JOIN chat_bridge_channels c ON c.provider=o.provider AND c.generation=o.generation

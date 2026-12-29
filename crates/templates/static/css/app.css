@@ -2351,3 +2351,12 @@ form.htmx-request button[type="submit"] {
   .staff-top-actions .admin-link {padding-inline:.25rem}
   .staff-top-actions {gap:0}
 }
+
+#homepage-chat .chat-tools {display:flex;flex-wrap:wrap;gap:2px 8px;align-items:center;font-size:.82rem;color:var(--accent)}
+#homepage-chat .chat-tools :is(button,summary),#homepage-chat .chat-message-meta button {min-height:32px;min-width:32px;padding:3px 5px;cursor:pointer;border-radius:6px;overflow-wrap:anywhere}
+#homepage-chat .chat-tools :is(button,summary):hover {background:#fff0e5}
+#homepage-chat .chat-tools details[open] {flex-basis:100%}
+#homepage-chat .chat-message-meta {flex-wrap:wrap}
+#homepage-chat .chat-guardian {background:#f0f6ff;padding:10px;border-radius:12px}
+#homepage-chat code {white-space:pre-wrap;overflow-wrap:anywhere}
+#homepage-chat.no-reactions .chat-reaction,#homepage-chat [hidden] {display:none}

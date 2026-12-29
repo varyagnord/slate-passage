@@ -2,6 +2,49 @@
 {% block title %}Управление чатом — Мир OpenCart{% endblock %}
 {% block admin_content %}
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">Чат сообщества</h1>
+<nav class="flex flex-wrap gap-5 py-4 admin-link"><a href="#feed">Чат</a><a href="#checks">На проверке · {{ review.len() }}</a><a href="#limits">Ограничения · {{ limits.len() }}</a><a href="#keeper">Хранитель</a><a href="#settings">Настройки</a></nav>
+<section id="checks" class="surface space-y-3">
+<h2 class="text-xl font-bold">На проверке</h2>
+{% if review.is_empty() %}<p>Нет сообщений, которые требуют вашего решения.</p>{% endif %}
+{% for (id,name,body,reason,img,kind) in review %}
+<article class="border-t py-3 space-y-2"><strong>{{ name }}</strong> · {{ reason }}<p class="wrap-anywhere">{{ body }}</p>
+{% if !img.is_empty() %}<a href="{{ img }}" target="_blank" rel="noopener" class="admin-link">Проверить вложение</a>{% endif %}
+<form method="post" action="/admin/chat/guard" class="flex flex-wrap gap-4"><input type="hidden" name="id" value="{{ id }}">
+{% if kind=="report" || kind=="hold" %}<button name="op" value="allow" class="btn">{% if kind=="report" %}Снять жалобу{% else %}Разрешить{% endif %}</button>{% endif %}
+<button name="op" value="hide" class="btn">Скрыть</button><button name="op" value="warn" class="admin-link">Предупредить</button><button name="op" value="mute" class="admin-link">Ограничить на 15 минут</button></form></article>
+{% endfor %}</section>
+<section class="surface mt-4 space-y-3" id="limits"><h2 class="text-xl font-bold">Ограничения и обращения</h2>
+{% if limits.is_empty() && appeals.is_empty() %}Активных ограничений и обращений нет.{% endif %}
+{% for (key,name,until,reason) in limits %}<form action="/admin/chat/guard" method="post"><strong>{{ name }}</strong> · {{ reason }} · до {{ until }} МСК <input type="hidden" name="target" value="{{ key }}"><button class="admin-link" name="op" value="lift">Снять ограничение</button></form>{% endfor %}
+{% for (id,name,text) in appeals %}<form method="post" action="/admin/chat/guard"><strong>{{ name }}</strong> · {{ text }} <input type="hidden" name="id" value="{{ id }}"><button class="admin-link" name="op" value="resolve">Закрыть обращение</button></form>{% endfor %}
+<details><summary>Журнал решений</summary>{% for (at,name,reason) in log %}<p class="py-2 border-b">{{ at }} · {{ name }} · {{ reason }}</p>{% endfor %}</details></section>
+<section id="keeper" class="surface mt-4"><details><summary class="font-bold">Хранитель Мира OpenCart · правила и настройки</summary>
+<p class="py-3">Телефоны и секреты блокируются до публикации. Спорные сообщения остаются на проверке, если ИИ недоступен. Время указано по Москве.</p>
+{% if is_owner %}<form method="post" action="/admin/chat/policy" class="space-y-4"><div class="grid gap-4 md:grid-cols-2"><label class="grid gap-1 text-sm">Проверять спорные сообщения через EasyTokens<select class="field-input" name="ai"><option value="true" {% if policy.ai %}selected{% endif %}>Да</option><option value="false" {% if !policy.ai %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Отвечать на упоминания @Хранитель<select class="field-input" name="mentions"><option value="true" {% if policy.mentions %}selected{% endif %}>Да</option><option value="false" {% if !policy.mentions %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Помогать, если никто не ответил<select class="field-input" name="suggest"><option value="true" {% if policy.suggest %}selected{% endif %}>Да</option><option value="false" {% if !policy.suggest %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Задержка подсказки, секунд<input class="field-input" required type="number" name="delay" value="{{ policy.delay }}"></label>
+<label class="grid gap-1 text-sm">Подсказок в час<input class="field-input" required type="number" name="hourly" value="{{ policy.hourly }}"></label>
+<label class="grid gap-1 text-sm">Разрешать изображения после проверки<select class="field-input" name="images"><option value="true" {% if policy.images %}selected{% endif %}>Да</option><option value="false" {% if !policy.images %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Разрешить гостям менять имя раз в сутки<select class="field-input" name="aliases"><option value="true" {% if policy.aliases %}selected{% endif %}>Да</option><option value="false" {% if !policy.aliases %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Разрешить реакции<select class="field-input" name="reactions"><option value="true" {% if policy.reactions %}selected{% endif %}>Да</option><option value="false" {% if !policy.reactions %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Разрешать ссылки на проверенные сайты<select class="field-input" name="links"><option value="true" {% if policy.links %}selected{% endif %}>Да</option><option value="false" {% if !policy.links %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Разрешить модератору ограничивать гостевую сеть<select class="field-input" name="ip"><option value="true" {% if policy.ip %}selected{% endif %}>Да</option><option value="false" {% if !policy.ip %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Временно ограничивать за повторные нарушения<select class="field-input" name="auto"><option value="true" {% if policy.auto %}selected{% endif %}>Да</option><option value="false" {% if !policy.auto %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Нарушений до ограничения<input class="field-input" required type="number" name="threshold" value="{{ policy.threshold }}"></label>
+<label class="grid gap-1 text-sm">Учитывать нарушения за последние часы<input class="field-input" required type="number" name="period" value="{{ policy.period }}"></label>
+<label class="grid gap-1 text-sm">Ограничение за повторные нарушения, минут<input class="field-input" required type="number" name="minutes" value="{{ policy.minutes }}"></label>
+<label class="grid gap-1 text-sm">Пауза между сообщениями, секунд<input class="field-input" required type="number" name="slow" value="{{ policy.slow }}"></label>
+<label class="grid gap-1 text-sm">Срок хранения журнала, дней<input class="field-input" required type="number" name="days" value="{{ policy.days }}"></label>
+<label class="grid gap-1 text-sm">Жалоб до приоритетной проверки<input class="field-input" required type="number" name="reports" value="{{ policy.reports }}"></label>
+<label class="grid gap-1 text-sm">Разрешённые домены через запятую<input class="field-input" required type="text" name="domains" value="{{ policy.domains }}"></label>
+<label class="grid gap-1 text-sm">Запрещённые домены через запятую<input class="field-input" required type="text" name="banned" value="{{ policy.banned }}"></label>
+<label class="grid gap-1 text-sm">Стиль ответа Хранителя<input class="field-input" required type="text" name="voice" value="{{ policy.voice }}"></label>
+</div><button class="primary-button">Сохранить правила</button></form>{% endif %}
+<form action="/admin/chat/guard" method="post" class="mt-4"><label>Проверить текст без публикации<input class="field-input" name="text" maxlength="600" required></label><button name="op" value="test" class="btn">Проверить правила</button></form></details>
+<details class="mt-4"><summary>Обсуждения за семь дней</summary>{% for (name,body,n) in digest %}<p class="py-2">{{ name }} · {{ body }} · откликов {{ n }}</p>{% endfor %}</details></section>
+<div id="settings"></div>
+
 <section class="surface mt-5">
   <form method="post" action="/admin/chat" class="space-y-4">
     <label class="flex min-h-11 w-fit cursor-pointer items-center gap-3 text-sm font-medium">
@@ -38,7 +81,7 @@
 <button class="admin-link">Повторить отправку</button></form>{% endfor %}</section>{% endif %}
 
 <section class="surface mt-5">
-  <h2 class="mb-4 text-lg font-bold">Последние сообщения</h2>
+  <h2 id="feed" class="mb-4 text-lg font-bold">Последние сообщения</h2>
   {% if messages.is_empty() %}<p class="text-sm text-slate-600">Журнал пока пуст.</p>{% endif %}
   <ul class="divide-y divide-slate-100">
     {% for m in messages %}
@@ -47,6 +90,7 @@
         <p class="text-xs text-slate-600"><strong class="text-slate-900">{{ m.author }}</strong> · {{ m.written_at }}</p>
         <p class="mt-1 wrap-anywhere whitespace-pre-wrap text-sm">{{ m.body }}</p>
       </div>
+      <details><summary>Модерация</summary><form method="post" class="flex flex-wrap gap-3 items-center" action="/admin/chat/guard"><input type="hidden" name="id" value="{{ m.id }}"><select name="minutes" aria-label="Срок ограничения" class="field-input"><option value="15">15 минут</option><option value="60">Час</option><option value="1440">Сутки</option><option value="10080">Неделя</option></select><button name="op" value="warn" class="admin-link">Предупредить</button><button name="op" value="mute" class="admin-link">Ограничить</button>{% if is_owner && policy.ip %}<button name="op" value="network" class="admin-link">Гостевая сеть · до 15 мин</button>{% endif %}</form></details>
       <form method="post" action="/admin/chat/{{ m.id }}/hide"
             hx-post="/admin/chat/{{ m.id }}/hide"
             hx-target="closest li"

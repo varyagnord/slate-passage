@@ -352,6 +352,12 @@ async fn ingest(s: &AppState) -> anyhow::Result<bool> {
         return Ok(false);
     };
     let m: Message = serde_json::from_slice(&oauth_secret::open(&payload, &purpose(&p))?)?;
+    let policy=super::guardian::policy(s).await?;
+    if super::guardian::reject(&m.body)||super::guardian::reject(&m.author)||m.photo.is_some()&&!policy.images {
+        sqlx::query("UPDATE chat_bridge_inbox SET state='skipped',payload=''::bytea WHERE id=$1 AND attempts=$2").bind(id).bind(attempts).execute(&s.db).await?;
+        return Ok(true)
+    }
+    let held=if m.photo.is_some(){Some("Проверка вложения")}else{super::guardian::classify(&m.body,&policy)};
     let attachment = if let Some(reference) = m.photo {
         match picture(s, &p, &open_token(&p, &token)?, &reference).await {
             Ok(url) => Some(url),
@@ -365,12 +371,12 @@ async fn ingest(s: &AppState) -> anyhow::Result<bool> {
         None
     };
     let mut tx = s.db.begin().await?;
-    let inserted_id: Option<Uuid> = sqlx::query_scalar("INSERT INTO homepage_chat_messages(external_provider,external_group,external_message,external_author,body,attachment)
-        SELECT i.provider,i.group_id,i.remote_id,$2,$3,$4 FROM chat_bridge_inbox i JOIN chat_bridge_channels c ON c.provider=i.provider AND c.generation=i.generation AND c.enabled
+    let inserted_id: Option<Uuid> = sqlx::query_scalar("INSERT INTO homepage_chat_messages(external_provider,external_group,external_message,external_author,body,attachment,is_deleted)
+        SELECT i.provider,i.group_id,i.remote_id,$2,$3,$4,$6 FROM chat_bridge_inbox i JOIN chat_bridge_channels c ON c.provider=i.provider AND c.generation=i.generation AND c.enabled
         WHERE i.id=$1 AND i.attempts=$5 AND i.state='working'
          AND EXISTS(SELECT FROM site_settings WHERE key='community_chat_enabled' AND value='true')
          AND i.chat_generation=(SELECT generation FROM homepage_chat_generation FOR SHARE) ON CONFLICT DO NOTHING RETURNING id")
-        .bind(id).bind(m.author).bind(m.body).bind(attachment).bind(attempts).fetch_optional(&mut *tx).await?;
+        .bind(id).bind(m.author).bind(&m.body).bind(&attachment).bind(attempts).bind(held.is_some()).fetch_optional(&mut *tx).await?;
     sqlx::query(
         "UPDATE chat_bridge_inbox SET state=$2,payload=''::bytea WHERE id=$1 AND attempts=$3",
     )
@@ -379,8 +385,9 @@ async fn ingest(s: &AppState) -> anyhow::Result<bool> {
     .bind(attempts)
     .execute(&mut *tx)
     .await?;
+    if let Some(mid)=inserted_id && held.is_some(){super::guardian::queue(&mut tx,mid,&m.body,held,attachment.is_some(),&policy).await?;}
     tx.commit().await?;
-    if let Some(msg_id) = inserted_id {
+    if let Some(msg_id) = inserted_id && held.is_none() {
         s.chat_hub.publish_community_message(msg_id);
     }
     Ok(true)
@@ -388,9 +395,9 @@ async fn ingest(s: &AppState) -> anyhow::Result<bool> {
 
 async fn transmit(s: &AppState) -> anyhow::Result<()> {
     let job:Option<(Uuid,String,i64,Vec<u8>,String,String,Option<String>)>=sqlx::query_as("WITH claim AS (
-        SELECT o.message_id,o.provider,c.group_id,c.token_cipher,coalesce(u.display_name,m.external_author) author,m.body,m.attachment
+        SELECT o.message_id,o.provider,c.group_id,c.token_cipher,m.nickname author,m.body,m.attachment
         FROM chat_bridge_outbox o JOIN chat_bridge_channels c ON c.provider=o.provider AND c.enabled AND c.generation=o.generation
-        JOIN homepage_chat_messages m ON m.id=o.message_id LEFT JOIN users u ON u.id=m.user_id
+        JOIN chat_public m ON m.id=o.message_id LEFT JOIN users u ON u.id=m.user_id
         WHERE o.state='queued' AND run_at<=now() AND NOT m.is_deleted AND m.archive_id IS NULL AND NOT coalesce(u.is_anonymized,false)
           AND EXISTS(SELECT FROM site_settings WHERE key='community_chat_enabled' AND value='true')
         ORDER BY o.message_id,o.provider LIMIT 1 FOR UPDATE OF o SKIP LOCKED)

@@ -210,7 +210,139 @@
     syncUnreadUi();
   }
 
-  function buildMessage(message) {
+  const labels = panel.dataset;
+  const tools = document.getElementById('chat-tools');
+  const muted = new Set((readStorage('chat-muted') || '').split(',').filter(Boolean));
+  const contact = /(?:\+?\d[\s().\-\u200b]*){10,19}|[^\s@]+@[^\s@]+\.\S+|(?:t\.me|wa\.me)\/\S+/gi;
+  let replyId, prefs = {}, initialized = false;
+  function button(text, fn) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = text;
+    b.addEventListener('click', fn);
+    return b;
+  }
+  async function act(op, id, text) {
+    const args = new URLSearchParams({op});
+    if (id) args.set('id', id);
+    if (text) args.set('text', text);
+    try {
+      const r = await fetch('/chat/action', {method:'POST', body:args});
+      if (!r.ok) throw Error();
+      prefs = await r.json();
+      if (prefs.notice) status.textContent = prefs.notice;
+      document.getElementById('chat-image-control').hidden = !prefs.images;
+      alias.hidden = !prefs.guest;
+      ask.hidden = !prefs.mentions;
+      panel.classList.toggle('no-reactions', !prefs.reactions);
+      if (op === 'alias' || (id && op !== 'report' && !wsConnected)) read('latest', null, true);
+    } catch { status.textContent = labels.sendError; }
+  }
+  const reply = button('', () => { reply.hidden = true; replyId = null; });
+  const clean = button(labels.remove, () => {
+    input.value = input.value.normalize('NFKC').replace(contact, '…');
+    clean.hidden = true;
+    input.focus();
+  });
+  const alias = button(labels.alias, () => act('alias'));
+  const ask = button(labels.keeper, () => {
+    if (!input.value.includes(labels.keeper)) input.value = labels.keeper + ' ' + input.value;
+    input.focus();
+  });
+  const restore = button(labels.restore, () => {
+    muted.clear();
+    writeStorage('chat-muted', '');
+    restore.hidden = true;
+    list.querySelectorAll('[data-message-id]').forEach(row => row.hidden = false);
+  });
+  restore.hidden = !muted.size;
+  alias.hidden = reply.hidden = clean.hidden = true;
+  const options = document.createElement('details');
+  const title = document.createElement('summary');
+  title.textContent = labels.more;
+  options.append(title, alias, restore, button(labels.appeal, () => {
+    const text = window.prompt(labels.appeal)?.trim();
+    if (text) act('appeal', null, text);
+  }));
+  tools.append(reply, clean, ask, options);
+  input.addEventListener('input', () => { clean.hidden = !input.value.normalize('NFKC').match(contact); });
+  function decorate(row, message, body, batch) {
+    row.dataset.handle = message.handle;
+    row.hidden = muted.has(message.handle);
+    const meta = row.querySelector('.chat-message-meta');
+    const badge = document.createElement('small');
+    badge.textContent = message.badge;
+    meta.append(badge);
+    if (message.reply_id) {
+      const parent = batch?.find(m => m.id === message.reply_id);
+      const jump = button('↩ ' + (parent?.author || labels.reply), () => {
+        list.querySelector('[data-message-id="'+message.reply_id+'"]')?.scrollIntoView({block:'nearest'});
+      });
+      meta.append(jump);
+    }
+    if (message.guardian) {
+      row.classList.add('chat-guardian');
+      body.replaceChildren();
+      for (const line of message.body.split('\n')) {
+        if (/^(?:\/module\/|https:\/\/docs\.miropencart\.ru\/)[\w/-]+$/.test(line)) {
+          const link = document.createElement('a');
+          link.href = line;
+          link.textContent = line;
+          body.append(link);
+        } else body.append(line);
+        body.append(document.createElement('br'));
+      }
+    } else if (message.body.includes('```') || message.body.split('\n').length > 5 || message.body.length > 360) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = message.body.slice(0, 68) + '…';
+      const code = document.createElement('code');
+      code.textContent = message.body;
+      details.append(summary,code);
+      body.replaceWith(details);
+    }
+    const bar = document.createElement('div');
+    bar.className = 'chat-tools';
+    bar.append(button(labels.reply, () => {
+      replyId = message.id;
+      reply.textContent = '↩ ' + message.author + ' ×';
+      reply.hidden = false;
+      input.focus();
+    }));
+    for (const icon of ['👍','❤️','💡']) {
+      const b = button(icon + (message.reactions?.[icon] || ''), () => act(icon,message.id));
+      b.className = 'chat-reaction';
+      bar.append(b);
+    }
+    const menu = document.createElement('details');
+    const more = document.createElement('summary');
+    more.textContent = '•••';
+    more.setAttribute('aria-label', labels.more);
+    menu.append(more, button(labels.report, () => { menu.open=false; act('report',message.id); }),
+      button(labels.ignore, () => {
+        muted.add(message.handle);
+        writeStorage('chat-muted', Array.from(muted).slice(-200).join(','));
+        restore.hidden = false;
+        for (const el of list.children) if (el.dataset.handle === message.handle) el.hidden=true;
+      }));
+    for (const [label, url] of [[labels.forum,'/forum/new'],[labels.task,'/exchange/new']]) {
+      menu.append(button(label, () => {
+        try { sessionStorage.setItem('chat-transfer',JSON.stringify({url,body:message.body,at:Date.now()})); } catch {}
+        location.assign(url+'#chat-transfer');
+      }));
+    }
+    if (!message.guardian) {
+      menu.append(button('@' + message.author, () => {
+        input.value = '@[' + message.author.replace(/[[\]]/g,'') + '] ' + input.value;
+        menu.open = false;
+        input.focus();
+      }));
+    }
+    bar.append(menu);
+    row.append(bar);
+  }
+
+  function buildMessage(message, index, batch = displayed?.messages) {
     const row = document.createElement('li');
     row.className = 'chat-message';
     row.dataset.messageId = message.id;
@@ -218,7 +350,7 @@
     const meta = document.createElement('div');
     meta.className = 'chat-message-meta';
     const author = document.createElement('strong');
-    author.textContent = message.author;
+    author.textContent = (message.guardian ? '🛡️ ' : ['🌱','🌿','🌞','🌙','🌊','🍀'][parseInt(message.handle?.[0],16)%6] + ' ') + message.author;
     const time = document.createElement('span');
     time.className = 'tabular-nums';
     time.textContent = message.written_at;
@@ -244,6 +376,7 @@
       link.append(image);
       row.append(link);
     }
+    decorate(row,message,body,batch);
     return row;
   }
 
@@ -252,7 +385,7 @@
       && next.messages.every((message, index) => {
         const previous = displayed.messages[index];
         return message.id === previous.id && message.body === previous.body
-          && message.author === previous.author && message.translated === previous.translated;
+          && JSON.stringify(message.reactions) === JSON.stringify(previous.reactions) && message.author === previous.author && message.translated === previous.translated;
       });
     const viewportTop = viewport.getBoundingClientRect().top;
     const keep = new Set(next.messages.map(message => message.id));
@@ -328,6 +461,13 @@
 
   function applyLiveMessages(incoming) {
     if (!displayed || !displayed.enabled || !Array.isArray(incoming) || incoming.length === 0) return;
+    for (const m of incoming) {
+      const i = displayed.messages.findIndex(prev => prev.id === m?.id);
+      if (i >= 0) {
+        displayed.messages[i] = m;
+        list.querySelector('[data-message-id="'+m.id+'"]')?.replaceWith(buildMessage(m));
+      }
+    }
     const fresh = incoming.filter(m => m && m.id && !latestIds.has(m.id));
     if (!fresh.length) return;
     for (const m of fresh) latestIds.add(m.id);
@@ -586,6 +726,7 @@
     if (!inViewport || document.hidden) return;
     pollDelayMs = MIN_POLL_MS;
     clearPoll();
+    if (!initialized) { initialized = true; act('status'); }
     const initial = !hasLoadedOnce;
     if (initial || !wsConnected) {
       read('latest', null, initial).finally(() => {
@@ -666,6 +807,7 @@
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const body = input.value.trim();
+    if (body.normalize('NFKC').match(contact)) { clean.hidden=false; clean.focus(); status.textContent=labels.remove; return; }
     const file = fileInput.files[0];
     if (sending || (!body && !file)) return;
     if (Array.from(body).length > maxLength) {
@@ -687,6 +829,7 @@
         uploadedId = (await upload.json()).id;
       }
       const payload = new URLSearchParams({ body });
+      if (replyId) payload.set('reply_id',replyId);
       if (uploadedId) payload.set('image_id', uploadedId);
       const selfFp = { body: body.trim().toLowerCase(), hasFile: Boolean(uploadedId), at: Date.now() };
       recentSelfPosts.push(selfFp);
@@ -695,15 +838,19 @@
         headers: { Accept: 'application/json' },
         body: payload
       });
-      if (response.status === 204) {
+      if (response.status === 204 || response.status === 202) {
+        reply.click();
         if (input.value.trim() === body) { form.reset(); input.required = true; uploadedId = undefined; }
-        status.textContent = panel.dataset.sent;
+        status.textContent = response.status === 202 ? (await response.json()).notice : panel.dataset.sent;
         pollDelayMs = MIN_POLL_MS;
         if (!wsConnected) {
           if (pending) await pending;
           await read('latest', null, true);
           schedulePoll();
         }
+       } else if (response.status === 422) {
+        recentSelfPosts = recentSelfPosts.filter(item => item !== selfFp);
+        status.textContent = (await response.json()).notice;
       } else if (response.status === 409) {
         recentSelfPosts = recentSelfPosts.filter(item => item !== selfFp);
         if (pending) await pending;
