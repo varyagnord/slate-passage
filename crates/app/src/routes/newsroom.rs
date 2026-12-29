@@ -52,9 +52,8 @@ const CURATED_RU_ECOM_FEEDS: &[&str] = &[
     "https://github.com/opencart/opencart/releases.atom",
     "https://github.com/ocStore/ocStore/releases.atom",
     "https://www.php.net/releases/feed.php",
-    "https://habr.com/ru/rss/hubs/e_commerce/articles/all/?fl=ru",
-    "https://oborot.ru/rss/",
-    "https://e-pepper.ru/feed/",
+    "https://habr.com/ru/rss/hubs/ecommerce/articles/all/?fl=ru",
+    "https://oborot.ru/feed/",
     "https://new-retail.ru/rss/",
     "https://www.retail.ru/rss/news/",
 ];
