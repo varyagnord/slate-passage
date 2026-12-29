@@ -95,20 +95,18 @@ async fn ask(
     input: Value,
 ) -> Result<Value> {
     let text = input.to_string();
-    ensure!(
-        ai_provider::reserve(
-            state,
-            &p.settings,
-            None,
-            (text.len() + system.len()) as i64 + p.settings.output_reserve() + 600
-        )
-        .await?,
-        "budget"
-    );
-    let reply = p.complete(&key, &system, &text).await?;
-    Ok(serde_json::from_str(crate::routes::ai::clean_model_json(
-        &reply,
-    ))?)
+    let mut prompt=system;
+    for attempt in 0..2 {
+        ensure!(ai_provider::reserve(state,&p.settings,None,(text.len()+prompt.len()) as i64+p.settings.output_reserve()+600).await?,"budget");
+        let request_id=if attempt==0{key.clone()}else{format!("{key}-json")};
+        let reply=p.complete(&request_id,&prompt,&text).await?;
+        match serde_json::from_str::<Value>(crate::routes::ai::clean_model_json(&reply)) {
+            Ok(value) if value.is_object()=>return Ok(value),
+            Err(e) if attempt>0=>return Err(e.into()),
+            _=>prompt.push_str("\nВерни ровно один валидный объект JSON. Без комментариев и обрамления. Внутри строк используй кавычки «ёлочки», переносы кодируй как \\n."),
+        }
+    }
+    anyhow::bail!("format")
 }
 
 fn parse_story(v: Value, count: usize) -> Result<DraftContent> {
