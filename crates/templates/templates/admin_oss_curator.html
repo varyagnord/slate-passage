@@ -7,6 +7,21 @@
     <div><h1>Открытые модули</h1>
     <p>В каталоге {{ curated_modules.len() }} · Заявок от авторов <span id="oss-pending-claims-count">{{ pending_claims_count }}</span></p></div>
     <form data-oss-discovery method="post" action="/admin/oss-curator/autopilot/run-now" hx-post="/admin/oss-curator/autopilot/run-now" hx-target="#oss-autopilot-status" hx-swap="innerHTML" hx-disable="find button">
+      <label>Тема ручного поиска
+        <select name="focus">
+          <option value="">Автоподбор</option>
+          <option value="shipping">Доставка</option>
+          <option value="theme">Шаблоны</option>
+          <option value="payment">Оплата</option>
+          <option value="import">Импорт и экспорт</option>
+          <option value="search">Поиск и фильтры</option>
+          <option value="checkout">Оформление заказа</option>
+          <option value="login">Авторизация</option>
+          <option value="analytics">Аналитика</option>
+          <option value="telegram">Сообщения</option>
+          <option value="cache">Ускорение сайта</option>
+        </select>
+      </label>
       <button type="submit" class="primary-button">Подобрать сейчас</button>
     </form>
   </header>

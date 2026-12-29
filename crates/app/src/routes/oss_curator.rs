@@ -230,6 +230,7 @@ async fn excluded(state: &AppState, page: i64) -> Result<OssExcludedTemplate, sq
     let rows=sqlx::query_as::<_,(String,String,String,String,String,String,String,bool)>(
  "SELECT u,coalesce(n.title,u),coalesce(n.license,''),coalesce(n.topic,''),coalesce(n.description_ru,''),coalesce(n.summary,''),why,manual FROM (
  SELECT upstream_repo_url u,reason why,true manual,created_at at_time FROM oss_repo_blocklist
+ UNION ALL SELECT url,concat_ws(' · ',nullif(rule,''),reason),false,checked_at FROM oss_topic_checks t WHERE verdict='deny' AND NOT revisit AND version=(SELECT version FROM oss_topic_policy) AND NOT EXISTS(SELECT FROM oss_review_notes a WHERE a.url=t.url AND a.reason<>'') AND NOT EXISTS(SELECT FROM oss_repo_blocklist b WHERE lower(b.upstream_repo_url)=t.url)
  UNION ALL SELECT url,reason,false,checked_at FROM oss_review_notes a WHERE reason<>'' AND NOT EXISTS(SELECT FROM oss_repo_blocklist b WHERE lower(b.upstream_repo_url)=a.url)
  ) r LEFT JOIN oss_review_notes n ON n.url=lower(u) ORDER BY manual DESC,at_time DESC,u LIMIT 26 OFFSET $1").bind((page-1)*25).fetch_all(&state.db).await?;
     let next = if rows.len() > 25 { page + 1 } else { 0 };
@@ -871,28 +872,42 @@ pub async fn admin_save_autopilot_settings(
     Ok(Redirect::to("/admin/oss-curator").into_response())
 }
 
+#[derive(Deserialize, Default)]
+pub struct DiscoveryForm {
+    #[serde(default)]
+    focus: String,
+}
 pub async fn admin_run_autopilot_now(
     axum::Extension(actor): axum::Extension<super::auth::AdminSession>,
     headers: HeaderMap,
     State(state): State<AppState>,
+    Form(DiscoveryForm { focus }): Form<DiscoveryForm>,
 ) -> Result<Response, AppError> {
     super::auth::require_same_origin(&state, &headers)?;
     // A manual run requests one new suggestion independently of the schedule.
     // Binding a release still requires a fresh factor.
     super::admin_access::owner(actor)?;
 
-    let outcome = crate::services::oss_autopilot::run_daily_cycle(&state)
+    if crate::services::oss_autopilot::focus_terms(&focus).is_none() {
+        return Err(AppError::BadRequest("Выберите тему из списка".into()));
+    }
+    let outcome = crate::services::oss_autopilot::manual(&state, &focus, false)
         .await
         .unwrap_or_else(|_| {
             tracing::warn!("OSS manual discovery failed");
             "failed".into()
         });
     let notice = match outcome.as_str() {
+        "incomplete" => "Поиск прервался. В истории указано, что не удалось проверить.",
         "busy" => "Подбор уже идёт. Повторите проверку позже.",
         "failed" => "Поиск прервался. Попробуйте ещё раз.",
         "draft_ready" => "Нашли новый модуль. Он первый в списке.",
-        "skipped_all_covered" => "Новых тем пока нет. Посмотрите ответы сервисов в истории.",
-        "skipped_no_quality_match" => "Новых вариантов пока нет. Подробности — в истории поиска.",
+        "skipped_all_covered" => {
+            "Тема недоступна. Проверьте исключения, источники и защиту платных аналогов."
+        }
+        "skipped_no_quality_match" => {
+            "В этой выборке нет новых подходящих модулей. Попробуйте другую тему или продолжите поиск."
+        }
         _ => "",
     };
     Ok(HtmlTemplate(load_report(&state, notice.into()).await?).into_response())

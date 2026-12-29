@@ -33,11 +33,14 @@ SELECT 1/(:ROW_COUNT=1)::int;
 SELECT 1/(seller_id=:'sid' AND status='archived')::int FROM modules WHERE id=:'mid';
 -- A paused schedule must still allow explicit owner requests, including the final INSERT.
 UPDATE oss_autopilot_settings SET enabled=false WHERE id=1;
-EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',true);
+SELECT version AS policy_version FROM oss_topic_policy \gset
+EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false, :policy_version-1);
 SELECT 1/(:ROW_COUNT=0)::int;
-EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false);
+EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',true, :policy_version);
+SELECT 1/(:ROW_COUNT=0)::int;
+EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false, :policy_version);
 SELECT 1/(:ROW_COUNT=1)::int;
-EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false);
+EXECUTE draft('https://github.com/demo/manual','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false, :policy_version);
 SELECT 1/(:ROW_COUNT=0)::int;
 
 -- Manual proposals survive a disabled schedule and do not consume its quota.
@@ -48,5 +51,5 @@ INSERT INTO oss_autopilot_runs(outcome,scheduled) VALUES('skipped_all_covered',f
 INSERT INTO oss_review_notes(url,title,license,topic,summary,reason,revision)
 VALUES ('https://github.com/demo/automatic','demo/automatic','MIT','checkout','Example','Нет установщика','1');
 INSERT INTO oss_repo_blocklist(upstream_repo_url,reason) VALUES ('https://github.com/demo/Blocked','Уже есть аналог');
-EXECUTE draft('https://github.com/demo/blocked','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false);
+EXECUTE draft('https://github.com/demo/blocked','demo',repeat('1',40),'MIT',false,'test','test',40,'cache','internal',false, :policy_version);
 SELECT 1/(:ROW_COUNT=0)::int;

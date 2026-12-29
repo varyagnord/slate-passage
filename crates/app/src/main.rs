@@ -634,6 +634,16 @@ async fn main() -> anyhow::Result<()> {
     drop(migration_db);
 
     match args.as_slice() {
+        [command, focus] if command == "oss-discover" => {
+            let state = AppState::new(pool, cfg)?;
+            let key = if focus == "auto" { "" } else { focus };
+            println!("{}", services::oss_autopilot::manual(&state, key, true).await?);
+            return Ok(());
+        }
+        [command, first, second] if command == "oss-topic-check" => {
+            let state = AppState::new(pool, cfg)?;
+            return services::oss_topics::diagnose(&state, [first, second]).await;
+        }
         [command] if command == "oss-ai-check" => {
             let state=AppState::new(pool,cfg)?;
             return routes::oss_watch::diagnostic(&state).await

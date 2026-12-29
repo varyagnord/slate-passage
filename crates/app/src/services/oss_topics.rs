@@ -241,6 +241,29 @@ pub async fn ask(st: &AppState, prompt: &str, data: Value) -> Result<Value> {
         .unwrap_or(text);
     Ok(serde_json::from_str(text)?)
 }
+/// Read-only comparison on stored public metadata, without overriding any decisions.
+pub async fn diagnose(st: &AppState, repos: [&str; 2]) -> Result<()> {
+    let (_, engine) = load(st).await?;
+    ensure!(engine.policy.ai, "AI disabled");
+    let mut batch = Vec::new();
+    for repo in repos {
+        ensure!(repo_ok(repo), "invalid repository");
+        let url = format!("https://github.com/{}", repo.to_ascii_lowercase());
+        let meta: String =
+            sqlx::query_scalar("SELECT left(evidence,900) FROM oss_topic_checks WHERE url=$1")
+                .bind(url)
+                .fetch_one(&st.db)
+                .await?;
+        batch.push((meta, Decision("wait", String::new(), String::new())));
+    }
+    classify(st, &engine, &mut batch).await?;
+    for (repo, (_, d)) in repos.iter().zip(batch) {
+        println!("{repo} {} {} {}", d.0, d.1, d.2);
+        ensure!(d.0 != "wait", "inconclusive");
+    }
+    Ok(())
+}
+
 pub async fn classify(st: &AppState, e: &Engine, rows: &mut [(String, Decision)]) -> Result<()> {
     let rules: Vec<_> = e
         .policy

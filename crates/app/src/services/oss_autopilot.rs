@@ -333,6 +333,7 @@ pub fn configured(key: &str) -> bool {
 }
 pub fn source_name(key: &str) -> &'static str {
     match key {
+        "manual" => "Тема на один поиск",
         "priority" => "Приоритетная тема",
         "internal_demand" => "Запросы покупателей",
         "webmaster_gsc" => "Поисковые отчёты",
@@ -424,6 +425,8 @@ pub async fn notify_admins_via_max(state: &AppState, id: Uuid) -> anyhow::Result
 
 // Never forward a customer's raw search phrase to a third party.
 const TOPICS: &[&str] = &[
+    "theme",
+    "template",
     "webp",
     "avif",
     "json-ld",
@@ -861,6 +864,17 @@ pub(super) fn github(client: &reqwest::Client, path: &str) -> reqwest::RequestBu
     {
         return req.bearer_auth(token.trim());
     }
+    // Only the fixed GitHub API origin, with redirects disabled.
+    static MACHINE: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
+        let file = std::env::var("OSS_MACHINE_KEY_FILE").ok()?;
+        std::fs::read_to_string(file)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    });
+    if let Some(key) = MACHINE.as_ref() {
+        return req.bearer_auth(key);
+    }
     req
 }
 pub(crate) async fn proof_in_readme(url: &str, token: &str) -> anyhow::Result<bool> {
@@ -893,6 +907,7 @@ pub fn category(k: &str) -> &'static str {
         "telegram" | "whatsapp" | "sms" => "Сообщения",
         "yml" | "feed" | "xml" | "csv" | "export" | "import" => "Обмен данными",
         "captcha" | "security" | "backup" => "Защита магазина",
+        "theme" | "template" => "Шаблоны",
         "cache" => "Ускорение сайта",
         "payment" | "stripe" | "paypal" | "sberbank" => "Оплата",
         "invoice" => "Счета",
@@ -1014,18 +1029,37 @@ async fn discover(
     log: &mut Vec<String>,
 ) -> anyhow::Result<(Vec<Uuid>, i32)> {
     let client = build_http_client(Duration::from_secs(4))?;
+    let page:i32=sqlx::query_scalar("SELECT next_page FROM oss_search_progress WHERE phrase=$1 AND policy_version=$2 AND searched_at>now()-interval '1 day'").bind(&t.phrase).bind(filter.version).fetch_optional(&state.db).await?.unwrap_or(1);
+    let cutoff = time::OffsetDateTime::now_utc()
+        .date()
+        .saturating_sub(time::Duration::days(
+            i64::from(c.max_commit_age_months) * 30 + 1,
+        ));
     let q = format!(
-        "opencart {} in:name,description archived:false fork:false",
+        "opencart {} in:name,description,topics archived:false fork:false is:public pushed:>={cutoff}",
         t.phrase
     );
     let response = bounded(github(&client, "search/repositories").query(&[
         ("q", q.as_str()),
         ("sort", "updated"),
-        ("per_page", "40"),
+        ("per_page", "100"),
+        ("page", &page.to_string()),
     ]))
     .await?;
-    anyhow::ensure!(response["items"].is_array(), "invalid github items");
-    let mut pool = response["items"].as_array().unwrap().clone();
+    let total = response["total_count"].as_u64().unwrap_or(0);
+    let mut pool = response["items"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("invalid github items"))?
+        .clone();
+    let mut next = if page < 10 && total > page as u64 * 100 && !pool.is_empty() {
+        page + 1
+    } else {
+        1
+    };
+    log.push(format!(
+        "GitHub · по запросу «{}» найдено {total}, страница {page}",
+        t.phrase
+    ));
     let revisit: Vec<String> = sqlx::query_scalar(
         "SELECT url FROM oss_topic_checks WHERE revisit AND topic=$1 ORDER BY checked_at LIMIT 3",
     )
@@ -1066,6 +1100,9 @@ async fn discover(
     let mut quick = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for x in items {
+        if ids.len() as i64 >= left || inspected >= 8 || start.elapsed() > Duration::from_secs(19) {
+            next = page;
+        }
         if ids.len() as i64 >= left {
             break;
         }
@@ -1084,12 +1121,13 @@ async fn discover(
             reasons[0] += 1;
             continue;
         };
-        let license = x["license"]["spdx_id"].as_str().unwrap_or("");
+        // GitHub uses the deprecated SPDX aliases. Never infer "or later".
+        let license = catalog_license(x["license"]["spdx_id"].as_str().unwrap_or(""));
         if !super::oss_curator::validate_upstream_repo_url(url).ok {
             continue;
         }
         let revision = format!(
-            "{}:{}:{}:{}:{}",
+            "2:{}:{}:{}:{}:{}",
             x["pushed_at"],
             license,
             x["stargazers_count"],
@@ -1181,6 +1219,7 @@ async fn discover(
             }
         };
         if tree["truncated"] != false {
+            log.push(format!("GitHub · Не удалось проверить все файлы {repo}"));
             reasons[4] += 1;
             continue;
         }
@@ -1203,11 +1242,7 @@ async fn discover(
             Some("Нет файла с условиями лицензии")
         } else if license == "Apache-2.0" && !notice {
             Some("Нет уведомления об авторских правах")
-        } else if !paths.iter().any(|p| {
-            p.ends_with(".ocmod.xml")
-                || matches!(p.as_str(), "install.json" | "install.xml")
-                || p.starts_with("upload/catalog/")
-        }) {
+        } else if !paths.iter().any(|p| install_path(p)) {
             Some("Не найдены установочные файлы OpenCart")
         } else {
             None
@@ -1265,9 +1300,10 @@ async fn discover(
         sqlx::query("INSERT INTO oss_topic_checks AS c(url,version,fingerprint,verdict,rule,reason,evidence,topic)
         SELECT url,$1,'metadata','deny',rule,reason,meta,$2 FROM jsonb_to_recordset($3) AS x(url text,rule text,reason text,meta text)
         ON CONFLICT(url) DO UPDATE SET version=$1,fingerprint='metadata',verdict='deny',rule=excluded.rule,reason=excluded.reason,evidence=excluded.evidence,topic=$2,checked_at=now(),revisit=false
-        WHERE c.version<$1 OR c.evidence<>excluded.evidence OR c.revisit OR c.fingerprint<>'metadata'").bind(filter.version).bind(&t.phrase).bind(json!(quick)).execute(&state.db).await?;
+        WHERE c.version<$1 OR (c.version=$1 AND (c.evidence<>excluded.evidence OR c.revisit OR c.fingerprint<>'metadata'))").bind(filter.version).bind(&t.phrase).bind(json!(quick)).execute(&state.db).await?;
     }
     save_reviews(state, notes).await?;
+    sqlx::query("INSERT INTO oss_search_progress(phrase,next_page,policy_version) VALUES($1,$2,$3) ON CONFLICT(phrase) DO UPDATE SET next_page=excluded.next_page,policy_version=excluded.policy_version,searched_at=now()").bind(&t.phrase).bind(next).bind(filter.version).execute(&state.db).await?;
     log.push(format!(
         "GitHub · {} — проверено {scanned}, черновиков {}",
         category(&t.phrase),
@@ -1291,9 +1327,55 @@ async fn discover(
     Ok((ids, scanned))
 }
 pub async fn run_daily_cycle(state: &AppState) -> anyhow::Result<String> {
-    cycle(state, false).await
+    cycle(state, false, "", false).await
 }
-async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
+fn install_path(p: &str) -> bool {
+    if p.split('/')
+        .any(|dir| matches!(dir, "vendor" | "node_modules" | "tests" | "examples"))
+    {
+        return false;
+    }
+    p.ends_with(".ocmod.xml")
+        || matches!(p.rsplit('/').next(), Some("install.json" | "install.xml"))
+        || p.starts_with("upload/catalog/")
+        || p.starts_with("upload/admin/controller/")
+        || p.ends_with(".php")
+            && (p.starts_with("catalog/controller/extension/")
+                || p.starts_with("admin/controller/extension/"))
+}
+
+fn catalog_license(id: &str) -> &str {
+    match id {
+        "GPL-2.0" => "GPL-2.0-only",
+        "GPL-3.0" => "GPL-3.0-only",
+        _ => id,
+    }
+}
+pub fn focus_terms(focus: &str) -> Option<&'static [&'static str]> {
+    match focus {
+        "" => Some(&[]),
+        "shipping" => Some(&["shipping", "delivery", "cdek", "tracking"]),
+        "theme" => Some(&["theme", "template"]),
+        "payment" => Some(&["payment", "stripe", "paypal"]),
+        "import" => Some(&["import", "export", "feed", "csv"]),
+        "search" => Some(&["search", "filter"]),
+        "checkout" => Some(&["checkout"]),
+        "login" => Some(&["login"]),
+        "analytics" => Some(&["analytics"]),
+        "telegram" => Some(&["telegram", "sms", "whatsapp"]),
+        "cache" => Some(&["cache"]),
+        _ => None,
+    }
+}
+pub async fn manual(state: &AppState, focus: &str, wait: bool) -> anyhow::Result<String> {
+    cycle(state, false, focus, wait).await
+}
+async fn cycle(
+    state: &AppState,
+    scheduled: bool,
+    focus: &str,
+    wait: bool,
+) -> anyhow::Result<String> {
     let c = load_settings(state).await?;
     if scheduled && !c.enabled {
         return Ok("skipped_disabled".into());
@@ -1330,30 +1412,86 @@ async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
         engine: engine.clone(),
         counts: Default::default(),
     };
-    let mut topics = match tokio::time::timeout(
-        Duration::from_secs(15),
-        demand(&engine, state, &c, &mut log),
-    )
-    .await
-    {
-        Ok(result) => result?,
-        Err(_) => {
-            log.push("Источники · Истекло время ожидания. Повторите запуск.".into());
-            vec![]
+    let keys = focus_terms(focus).ok_or_else(|| anyhow::anyhow!("invalid focus"))?;
+    let mut topics = if keys.is_empty() {
+        match tokio::time::timeout(
+            Duration::from_secs(15),
+            demand(&engine, state, &c, &mut log),
+        )
+        .await
+        {
+            Ok(result) => result?,
+            Err(_) => {
+                log.push("Источники · Истекло время ожидания. Повторите запуск.".into());
+                vec![]
+            }
         }
+    } else {
+        vec![]
     };
+    let recent: Vec<String> =
+        sqlx::query_scalar("SELECT phrase FROM oss_search_progress ORDER BY searched_at DESC")
+            .fetch_all(&state.db)
+            .await?;
+    let rank = |k: &str| recent.iter().position(|v| v == k).unwrap_or(usize::MAX);
+    if !keys.is_empty() || c.enabled_tiers.iter().any(|s| s == "github_gap") {
+        let list = if keys.is_empty() { TOPICS } else { keys };
+        let covered:Vec<String>=sqlx::query_scalar("SELECT k FROM unnest($1::text[]) k WHERE EXISTS(SELECT FROM modules m WHERE status='published' AND NOT is_free AND (k=ANY(m.demand_topics) OR position(k in lower(m.title))>0))").bind(list).fetch_all(&state.db).await?;
+        for &k in list {
+            if topics.iter().any(|t| t.phrase == k)
+                || engine.topic(&format!("{k} {}", category(k))).0
+            {
+                continue;
+            }
+            let paid = covered.iter().any(|v| v == k || category(v) == category(k));
+            if c.protect_paid_authors && paid {
+                continue;
+            }
+            topics.push(DemandTopic {
+                phrase: k.into(),
+                source_tier: if keys.is_empty() {
+                    "github_gap"
+                } else {
+                    "manual"
+                }
+                .into(),
+                category_hint: k.into(),
+                target_build: String::new(),
+                demand_score: 0,
+                covered_by_paid_author: paid,
+            });
+        }
+    }
+    // Rotate exhausted queries within a tier, then explore less visited categories.
+    topics.sort_by_key(|t| {
+        (
+            std::cmp::Reverse(rank(&t.phrase)),
+            std::cmp::Reverse(t.demand_score),
+        )
+    });
     let mut name = String::new();
     let mut tier = None;
     let mut ids = Vec::new();
     let mut scanned = 0;
-    for _ in 0..3 {
+    for attempt in 0..6 {
         let Some(t) = topics
             .iter()
-            .filter(|t| {
-                t.source_tier == "priority"
-                    && (!c.protect_paid_authors || !t.covered_by_paid_author)
+            .find(|t| t.source_tier == "manual")
+            .or_else(|| {
+                topics
+                    .iter()
+                    .filter(|t| {
+                        t.source_tier == "priority"
+                            && (!c.protect_paid_authors || !t.covered_by_paid_author)
+                    })
+                    .max_by_key(|t| (rank(&t.phrase), t.demand_score))
             })
-            .max_by_key(|t| t.demand_score)
+            .or_else(|| {
+                topics.iter().find(|t| {
+                    (!c.protect_paid_authors || !t.covered_by_paid_author)
+                        && (attempt >= 2 || rank(&t.phrase) >= 3)
+                })
+            })
             .or_else(|| select_next_topic(&topics, &c, false))
         else {
             break;
@@ -1399,19 +1537,35 @@ async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
     } else {
         "skipped_no_quality_match"
     };
+    let interrupted = ids.is_empty()
+        && log.iter().any(|l| {
+            l.starts_with("GitHub · Ошибка")
+                || l.starts_with("GitHub · Истекло")
+                || l.starts_with("GitHub · Не удалось")
+                || l.starts_with("Не удалось прочитать")
+        });
     sqlx::query("INSERT INTO oss_autopilot_runs(run_date,selected_topic,source_tier,outcome,draft_id,duration_ms,candidates_scanned,candidates_rejected,skip_reason,scheduled) VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(name).bind(tier).bind(outcome).bind(ids.first().copied()).bind(start.elapsed().as_millis() as i32).bind(scanned).bind(scanned-ids.len() as i32).bind(log.join("\n")).bind(scheduled).execute(&mut *conn).await?;
     drop(conn);
     let st = state.clone();
-    tokio::spawn(async move {
+    let generate = async move {
         super::oss_card::fill(&st).await;
         let _ = tokio::time::timeout(Duration::from_secs(45), translate_reviews(&st)).await;
-    });
+    };
+    if wait {
+        generate.await;
+    } else {
+        tokio::spawn(generate);
+    }
     for id in ids {
         if scheduled && notify_admins_via_max(state, id).await.is_err() {
             tracing::warn!(%id,"OSS notification failed");
         }
     }
-    Ok(outcome.into())
+    Ok(if interrupted {
+        "incomplete".into()
+    } else {
+        outcome.into()
+    })
 }
 pub async fn run_scheduler(state: AppState) {
     let mut tick = tokio::time::interval(Duration::from_secs(SCHEDULER_POLL_SECS));
@@ -1423,7 +1577,7 @@ pub async fn run_scheduler(state: AppState) {
         }
         super::oss_card::fill(&state).await;
         let _ = tokio::time::timeout(Duration::from_secs(45), translate_reviews(&state)).await;
-        if cycle(&state, true).await.is_err() {
+        if cycle(&state, true, "", false).await.is_err() {
             tracing::warn!("OSS discovery failed");
         }
     }
@@ -1433,6 +1587,17 @@ pub async fn run_scheduler(state: AppState) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn focuses_are_bounded() {
+        assert_eq!(focus_terms("theme").unwrap(), ["theme", "template"]);
+        assert!(focus_terms("shipping").unwrap().contains(&"delivery"));
+        assert!(focus_terms("payment repo:other").is_none());
+        assert_eq!(catalog_license("GPL-3.0"), "GPL-3.0-only");
+        assert_eq!(catalog_license("NOASSERTION"), "NOASSERTION");
+        assert!(install_path("src/oc4/install.json"));
+        assert!(!install_path("tests/upload/install.json"));
+        assert!(!install_path("vendor/lib/code.ocmod.xml"));
+    }
     #[test]
     fn briefs_are_plain_russian_text() {
         assert_eq!(clean_ru("Печать счетов").as_deref(), Some("Печать счетов"));

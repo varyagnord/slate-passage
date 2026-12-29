@@ -1,6 +1,6 @@
 {% if !notice.is_empty() %}<p role="status" class="oss-note">{{ notice }}</p>{% endif %}
 <h2>На проверке · {{ autopilot_drafts.len() }}</h2>
-{% if autopilot_drafts.is_empty() %}
+{% if autopilot_drafts.is_empty() && notice.is_empty() %}
 <p>Нажмите «Подобрать сейчас», чтобы найти бесплатный модуль.</p>
 {% endif %}
 {% for draft in autopilot_drafts %}
@@ -46,7 +46,7 @@
   <div id="oss-excluded">{{ excluded|safe }}</div>
 </details>
 {% if !autopilot_runs.is_empty() %}
-<details class="oss-fold">
+<details class="oss-fold"{% if !notice.is_empty() && autopilot_drafts.is_empty() %} open{% endif %}>
   <summary>История поиска и ответы сервисов</summary>
   {% for run in autopilot_runs %}
   <details class="oss-run"{% if loop.first %} open{% endif %}>
