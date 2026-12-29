@@ -185,7 +185,14 @@
         <div>
           <span class="font-mono">LICENSE</span> · RED <strong class="tabular-nums">{{ oss.red_lab_screenshots_count }}</strong>
         </div>
-        {% if oss.origin_kind == "curated_oss" %}<details class="rounded-lg border border-(--border) bg-(--surface-subtle) p-3">
+        {% if oss.origin_kind == "curated_oss" %}
+        <div id="oss-report" class="flex flex-wrap gap-3 items-center">
+          {% if oss.can_follow %}<form method="post" action="{{ ""|locale_prefix }}/module/{{ slug }}/oss-follow/{% if oss.following %}off{% else %}on{% endif %}">
+            <button type="submit" class="primary-button">{% if oss.following %}{{ "Отписаться от обновлений"|tr }}{% else %}{{ "Следить за обновлениями"|tr }}{% endif %}</button>
+          </form>{% endif %}
+          <a href="/module/{{ slug }}/compatibility.avif" class="admin-link">{{ "Проверенные версии OpenCart"|tr }} ↗</a>
+        </div>
+        <details class="rounded-lg border border-(--border) bg-(--surface-subtle) p-3">
           <summary class="cursor-pointer font-semibold text-(--ink)">{{ "Я автор"|tr }}</summary>
           <form method="post" action="{{ ""|locale_prefix }}/module/{{ slug }}/oss-claim" hx-post="{{ ""|locale_prefix }}/module/{{ slug }}/oss-claim" hx-target="#oss-claim-status" hx-swap="innerMorph" class="mt-3 space-y-3">
             <div class="grid gap-2 sm:grid-cols-3">

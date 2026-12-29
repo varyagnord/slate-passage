@@ -173,6 +173,39 @@ pub async fn notify_module_release(
     release_id: Uuid,
     version: String,
 ) {
+    let result: Result<(), sqlx::Error> = async {
+        let mut tx = state.db.begin().await?;
+        let recipients = queue_release(
+            &state,
+            &mut tx,
+            module_id,
+            seller_id,
+            module_slug,
+            module_title,
+            release_id,
+            version,
+        )
+        .await?;
+        tx.commit().await?;
+        announce_release(&state, recipients).await;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = result {
+        tracing::error!(%release_id,error=%e,"release notices failed");
+    }
+}
+pub(crate) async fn queue_release(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+
+    module_id: Uuid,
+    seller_id: Uuid,
+    module_slug: String,
+    module_title: String,
+    release_id: Uuid,
+    version: String,
+) -> Result<(Vec<Uuid>, String, String), sqlx::Error> {
     let recipients: Vec<(Uuid, bool)> = sqlx::query_as(
         "WITH licensed_users AS (
              SELECT o.buyer_id AS user_id
@@ -183,6 +216,7 @@ pub async fn notify_module_release(
              SELECT ms.buyer_id AS user_id
              FROM module_subscriptions ms
              WHERE ms.module_id = $1 AND ms.status IN ('trialing', 'active', 'past_due')
+             UNION SELECT user_id FROM oss_follow WHERE module_id=$1
          )
          SELECT lu.user_id, COALESCE(pref.notify_module_updates, TRUE)
          FROM licensed_users lu
@@ -191,12 +225,11 @@ pub async fn notify_module_release(
     )
     .bind(module_id)
     .bind(seller_id)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    .fetch_all(&mut **tx)
+    .await?;
 
     if recipients.is_empty() {
-        return;
+        return Ok((vec![], String::new(), String::new()));
     }
 
     let title = format!("Обновление «{module_title}» · v{version}");
@@ -231,9 +264,8 @@ pub async fn notify_module_release(
     .bind(body)
     .bind(&href)
     .bind(&dedupe)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    .fetch_all(&mut **tx)
+    .await?;
 
     let target_push_uids: Vec<Uuid> = inserted_uids
         .iter()
@@ -243,7 +275,7 @@ pub async fn notify_module_release(
 
     let cfg = web_push::load_runtime_config(&state.db).await;
     if cfg.ready() && !target_push_uids.is_empty() {
-        let queued: i64 = sqlx::query_scalar(
+        let _: i64 = sqlx::query_scalar(
             "WITH ins AS (
                  INSERT INTO web_push_outbox
                      (id, subscription_id, user_id, category, urgency, title, body, url, tag, is_broadcast)
@@ -259,16 +291,21 @@ pub async fn notify_module_release(
         .bind(body)
         .bind(&href)
         .bind(&tag)
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0);
-        if queued > 0 {
-            web_push::wake_worker();
-        }
+        .fetch_one(&mut **tx).await?;
     }
+    Ok((inserted_uids, title, href))
+}
+pub(crate) async fn announce_release(
+    state: &AppState,
+    (inserted_uids, title, href): (Vec<Uuid>, String, String),
+) {
+    if inserted_uids.is_empty() {
+        return;
+    }
+    web_push::wake_worker();
 
     for uid in inserted_uids {
-        dm_bridge::push_user_unread_counters(&state, uid).await;
+        dm_bridge::push_user_unread_counters(state, uid).await;
         if state.chat_hub.is_user_live_online(uid) {
             state.chat_hub.publish_user_live(
                 uid,
@@ -313,7 +350,11 @@ pub async fn broadcast_announcement(
         return Ok((0, 0));
     };
 
-    let href = if cta_href.is_empty() { "/" } else { cta_href.as_str() };
+    let href = if cta_href.is_empty() {
+        "/"
+    } else {
+        cta_href.as_str()
+    };
     let target_users: Vec<Uuid> = match audience.as_str() {
         "buyers" => sqlx::query_scalar(
             "SELECT DISTINCT o.buyer_id FROM orders o WHERE o.status = 'paid'",
@@ -353,7 +394,13 @@ pub async fn broadcast_announcement(
              RETURNING user_id",
         )
         .bind(&target_users)
-        .bind(if severity == "critical" { "critical" } else if severity == "warning" { "warning" } else { "info" })
+        .bind(if severity == "critical" {
+            "critical"
+        } else if severity == "warning" {
+            "warning"
+        } else {
+            "info"
+        })
         .bind(&title)
         .bind(&body)
         .bind(href)
@@ -505,16 +552,18 @@ pub async fn enqueue_order_paid_tx(
     .fetch_all(&mut **tx)
     .await?;
 
-    let cfg_enabled: bool = sqlx::query_scalar(
-        "SELECT web_push_enabled FROM site_push_settings WHERE id = 1",
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .unwrap_or(false);
+    let cfg_enabled: bool =
+        sqlx::query_scalar("SELECT web_push_enabled FROM site_push_settings WHERE id = 1")
+            .fetch_optional(&mut **tx)
+            .await?
+            .unwrap_or(false);
 
     // 1. Buyer notification
     let buyer_title = "Заказ оплачен";
-    let buyer_body: String = format!("Доступ открыт: {modules_list}").chars().take(240).collect();
+    let buyer_body: String = format!("Доступ открыт: {modules_list}")
+        .chars()
+        .take(240)
+        .collect();
     let buyer_href = format!("/account/orders/{order_id}");
     let buyer_dedupe = format!("order-paid-buyer:{order_id}");
     let inserted_buyer: Option<Uuid> = sqlx::query_scalar(
@@ -562,7 +611,10 @@ pub async fn enqueue_order_paid_tx(
             continue;
         }
         let rub = format!("{}.{:02}", net_kop / 100, (net_kop % 100).abs());
-        let s_body: String = format!("{s_modules} · начислено {rub} ₽").chars().take(240).collect();
+        let s_body: String = format!("{s_modules} · начислено {rub} ₽")
+            .chars()
+            .take(240)
+            .collect();
         let s_dedupe = format!("order-paid-seller:{order_id}:{seller_id}");
         s_uids.push(seller_id);
         s_bodies.push(s_body);

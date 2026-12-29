@@ -10,6 +10,13 @@
       <button type="submit" class="primary-button">Подобрать сейчас</button>
     </form>
   </header>
+  <nav class="ow-nav" aria-label="Разделы открытого каталога" hidden>
+    <button data-view="pick" aria-pressed="true">Подбор</button>
+    <button data-view="updates">Обновления</button>
+    <button data-view="authors">Авторы</button>
+    <button data-view="settings">Настройки обновлений</button>
+  </nav>
+  <section class="ow" hidden><p role="status"></p><div data-content></div></section>
   <details class="cover-studio">
     <summary>Обложки на 14 языках</summary>
     <p role="status" data-feedback></p>
@@ -283,5 +290,6 @@
       <div><button value="ok" class="primary-button">Подтвердить</button><button value="cancel" class="admin-link">Отмена</button></div>
     </form>
   </dialog>
+<script defer src="{{ "/static/js/oss-watch.js"|asset }}"></script>
 <script defer src="{{ "/static/js/admin-access.js"|asset }}"></script>
 {% endblock %}

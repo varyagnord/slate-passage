@@ -57,7 +57,7 @@ impl Layout {
                 .any(char::is_control)
     }
 }
-async fn render(
+pub(super) async fn render(
     st: &AppState,
     l: &Layout,
     shape: &str,

@@ -128,8 +128,14 @@ pub fn dissect(on_docs: bool, req: &mut Request) -> Option<String> {
         || route.starts_with("/exchange/deals/")
         || ["/bids", "/accept"].iter().any(|suffix| route.strip_suffix(suffix)
             .is_some_and(|p|p.starts_with("/exchange/tasks/") && localized_route(false,p))));
-    if !exchange_post && !matches!(*req.method(), Method::GET | Method::HEAD) && !(req.method()==Method::POST && !on_docs && route.starts_with("/forum/")) { return None; }
-    if !exchange_post && !localized_route(on_docs, route) && !(!on_docs && route == "/news/rss.xml") {
+    let oss_post = req.method() == Method::POST && !on_docs
+        && ["/oss-follow/on", "/oss-follow/off", "/oss-claim"].iter().any(|ending| {
+            route.strip_suffix(ending).is_some_and(|base| {
+                base.starts_with("/module/") && localized_route(false, base)
+            })
+        });
+    if !exchange_post && !oss_post && !matches!(*req.method(), Method::GET | Method::HEAD) && !(req.method()==Method::POST && !on_docs && route.starts_with("/forum/")) { return None; }
+    if !exchange_post && !oss_post && !localized_route(on_docs, route) && !(!on_docs && route == "/news/rss.xml") {
         return None;
     }
     let lang = segment.to_string();
@@ -925,6 +931,23 @@ pub fn robots(state: AppState, on_docs: bool) -> impl IntoResponse {
 mod tests {
     use super::*;
     use axum::body::Body;
+
+    #[test]
+    fn only_public_oss_actions_accept_localized_posts() {
+        for lang in ["az","be","de","en","es","fr","hy","ka","kk","uk","uz","ro","sr"] {
+            for suffix in ["oss-claim","oss-follow/on","oss-follow/off","oss-follow/delete","admin","other/oss-claim"] {
+                let uri = format!("/{lang}/module/test/{suffix}");
+                let mut req=Request::builder().method(Method::POST).uri(&uri).body(Body::empty()).unwrap();
+                assert!(dissect(true,&mut req).is_none());
+                if matches!(suffix,"oss-claim"|"oss-follow/on"|"oss-follow/off") {
+                    assert_eq!(dissect(false,&mut req).as_deref(),Some(lang));
+                    assert_eq!(req.uri().path(),format!("/module/test/{suffix}"));
+                } else {
+                    assert!(dissect(false,&mut req).is_none());
+                }
+            }
+        }
+    }
 
     #[test]
     fn public_locale_prefix_keeps_query_and_excludes_write_routes() {

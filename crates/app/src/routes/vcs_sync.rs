@@ -518,7 +518,7 @@ pub async fn upsert(
         ));
     }
     let owns_module: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM modules WHERE id = $1 AND seller_id = $2)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM modules WHERE id = $1 AND seller_id = $2 AND origin_kind<>'curated_oss')")
             .bind(input.module_id)
             .bind(seller)
             .fetch_one(&state.db)
@@ -870,7 +870,7 @@ async fn sync_repository_docs(
     let valid: Option<Uuid> = sqlx::query_scalar(
         "SELECT m.id FROM modules m JOIN module_vcs_sync v ON m.id=v.module_id AND m.seller_id=v.seller_id
          JOIN users u ON u.id=m.seller_id
-         WHERE v.id=$1 AND v.enabled AND u.seller_status='approved' AND u.is_seller AND NOT u.is_anonymized
+         WHERE v.id=$1 AND v.enabled AND m.origin_kind<>'curated_oss' AND u.seller_status='approved' AND u.is_seller AND NOT u.is_anonymized
            AND u.seller_trust_tier <> 'suspended' FOR UPDATE OF m,v FOR SHARE OF u"
     ).bind(hook_id).fetch_optional(&mut *tx).await?;
     if valid != Some(module_id) {
@@ -1072,7 +1072,7 @@ async fn perform_sync(state: &AppState, hook_id: Uuid) -> Result<SyncedReleaseSu
     let valid: Option<Uuid> = sqlx::query_scalar(
         "SELECT m.id FROM modules m JOIN module_vcs_sync v ON m.id=v.module_id AND m.seller_id=v.seller_id
          JOIN users u ON u.id=m.seller_id
-         WHERE v.id=$1 AND v.enabled AND u.seller_status='approved' AND u.is_seller AND NOT u.is_anonymized
+         WHERE v.id=$1 AND v.enabled AND m.origin_kind<>'curated_oss' AND u.seller_status='approved' AND u.is_seller AND NOT u.is_anonymized
            AND u.seller_trust_tier <> 'suspended' FOR UPDATE OF m,v FOR SHARE OF u"
     ).bind(hook_id).fetch_optional(&mut *tx).await?;
     if valid != Some(row.module_id) {

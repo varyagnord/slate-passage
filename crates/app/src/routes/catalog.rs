@@ -1555,15 +1555,18 @@ pub async fn module_detail(
         .map(|(cms, php, _)| format!("OpenCart {cms} · PHP {php}"))
         .collect();
     let oss_origin: Option<OssOriginView> = if module.is_free && module.has_origin {
-        sqlx::query_as::<_, (String, String, String, String, String, String, bool, i16)>(
+        sqlx::query_as::<_, (String, String, String, String, String, String, bool, i16,bool,bool)>(
             "SELECT m.origin_kind, o.spdx_license, o.upstream_provider, o.upstream_repo_url,
                     o.upstream_author, o.upstream_commit_sha, o.license_file_present,
-                    o.red_lab_screenshots_count
+                    o.red_lab_screenshots_count,
+                    EXISTS(SELECT FROM oss_follow WHERE module_id=m.id AND user_id=$2),
+                    EXISTS(SELECT FROM users WHERE id=$2 AND email_verified_at IS NOT NULL)
+                    AND EXISTS(SELECT FROM oss_active_watch WHERE module_id=m.id)
              FROM module_oss_origins o
              JOIN modules m ON m.id = o.module_id
              JOIN release_candidates rc ON rc.id=o.tested_candidate AND rc.version=m.current_version AND rc.state='published' WHERE o.module_id = $1 AND EXISTS(SELECT FROM current_lab_evidence WHERE module_id=m.id)",
         )
-        .bind(id)
+        .bind(id).bind(buyer)
         .fetch_optional(&state.db)
         .await
         .ok()
@@ -1578,6 +1581,8 @@ pub async fn module_detail(
                 upstream_commit_sha,
                 license_file_present,
                 red_lab_screenshots_count,
+                following,
+                can_follow,
             )| {
                 let upstream_repo_display = upstream_repo_url
                     .trim_start_matches("https://")
@@ -1592,7 +1597,8 @@ pub async fn module_detail(
                     upstream_commit_sha,
                     license_file_present,
                     red_lab_screenshots_count,
-
+                    following,
+                    can_follow,
                 }
             },
         )

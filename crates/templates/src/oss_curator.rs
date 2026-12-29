@@ -12,6 +12,8 @@ pub struct OssOriginView {
     pub upstream_commit_sha: String,
     pub license_file_present: bool,
     pub red_lab_screenshots_count: i16,
+    pub following: bool,
+    pub can_follow: bool,
 }
 
 #[derive(Debug, Clone)]

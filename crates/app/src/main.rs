@@ -634,6 +634,10 @@ async fn main() -> anyhow::Result<()> {
     drop(migration_db);
 
     match args.as_slice() {
+        [command] if command == "oss-ai-check" => {
+            let state=AppState::new(pool,cfg)?;
+            return routes::oss_watch::diagnostic(&state).await
+        }
         [command] if command == "chat-ai-check" => {
             let state=AppState::new(pool,cfg)?;
             return routes::guardian::knowledge::diagnostic(&state).await
@@ -734,6 +738,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(routes::guardian::knowledge::worker(worker_state.clone()));
     tokio::spawn(routes::guardian::worker(worker_state.clone()));
     tokio::spawn(services::oss_autopilot::run_scheduler(worker_state.clone()));
+    tokio::spawn(routes::oss_watch::worker(worker_state.clone()));
     tokio::spawn(services::author_notifications::worker(worker_state.clone()));
     tokio::spawn(services::dm_bridge::email_worker(worker_state.clone()));
     tokio::spawn(services::autopublish::worker(worker_state.clone()));

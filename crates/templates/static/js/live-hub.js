@@ -395,6 +395,7 @@
         try { data = JSON.parse(ev.data); } catch {}
         if (!data || typeof data.type !== 'string') return;
         document.dispatchEvent(new CustomEvent('miro:oss-curator-sse', { detail: data }));
+        if (data.type === 'draft_updated' && data.status === 'watch') return;
         if (data.type === 'autopilot_cycle_finished') {
           showToast(
             `Автопилот OSS: ${data.outcome || 'завершён'}${data.topic ? ` (${data.topic})` : ''}`,

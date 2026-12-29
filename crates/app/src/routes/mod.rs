@@ -413,6 +413,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/auth/sber/certificate", post(oauth::save_sber_certificate)
             .layer(DefaultBodyLimit::max(crate::services::sber_identity::MAX_UPLOAD + 16_384)))
         .route("/admin/oss-curator", get(oss_curator::admin_index))
+        .route("/admin/oss-curator/watch", get(oss_watch::desk).post(oss_watch::change).layer(DefaultBodyLimit::max(16384)))
         .route("/admin/oss-curator/stream", get(oss_curator::admin_stream))
         .route("/admin/oss-curator/check", post(oss_curator::admin_check_candidate).layer(DefaultBodyLimit::max(32_768)))
         .route("/admin/oss-curator/publish", post(oss_curator::admin_publish_candidate).layer(DefaultBodyLimit::max(32_768)))
@@ -783,6 +784,9 @@ pub fn main_router(state: AppState) -> Router {
         .route("/seller/imports/seo-rewrite", post(transfers::seo_rewrite).layer(DefaultBodyLimit::max(131_072)))
         .route("/seller/imports/seo-revert", post(transfers::seo_revert).layer(DefaultBodyLimit::max(2048)))
         .route("/webhooks/releases/{provider}/{hook_id}", post(vcs_sync::webhook).layer(DefaultBodyLimit::max(262_144)))
+        .route("/webhooks/oss/{id}", post(oss_watch::hook).layer(DefaultBodyLimit::max(262144)))
+        .route("/module/{slug}/oss-follow/{action}",post(oss_watch::follow))
+        .route("/module/{slug}/compatibility.avif",get(oss_watch::badge))
         .route("/seller/transfer", get(seller_products::transfer_page))
         .route("/seller/transfer/domain", post(growth_program::seller_request_domain_verify).layer(DefaultBodyLimit::max(2048)))
         .route("/seller/transfer/funnel", post(growth_program::seller_record_transfer_funnel).layer(DefaultBodyLimit::max(2048)))
@@ -848,5 +852,6 @@ pub mod newsroom;
 pub mod newsletter;
 pub mod maturity_v40;
 pub mod oss_curator;
+pub(crate) mod oss_watch;
 mod oss_card;
 pub mod covers;
