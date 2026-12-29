@@ -977,7 +977,7 @@ pub async fn adapt_external(
     .to_string();
     let req_key = format!("blog-adapt-{target}-{}", Uuid::now_v7());
     let raw_reply = provider
-        .complete(&req_key, &system, &payload)
+        .interactive().complete(&req_key, &system, &payload)
         .await
         .map_err(|_| AppError::BadRequest("Не удалось получить ответ от ИИ-редактора.".into()))?;
     let parsed: serde_json::Value = serde_json::from_str(crate::routes::ai::clean_model_json(&raw_reply))

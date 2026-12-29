@@ -448,7 +448,7 @@ async fn run_cycle_inner(
     let mut published_count = 0i32;
     let mut tokens_used = 0i32;
 
-    let provider = Provider::load(state).await.ok();
+    let provider = Provider::load(state).await.ok().map(Provider::interactive);
     let docs_origin = state.config.docs_origin.as_str().trim_end_matches('/');
 
     // 1. Движок «ИИ-дежурный первой линии» по неотвеченным темам

@@ -229,13 +229,13 @@ impl External {
                 .header("x-data-logging-enabled", "false")
                 .header("OpenAI-Project", &self.param);
         }
-        let r = req.send().await?;
+        let r = ai_provider::send_text(req).await?;
         if self.vendor == Vendor::Giga && r.status() == 401 {
             Self::tokens().invalidate(&self.token_id()).await;
         }
         Provider::response(r).await
     }
-    pub async fn check(&self, client: &reqwest::Client) -> anyhow::Result<Vec<String>> {
+    pub async fn check(&self, client: &reqwest::Client, effort:ai_provider::Effort) -> anyhow::Result<Vec<String>> {
         let mut models = if self.vendor == Vendor::Alice {
             vec!["aliceai-llm".into(), "aliceai-llm-flash".into()]
         } else {
@@ -258,7 +258,7 @@ impl External {
         models.sort();
         models.dedup();
         ensure!(models.contains(&self.model), "Model unavailable");
-        self.complete(client, "Reply with OK only.", "OK", 64)
+        self.complete(client, "Reply with OK only.", "OK", 64,effort)
             .await?;
         Ok(models)
     }
@@ -272,10 +272,11 @@ impl External {
         system: &str,
         input: &str,
         max: i32,
+        effort:ai_provider::Effort,
     ) -> anyhow::Result<String> {
         let req = client
             .post(format!("{}/chat/completions", self.vendor.origin()))
-            .json(&self.body(system, input, max));
+            .json(&effort.apply(self.body(system, input, max)));
         extract(&self.send(client, req).await?)
     }
 }

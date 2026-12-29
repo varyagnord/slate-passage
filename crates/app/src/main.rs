@@ -592,6 +592,20 @@ async fn main() -> anyhow::Result<()> {
     if args.as_slice() == ["http-monitor"] {
         return monitor::worker::run(cfg).await;
     }
+    if args.as_slice() == ["newsroom-rehearse"] {
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            // The operator command spends most of its time waiting for the model.
+            .after_release(|_, _| Box::pin(async { Ok(false) }))
+            .connect(&cfg.database_url)
+            .await?;
+        let state = AppState::new(pool, cfg)?;
+        return tokio::time::timeout(
+            std::time::Duration::from_secs(1800),
+            services::newsroom::rehearse(&state),
+        )
+        .await?;
+    }
     cfg.check_release_storage()?;
 
     let http_pool_size = std::env::var("DB_POOL_SIZE")

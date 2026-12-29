@@ -199,7 +199,7 @@ async fn answer(
     let tr = |message| miropencart_templates::locale::translate(lang,message);
     let unavailable =
         "Помощник временно недоступен. Попробуйте ещё раз или откройте нужный раздел документации.";
-    let provider = Provider::load(&state).await.map_err(|_| unavailable)?;
+    let provider = Provider::load(&state).await.map_err(|_| unavailable)?.interactive();
     let allowed = ai_provider::reserve(
         &state,
         &provider.settings,

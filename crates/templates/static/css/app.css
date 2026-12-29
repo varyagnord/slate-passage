@@ -2360,3 +2360,42 @@ form.htmx-request button[type="submit"] {
 #homepage-chat .chat-guardian {background:#f0f6ff;padding:10px;border-radius:12px}
 #homepage-chat code {white-space:pre-wrap;overflow-wrap:anywhere}
 #homepage-chat.no-reactions .chat-reaction,#homepage-chat [hidden] {display:none}
+
+/* News article and editorial preview share the same Markdown typography. */
+.news-story { overflow-wrap: anywhere; }
+.news-story h1 { font-size: clamp(1.65rem, 4vw, 2.5rem); line-height: 1.14; margin-bottom: .5rem; }
+.news-story > .text-lg { line-height: 1.55; color: var(--ink-secondary); }
+.prose-content {
+  max-width: 74ch;
+  font-size: clamp(1rem, 1.25vw, 1.125rem);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.prose-content > * + * { margin-block-start: 1em; }
+.prose-content :is(h2,h3,h4) { margin-block: 1.6em .55em; font-weight: 750; line-height: 1.23; }
+.prose-content h2 { font-size: 1.45em; letter-spacing: -.02em; }
+.prose-content h3 { font-size: 1.18em; }
+.prose-content :is(h2,h3,h4) + * { margin-block-start: 0; }
+.prose-content a { color: var(--accent); text-decoration: underline; text-underline-offset: .18em; }
+.prose-content :is(ul,ol) { padding-inline-start: 1.5em; }
+.prose-content ul { list-style: disc; }
+.prose-content ol { list-style: decimal; }
+.prose-content li { padding-inline-start: .3em; }
+.prose-content li + li { margin-top: .5em; }
+.prose-content li::marker { color: var(--accent); font-weight: 700; }
+.prose-content code { background: #eef3ff; font: .91em var(--font-mono, monospace); padding: .1em .26em; border-radius: .25em; }
+.prose-content pre { white-space: pre-wrap; }
+.prose-content blockquote {
+  margin-block: 1.4em;
+  background: var(--surface-subtle);
+  border-inline-start: .22em solid var(--accent-warm);
+  padding: .9em 1.1em;
+  border-radius: 0 .6em .6em 0;
+}
+.prose-content table { table-layout: fixed; width: 100%; margin-block: 1.4em; font-size: .91em; line-height: 1.45; }
+.prose-content :is(th,td) { padding: .72em; border: 1px solid #d6dfef; text-align: start; vertical-align: top; white-space: normal; hyphens: auto; }
+.prose-content th { background: #eef3ff; color: #142f66; font-weight: 700; }
+@media (max-width: 540px) {
+  .news-story.surface { padding-inline: .75rem; }
+  .prose-content :is(th,td) { padding: .54em .34em; }
+}

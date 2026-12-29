@@ -36,7 +36,7 @@
   </section>
   {% endif %}
   {% for item in items %}
-  <article class="surface">
+  <article class="surface{% if article %} news-story{% endif %}">
     <p class="mb-2 text-sm text-slate-600">{{ item.date }}</p>
     {% if article %}
     <h1 class="text-3xl font-bold">{{ item.title }}</h1><button type="button" class="fav-later" data-bookmark>＋ {{ "Сохранить"|tr }}</button> <button type="button" class="fav-later" data-share="">↗ {{ "Поделиться"|tr }}</button>

@@ -21,6 +21,99 @@ pub enum DocsVoiceMode {
     Dictate,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Auto,
+    None,
+    Low,
+    Medium,
+    High,
+    #[default]
+    XHigh,
+}
+
+/// Only retry an explicit parameter rejection. Never replay an interrupted generation.
+pub(crate) async fn send_text(
+    request: reqwest::RequestBuilder,
+) -> anyhow::Result<reqwest::Response> {
+    let retry = request.try_clone();
+    let mut response = request.send().await?;
+    if !matches!(response.status().as_u16(), 400 | 422) {
+        return Ok(response);
+    }
+    let status = response.status();
+    let mut error = Vec::new();
+    while let Some(part) = response.chunk().await? {
+        anyhow::ensure!(error.len() + part.len() <= 8192, "AI HTTP {status}");
+        error.extend_from_slice(&part);
+    }
+    let msg = String::from_utf8_lossy(&error).to_ascii_lowercase();
+    anyhow::ensure!(
+        msg.contains("reasoning_effort")
+            && [
+                "unsupported",
+                "not supported",
+                "unknown",
+                "unrecognized",
+                "not permitted",
+                "extra_forbidden",
+                "not allowed",
+                "invalid",
+                "must be",
+                "should be"
+            ]
+            .iter()
+            .any(|w| msg.contains(w)),
+        "AI HTTP {status}"
+    );
+    let retry = retry.ok_or_else(|| anyhow::anyhow!("AI HTTP {status}"))?;
+    let req = retry
+        .try_clone()
+        .ok_or_else(|| anyhow::anyhow!("AI HTTP {status}"))?
+        .build()?;
+    let mut body: Value =
+        serde_json::from_slice(req.body().and_then(|b| b.as_bytes()).unwrap_or_default())?;
+    let effort = body
+        .as_object_mut()
+        .and_then(|v| v.remove("reasoning_effort"));
+    anyhow::ensure!(effort.is_some(), "AI HTTP {status}");
+    if effort == Some(json!("xhigh"))
+        && msg.contains("high")
+        && ["medium", "low"].iter().any(|x| msg.contains(x))
+    {
+        body["reasoning_effort"] = json!("high");
+    }
+    tracing::warn!(
+        "Text provider rejected requested reasoning effort, retrying with compatible settings"
+    );
+    Ok(retry.json(&body).send().await?)
+}
+
+impl Effort {
+    pub fn fast() -> Self {
+        Self::None
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+        }
+    }
+
+    pub fn apply(self, mut body: Value) -> Value {
+        if self != Self::Auto {
+            body["reasoning_effort"] = Value::from(self.id());
+        }
+        body
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -43,6 +136,8 @@ pub struct Settings {
     pub daily_requests: i32,
     pub daily_tokens: i64,
     pub output_tokens: i32,
+    pub reasoning_effort: Effort,
+    pub interactive_effort: Effort,
 }
 
 /// The provider chooses the output length when the store has no configured ceiling.
@@ -84,6 +179,8 @@ impl Default for Settings {
             vector: false,
             model: String::new(),
             embedding_model: String::new(),
+            reasoning_effort: Effort::default(),
+            interactive_effort: Effort::fast(),
             daily_requests: 80,
             daily_tokens: 80_000,
             output_tokens: 1300,
@@ -212,6 +309,12 @@ fn embedding_keys_fit_gateway_even_for_full_batches() {
 }
 
 impl Provider {
+    /// Only change this request's provider, never the shared settings cache.
+    pub fn interactive(mut self) -> Self {
+        self.settings.reasoning_effort = self.settings.interactive_effort;
+        self
+    }
+
     pub async fn load(state: &AppState) -> anyhow::Result<Self> {
         let (settings, encrypted) = stored(state)
             .await?
@@ -388,13 +491,23 @@ impl Provider {
     }
     pub async fn complete_metered(&self,key:&str,system:&str,input:&str)->anyhow::Result<(String,Option<i64>)>{
         if let Some((client,external)) = &self.external {
-            return external.complete(client, system, input, self.settings.output_tokens).await.map(|v|(v,None));
+            return external.complete(client, system, input, self.settings.output_tokens,self.settings.reasoning_effort).await.map(|v|(v,None));
         }
         let url = format!("{}/chat/completions", self.origin);
-        let response = self.client.post(url).bearer_auth(&self.key).header("Idempotency-Key", key)
-            .json(&with_output_limit(json!({"model": self.settings.model, "temperature": 0.2,
-                "messages": [{"role":"system","content":system},{"role":"user","content":input}]}), self.settings.output_tokens))
-            .send().await?;
+        let mut request = self.client.post(url).bearer_auth(&self.key).header("Idempotency-Key", key);
+        if key.starts_with("desk-") || key.starts_with("news-") {
+            request = request.timeout(Duration::from_secs(210));
+        }
+        let mut body = self.settings.reasoning_effort.apply(with_output_limit(json!({
+            "model":self.settings.model, "temperature":0.2,
+            "messages":[{"role":"system","content":system},{"role":"user","content":input}]
+        }),self.settings.output_tokens));
+        // For the newsroom's format retry, constrain decoding instead of repeating a broken free-text response.
+        if key.ends_with("-json") && (key.starts_with("desk-") || key.starts_with("news-"))
+            && self.settings.model == "easypro" {
+            body["response_format"]=json!({"type":"json_object"});
+        }
+        let response = send_text(request.json(&body)).await?;
         let payload = Self::response(response).await?;
         anyhow::ensure!(
             payload["choices"][0]["finish_reason"] != "length",
@@ -787,6 +900,52 @@ mod tests {
     }
 
     #[test]
+    fn global_effort_migrates_old_settings_and_respects_auto() {
+        let legacy: Settings = serde_json::from_value(json!({"daily_requests":5})).unwrap();
+        assert_eq!(legacy.reasoning_effort, Effort::XHigh);
+        assert_eq!(legacy.interactive_effort, Effort::None);
+        for id in ["none","low","medium","high","xhigh","auto"] {
+            let e: Effort=serde_json::from_value(json!(id)).unwrap();
+            assert_eq!(e.id(),id);
+            assert_eq!(e.apply(json!({})).get("reasoning_effort").cloned(), (id!="auto").then(||json!(id)));
+        }
+        assert!(serde_json::from_value::<Effort>(json!("bogus")).is_err());
+    }
+
+    #[tokio::test]
+    async fn only_retry_explicit_effort_rejection() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = count.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app=Router::new().route("/",post(move |Json(body): Json<Value>| async move {
+            use axum::http::StatusCode as S;
+            calls.fetch_add(1,Ordering::SeqCst);
+            match body["model"].as_str().unwrap() {
+                "busy" => (S::TOO_MANY_REQUESTS, "unsupported reasoning_effort"),
+                "other" => (S::BAD_REQUEST,"invalid data"),
+                "old" if body.get("reasoning_effort").is_some() => (S::UNPROCESSABLE_ENTITY,"unsupported reasoning_effort"),
+                "levels" if body["reasoning_effort"]!="high" => (S::BAD_REQUEST,"reasoning_effort must be low, medium, high"),
+                _ => (S::OK,"ok")
+            }
+        }));
+        let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});
+        let client=reqwest::Client::new();
+        for name in ["busy","other","old","levels"] {
+            let request=client.post(format!("http://{addr}/")).json(&Effort::XHigh.apply(json!({"model":name})));
+            let result=send_text(request).await;
+            match name {
+                "busy"=>assert_eq!(result.unwrap().status(),429),
+                "other"=>assert!(result.is_err()),
+                _=>assert!(result.unwrap().status().is_success())
+            }
+        }
+        assert_eq!(count.load(Ordering::SeqCst),6);
+        server.abort();
+    }
+
+    #[test]
     fn zero_omits_output_limit_and_stream_respects_explicit_limits() {
         let mut provider = Provider {
             settings: Settings::default(),
@@ -800,9 +959,45 @@ mod tests {
             let request = provider.stream_request("test", "system", "question").build().unwrap();
             let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
             assert_eq!(body["stream"], true);
+            assert_eq!(body["reasoning_effort"], "xhigh");
             assert_eq!(body.get("max_tokens").cloned(), (limit != 0).then(|| json!(limit)));
             assert_eq!(provider.settings.output_reserve(), if limit == 0 { 1300 } else { i64::from(limit) });
         }
+    }
+
+    #[test]
+    fn interactive_stream_selects_separate_effort() {
+        let mut provider = Provider {
+            settings: Settings::default(),
+            client: reqwest::Client::new(),
+            key: "test".into(),
+            origin: "http://127.0.0.1".into(),
+            external: None,
+        };
+        for level in [Effort::None, Effort::Low, Effort::Auto] {
+            provider.settings.interactive_effort=level;
+            provider=provider.interactive();
+            let request=provider.stream_request("test","system","user").build().unwrap();
+            let body:Value=serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body.get("reasoning_effort").cloned(), (level!=Effort::Auto).then(||json!(level)));
+        }
+    }
+
+    #[tokio::test]
+    async fn newsroom_repair_constrains_json_without_changing_effort() {
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr=listener.local_addr().unwrap();
+        let app=Router::new().route("/chat/completions",post(|Json(body):Json<Value>|async move {
+            assert_eq!(body["response_format"]["type"],"json_object");
+            assert_eq!(body["reasoning_effort"],"xhigh");
+            assert!(body.get("max_tokens").is_none());
+            Json(json!({"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}))
+        }));
+        let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});
+        let provider=Provider{settings:Settings{model:"easypro".into(),output_tokens:0,..Default::default()},
+            client:reqwest::Client::new(),origin:format!("http://{addr}"),external:None,key:"fixture".into()};
+        assert_eq!(provider.complete("desk-copy-test-json","Return JSON","{}").await.unwrap(),"{}");
+        server.abort();
     }
 
     #[tokio::test]
@@ -819,6 +1014,7 @@ mod tests {
                 assert_eq!(headers["authorization"],"Bearer isolated-test");
                 assert_eq!(body["model"],"local-model");
                 assert_eq!(body["max_tokens"],1300);
+                assert_eq!(body["reasoning_effort"],"xhigh");
                 Json(json!({"choices":[{"finish_reason":"stop","message":{"content":"Готово"}}]}))
             }))
             .route("/v1/embeddings",post(|headers: HeaderMap,Json(body): Json<Value>| async move {
@@ -1063,14 +1259,14 @@ impl Provider {
     fn stream_request(&self,key:&str,system:&str,input:&str)->reqwest::RequestBuilder {
         self.client.post(format!("{}/chat/completions",self.origin))
             .bearer_auth(&self.key).header("Idempotency-Key",key)
-            .json(&with_output_limit(json!({"model":self.settings.model,
+            .json(&self.settings.reasoning_effort.apply(with_output_limit(json!({"model":self.settings.model,
                 "temperature":0.1,"stream":true,
-                "messages":[{"role":"system","content":system},{"role":"user","content":input}]}), self.settings.output_tokens))
+                "messages":[{"role":"system","content":system},{"role":"user","content":input}]}), self.settings.output_tokens)))
     }
 
     pub(crate) async fn read_stream<F,R>(request:reqwest::RequestBuilder,mut emit:F)->anyhow::Result<String>
     where F: FnMut(String)->R, R: std::future::Future<Output=anyhow::Result<()>> {
-        let mut response=request.send().await?.error_for_status()?;
+        let mut response=send_text(request).await?.error_for_status()?;
         let mut pending = Vec::new();
         let mut limit = 0;
         let mut answer = String::new();

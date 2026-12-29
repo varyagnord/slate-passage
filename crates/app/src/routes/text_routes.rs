@@ -147,7 +147,7 @@ pub async fn save(
             let client = external.client(&state).await.map_err(|_| {
                 AppError::BadRequest("Проверьте корневой сертификат Минцифры на сервере.".into())
             })?;
-            profile.models = match external.check(&client).await {
+            profile.models = match external.check(&client,settings.interactive_effort).await {
                 Ok(list) => list,
                 Err(_) => {
                     return Ok(Redirect::to(&format!(

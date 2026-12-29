@@ -1381,6 +1381,8 @@ pub struct AiSettingsView {
     pub daily_tokens: i64,
     pub max_daily_tokens: i64,
     pub output_tokens: i32,
+    pub reasoning_effort: &'static str,
+    pub interactive_effort: &'static str,
     pub docs: bool,
     pub docs_voice: bool,
     pub docs_voice_streaming: bool,

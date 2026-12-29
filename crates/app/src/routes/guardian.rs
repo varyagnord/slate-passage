@@ -902,6 +902,7 @@ async fn ai(
     let p = policy(st).await?;
     anyhow::ensure!(permit(&st.db, "keeper-ai", "chat", p.ai_calls, 3600).await?);
     let mut client = Provider::load(st).await?;
+    if purpose != "article" { client = client.interactive(); }
     if !p.model.trim().is_empty() {
         client.settings.model = p.model.trim().to_owned();
     }

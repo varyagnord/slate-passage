@@ -55,12 +55,12 @@ pub async fn call_openai_compatible(
         ],
     };
 
-    let resp: OpenAiChatResponse = state
+    let body = super::ai_provider::settings(state).await?.reasoning_effort.apply(serde_json::to_value(body)?);
+    let resp: OpenAiChatResponse = super::ai_provider::send_text(state
         .http
         .post(url)
         .bearer_auth(&state.config.ai_api_key)
-        .json(&body)
-        .send()
+        .json(&body))
         .await?
         .error_for_status()?
         .json()
@@ -359,7 +359,7 @@ async fn handle_dm_translation(
     for part in parts {
         if part.trim().is_empty(){text.push_str(part);continue}
         anyhow::ensure!(super::ai_provider::reserve(state,&settings,None,part.len() as i64+3100).await?,"Translation limit");
-        let value=crate::routes::writing::local_translation(&source,target,part).await?;
+        let value=crate::routes::writing::local_translation(if task {settings.reasoning_effort} else {settings.interactive_effort},&source,target,part).await?;
         anyhow::ensure!(super::public_locales::faithful(part,&value,target),"Translation quality");
         text.push_str(value.trim());
         text.push_str(&part[part.trim_end().len()..]);

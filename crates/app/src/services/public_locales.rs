@@ -198,6 +198,7 @@ pub async fn translate(state: &AppState, job_id: Uuid, payload: &Value) -> anyho
     // Per-page de-duplication, one bulk lookup and one upsert per successful batch.
     // User-authored fragments never seed translations of trusted documentation.
     let scope=if job.host {"docs"} else if job.path.contains('#') || job.path.starts_with("/forum/") || job.path.starts_with("/exchange/") {"community"} else {"catalog"};
+    let provider = if scope=="community" {provider.interactive()} else {provider};
     let namespace=format!("v1:{scope}:{source}");
     let mut seen=std::collections::HashSet::new();
     let unique:Vec<&str>=items.iter().map(|s|s.trim()).filter(|s|!s.is_empty() && seen.insert(*s)).collect();
@@ -224,7 +225,7 @@ pub async fn translate(state: &AppState, job_id: Uuid, payload: &Value) -> anyho
             size as i64+provider.settings.output_reserve()+300).await?,"Daily translation limit reached");
         step+=1;
         let text=if attempt==1 && provider.external.is_none() && provider.settings.model=="easypro" && crate::routes::writing::local_available(){
-            crate::routes::writing::local_batch(&system,&input,provider.settings.output_tokens.try_into()?).await?
+            crate::routes::writing::local_batch(provider.settings.reasoning_effort,&system,&input,provider.settings.output_tokens.try_into()?).await?
         }else{
             provider.complete(&format!("{job_id}:locale:{attempt}:{step}:{end}"),&system,&input).await?
         };
