@@ -121,6 +121,8 @@ pub struct SiteLayout {
     #[serde(skip)]
     pub catalog_menu: Vec<CatalogMenuEntry>,
     #[serde(skip)]
+    pub catalog_summaries: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    #[serde(skip)]
     pub catalog_translations: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     #[serde(skip)]
     pub menu_translations: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
@@ -149,6 +151,7 @@ impl Default for SiteLayout {
             card_video: Default::default(),
             catalog_sections: Vec::new(),
             catalog_menu: Vec::new(),
+            catalog_summaries: Default::default(),
             catalog_translations: Default::default(),
             menu_translations: Default::default(),
             menu: MENU

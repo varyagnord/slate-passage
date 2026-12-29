@@ -165,8 +165,15 @@ async fn load_layout(state: &AppState) -> Result<Settings, AppError> {
     let nav_fut = super::categories::navigation(state);
     let nav_menu_fut = super::categories::navigation_menu(state);
     let catalog_tr_fut = async {
-        sqlx::query_as::<_, (String, String, String)>(
-            "SELECT lang,substr(path,10),title FROM public_locale_ready WHERE NOT on_docs AND path LIKE '/catalog/%'",
+        sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT x.lang,c.slug,coalesce(t.title,x.label),coalesce(t.summary,'')
+               FROM categories c CROSS JOIN LATERAL jsonb_each_text(c.translations) AS x(lang,label)
+               LEFT JOIN public_locale_ready t ON NOT t.on_docs AND t.path='/catalog/'||c.slug AND t.lang=x.lang
+              WHERE c.published
+              UNION ALL
+             SELECT t.lang,c.slug,t.title,coalesce(t.summary,'')
+               FROM public_locale_ready t JOIN categories c ON t.path='/catalog/'||c.slug
+              WHERE NOT t.on_docs AND c.published AND NOT coalesce(c.translations ? t.lang,false)",
         )
         .fetch_all(&state.db)
         .await
@@ -211,7 +218,8 @@ async fn load_layout(state: &AppState) -> Result<Settings, AppError> {
     layout.catalog_sections = sections;
     layout.catalog_menu = catalog_menu;
     if !layout.catalog_sections.is_empty() {
-        for (lang, slug, label) in catalog_translations {
+        for (lang, slug, label, summary) in catalog_translations {
+            layout.catalog_summaries.entry(lang.clone()).or_default().insert(slug.clone(), summary);
             layout.catalog_translations.entry(lang).or_default().insert(slug, label);
         }
     }

@@ -245,7 +245,9 @@ pub mod filters {
             return Ok(layout.catalog_menu);
         }
         let translations = layout.catalog_translations.get(lang);
+        let summaries = layout.catalog_summaries.get(lang);
         Ok(layout.catalog_menu.into_iter().map(|mut entry| {
+            entry.description = summaries.and_then(|items| items.get(&entry.slug)).cloned().unwrap_or_default();
             if let Some(label) = translations.and_then(|items| items.get(&entry.slug)) {
                 entry.title = label.clone();
             }

@@ -454,6 +454,10 @@ pub(crate) fn faithful(source:&str,target:&str,lang:&str)->bool{
         "en" => Some(','),
         _ => None,
     };
+    // No target locale uses Han script. Preserve product names already in the original.
+    if target.chars().any(|c| ('㐀'..='鿿').contains(&c) && !source.contains(c)) {
+        return false;
+    }
     let original = figures(source,None);
     source.trim().is_empty()==target.trim().is_empty()
         && (original == figures(target,None) || grouping.is_some() && original == figures(target,grouping))
@@ -462,6 +466,7 @@ pub(crate) fn faithful(source:&str,target:&str,lang:&str)->bool{
 
 #[test]
 fn translation_keeps_figures_and_links(){
+    assert!(!faithful("Оплата", "支付", "ro"));
     assert!(faithful("2 490 рублей", "2.490 Rubel", "de"));
     assert!(faithful("0,75 кг", "0.75 kg", "en"));
     assert!(!faithful("0,125 кг", "0125 kg", "en"));
