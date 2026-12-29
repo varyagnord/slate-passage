@@ -890,6 +890,9 @@ pub struct CommunityMessage {
 #[derive(Template)]
 #[template(path = "admin_chat.html")]
 pub struct AdminChatTemplate {
+    pub attempts:i32,
+    pub scores: Vec<(String,i64)>,
+    pub articles: Vec<(String,String,String,String,String,String)>,
     pub policy: GuardianPolicy,
     pub review: Vec<(String,String,String,String,String,String)>,
     pub limits: Vec<(String,String,String,String)>,
@@ -2632,6 +2635,21 @@ pub struct SellerLabTemplate {
 #[derive(Clone,serde::Serialize,serde::Deserialize)]
 #[serde(default)]
 pub struct GuardianPolicy {
+    pub use_knowledge: bool,
+    pub reputation: bool,
+    pub score_days: i32,
+    pub vote_points: i32,
+    pub solution_points: i32,
+    pub violation_points: i32,
+    pub trusted_points: i32,
+    pub articles: bool,
+    pub article_days: i32,
+    pub article_people: i32,
+    pub article_wait: i32,
+    pub article_daily: i32,
+    pub article_tokens: i32,
+    pub article_prompt: String,
+
     pub model: String,
     pub review_prompt: String,
     pub guide: String,
@@ -2674,6 +2692,21 @@ pub struct GuardianPolicy {
 impl Default for GuardianPolicy {
     fn default() -> Self {
         Self {
+            use_knowledge: true,
+            reputation: true,
+            score_days: 180,
+            vote_points: 1,
+            solution_points: 5,
+            violation_points: 3,
+            trusted_points: 20,
+            articles: true,
+            article_days: 7,
+            article_people: 2,
+            article_wait: 60,
+            article_daily: 2,
+            article_tokens: 1500,
+            article_prompt: "Объясни владельцу магазина признаки проблемы, причину, проверенные шаги решения и способ проверить результат. Используй заголовки Markdown и нумерованные шаги. Указывай версию только из обсуждения.".into(),
+
             model: "".into(),
             review_prompt: "Проверяй оскорбления, навязчивую рекламу, увод заказов, мошенничество и опасные советы. Не путай обсуждение настроек с попыткой обменяться контактами.".into(),
             guide: "Сначала уточни версию OpenCart, PHP и текст ошибки, если данных недостаточно. Рекомендуй только подходящие по версии модули из списка. Используй приведённые выдержки из документации. Если нужна работа специалиста, предложи Биржу.".into(),

@@ -18,7 +18,18 @@
 {% for (key,name,until,reason) in limits %}<form action="/admin/chat/guard" method="post"><strong>{{ name }}</strong> · {{ reason }} · до {{ until }} МСК <input type="hidden" name="target" value="{{ key }}"><label>Минут от текущего момента<input type="number" name="minutes" value="15" min="1" max="{% if key.starts_with("net-") %}15{% else %}10080{% endif %}" class="field-input"></label><button name="op" value="duration" class="btn">Изменить срок</button> <button class="admin-link" name="op" formnovalidate value="lift">Снять ограничение</button></form>{% endfor %}
 {% for (id,name,text) in appeals %}<form method="post" action="/admin/chat/guard"><strong>{{ name }}</strong> · {{ text }} <input type="hidden" name="id" value="{{ id }}"><button class="admin-link" name="op" value="resolve">Закрыть обращение</button></form>{% endfor %}
 <details><summary>Журнал решений</summary>{% for (at,name,reason) in log %}<p class="py-2 border-b">{{ at }} · {{ name }} · {{ reason }}</p>{% endfor %}</details></section>
-<section id="keeper" class="surface mt-4"><details><summary class="font-bold">Хранитель Мира OpenCart · правила и настройки</summary>
+<section id="keeper" class="surface mt-4">
+{% if is_owner %}
+<h2 class="text-xl font-bold">База знаний</h2>
+<p class="text-sm py-2">{% if policy.articles %}Автосбор включён. Ответить должны минимум {{ policy.article_people }} разных участников.{% else %}Автосбор выключен. Выбирайте обсуждения в чате вручную.{% endif %} Сегодня использовано {{ attempts }} из {{ policy.article_daily }} попыток. {% if attempts >= policy.article_daily %}Очередь продолжит работу после полуночи по Москве.{% endif %} Статьи выходят только после вашей проверки.</p>
+{% if articles.is_empty() %}<p class="py-3">Пока нет материалов. В чате выберите «Подготовить статью» у вопроса с решением.</p>{% endif %}
+{% for (root,question,state,draft,note,title) in articles %}
+<article class="border-t py-3 wrap-anywhere"><strong>{% if !title.is_empty() %}{{ title }}{% else %}{{ question }}{% endif %}</strong>
+{% if state=="published" %}<p>Опубликовано в блоге</p>{% else if !draft.is_empty() %}<p>{{ question }}</p><a class="admin-link inline-flex items-center min-h-11" href="/admin/blog?draft={{ draft }}">Открыть в редакторе →</a>
+{% else if state=="queued" %}<p>В очереди · проверяем каждую минуту</p>{% else if state=="running" %}<p>Хранитель готовит статью</p>
+{% else %}<form method="post" action="/admin/chat/guard"><input type="hidden" name="id" value="{{ root }}"><button class="btn" name="op" value="article">Повторить</button></form>{% endif %}<p class="text-sm">{{ note }}</p></article>
+{% endfor %}{% endif %}
+<details><summary class="font-bold">Хранитель Мира OpenCart · правила и настройки</summary>
 <p class="py-3">Телефоны и секреты блокируются до публикации. Спорные сообщения остаются на проверке, если ИИ недоступен. Время указано по Москве.</p>
 {% if is_owner %}<form method="post" action="/admin/chat/policy" class="space-y-4"><div class="grid gap-4 md:grid-cols-2"><label class="grid gap-1 text-sm">Проверять спорные сообщения через EasyTokens<select class="field-input" name="ai"><option value="true" {% if policy.ai %}selected{% endif %}>Да</option><option value="false" {% if !policy.ai %}selected{% endif %}>Нет</option></select></label>
 <label class="grid gap-1 text-sm">Отвечать на упоминания @Хранитель<select class="field-input" name="mentions"><option value="true" {% if policy.mentions %}selected{% endif %}>Да</option><option value="false" {% if !policy.mentions %}selected{% endif %}>Нет</option></select></label>
@@ -57,8 +68,27 @@
 <label class="grid gap-1 text-sm">Ограничение за повторные нарушения, минут · увод заказов<input type="number" class="field-input" required min="1" max="10080" name="poach" value="{{ policy.poach }}"></label>
 <label class="grid gap-1 text-sm">Ограничение за повторные нарушения, минут · опасные советы<input type="number" class="field-input" required min="1" max="10080" name="danger" value="{{ policy.danger }}"></label>
 <label class="grid gap-1 text-sm">Ограничение за повторные нарушения, минут · обход фильтра<input type="number" class="field-input" required min="1" max="10080" name="bypass" value="{{ policy.bypass }}"></label>
+<h3 class="font-bold col-span-full mt-4">Репутация участников</h3>
+<label class="grid gap-1 text-sm">Учитывать репутацию<select class="field-input" name="reputation"><option value="true" {% if policy.reputation %}selected{% endif %}>Да</option><option value="false" {% if !policy.reputation %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Сколько дней учитывать<input type="number" class="field-input" required min="1" max="3650" name="score_days" value="{{ policy.score_days }}"></label>
+<label class="grid gap-1 text-sm">Поддержка участника<input type="number" class="field-input" required min="1" max="20" name="vote_points" value="{{ policy.vote_points }}"></label>
+<label class="grid gap-1 text-sm">Решение по оценке модератора<input type="number" class="field-input" required min="1" max="100" name="solution_points" value="{{ policy.solution_points }}"></label>
+<label class="grid gap-1 text-sm">Вычитать за подтверждённое нарушение<input type="number" class="field-input" required min="1" max="100" name="violation_points" value="{{ policy.violation_points }}"></label>
+<label class="grid gap-1 text-sm">Порог статуса «Помощник»<input type="number" class="field-input" required min="1" max="10000" name="trusted_points" value="{{ policy.trusted_points }}"></label>
+<h3 class="font-bold col-span-full mt-4">Статьи из обсуждений</h3>
+<label class="grid gap-1 text-sm">Использовать опубликованные статьи в ответах<select class="field-input" name="use_knowledge"><option value="true" {% if policy.use_knowledge %}selected{% endif %}>Да</option><option value="false" {% if !policy.use_knowledge %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Автоматически готовить статьи<select class="field-input" name="articles"><option value="true" {% if policy.articles %}selected{% endif %}>Да</option><option value="false" {% if !policy.articles %}selected{% endif %}>Нет</option></select></label>
+<label class="grid gap-1 text-sm">Искать обсуждения за последние дни<input type="number" class="field-input" required min="1" max="90" name="article_days" value="{{ policy.article_days }}"></label>
+<label class="grid gap-1 text-sm">Сколько разных участников должны ответить<input type="number" class="field-input" required min="1" max="20" name="article_people" value="{{ policy.article_people }}"></label>
+<label class="grid gap-1 text-sm">Пауза после ответа, минут<input type="number" class="field-input" required min="1" max="1440" name="article_wait" value="{{ policy.article_wait }}"></label>
+<label class="grid gap-1 text-sm">Запросов статей в сутки, включая повторы<input type="number" class="field-input" required min="1" max="30" name="article_daily" value="{{ policy.article_daily }}"></label>
+<label class="grid gap-1 text-sm">Токенов на статью<input type="number" class="field-input" required min="500" max="4096" name="article_tokens" value="{{ policy.article_tokens }}"></label>
+<label class="grid gap-1 text-sm">Правила подготовки статьи<textarea class="field-input" name="article_prompt" rows="5" maxlength="1600">{{ policy.article_prompt }}</textarea></label>
 </div><button class="primary-button">Сохранить правила</button></form>{% endif %}
 <form action="/admin/chat/guard" method="post" class="mt-4"><label>Проверить текст без публикации<input class="field-input" name="text" maxlength="600" required></label><button name="op" value="test" class="btn">Проверить правила</button></form></details>
+{% if policy.reputation %}<details class="py-3"><summary>Репутация активных участников</summary>
+<p>За {{ policy.score_days }} дн. Один подтверждённый аккаунт может поддержать автора раз в день. Свои реакции и жалобы не учитываются. Модератор может изменить оценку сообщения.</p>
+{% for (name,score) in scores %}<p class="border-t py-2">{{ name }} · {{ score }}{% if *score >= policy.trusted_points as i64 %} · Помощник{% endif %}</p>{% endfor %}</details>{% endif %}
 <p>ИИ за сутки · запросов {{ usage.0 }} · подтверждено токенов {{ usage.1 }} · резерв без отчёта {{ usage.2 }}</p><details><summary>Еженедельная подборка для базы знаний</summary>{% for (day,text) in weekly %}<p class="font-bold">{{ day }}</p><pre class="whitespace-pre-wrap">{{ text }}</pre>{% endfor %}</details><details class="mt-4"><summary>Обсуждения за семь дней</summary>{% for (name,body,n) in digest %}<p class="py-2">{{ name }} · {{ body }} · откликов {{ n }}</p>{% endfor %}</details></section>
 <div id="settings"></div>
 
@@ -108,7 +138,8 @@
         <p class="mt-1 wrap-anywhere whitespace-pre-wrap text-sm">{{ m.body }}</p>
       </div>
       <details><summary>Ответить</summary><form method="post" action="/admin/chat/guard"><input type="hidden" name="id" value="{{ m.id }}"><textarea class="field-input" name="text" maxlength="600" required aria-label="Ответ в чате"></textarea><button class="btn" name="op" value="reply">Опубликовать ответ</button></form></details>
-      <details><summary>Модерация</summary><form method="post" class="flex flex-wrap gap-3 items-center" action="/admin/chat/guard"><input type="hidden" name="id" value="{{ m.id }}"><label>Минут<input type="number" min="1" max="10080" name="minutes" class="field-input" value="15" list="chat-durations"></label><button class="admin-link" name="op" value="history" formtarget="_blank">История участника ↗</button><button name="op" value="warn" class="admin-link">Предупредить</button><button name="op" value="mute" class="admin-link">Ограничить</button>{% if is_owner && policy.ip %}<button name="op" value="network" class="admin-link">Гостевая сеть · до 15 мин</button>{% endif %}</form></details>
+      {% if is_owner %}<form method="post" action="/admin/chat/guard"><input type="hidden" name="id" value="{{ m.id }}"><button name="op" value="article" class="admin-link min-h-11">Подготовить статью</button></form>{% endif %}
+      <details><summary>Модерация</summary><form method="post" class="flex flex-wrap gap-3 items-center" action="/admin/chat/guard"><input type="hidden" name="id" value="{{ m.id }}">{% if policy.reputation %}<button class="btn" name="op" value="solution">Полезное решение +{{ policy.solution_points }}</button><button class="btn" name="op" value="violation">Нарушение −{{ policy.violation_points }}</button><button class="admin-link" name="op" value="unrate">Отменить оценку</button>{% endif %}<label>Минут<input type="number" min="1" max="10080" name="minutes" class="field-input" value="15" list="chat-durations"></label><button class="admin-link" name="op" value="history" formtarget="_blank">История участника ↗</button><button name="op" value="warn" class="admin-link">Предупредить</button><button name="op" value="mute" class="admin-link">Ограничить</button>{% if is_owner && policy.ip %}<button name="op" value="network" class="admin-link">Гостевая сеть · до 15 мин</button>{% endif %}</form></details>
       <form method="post" action="/admin/chat/{{ m.id }}/hide"
             hx-post="/admin/chat/{{ m.id }}/hide"
             hx-target="closest li"

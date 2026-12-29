@@ -560,8 +560,12 @@ pub async fn admin_chat(
     Extension(actor): Extension<AdminSession>,
 ) -> Result<impl IntoResponse, AppError> {
     let settings = read_settings(&state).await?;
+    let policy=super::guardian::policy(&state).await?;
     Ok(HtmlTemplate(AdminChatTemplate {
-        policy:super::guardian::policy(&state).await?,
+        attempts:sqlx::query_scalar("SELECT attempts FROM chat_article_quota WHERE day=(now() AT TIME ZONE 'Europe/Moscow')::date").fetch_optional(&state.db).await?.unwrap_or_default(),
+        scores:if policy.reputation {sqlx::query_as("SELECT name,chat_score(member,$1,$2,$3,$4) AS score FROM (SELECT DISTINCT ON(user_id) user_id member,nickname name FROM (SELECT user_id,nickname,created_at FROM chat_public WHERE user_id IS NOT NULL AND NOT is_deleted AND archive_id IS NULL ORDER BY created_at DESC LIMIT 200) recent ORDER BY user_id,created_at DESC) people ORDER BY score DESC,name LIMIT 50").bind(policy.score_days).bind(policy.vote_points).bind(policy.solution_points).bind(policy.violation_points).fetch_all(&state.db).await?}else{vec![]},
+        articles:if actor.user_id==super::admin_access::OWNER{sqlx::query_as("SELECT a.root::text,left(m.body,120),CASE WHEN d.status='published' OR EXISTS(SELECT FROM press_published pp WHERE pp.draft_id=d.id) THEN 'published' ELSE a.state END,coalesce(d.id::text,''),a.note,coalesce(d.content->>'title','') FROM chat_articles a JOIN homepage_chat_messages m ON m.id=a.root LEFT JOIN ai_blog_drafts d ON d.id=a.draft AND d.author_id=$1 WHERE NOT m.is_deleted AND m.archive_id IS NULL ORDER BY a.queued_at DESC LIMIT 30").bind(actor.user_id).fetch_all(&state.db).await?}else{vec![]},
+        policy,
         review:sqlx::query_as("SELECT m.id::text,m.nickname,m.body,r.reason,coalesce(m.attachment,''),r.kind FROM chat_review r JOIN chat_public m ON m.id=r.msg WHERE kind NOT IN ('ask','suggest') ORDER BY (SELECT count(*) FROM chat_feedback WHERE msg=m.id AND kind='report') DESC,r.due LIMIT 50").fetch_all(&state.db).await?,
         limits:sqlx::query_as("SELECT target,coalesce(a.name,case when u.username='guest_'||u.id then chat_alias(u.id) else u.display_name end,'Гостевая сеть'),to_char(expires AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),reason FROM chat_limits l LEFT JOIN users u ON u.id=case when target not like 'net-%' then target::uuid end LEFT JOIN chat_aliases a ON a.author=u.id WHERE expires>now() ORDER BY expires LIMIT 100").fetch_all(&state.db).await?,
         appeals:sqlx::query_as("SELECT r.id::text,coalesce(a.name,case when u.username='guest_'||u.id then chat_alias(u.id) else u.display_name end),r.body FROM chat_requests r JOIN users u ON u.id=r.author LEFT JOIN chat_aliases a ON a.author=u.id ORDER BY ts LIMIT 50").fetch_all(&state.db).await?,

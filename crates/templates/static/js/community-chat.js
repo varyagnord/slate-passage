@@ -240,7 +240,7 @@
       if (prefs.newVisitor) unbound = true;
       else bindMember();
       if (prefs.notice) status.textContent = prefs.notice;
-      rules.textContent = prefs.rules || '';
+      rules.textContent = [prefs.rules,prefs.reputation].filter(Boolean).join(' · ');
       document.getElementById('chat-image-control').hidden = !prefs.images;
       alias.hidden = !prefs.guest;
       ask.hidden = !prefs.mentions;
@@ -295,7 +295,7 @@
       row.classList.add('chat-guardian');
       body.replaceChildren();
       for (const line of message.body.split('\n')) {
-        if (/^(?:\/module\/|https:\/\/docs\.miropencart\.ru\/)[\w/-]+$/.test(line)) {
+        if (/^(?:\/module\/|\/blog\/|https:\/\/docs\.miropencart\.ru\/)[\w/-]+$/.test(line)) {
           const link = document.createElement('a');
           link.href = line;
           link.textContent = line;
