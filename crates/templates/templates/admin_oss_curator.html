@@ -124,6 +124,7 @@
     </section>
     <aside>
       <h2>Настройки подбора</h2>
+      <button type="button" class="admin-link ot-open" data-topics>Темы подбора и исключения →</button>
       <p>Расписание не влияет на ручной поиск.</p>
       <form data-oss-review method="post" action="/admin/oss-curator/autopilot/settings" hx-post="/admin/oss-curator/autopilot/settings" hx-target="#oss-settings-status" hx-swap="innerHTML" hx-disable="find button">
         <input type="hidden" name="edit_sources" value="1">
@@ -291,6 +292,15 @@
       <div><button value="ok" class="primary-button">Подтвердить</button><button value="cancel" class="admin-link">Отмена</button></div>
     </form>
   </dialog>
+<dialog id="oss-topics" aria-labelledby="ot-title">
+  <header><h2 id="ot-title">Темы подбора</h2><button class="admin-link" type="button" data-close>Закрыть ×</button></header>
+  <div class="ot-body">
+    <p>Правила действуют при поиске вручную и по расписанию. Уже принятые модули останутся в каталоге.</p>
+    <div data-editor></div>
+  </div>
+  <footer><span role="status"></span><button type="button" class="btn" data-preview>Проверить правила</button><button type="button" class="primary-button" data-save>Сохранить темы</button></footer>
+</dialog>
+<script defer src="{{ "/static/js/oss-topics.js"|asset }}"></script>
 <script defer src="{{ "/static/js/oss-watch.js"|asset }}"></script>
 <script defer src="{{ "/static/js/admin-access.js"|asset }}"></script>
 {% endblock %}

@@ -20,8 +20,8 @@ use crate::{
     state::AppState,
 };
 
-const AUTOPILOT_ADVISORY_LOCK_NS: i32 = 152014992;
-const AUTOPILOT_ADVISORY_LOCK_KEY: i32 = 57;
+pub(crate) const AUTOPILOT_ADVISORY_LOCK_NS: i32 = 152014992;
+pub(crate) const AUTOPILOT_ADVISORY_LOCK_KEY: i32 = 57;
 const SCHEDULER_POLL_SECS: u64 = 900;
 
 pub const TIER_PRIORITY_ORDER: &[&str] = &[
@@ -333,6 +333,7 @@ pub fn configured(key: &str) -> bool {
 }
 pub fn source_name(key: &str) -> &'static str {
     match key {
+        "priority" => "Приоритетная тема",
         "internal_demand" => "Запросы покупателей",
         "webmaster_gsc" => "Поисковые отчёты",
         "free_suggest" => "Яндекс Подсказки",
@@ -523,6 +524,7 @@ fn summary(name: &str, rows: usize, keys: impl Iterator<Item = &'static str>) ->
     )
 }
 async fn demand(
+    engine: &super::oss_topics::Engine,
     state: &AppState,
     c: &AutopilotSettings,
     log: &mut Vec<String>,
@@ -720,6 +722,64 @@ async fn demand(
             covered_by_paid_author: covered.iter().any(|x| x == k),
         });
     }
+    let mut preferred: Vec<String> = engine
+        .policy
+        .rules
+        .iter()
+        .filter(|r| r.mode == "priority")
+        .map(|r| {
+            r.terms
+                .split([',', '\n'])
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches('*')
+                .to_lowercase()
+        })
+        .collect();
+    let revisit: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT topic FROM oss_topic_checks WHERE revisit LIMIT 40")
+            .fetch_all(&state.db)
+            .await?;
+    preferred.extend(revisit.iter().cloned());
+    preferred.sort();
+    preferred.dedup();
+    let paid: Vec<String> = if c.protect_paid_authors && !preferred.is_empty() {
+        sqlx::query_scalar("SELECT k FROM unnest($1::text[]) k WHERE EXISTS(SELECT FROM modules m WHERE status='published' AND NOT is_free AND (k=ANY(m.demand_topics) OR position(k in lower(m.title))>0))").bind(&preferred).fetch_all(&state.db).await?
+    } else {
+        vec![]
+    };
+    for k in preferred {
+        if k.is_empty()
+            || k.len() > 100
+            || !k.chars().all(|c| c.is_alphanumeric() || " -_".contains(c))
+        {
+            continue;
+        }
+        let score = if revisit.contains(&k) { i32::MAX } else { 1 };
+        if let Some(t) = topics.iter_mut().find(|t| t.phrase == k) {
+            t.source_tier = "priority".into();
+            t.demand_score = t.demand_score.max(score);
+            continue;
+        }
+        let protected =
+            paid.contains(&k) || topic(&k).is_some_and(|key| covered.iter().any(|c| c == key));
+        topics.push(DemandTopic {
+            phrase: k.clone(),
+            source_tier: "priority".into(),
+            category_hint: k,
+            target_build: String::new(),
+            demand_score: score,
+            covered_by_paid_author: protected,
+        });
+    }
+    topics.retain_mut(|t| {
+        let (skip, priority) = engine.topic(&format!("{} {}", t.phrase, category(&t.phrase)));
+        if priority {
+            t.source_tier = "priority".into();
+        }
+        !skip
+    });
     topics.sort_by_key(|t| {
         (
             TIER_PRIORITY_ORDER.iter().position(|&k| k == t.source_tier),
@@ -944,6 +1004,7 @@ async fn save_reviews(state: &AppState, notes: Vec<Value>) -> anyhow::Result<()>
 }
 
 async fn discover(
+    filter: &mut super::oss_topics::Filter,
     state: &AppState,
     c: &AutopilotSettings,
     t: &DemandTopic,
@@ -964,7 +1025,30 @@ async fn discover(
     ]))
     .await?;
     anyhow::ensure!(response["items"].is_array(), "invalid github items");
-    let items = response["items"].as_array().unwrap();
+    let mut pool = response["items"].as_array().unwrap().clone();
+    let revisit: Vec<String> = sqlx::query_scalar(
+        "SELECT url FROM oss_topic_checks WHERE revisit AND topic=$1 ORDER BY checked_at LIMIT 3",
+    )
+    .bind(&t.phrase)
+    .fetch_all(&state.db)
+    .await?;
+    for u in revisit {
+        if let Some(repo) = u
+            .strip_prefix("https://github.com/")
+            .filter(|r| super::oss_topics::repo_ok(r))
+            && let Ok(v) = bounded(github(&client, &format!("repos/{repo}"))).await
+            && v["fork"] == false
+            && v["archived"] == false
+            && v["private"] == false
+            && v["html_url"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&u))
+        {
+            pool.retain(|p| p["id"] != v["id"]);
+            pool.insert(0, v);
+        }
+    }
+    let items = &pool;
     let urls = items
         .iter()
         .filter_map(|x| x["html_url"].as_str())
@@ -978,6 +1062,9 @@ async fn discover(
     let mut reasons = [0; 6];
     let mut ids = Vec::new();
     let mut scanned = 0;
+    let mut inspected = 0;
+    let mut quick = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for x in items {
         if ids.len() as i64 >= left {
             break;
@@ -986,7 +1073,7 @@ async fn discover(
             log.push("GitHub · Истекло время проверки, часть проектов пропущена".into());
             break;
         }
-        if scanned >= 8 {
+        if inspected >= 8 {
             break;
         }
         let Some(url) = x["html_url"].as_str() else {
@@ -1017,8 +1104,22 @@ async fn discover(
             reasons[1] += 1;
             continue;
         }
+        if !seen.insert(canonical.clone()) {
+            continue;
+        }
         scanned += 1;
         let note = |reason: &str| json!({"url":canonical,"title":repo,"license":license,"topic":t.phrase,"summary":x["description"].as_str().unwrap_or("").chars().take(400).collect::<String>(),"reason":reason,"revision":revision});
+        let meta = super::oss_topics::metadata(x, repo);
+        let d = filter.engine.decide(repo, &meta, false);
+        if d.0 == "deny" {
+            *filter
+                .counts
+                .entry(format!("Фильтр · исключено {}", d.1))
+                .or_default() += 1;
+            quick.push(json!({"url":canonical,"rule":d.1,"reason":d.2,"meta":meta}));
+            notes.push(note(""));
+            continue;
+        }
         if !super::oss_curator::ALLOWED_SPDX_LICENSES.contains(&license) {
             notes.push(note(if matches!(license, "" | "NOASSERTION") {
                 "Лицензию не удалось определить"
@@ -1028,6 +1129,7 @@ async fn discover(
             reasons[0] += 1;
             continue;
         }
+        inspected += 1;
         let commits =
             match bounded(github(&client, &format!("repos/{repo}/commits?per_page=1"))).await {
                 Ok(v) => v,
@@ -1130,15 +1232,40 @@ async fn discover(
             reasons[5] += 1;
             continue;
         }
+        match filter
+            .check(state, &client, x, repo, &canonical, &t.phrase, sha, &paths)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                notes.push(note(""));
+                continue;
+            }
+            Err(err) if err.downcast_ref::<sqlx::Error>().is_some() => return Err(err),
+            Err(_) => {
+                log.push("Не удалось прочитать документацию. Проверим проект позже".into());
+                continue;
+            }
+        }
         let id:Option<Uuid>=sqlx::query_scalar("INSERT INTO oss_autopilot_drafts(upstream_repo_url,upstream_author,upstream_commit_sha,spdx_license,license_file_present,notice_file_present,title,summary,description_ru,quality_score,demand_topic,demand_source_tier,scheduled)
-        SELECT $1,$2,$3,$4,true,$5,$6,$7,'Требуются проверка архива и испытание на RED',$8,$9,$10,$11 WHERE EXISTS(SELECT FROM oss_autopilot_settings WHERE id=1 AND (enabled OR NOT $11)) AND NOT EXISTS(SELECT FROM oss_repo_blocklist WHERE lower(upstream_repo_url)=lower($1)) ON CONFLICT DO NOTHING RETURNING id")
-        .bind(url).bind(repo.split('/').next().unwrap_or("")).bind(sha).bind(license).bind(notice).bind(repo).bind(x["description"].as_str().unwrap_or("")).bind(score).bind(&t.phrase).bind(&t.source_tier).bind(scheduled).fetch_optional(&state.db).await?;
+        SELECT $1,$2,$3,$4,true,$5,$6,$7,'Требуются проверка архива и испытание на RED',$8,$9,$10,$11 WHERE EXISTS(SELECT FROM oss_topic_policy WHERE version=$12 FOR SHARE) AND EXISTS(SELECT FROM oss_autopilot_settings WHERE id=1 AND (enabled OR NOT $11)) AND NOT EXISTS(SELECT FROM oss_repo_blocklist WHERE lower(upstream_repo_url)=lower($1)) ON CONFLICT DO NOTHING RETURNING id")
+        .bind(url).bind(repo.split('/').next().unwrap_or("")).bind(sha).bind(license).bind(notice).bind(repo).bind(x["description"].as_str().unwrap_or("")).bind(score).bind(&t.phrase).bind(&t.source_tier).bind(scheduled).bind(filter.version).fetch_optional(&state.db).await?;
         if let Some(id) = id {
             notes.push(note(""));
+            sqlx::query("UPDATE oss_topic_checks SET revisit=false WHERE url=$1 AND revisit")
+                .bind(&canonical)
+                .execute(&state.db)
+                .await?;
             ids.push(id);
         } else {
             reasons[1] += 1;
         }
+    }
+    if !quick.is_empty() {
+        sqlx::query("INSERT INTO oss_topic_checks AS c(url,version,fingerprint,verdict,rule,reason,evidence,topic)
+        SELECT url,$1,'metadata','deny',rule,reason,meta,$2 FROM jsonb_to_recordset($3) AS x(url text,rule text,reason text,meta text)
+        ON CONFLICT(url) DO UPDATE SET version=$1,fingerprint='metadata',verdict='deny',rule=excluded.rule,reason=excluded.reason,evidence=excluded.evidence,topic=$2,checked_at=now(),revisit=false
+        WHERE c.version<$1 OR c.evidence<>excluded.evidence OR c.revisit OR c.fingerprint<>'metadata'").bind(filter.version).bind(&t.phrase).bind(json!(quick)).execute(&state.db).await?;
     }
     save_reviews(state, notes).await?;
     log.push(format!(
@@ -1197,30 +1324,52 @@ async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
     } else {
         "Запуск · вручную".to_owned()
     }];
-    let mut topics =
-        match tokio::time::timeout(Duration::from_secs(15), demand(state, &c, &mut log)).await {
-            Ok(result) => result?,
-            Err(_) => {
-                log.push("Источники · Истекло время ожидания. Повторите запуск.".into());
-                vec![]
-            }
-        };
+    let (version, engine) = super::oss_topics::load(state).await?;
+    let mut filter = super::oss_topics::Filter {
+        version,
+        engine: engine.clone(),
+        counts: Default::default(),
+    };
+    let mut topics = match tokio::time::timeout(
+        Duration::from_secs(15),
+        demand(&engine, state, &c, &mut log),
+    )
+    .await
+    {
+        Ok(result) => result?,
+        Err(_) => {
+            log.push("Источники · Истекло время ожидания. Повторите запуск.".into());
+            vec![]
+        }
+    };
     let mut name = String::new();
     let mut tier = None;
     let mut ids = Vec::new();
     let mut scanned = 0;
     for _ in 0..3 {
-        let Some(t) = select_next_topic(&topics, &c, false) else {
+        let Some(t) = topics
+            .iter()
+            .filter(|t| {
+                t.source_tier == "priority"
+                    && (!c.protect_paid_authors || !t.covered_by_paid_author)
+            })
+            .max_by_key(|t| t.demand_score)
+            .or_else(|| select_next_topic(&topics, &c, false))
+        else {
             break;
         };
         name = t.phrase.clone();
         tier = Some(t.source_tier.clone());
         log.push(format!(
             "Тема · {} — {}",
-            category(&name),
+            if t.source_tier == "priority" {
+                &name
+            } else {
+                category(&name)
+            },
             source_name(&t.source_tier)
         ));
-        match discover(state, &c, t, left, scheduled, start, &mut log).await {
+        match discover(&mut filter, state, &c, t, left, scheduled, start, &mut log).await {
             Ok((created, n)) => {
                 ids = created;
                 scanned += n;
@@ -1238,6 +1387,9 @@ async fn cycle(state: &AppState, scheduled: bool) -> anyhow::Result<String> {
             break;
         }
         topics.retain(|t| t.phrase != name);
+    }
+    for (k, n) in filter.counts {
+        log.push(format!("{k} · {n}"));
     }
     let outcome = if !ids.is_empty() {
         "draft_ready"
@@ -1266,6 +1418,9 @@ pub async fn run_scheduler(state: AppState) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
+        if super::oss_topics::retry(&state).await.is_err() {
+            tracing::warn!("OSS topic retry pending");
+        }
         super::oss_card::fill(&state).await;
         let _ = tokio::time::timeout(Duration::from_secs(45), translate_reviews(&state)).await;
         if cycle(&state, true).await.is_err() {

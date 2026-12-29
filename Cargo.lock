@@ -2349,6 +2349,7 @@ name = "miropencart-app"
 version = "1.0.0"
 dependencies = [
  "aes-gcm",
+ "aho-corasick",
  "ammonia",
  "anyhow",
  "argon2",

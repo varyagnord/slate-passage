@@ -184,10 +184,14 @@ pub async fn admin_index(
         ("github_gap","Если других тем нет, ищем их в свежих репозиториях. Это оценка предложения, а не спроса."),
         ("wordstat_api","Уточняет частоту для трёх тем. Возможна плата по тарифу Яндекса.")
     ].into_iter().map(|(k,text)|(k.into(),source_name(k).into(),ap_settings.enabled_tiers.iter().any(|t|t==k),text.into())).collect();
-    let (auto_docs,copy_prompt):(bool,String)=sqlx::query_as("SELECT auto_docs,copy_prompt FROM oss_autopilot_settings WHERE id=1").fetch_one(&state.db).await?;
+    let (auto_docs, copy_prompt): (bool, String) =
+        sqlx::query_as("SELECT auto_docs,copy_prompt FROM oss_autopilot_settings WHERE id=1")
+            .fetch_one(&state.db)
+            .await?;
     Ok(HtmlTemplate(AdminOssCuratorTemplate {
-        auto_docs,copy_prompt:crate::services::oss_card::copy_prompt(&copy_prompt).to_owned(),
-        default_copy_prompt:crate::services::oss_card::DEFAULT_COPY_PROMPT,
+        auto_docs,
+        copy_prompt: crate::services::oss_card::copy_prompt(&copy_prompt).to_owned(),
+        default_copy_prompt: crate::services::oss_card::DEFAULT_COPY_PROMPT,
         lang: "ru".to_owned(),
         curated_modules,
         claims,
@@ -317,10 +321,13 @@ async fn load_report(state: &AppState, notice: String) -> Result<OssReportTempla
                 status,
                 created_at,
                 summary,
-                ru, ready, prepared,
+                ru,
+                ready,
+                prepared,
             )| {
                 AdminOssAutopilotDraftRow {
-                    ready, prepared,
+                    ready,
+                    prepared,
                     brief: brief(&title, &demand_topic, &ru, &summary),
                     id: id.to_string(),
                     title,
@@ -544,8 +551,16 @@ async fn attach(
     }
     let screens = screens.min(32767) as i16;
     if let Some(id) = draft {
-        let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM oss_cards WHERE draft_id=$1 AND module_id=$2)").bind(id).bind(mid).fetch_one(&mut *tx).await?;
-        if !linked {return Err(AppError::BadRequest("Проверьте карточку модуля.".into()));}
+        let linked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM oss_cards WHERE draft_id=$1 AND module_id=$2)",
+        )
+        .bind(id)
+        .bind(mid)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !linked {
+            return Err(AppError::BadRequest("Проверьте карточку модуля.".into()));
+        }
         let total = score + if screens >= 2 { 50 } else { 45 };
         if sqlx::query("UPDATE oss_autopilot_drafts SET published_module_id=$2,status='published',red_lab_passed=true,red_lab_screenshots_count=$3,quality_score=$4,updated_at=now() WHERE id=$1 AND $4>=(SELECT min_quality_score FROM oss_autopilot_settings WHERE id=1)").bind(id).bind(mid).bind(screens).bind(total).execute(&mut *tx).await?.rows_affected()!=1{return Err(AppError::BadRequest("Недостаточная оценка релиза.".into()));}
     }
@@ -785,10 +800,18 @@ pub async fn admin_save_autopilot_settings(
 ) -> Result<Response, AppError> {
     super::auth::require_same_origin(&state, &headers)?;
     super::admin_access::owner(actor)?;
-    let normalized=form.copy_prompt.as_deref().map(|s|s.replace("\r\n","\n"));
-    let copy_prompt=normalized.as_deref().map(str::trim);
-    if copy_prompt==Some("") {return Err(AppError::BadRequest("Введите задание или верните исходный текст.".into()));}
-    if copy_prompt.is_some_and(|s| s.chars().count()>2000 || s.contains('\0')) {return Err(AppError::BadRequest("Сократите инструкцию до 2000 символов.".into()));}
+    let normalized = form.copy_prompt.as_deref().map(|s| s.replace("\r\n", "\n"));
+    let copy_prompt = normalized.as_deref().map(str::trim);
+    if copy_prompt == Some("") {
+        return Err(AppError::BadRequest(
+            "Введите задание или верните исходный текст.".into(),
+        ));
+    }
+    if copy_prompt.is_some_and(|s| s.chars().count() > 2000 || s.contains('\0')) {
+        return Err(AppError::BadRequest(
+            "Сократите инструкцию до 2000 символов.".into(),
+        ));
+    }
     let tiers = form.edit_sources.map(|_| {
         [
             ("internal_demand", form.internal_demand),
@@ -877,6 +900,10 @@ pub async fn admin_run_autopilot_now(
 
 #[derive(Deserialize)]
 pub struct RejectForm {
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    subject: String,
     reason: String,
     #[serde(default)]
     comment: String,
@@ -926,6 +953,47 @@ pub async fn admin_reject_autopilot_draft(
     .await?;
 
     if let Some((_, url)) = rejected {
+        if !matches!(form.scope.as_str(), "" | "repo") {
+            use crate::services::oss_topics::{Engine, Policy, Rule};
+            let (v, sqlx::types::Json(mut p)): (i64, sqlx::types::Json<Policy>) =
+                sqlx::query_as("SELECT version,config FROM oss_topic_policy")
+                    .fetch_one(&mut *tx)
+                    .await?;
+            let author = url
+                .strip_prefix("https://github.com/")
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("");
+            let term = form.subject.trim();
+            let (name, mode, terms) = match form.scope.as_str() {
+                "owner" if !author.is_empty() => (format!("@{author}"), "owner", author),
+                "system" if !term.is_empty() => (format!("Система · {term}"), "strict", term),
+                "topic" if !term.is_empty() => (term.to_string(), "strict", term),
+                _ => {
+                    return Err(AppError::BadRequest(
+                        "Укажите тему или название системы.".into(),
+                    ));
+                }
+            };
+            if let Some(r) = p
+                .rules
+                .iter_mut()
+                .find(|r| r.name.eq_ignore_ascii_case(&name))
+            {
+                r.mode = mode.into()
+            } else {
+                p.rules.push(Rule {
+                    name,
+                    mode: mode.into(),
+                    terms: terms.into(),
+                    hints: String::new(),
+                });
+            }
+            let checked = Engine::new(p)
+                .map_err(|_| AppError::BadRequest("Проверьте новое правило.".into()))?;
+            super::oss_topics::save(&mut tx, v, checked.policy).await?;
+        }
         sqlx::query(
             "INSERT INTO oss_repo_blocklist (upstream_repo_url, reason,blocked_by_admin_id)
              VALUES ($1,$2,$3)

@@ -22,6 +22,17 @@
       <option value="license">Вопросы к лицензии</option>
       <option value="other">Другая причина…</option>
     </select>
+    <details class="topic-scope">
+      <summary>Больше не предлагать похожие</summary>
+      <label>Что исключить<select class="field-input" name="scope">
+        <option value="repo">Только этот модуль</option>
+        <option value="owner">Все проекты {{ draft.upstream_author }}</option>
+        <option value="system">Платёжную систему</option>
+        <option value="topic">Тему целиком</option>
+      </select></label>
+      <label>Для системы или темы<input class="field-input" maxlength="120" name="subject" placeholder="Например, Binance Pay"></label>
+      <small>При отклонении сохраним строгое правило. Управлять им можно в «Темах подбора».</small>
+    </details>
     <input type="hidden" name="replace" value="">
     <input name="comment" maxlength="180" aria-label="Пояснение" placeholder="Укажите причину" class="field-input" hidden>
     <button type="submit" class="btn" data-replace>Отклонить и найти другой</button>
@@ -31,6 +42,7 @@
 {% endfor %}
 <details class="oss-fold">
   <summary>Отклонённые модули</summary>
+  <button type="button" class="admin-link" data-topic-history>Все причины и фильтр по темам →</button>
   <div id="oss-excluded">{{ excluded|safe }}</div>
 </details>
 {% if !autopilot_runs.is_empty() %}

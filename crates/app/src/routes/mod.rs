@@ -414,6 +414,7 @@ pub fn main_router(state: AppState) -> Router {
             .layer(DefaultBodyLimit::max(crate::services::sber_identity::MAX_UPLOAD + 16_384)))
         .route("/admin/oss-curator", get(oss_curator::admin_index))
         .route("/admin/oss-curator/watch", get(oss_watch::desk).post(oss_watch::change).layer(DefaultBodyLimit::max(16384)))
+        .route("/admin/oss-curator/topics", get(oss_topics::get).post(oss_topics::change).layer(DefaultBodyLimit::max(65536)))
         .route("/admin/oss-curator/stream", get(oss_curator::admin_stream))
         .route("/admin/oss-curator/check", post(oss_curator::admin_check_candidate).layer(DefaultBodyLimit::max(32_768)))
         .route("/admin/oss-curator/publish", post(oss_curator::admin_publish_candidate).layer(DefaultBodyLimit::max(32_768)))
@@ -852,6 +853,7 @@ pub mod newsroom;
 pub mod newsletter;
 pub mod maturity_v40;
 pub mod oss_curator;
+mod oss_topics;
 pub(crate) mod oss_watch;
 mod oss_card;
 pub mod covers;

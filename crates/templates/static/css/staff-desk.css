@@ -494,3 +494,37 @@ nav:has(a[href="#keeper"]) a[aria-current]{border-color:currentColor;font-weight
 .ow :is(input:not([type=checkbox]),textarea,select){font-size:16px}
 }
 .ow .ow-report { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; margin-block: .75rem; border-inline-start: 3px solid currentColor; background: color-mix(in srgb, currentColor 4%, transparent); line-height: 1.55; }
+
+/* Редактор тематик. Список занимает свободную высоту между действиями. */
+#oss-topics{margin:auto;padding:0;width:min(760px,96vw);max-width:96vw;height:min(830px,92dvh);max-height:96dvh;background:#fff;color:#161c28;border:0;border-radius:16px;box-shadow:0 12px 60px #10204430}
+#oss-topics[open]{display:flex;flex-direction:column}
+#oss-topics::backdrop{background:#121c3666}
+#oss-topics :is(header,footer,.ot-tools){display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#oss-topics :is(header,footer){padding:12px 24px;background:#fff6ee}
+#oss-topics h2{margin:0;font-size:23px}
+#oss-topics footer span{flex:1 1 120px;font-size:14px}
+#oss-topics button,.ot-open,.topic-scope summary{min-height:44px}
+#oss-topics .ot-body{padding:10px 24px 24px;overflow:auto;overscroll-behavior:contain;flex:1;overflow-wrap:anywhere}
+#oss-topics p,#oss-topics small{display:block;color:#49566d;font-size:15px;margin:6px 0 12px;line-height:1.55}
+#oss-topics details,#oss-topics section{border-top:1px solid #e0e5ef;padding:4px 0}
+#oss-topics summary,.topic-scope summary{cursor:pointer;font-weight:600;line-height:1.4;padding:12px 0;color:#142340}
+#oss-topics summary span{float:right;color:#214bd5;font-size:14px;font-weight:500;margin-left:10px}
+#oss-topics details[open] summary{color:#2049cb}
+#oss-topics section strong{display:block;margin:6px 0}
+#oss-topics .ot-line{display:grid;grid-template-columns:3fr 2fr;gap:16px}
+#oss-topics label,.topic-scope label{display:block;font-size:15px;font-weight:600;min-width:0;margin:6px 0}
+#oss-topics .field-input{display:block;width:100%;margin:5px 0 12px;padding:10px;min-height:44px;font-weight:400;font-size:16px}
+#oss-topics input[type=checkbox]{margin-right:10px}
+#oss-topics .ot-sample{background:#f4f7ff;padding:14px}
+#oss-topics :focus-visible,.topic-scope :focus-visible{outline:2px solid #214bd5;outline-offset:2px}
+.oss-choice .topic-scope{order:6;flex:1 0 100%;min-width:0}
+.oss-choice .topic-scope summary{font-size:14px;color:#425574}
+.oss-choice .topic-scope .field-input{display:block}
+@media(max-width:600px){
+ #oss-topics :is(header,footer,.ot-body){padding:8px 12px}
+ #oss-topics h2{font-size:18px}
+ #oss-topics .ot-line{display:block}
+ #oss-topics summary span{float:none;display:block;margin:2px 0 0 16px}
+ #oss-topics footer span{flex-basis:100%}
+ #oss-topics footer button{font-size:13px;padding:6px;flex:1}
+}
