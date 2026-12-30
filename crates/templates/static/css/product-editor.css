@@ -7,7 +7,10 @@
 .pe-back,.pe-extra summary {color:var(--accent);width:fit-content}
 .pe-head,.pe-label,.pe-save {display:flex;align-items:center;gap:.75rem}
 .pe-head,.pe-save{justify-content:space-between}
-.pe-head h1{font-size:clamp(1.45rem,3vw,2.25rem);letter-spacing:-.03em;line-height:1.16}
+.pe-head .pe-more{flex:none;white-space:nowrap}
+.pe-head .pe-more div{white-space:normal;max-width:calc(100vw - 3rem);max-height:60dvh;overflow-y:auto;overscroll-behavior:contain}
+.pe-head .pe-more div :is(a,button){min-height:44px;align-content:center}
+.pe-head h1{min-width:0;font-size:clamp(1.45rem,3vw,2.25rem);letter-spacing:-.03em;line-height:1.16}
 .pe-tabs{display:flex;overflow:auto;scrollbar-width:thin;border-bottom:1px solid var(--line);margin:1rem 0 1.5rem}
 .pe-tabs a{white-space:nowrap;flex:none;color:var(--ink-secondary);padding:.75rem 1rem;border-bottom:3px solid transparent}
 .pe-tabs a:is([aria-selected=true],:hover){color:var(--accent);border-color:currentColor}
@@ -59,6 +62,8 @@
 .pe .surface{padding:.9rem}
 .pe .pe-label{justify-content:space-between}
 .pe-help p{right:0;left:auto}
+.pe .pe-help summary{width:44px;height:44px}
+.pe .pe-extra summary{min-height:44px;padding-block:.5rem}
 .pe-url span{padding:0 .35rem;font-size:.74rem}
 .pe .pe-save button{width:100%}
 .pe #gallery li{flex-wrap:wrap}

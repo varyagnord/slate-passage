@@ -4,7 +4,7 @@
 <div class="desk space-y-6" id="audit-wrap">
   <div class="desk-heading">
     <div>
-      <h1 class="text-2xl font-bold tracking-tight">Единый журнал аудита админки</h1>
+      <h1 id="list-heading" class="text-2xl font-bold tracking-tight">Единый журнал аудита админки</h1>
       <p class="mt-1 text-xs text-(--muted)">Неизменяемая история действий: цены, выплаты, ККТ, лицензии, B2B-счета, промокоды и режим Read-Only.</p>
     </div>
     <div class="desk-actions"><a href="/admin/audit/export.csv?area={{ area_filter }}" class="btn whitespace-nowrap">Экспорт CSV</a></div>
@@ -22,7 +22,7 @@
     </select>
     <button type="submit" class="btn whitespace-nowrap">Показать</button>
   </form>
-  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto" tabindex="0" aria-labelledby="list-heading">
     <table class="w-full text-sm">
       <thead class="bg-slate-50 text-left text-xs text-(--muted)"><tr><th class="p-3">Время (МСК)</th><th class="p-3">Кто</th><th class="p-3">Раздел</th><th class="p-3">Действие</th><th class="p-3">Описание</th></tr></thead>
       <tbody class="divide-y divide-(--line)">

@@ -73,7 +73,7 @@
 <html lang="{{ lang }}" style="{{ ""|brand_style }}">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
   <meta name="htmx-config" content='{"defaultSwap":"outerMorph","selfRequestsOnly":true,"historyRestoreAsHxRequest":true,"implicitInheritance":false}' />
   {% if !page.canonical.is_empty() %}<link rel="canonical" href="{{ page.canonical }}">{% endif %}
   {% if page.noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}
@@ -140,7 +140,7 @@
         </button>
       </div>
       <details data-site-menu class="shrink-0 lg:hidden">
-        <summary class="flex min-h-11 cursor-pointer list-none items-center rounded-md px-2 text-sm font-medium whitespace-nowrap text-(--ink-secondary) hover:text-(--accent) focus-visible:outline-2 focus-visible:outline-(--accent) [&::-webkit-details-marker]:hidden">{{ "Меню"|tr }}</summary>
+        <summary class="flex min-h-11 cursor-pointer list-none items-center rounded-md px-2 text-sm font-medium whitespace-nowrap text-(--ink-secondary) hover:text-(--accent) focus-visible:outline-2 focus-visible:outline-(--accent) [&::-webkit-details-marker]:hidden"><svg class="menu-icon hidden" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg><span>{{ "Меню"|tr }}</span></summary>
         <div class="absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] space-y-3 overflow-y-auto border-y border-(--border) bg-white px-4 py-4 shadow-lg sm:px-6">
           <div class="md:hidden">{{ finder::module_search(marketplace, "menu-module-search", false) }}</div>
           {{ site_nav(marketplace, false) }}
@@ -260,7 +260,10 @@
           </div>
         </details>
         {% else %}
-        <a href="{{ header_locale_prefix }}/auth/login" class="primary-button min-h-11 whitespace-nowrap">{{ "Войти"|tr }}</a>
+        <a href="{{ header_locale_prefix }}/auth/login" class="header-login primary-button min-h-11 whitespace-nowrap">
+          <svg class="hidden" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.75"/><path d="M4.5 20a7.5 6 0 0 1 15 0"/></svg>
+          <span>{{ "Войти"|tr }}</span>
+        </a>
         {% endif %}
         {% endblock %}
       </div>
@@ -315,7 +318,7 @@
             <input type="text" name="website" value="" tabindex="-1" autocomplete="off" aria-hidden="true" class="hidden">
             <label class="sr-only" for="nl-footer-email">{{ "E-mail для новостей"|tr }}</label>
             <input id="nl-footer-email" type="email" name="email" required placeholder="name@shop.ru" class="field-input flex-1 min-w-[160px] bg-white text-xs py-1.5">
-            <button type="submit" class="rounded-lg bg-(--accent) px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90">{{ "Подписаться"|tr }}</button>
+            <button type="submit" class="min-h-11 rounded-lg bg-(--accent) px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90">{{ "Подписаться"|tr }}</button>
           </form>
           <p class="text-[11px] text-(--muted)">{{ "1 письмо в неделю · отписка в 1 клик (152-ФЗ / 38-ФЗ)"|tr }}</p>
         </div>
@@ -354,7 +357,7 @@
           <summary class="cursor-pointer hover:text-(--accent)">{{ "Язык сайта"|tr }} · {{ page.locale|upper }}</summary>
           <ul class="mt-2 grid grid-cols-2 gap-x-3">
             {% for link in page.languages %}
-            <li><a class="inline-flex min-h-9 items-center hover:text-(--accent)" href="{{ link.url }}" lang="{{ link.code }}" hreflang="{{ link.code }}" {% if link.code == page.locale %}aria-current="true"{% endif %}>{{ link.label }}</a></li>
+            <li><a class="inline-flex min-h-11 items-center hover:text-(--accent)" href="{{ link.url }}" lang="{{ link.code }}" hreflang="{{ link.code }}" {% if link.code == page.locale %}aria-current="true"{% endif %}>{{ link.label }}</a></li>
             {% endfor %}
           </ul>
         </details>

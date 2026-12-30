@@ -41,9 +41,14 @@
         <label for="chat-body" class="sr-only">{{ "Сообщение"|tr }}</label>
         <input id="chat-body" type="text" name="body" required maxlength="1200" autocomplete="off" placeholder="{{ "Сообщение"|tr }}" class="field-input" />
       </div>
-      <label id="chat-image-control" hidden class="admin-link cursor-pointer" title="{{ "Прикрепить изображение"|tr }}"><span>{{ "Фото"|tr }}</span>
+      <label id="chat-image-control" hidden class="admin-link cursor-pointer" title="{{ "Прикрепить изображение"|tr }}">
+        <svg class="hidden" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 14-4-4-10 11"/></svg>
+        <span>{{ "Фото"|tr }}</span>
         <input id="chat-image" type="file" class="sr-only" aria-label="{{ "Прикрепить изображение"|tr }}" accept="image/png,image/jpeg,image/webp,image/gif,image/avif"></label>
-      <button id="chat-send" class="primary-button shrink-0">{{ "Отправить"|tr }}</button>
+      <button id="chat-send" class="primary-button shrink-0">
+        <svg class="hidden" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 3 19 9-19 9 3-9-3-9Zm3 9h15"/></svg>
+        <span>{{ "Отправить"|tr }}</span>
+      </button>
     </div>
     <div id="chat-tools" class="chat-tools"></div>
     <small class="block text-slate-600">{{ "Не отправляйте контакты, ключи и пароли. Чат проверяет ИИ."|tr }}</small>

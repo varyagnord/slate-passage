@@ -2,7 +2,7 @@
 {% block title %}Промокоды автора — Мир OpenCart{% endblock %}
 {% block content %}
 <main class="max-w-5xl mx-auto px-4 py-8 space-y-6">
-  <h1 class="text-2xl font-bold text-(--ink)">Промокоды на ваши модули</h1>
+  <h1 id="list-heading" class="text-2xl font-bold text-(--ink)">Промокоды на ваши модули</h1>
   <section class="rounded-xl border border-(--line) bg-white p-5">
     <form method="post" action="/seller/promos" class="grid gap-3 sm:grid-cols-3">
       <label class="text-sm space-y-1"><span>Модуль</span><select class="field-input w-full" name="module_id" required>{% for m in modules %}<option value="{{ m.id }}">{{ m.label }}</option>{% endfor %}</select></label>
@@ -14,7 +14,7 @@
       <div class="sm:col-span-3"><button type="submit" class="primary-button">Создать промокод</button></div>
     </form>
   </section>
-  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto" tabindex="0" aria-labelledby="list-heading">
     <table class="w-full text-sm">
       <thead class="border-b border-(--line) bg-slate-50 text-left text-xs text-(--muted)"><tr><th class="p-3">Код</th><th class="p-3">Модуль</th><th class="p-3">Скидка</th><th class="p-3">Использований</th><th class="p-3">Действует до</th><th class="p-3">Состояние</th></tr></thead>
       <tbody class="divide-y divide-(--line)">

@@ -152,11 +152,11 @@
   {% if !modules_links.is_empty() %}
   <div class="surface space-y-3">
     <h2 class="text-base font-bold text-(--ink)">Быстрый переход к тарифам модулей</h2>
-    <ul class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-sm">
+    <ul class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 text-sm">
       {% for (mid, mtitle, pcount) in modules_links %}
       <li>
-        <a class="flex items-center justify-between gap-2 rounded-lg border border-(--border) px-3.5 py-2.5 hover:border-(--accent)" href="/seller/modules/{{ mid }}/integrations#subscriptions">
-          <span class="truncate font-medium text-(--ink)">{{ mtitle }}</span>
+        <a class="flex min-h-11 flex-wrap items-center justify-between gap-2 rounded-lg border border-(--border) px-3.5 py-2.5 hover:border-(--accent)" href="/seller/modules/{{ mid }}/integrations#subscriptions">
+          <span class="min-w-0 wrap-anywhere font-medium text-(--ink)">{{ mtitle }}</span>
           <span class="shrink-0 text-xs text-(--muted) tabular-nums">{% if *pcount > 0 %}{{ pcount }} тар.{% else %}настроить →{% endif %}</span>
         </a>
       </li>

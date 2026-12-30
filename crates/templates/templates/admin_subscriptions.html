@@ -79,7 +79,7 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h2 class="text-lg font-bold">Все подписки площадки</h2>
     <form method="get" action="/admin/payments/subscriptions" class="flex flex-wrap items-center gap-2 text-sm">
-      <select class="field-input py-1.5" name="status">
+      <select class="field-input py-1.5" name="status" aria-label="Статус подписки">
         <option value="all"{% if filter_status == "all" %} selected{% endif %}>Все статусы</option>
         <option value="active"{% if filter_status == "active" %} selected{% endif %}>Активные</option>
         <option value="trialing"{% if filter_status == "trialing" %} selected{% endif %}>Пробные</option>
@@ -88,7 +88,7 @@
         <option value="canceled"{% if filter_status == "canceled" %} selected{% endif %}>Отменённые</option>
         <option value="expired"{% if filter_status == "expired" %} selected{% endif %}>Завершённые</option>
       </select>
-      <select class="field-input py-1.5" name="model">
+      <select class="field-input py-1.5" name="model" aria-label="Модель оплаты">
         <option value="all"{% if filter_model == "all" %} selected{% endif %}>Все модели</option>
         <option value="active_license"{% if filter_model == "active_license" %} selected{% endif %}>Аренда лицензии</option>
         <option value="updates_support"{% if filter_model == "updates_support" %} selected{% endif %}>Обновления и поддержка</option>

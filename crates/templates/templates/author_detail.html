@@ -39,15 +39,15 @@
     {% if modules.is_empty() %}
     <p class="surface text-(--ink-secondary)">{{ "Опубликованных модулей пока нет."|tr }}</p>
     {% else %}
-    <ul class="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+    <ul class="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
       {% for m in modules %}
-      <li class="flex flex-col rounded-(--brand-radius) border border-(--border) bg-white p-5">
-        <p class="text-xs text-(--muted) truncate">{{ m.category }} · {{ m.builds_label }}</p>
+      <li class="flex min-w-0 flex-col [overflow-wrap:anywhere] rounded-(--brand-radius) border border-(--border) bg-white p-5">
+        <p class="text-xs text-(--muted)">{{ m.category }} · {{ m.builds_label }}</p>
         <h3 class="mt-2 text-lg font-bold leading-snug text-(--ink)">
           <a class="hover:text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown">{{ m.title }}</a>
         </h3>
         <p class="mt-2 text-sm leading-relaxed text-(--ink-secondary)">{{ m.summary }}</p>
-        <div class="mt-auto flex items-baseline justify-between border-t border-(--border) pt-4 mt-4 text-sm">
+        <div class="mt-auto flex flex-wrap items-baseline justify-between gap-2 border-t border-(--border) pt-4 text-sm">
           {% if m.reviews_count > 0 %}<span class="text-(--rating-ink) font-semibold tabular-nums">★ {{ m.rating }} ({{ m.reviews_count }})</span>{% else %}<span class="text-(--muted)">{{ "Новинка"|tr }}</span>{% endif %}
           <strong class="font-bold text-(--ink) tabular-nums">{{ m.price }}</strong>
         </div>

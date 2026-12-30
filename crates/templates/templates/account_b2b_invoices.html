@@ -4,7 +4,7 @@
 <main class="max-w-5xl mx-auto px-4 py-8 space-y-6">
   <div class="flex flex-wrap items-baseline justify-between gap-2">
     <div>
-      <h1 class="text-2xl font-bold text-(--ink)">Счета на оплату для ООО и ИП</h1>
+      <h1 id="list-heading" class="text-2xl font-bold text-(--ink)">Счета на оплату для ООО и ИП</h1>
       <p class="mt-1 text-sm text-(--muted)">Выставьте счёт с проверкой ИНН. После прихода оплаты в выписку лицензии и УПД готовятся автоматически.</p>
     </div>
     <a href="/account" class="text-sm text-(--accent) hover:underline">← В кабинет</a>
@@ -29,7 +29,7 @@
       <div class="sm:col-span-2 pt-2"><button type="submit" class="primary-button">Сформировать счёт</button></div>
     </form>
   </section>
-  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto">
+  <section class="rounded-xl border border-(--line) bg-white overflow-x-auto" tabindex="0" aria-labelledby="list-heading">
     <table class="w-full text-sm">
       <thead class="border-b border-(--line) bg-slate-50 text-left text-xs text-(--muted)">
         <tr><th class="p-3">Счёт</th><th class="p-3">Плательщик</th><th class="p-3">Сумма</th><th class="p-3">Статус</th><th class="p-3">УПД</th><th class="p-3">Документы</th></tr>

@@ -117,7 +117,7 @@ setupSiteTransition();
         return;
       }
       const forms = [...document.querySelectorAll('[data-module-search]')];
-      const form = forms.find(item => item.getClientRects().length && !item.closest('[data-hero-visible="1"]'))
+      const form = forms.find(item => item.getClientRects().length)
         ?? forms.find(item => item.closest('details')?.getClientRects().length);
       if (!form) return;
       event.preventDefault();
@@ -156,18 +156,34 @@ setupSiteTransition();
   }
 }
 
+// Some keyboards resize only the visual viewport. Keep panels above them,
+// without overriding the user's native page zoom or tracking ordinary scrolling.
 {
-  const hero = document.querySelector('[data-home-hero]');
-  const headerSearch = document.querySelector('[data-header-search]');
-  if (hero && headerSearch && 'IntersectionObserver' in window) {
-    headerSearch.dataset.heroVisible = '1';
-    const heroObserver = new IntersectionObserver(entries => {
-      const visible = entries.some(entry => entry.isIntersecting);
-      headerSearch.dataset.heroVisible = visible ? '1' : '0';
-      if (visible) headerSearch.setAttribute('aria-hidden', 'true');
-      else headerSearch.removeAttribute('aria-hidden');
-    }, {threshold: 0.15});
-    heroObserver.observe(hero);
+  const viewport = window.visualViewport;
+  if (viewport) {
+    const root = document.documentElement;
+    let pending = false;
+    const sync = () => {
+      pending = false;
+      const keyboard = viewport.scale === 1 && innerHeight - viewport.height > 80;
+      if (keyboard) {
+        root.style.setProperty('--usable-height', viewport.height + 'px');
+        root.style.setProperty('--usable-top', viewport.offsetTop + 'px');
+      } else {
+        root.style.removeProperty('--usable-height');
+        root.style.removeProperty('--usable-top');
+      }
+    };
+    const update = () => {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(sync);
+    };
+    viewport.addEventListener('resize', update);
+    viewport.addEventListener('scroll', () => {
+      if (innerHeight - viewport.height > 80 && viewport.scale === 1) update();
+    });
+    sync();
   }
 }
 
@@ -187,8 +203,15 @@ setupSiteTransition();
       dock.addEventListener('toggle', () => {
         if (dock.open) start();
       });
+      const dismissChat = event => {
+        if (dock.open && !dock.contains(event.target) && !document.querySelector('dialog[open]')) {
+          dock.open = false;
+        }
+      };
+      document.addEventListener('pointerdown', dismissChat);
+      document.addEventListener('focusin', dismissChat);
       dock.addEventListener('keydown', event => {
-        if (event.key !== 'Escape' || !dock.open) return;
+        if (event.defaultPrevented || event.key !== 'Escape' || !dock.open) return;
         event.preventDefault();
         dock.open = false;
         dock.querySelector('summary')?.focus();
@@ -516,9 +539,10 @@ whenActivated(() => {
               },
               body: params.toString(),
             });
-            if (res.ok && value !== 'no') { trackArticle(); scheduleAnalytics(true); }
+            if (!res.ok) bar.hidden = false;
+            else if (value !== 'no') { trackArticle(); scheduleAnalytics(true); }
           } catch {
-            // Fall back to regular form submission if fetch failed.
+            // Keep the choice available for a retry.
             bar.hidden = false;
           }
         });
