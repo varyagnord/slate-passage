@@ -531,3 +531,15 @@ nav:has(a[href="#keeper"]) a[aria-current]{border-color:currentColor;font-weight
  #oss-topics footer span{flex-basis:100%}
  #oss-topics footer button{font-size:13px;padding:6px;flex:1}
 }
+
+/* Compact desktop controls still need full-size text with a touch keyboard. */
+@media(max-width:56.25rem),(pointer:coarse){
+ .desk-inspector select[multiple],
+ .oss-work aside input:not([type=checkbox]),
+ [data-oss-curator-root] textarea[name=copy_prompt],
+ .oss-choice form[data-oss-review] .field-input,
+ #oss-preview .field-input{font-size:max(16px,1rem)}
+ .oss-work aside input:not([type=checkbox]),
+ .oss-choice form[data-oss-review] .field-input,
+ #oss-preview .field-input{min-height:44px}
+}

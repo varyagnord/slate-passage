@@ -161,6 +161,10 @@ h1, h2, h3, h4 {
     @apply inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[0.625rem] bg-(--accent) px-4 py-2 text-sm font-semibold text-white hover:bg-(--accent-hover) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent) disabled:opacity-60;
   }
 
+  .secondary-button {
+    @apply inline-flex cursor-pointer items-center justify-center rounded-lg border border-(--border) px-2 py-1 text-sm font-medium hover:bg-(--surface-subtle) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent) disabled:opacity-60;
+  }
+
   .field-input {
     @apply min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-(--accent);
   }
@@ -2237,6 +2241,7 @@ form.htmx-request button[type="submit"] {
   }
   :where(input[type=checkbox],input[type=radio]){scroll-margin-block:5rem}
   label:has(> :is(input[type=checkbox],input[type=radio]):not(.sr-only)){min-height:44px;align-content:center}
+  .secondary-button{min-height:44px;min-width:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
   .staff-top-actions :is(button,summary),.staff-workspace .staff-help-trigger{min-height:44px}
   .staff-workspace .staff-help-trigger{min-width:36px}
   .staff-workspace .staff-top-popover{max-height:calc(100dvh - 5rem);overflow-y:auto}

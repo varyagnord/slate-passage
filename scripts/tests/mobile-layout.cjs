@@ -118,6 +118,15 @@ async function exercise(browser) {
     await page.context().addCookies([{
       url:origin.href,name:'miropencart-customer',value:process.env.MOBILE_FIXTURE_SESSION,
     }]);
+    await go('/forum/new');
+    for (const selector of ['[hx-post="/forum/preview"]', 'a.secondary-button[href="/forum"]']) {
+      const action = locate('main '+selector);
+      await action.waitFor();
+      assert(await action.evaluate(el => {
+        const {height,width} = el.getBoundingClientRect();
+        return height >= 44 && width >= 44;
+      }), 'Small forum action: '+selector);
+    }
     async function selected(id) {
       await locate('#'+id).waitFor();
       assert.equal(await locate('.buyer-tabs [aria-current]').getAttribute('href'),'#'+id);
