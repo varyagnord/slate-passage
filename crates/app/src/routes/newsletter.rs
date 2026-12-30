@@ -1074,25 +1074,14 @@ pub async fn admin_stream(
                 );
                 return Some((ev, (rx, permit, true)));
             }
-            loop {
-                match rx.recv().await {
-                    Ok(evt) => {
-                        let data = serde_json::to_string(&evt)
-                            .unwrap_or_else(|_| r#"{"type":"updated"}"#.to_owned());
-                        let ev = Ok::<Event, Infallible>(
-                            Event::default().event("newsletter").data(data),
-                        );
-                        return Some((ev, (rx, permit, true)));
-                    }
-                    Err(RecvError::Lagged(_)) => {
-                        let ev = Ok::<Event, Infallible>(
-                            Event::default().event("newsletter").data(r#"{"type":"sync"}"#),
-                        );
-                        return Some((ev, (rx, permit, true)));
-                    }
-                    Err(RecvError::Closed) => return None,
-                }
-            }
+            let data = match rx.recv().await {
+                Ok(evt) => serde_json::to_string(&evt)
+                    .unwrap_or_else(|_| r#"{"type":"updated"}"#.to_owned()),
+                Err(RecvError::Lagged(_)) => r#"{"type":"sync"}"#.to_owned(),
+                Err(RecvError::Closed) => return None,
+            };
+            let ev = Ok::<Event, Infallible>(Event::default().event("newsletter").data(data));
+            Some((ev, (rx, permit, true)))
         },
     );
     let mut response = Sse::new(events)

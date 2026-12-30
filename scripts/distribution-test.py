@@ -83,10 +83,23 @@ def order_checks():
     member=docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-b","__Host-miropencart-customer="+token,
                   "http://127.0.0.1:8080/exchange")
     for page in [guest,member]:
-        assert "Я разработчик".encode() in page and page.count(b'aria-current="page"')>=1, page[:120]
-        assert b'name="oc_version" value=' not in page
-    assert b'exchange-create-form' not in guest and b'exchange-create-form' in member
-    assert b"/auth/login?next=/exchange" in guest
+        assert b'href="#tasks"' in page and b'id="tasks"' in page
+        assert b'href="/exchange#tasks" aria-current="page"' in page
+        assert b'name="oc_version" value=' not in page and b'exchange-create-form' not in page
+    assert b'href="/auth/login?next=/exchange/new"' in guest
+    assert b'href="/exchange/new"' in member
+    guest_new=request(auth=False,endpoint="/exchange/new")
+    assert b'exchange-create-form' in guest_new and b'href="/auth/login?next=/exchange/new"' in guest_new
+    submit="Опубликовать задачу".encode()
+    assert submit not in guest_new
+    task_form=dict(title="Обновить фильтр",summary="Проверить фильтрацию товаров по наличию",
+                   budget_min_rub=500,budget_max_rub=1500,deadline_days=3,settlement_mode="agent_transfer")
+    denied=request(urlencode(task_form),auth=False,endpoint="/exchange/tasks")
+    assert b' 401 ' in denied.splitlines()[0],denied[:100]
+    create=docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-b","__Host-miropencart-customer="+token,
+                  "http://127.0.0.1:8080/exchange/new")
+    assert b" 200 " in create.splitlines()[0] and b'exchange-create-form' in create
+    assert b'action="/exchange/tasks"' in create and submit in create
     owner="019af100-0000-7000-8000-000000000001"
     sql(f"""INSERT INTO exchange_tasks(slug,buyer_id,title,summary,spec_markdown,budget_min_kopecks,budget_max_kopecks,settlement_mode)
         VALUES ('task-demo','{buyer}','Обновить каталог','Настроить фильтр по наличию товаров','Описание',50000,250000,'agent_transfer'),
@@ -316,6 +329,19 @@ def fiscal_checks():
     print("PASS fiscal routes, stale forms, origin, audit and expired heartbeat")
 
 
+def admin_stream_checks():
+    for endpoint in ("/admin/ops/stream", "/admin/newsletter/stream", "/admin/newsroom/stream"):
+        denied = request(auth=False, endpoint=endpoint)
+        assert b" 303 " in denied.splitlines()[0] and b"text/event-stream" not in denied
+        # The stream deliberately stays open. Check its first event before disconnect.
+        response = subprocess.run(["docker", "exec", site, "curl", "-isN", "--max-time", "2",
+            "-H", "Host: miropencart.ru", "-b", "__Host-miropencart-admin=" + token,
+            "http://127.0.0.1:8080" + endpoint], capture_output=True, timeout=10)
+        assert response.returncode == 28 and b" 200 " in response.stdout.splitlines()[0], endpoint
+        assert b"text/event-stream" in response.stdout and b"event: connected" in response.stdout, endpoint
+    print("Admin SSE session isolation and initial events OK")
+
+
 def newsroom_checks():
     endpoint = "/admin/newsroom"
     page = request(endpoint=endpoint)
@@ -325,22 +351,23 @@ def newsroom_checks():
         return request(urlencode(fields), endpoint=endpoint).splitlines()[0]
     assert b" 403 " in request("action=preview&revision=1","https://example.invalid",endpoint=endpoint).splitlines()[0]
     assert b" 303 " in request("action=preview&revision=1",auth=False,endpoint=endpoint).splitlines()[0]
+    revision=int(sql("SELECT revision FROM newsroom"))
     config=json.loads(sql("SELECT config FROM newsroom"))
-    form={k:v for k,v in config.items() if v is not False}
-    form.update(action="save",revision=1,senders="digest@example.org",mail="true")
+    form={k:("true" if v is True else v) for k,v in config.items() if v is not False}
+    form.update(action="save",revision=revision,senders="digest@example.org",mail="true")
     assert b" 400 " in post(**form)
     password=secrets.token_urlsafe(16)
     assert b" 303 " in post(**form,password=password)
     assert b" 409 " in post(**form,password=password)
     assert password.encode() not in request(endpoint=endpoint)
     assert sql("SELECT mail_secret IS NOT NULL AND NOT(config ? 'password') FROM newsroom")==b"t"
-    assert b" 400 " in post(**dict(form,revision=2,host="imap.yandex.ru"))
-    assert b" 400 " in post(**dict(form,revision=2,links="https://invalid.example/path"))
+    assert b" 400 " in post(**dict(form,revision=revision+1,host="imap.yandex.ru"))
+    assert b" 400 " in post(**dict(form,revision=revision+1,links="https://invalid.example/path"))
     form.pop("mail")
-    assert b" 303 " in post(**dict(form,revision=2,forget_password="on"))
+    assert b" 303 " in post(**dict(form,revision=revision+1,forget_password="on"))
     assert sql("SELECT mail_secret IS NULL FROM newsroom")==b"t"
     before=sql("SELECT count(*) FROM ai_blog_drafts")
-    assert b" 303 " in post(action="preview",revision=3)
+    assert b" 303 " in post(action="preview",revision=revision+2)
     assert sql("SELECT count(*) FROM newsroom_runs WHERE mode='preview'")==b"1"
     for _ in range(35):
         if sql("SELECT status FROM newsroom_runs WHERE mode='preview'")==b'done':
@@ -849,6 +876,7 @@ try:
     assert sql("SELECT cp_owned_on('DEMO.invalid',since),cp_owned_on('demo.invalid',since-1),cp_owned_on('miropencart.ru',since) FROM cp_owned_projects")==b't|f|f'
     assert b' 400 ' in request("site=miropencart.ru&own=yes",endpoint="/admin/treasury/project").splitlines()[0]
     fiscal_checks()
+    admin_stream_checks()
     newsroom_checks()
     provider_checks()
     page = request()
