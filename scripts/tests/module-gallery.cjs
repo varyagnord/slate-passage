@@ -52,6 +52,11 @@ async function galleryTest(browser, engine, width, height) {
     await el('item').nth(chosen).click();
     await page.locator('[data-module-gallery]').evaluate(e => e.scrollIntoView({block:'center',behavior:'instant'}));
     await el('image').evaluate(e => e.decode());
+    const caption = await el('caption').textContent();
+    assert.ok(caption && await el('open').evaluate((a, text) => {
+      const ids = a.getAttribute('aria-labelledby')?.split(' ') || [];
+      return ids.map(id => document.getElementById(id)?.textContent).join(' ').startsWith(text + ' ');
+    }, caption), 'accessible name should start with the visible caption');
     await capture('inline');
     const y = (await el('open').boundingBox()).y;
     await el('open').click();
