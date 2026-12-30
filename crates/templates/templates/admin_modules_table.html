@@ -118,7 +118,7 @@
                   <div class="staff-thumb staff-thumb-empty shrink-0" aria-hidden="true">OC</div>
                   {% endif %}
                   <div class="min-w-0">
-                    <a class="font-semibold text-(--ink) hover:underline block truncate max-w-xs" href="/admin/modules/{{ row.id }}/manage">{{ row.title }}</a>
+                    <a class="font-semibold text-(--ink) hover:underline block max-w-xs whitespace-normal [overflow-wrap:anywhere]" href="/admin/modules/{{ row.id }}/manage">{{ row.title }}</a>
                     <p class="text-xs text-(--muted) truncate max-w-xs">
                       {{ row.category_name }} · <code>{{ row.slug }}</code>
                       {% if row.is_own %} · <span class="font-medium text-(--ink)">Площадка</span>{% endif %}

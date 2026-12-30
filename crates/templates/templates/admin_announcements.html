@@ -66,7 +66,7 @@
     <label class="block text-sm font-semibold">Текст объявления
       <textarea class="field-input mt-1 w-full" name="body" rows="2" required maxlength="500" placeholder="Кратко и по делу: что изменилось и что нужно сделать пользователю."></textarea>
     </label>
-    <div class="grid gap-4 sm:grid-cols-4">
+    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <label class="block text-sm font-semibold">Текст кнопки (опц.)
         <input class="field-input mt-1 w-full" type="text" name="cta_label" maxlength="40" placeholder="Подробнее">
       </label>
@@ -203,7 +203,7 @@
           <span>Показывать кнопку установки PWA (Android / Desktop / iOS-гайд)</span>
         </label>
       </div>
-      <div class="grid gap-4 sm:grid-cols-4">
+      <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <label class="block text-sm font-semibold sm:col-span-2">VAPID Subject (mailto: или https://)
           <input class="field-input mt-1 w-full" type="text" name="vapid_subject" value="{{ vapid_subject }}" required>
         </label>

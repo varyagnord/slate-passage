@@ -269,7 +269,7 @@
     document.addEventListener('DOMContentLoaded',decorate,{once:true});
   } else decorate();
   document.addEventListener('htmx:after:settle',decorate);
-  document.addEventListener('focusin',e=>{if(pinned && !panel.contains(e.target) && current!==e.target)close();});
+  document.addEventListener('focusin',e=>{if(current && !panel.contains(e.target) && current!==e.target)close();});
   panel.addEventListener('pointerenter',()=>clearTimeout(timer));
   panel.addEventListener('pointerleave',()=>{if(!pinned)close();});
   document.addEventListener('pointerdown',e=>{if(current && !panel.contains(e.target) && !e.target.closest('.staff-help-trigger'))close();});

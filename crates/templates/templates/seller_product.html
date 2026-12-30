@@ -219,9 +219,11 @@
         </fieldset>
 <div class="pe-snippet" hidden><small>Пример в поиске</small><strong></strong><span></span><p></p></div>
 </section>
-<div class="pe-save"><span role="status"></span>    <button class="primary-button" aria-keyshortcuts="Control+S Meta+S" title="Сохранить · Ctrl + S или ⌘ + S">{% if item.id.is_empty() %}Создать черновик{% else %}Сохранить карточку{% endif %}</button>
-</div>
 </form>
+<div class="pe-tools">
+<div class="pe-save"><span role="status"></span>
+<button type="submit" form="product-card" class="primary-button" aria-keyshortcuts="Control+S Meta+S" title="Сохранить · Ctrl + S или ⌘ + S">{% if item.id.is_empty() %}Создать черновик{% else %}Сохранить карточку{% endif %}</button>
+</div>
 <aside class="pe-aside" hidden>
 <details class="surface pe-preview" open>
 <summary>На витрине</summary>
@@ -236,6 +238,7 @@
 </section>
 {% if item.id.is_empty() %}<p class="text-sm text-(--muted)">После создания черновика можно добавить обложку, скриншоты, скидки и файлы модуля.</p>{% endif %}
 </aside>
+</div>
 </div>
   {% if !item.id.is_empty() %}
   <section data-panel id="gallery" class="surface space-y-4">

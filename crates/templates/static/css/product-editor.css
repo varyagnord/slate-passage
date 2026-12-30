@@ -1,6 +1,6 @@
 .pe {--line: #dce4ef; overflow-wrap:anywhere}
 .pe [hidden]{display:none!important}
-.pe :is(input,textarea,select,section){scroll-margin-block:6rem}
+.pe :is(input,textarea,select,section,summary,button,a,[contenteditable]){scroll-margin-block:6rem}
 .pe :is(section,form,div,label,fieldset){min-width:0}
 .pe :is(.field-input,textarea){font-weight:400;max-width:100%}
 .pe :is(.pe-back,.pe-tabs a,.pe-check a,.pe-more summary,.pe-extra summary){display:flex;align-items:center;min-height:44px;cursor:pointer;font-weight:550}
@@ -37,7 +37,12 @@
 .pe-save {border-top:1px solid var(--line);padding-top:1rem;margin-top:1.25rem;font-size:.87rem;color:var(--ink-secondary);flex-wrap:wrap}
 .pe-save span:empty{display:none}
 .pe-save button{margin-left:auto}
-.pe-aside {position:sticky;top:1rem;display:grid;gap:1rem}
+.pe-tools,.pe-aside{display:grid;gap:1rem}
+@media(min-width:851px){
+  .pe-tools{position:sticky;top:5rem;align-self:start}
+  .pe-save{margin:0;padding:0;border:0}
+  .pe-save button{width:100%;min-height:44px}
+}
 .pe-preview>div{display:grid;grid-template-columns:30% 1fr;gap:1rem;margin-top:1rem}
 .pe-preview :is(img,.pe-letter){width:100%;height:auto;aspect-ratio:1;object-fit:contain;border-radius:.8rem;background:#edf4ff}
 .pe-letter{display:grid;place-items:center;color:var(--accent);font-weight:800;font-size:2rem}
@@ -56,7 +61,7 @@
 .pe input[type=radio],.pe input[type=checkbox]{accent-color:var(--accent);width:1rem;height:1rem}
 @media(max-width:850px){
 .pe-grid{display:block}
-.pe-aside{margin-top:1rem;position:static}
+.pe-tools{margin-top:1rem}
 .pe-tabs a{padding:.6rem .65rem;font-size:.9rem}
 .pe-tabs{margin:.65rem 0 1rem}
 .pe .surface{padding:.9rem}
@@ -87,10 +92,8 @@
 /* Avoid freezing the editor while Chromium captures a cross-document save. */
 @view-transition { navigation:none }
 .pe [data-panel] input[type=file]::file-selector-button{padding:.35rem .65rem;background:#edf3ff;color:var(--accent);border-radius:.5rem;cursor:pointer}
-.pe-save{position:sticky;bottom:0;background:#fff;padding-bottom:max(.6rem,env(safe-area-inset-bottom));z-index:2}
 @media(max-width:35rem),(max-height:32rem){
-  /* A sticky action can cover the next field, especially with a keyboard open. */
-  .pe-save{position:static}
+  /* Keep preview controls reachable in short viewports. */
   .pe .pe-preview > summary{display:flex;align-items:center;min-height:44px;cursor:pointer}
   .pe .pe-preview > summary::after{content:'＋';margin-left:auto;color:var(--accent)}
   .pe .pe-preview[open] > summary::after{content:'−'}

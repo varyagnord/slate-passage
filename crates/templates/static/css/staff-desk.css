@@ -226,7 +226,26 @@ details.staff-nav-group:not([open]) .staff-nav-caret{transform:rotate(-90deg)}
 .staff-nav-link{gap:.55rem;align-items:center}
 .staff-nav-icon{flex-shrink:0;opacity:.68}
 .staff-nav-link:hover .staff-nav-icon,.staff-nav-link[aria-current=page] .staff-nav-icon{opacity:1}
-.staff-nav-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+/* Queue filters remain reachable with the side navigation open. */
+@media(min-width:761px){
+ .staff-tabs{flex-wrap:wrap;overflow-x:visible}
+ .staff-tabs .staff-tab{min-height:44px;padding-inline:.65rem}
+}
+@media(max-width:760px){
+ #admin-modules-results .staff-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.15rem;overflow:visible}
+ #admin-modules-results .staff-tab{white-space:normal;overflow-wrap:anywhere;min-height:44px;padding:.4rem;font-size:.81rem;line-height:1.25;justify-content:space-between}
+}
+@media(max-width:350px){
+ #admin-modules-results .staff-tab{padding-inline:.15rem;gap:.2rem;font-size:.78rem}
+}
+#s3-target-form select[name=provider]{padding-inline:.5rem}
+@media(max-width:600px){
+ .staff-workspace button.home-cta-secondary{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+ .staff-workspace form[action="/admin/forum"]:has(select[name=value]){width:100%;flex-wrap:wrap;gap:.5rem}
+ .staff-workspace form[action="/admin/forum"] select[name=value]{min-width:0;max-width:100%}
+}
+.staff-nav-text{min-width:0;overflow-wrap:anywhere;line-height:1.28;text-wrap:pretty;flex:1}
+.desk-inspector select[multiple] option{white-space:normal;overflow-wrap:anywhere;padding-block:.3rem}
 .staff-nav-count{margin-left:auto;font-size:.75rem;font-weight:650;font-variant-numeric:tabular-nums;color:var(--accent);padding-inline:.25rem;flex-shrink:0}
 
 /* v36: Decluttered Newsroom desk (/admin/newsroom) */

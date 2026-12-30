@@ -109,7 +109,7 @@
     <label for="post-modules" class="mb-1 block text-sm font-medium">Связанные модули</label>
     <select id="post-modules" name="module_slugs" multiple size="5" class="field-input">
       {% for (slug, title) in module_options %}
-      <option value="{{ slug }}" {% if selected_modules.contains(slug) %}selected{% endif %}>{{ title }}</option>
+      <option value="{{ slug }}" title="{{ title }}" {% if selected_modules.contains(slug) %}selected{% endif %}>{{ title }}</option>
       {% endfor %}
     </select>
   </div>
