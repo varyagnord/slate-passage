@@ -87,7 +87,14 @@
 /* Avoid freezing the editor while Chromium captures a cross-document save. */
 @view-transition { navigation:none }
 .pe [data-panel] input[type=file]::file-selector-button{padding:.35rem .65rem;background:#edf3ff;color:var(--accent);border-radius:.5rem;cursor:pointer}
-.pe-save{position:sticky;bottom:0;background:#fff;padding-bottom:.6rem;z-index:2}
+.pe-save{position:sticky;bottom:0;background:#fff;padding-bottom:max(.6rem,env(safe-area-inset-bottom));z-index:2}
+@media(max-width:35rem),(max-height:32rem){
+  /* A sticky action can cover the next field, especially with a keyboard open. */
+  .pe-save{position:static}
+  .pe .pe-preview > summary{display:flex;align-items:center;min-height:44px;cursor:pointer}
+  .pe .pe-preview > summary::after{content:'＋';margin-left:auto;color:var(--accent)}
+  .pe .pe-preview[open] > summary::after{content:'−'}
+}
 .pe .pe-save span{flex:1;min-width:9rem}
 .pe .pe-save span[data-error]{flex-basis:100%}
 .pe .pe-save span[data-error]::before{background:currentColor}

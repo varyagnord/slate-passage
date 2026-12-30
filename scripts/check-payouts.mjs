@@ -70,9 +70,11 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
     UPDATE payout_recipient_versions SET usable_after=now()-interval '1 hour' WHERE seller_id='${seller}';
     ALTER TABLE payout_recipient_versions ENABLE TRIGGER payout_recipient_versions_immutable;`);
   assert.equal((await action('/reserve',r)).status(),400);
-  const month=sql("select to_char(now()-interval '1 month','YYYY-MM')");
-  sql(`update payout_policy set starts_at=now()-interval '2 months';
-      update orders set paid_at=now()-interval '1 month' where id='${order}';
+  // Use one closed Moscow period even when the previous month is shorter
+  // or crosses midnight in UTC. Never derive paid_at from another clock read.
+  const month=sql("select to_char(date_trunc('month',now() at time zone 'Europe/Moscow') - interval '1 month','YYYY-MM')");
+  sql(`update payout_policy set starts_at=timestamp '${month}-01 00:00' at time zone 'Europe/Moscow';
+      update orders set paid_at=timestamp '${month}-15 12:00' at time zone 'Europe/Moscow' where id='${order}';
       update seller_profiles set selling_state='active' where user_id='${seller}';
       update users set is_seller=true,seller_status='approved' where id='${seller}';`);
   const raw=randomBytes(32);
