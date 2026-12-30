@@ -33,6 +33,9 @@ pub async fn static_cache(uri: OriginalUri, request: Request, next: Next) -> Res
     if path.split('/').any(|part| part.starts_with('.')) || path.contains('%') {
         return StatusCode::NOT_FOUND.into_response();
     }
+    if let Some(url) = crate::asset_links::static_alias(path) {
+        return axum::response::Redirect::permanent(&url).into_response();
+    }
     let mut response = next.run(request).await;
     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
         if path.ends_with("/image-editor/media-avif.js") || path.ends_with("/image-editor/avif-thread.js") {

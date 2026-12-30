@@ -304,7 +304,8 @@ pub(super) async fn ai_generate(
             )
         })?;
 
-    let preview_data_url = format!("data:image/png;base64,{}", STANDARD.encode(&png_bytes));
+    let png_bytes = media::private_preview(&state, &png_bytes).await?;
+    let preview_data_url = format!("data:image/avif;base64,{}", STANDARD.encode(&png_bytes));
     let draft_id = Uuid::now_v7();
     {
         let mut store = PENDING_LOGO_DRAFTS

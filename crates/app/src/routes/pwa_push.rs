@@ -156,9 +156,9 @@ async fn bump_layout_everywhere(state: &AppState) {
 
 /// `GET /manifest.webmanifest`
 pub async fn manifest_webmanifest() -> Response {
-    let icon_192 = asset_url("/static/pwa-192.png");
-    let icon_512 = asset_url("/static/pwa-512.png");
-    let icon_maskable = asset_url("/static/pwa-maskable-512.png");
+    let icon_192 = asset_url("/static/pwa-192.avif");
+    let icon_512 = asset_url("/static/pwa-512.avif");
+    let icon_maskable = asset_url("/static/pwa-maskable-512.avif");
 
     let doc = serde_json::json!({
         "id": "/",
@@ -176,28 +176,28 @@ pub async fn manifest_webmanifest() -> Response {
         "background_color": "#FFFFFF",
         "categories": ["business", "developer", "shopping"],
         "icons": [
-            { "src": icon_192, "sizes": "192x192", "type": "image/png", "purpose": "any" },
-            { "src": icon_512, "sizes": "512x512", "type": "image/png", "purpose": "any" },
-            { "src": icon_maskable, "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+            { "src": icon_192, "sizes": "192x192", "type": "image/avif", "purpose": "any" },
+            { "src": icon_512, "sizes": "512x512", "type": "image/avif", "purpose": "any" },
+            { "src": icon_maskable, "sizes": "512x512", "type": "image/avif", "purpose": "maskable" }
         ],
         "shortcuts": [
             {
                 "name": "Каталог модулей",
                 "short_name": "Каталог",
                 "url": "/catalog?source=pwa-shortcut",
-                "icons": [{ "src": icon_192, "sizes": "192x192", "type": "image/png" }]
+                "icons": [{ "src": icon_192, "sizes": "192x192", "type": "image/avif" }]
             },
             {
                 "name": "Личный кабинет",
                 "short_name": "Кабинет",
                 "url": "/account?source=pwa-shortcut",
-                "icons": [{ "src": icon_192, "sizes": "192x192", "type": "image/png" }]
+                "icons": [{ "src": icon_192, "sizes": "192x192", "type": "image/avif" }]
             },
             {
                 "name": "Уведомления",
                 "short_name": "Уведомления",
                 "url": "/account/notifications?source=pwa-shortcut",
-                "icons": [{ "src": icon_192, "sizes": "192x192", "type": "image/png" }]
+                "icons": [{ "src": icon_192, "sizes": "192x192", "type": "image/avif" }]
             }
         ]
     });
@@ -216,20 +216,19 @@ pub async fn manifest_webmanifest() -> Response {
 
 /// `GET /sw.js` — Progressive Web App Service Worker with strict private bypasses + RFC 8291 push handling.
 pub async fn service_worker_js() -> Response {
-    let icon_192 = asset_url("/static/pwa-192.png");
+    let icon_192 = asset_url("/static/pwa-192.avif");
     let css_url = asset_url("/static/css/app.generated.css");
     let js_script = format!(
-        r#"/* Мир OpenCart Service Worker (v31) */
+        r#"/* Мир OpenCart Service Worker (v33) */
 'use strict';
 
-const STATIC_CACHE = 'miroc-static-v32';
-const MEDIA_CACHE = 'miroc-media-v32';
-const DOC_CACHE = 'miroc-doc-v32';
+const STATIC_CACHE = 'miroc-static-v33';
+const MEDIA_CACHE = 'miroc-media-v33';
 const OFFLINE_URL = '/offline';
 const DEFAULT_ICON = {icon_json};
 const PRECACHE_URLS = [OFFLINE_URL, DEFAULT_ICON, {css_json}];
+const MAX_STATIC_ENTRIES = 160;
 const MAX_MEDIA_ENTRIES = 120;
-const MAX_DOC_ENTRIES = 60;
 
 const BYPASS_PREFIXES = [
   '/admin',
@@ -273,10 +272,10 @@ self.addEventListener('install', (event) => {{
 }});
 
 self.addEventListener('activate', (event) => {{
-  const keep = new Set([STATIC_CACHE, MEDIA_CACHE, DOC_CACHE]);
+  const keep = new Set([STATIC_CACHE, MEDIA_CACHE]);
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('miroc-') && !keep.has(k)).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => /^miroc-(static|media|doc)-v[0-9]+$/.test(k) && !keep.has(k)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 }});
@@ -294,59 +293,55 @@ self.addEventListener('fetch', (event) => {{
   if (url.origin !== self.location.origin) return;
   if (isBypassPath(url.pathname.replace(/^\/[a-z][a-z](?=\/)/i, '')) || url.pathname === '/sw.js') return;
 
-  if (url.pathname.startsWith('/static/')) {{
-    event.respondWith(
-      caches.open(STATIC_CACHE).then(async (cache) => {{
-        const cached = await cache.match(req);
-        if (cached) return cached;
-        const fresh = await fetch(req);
-        if (fresh && fresh.ok && fresh.type === 'basic') {{
-          cache.put(req, fresh.clone());
-        }}
-        return fresh;
-      }})
-    );
-    return;
-  }}
-
-  if (url.pathname.startsWith('/media/images/') || url.pathname.startsWith('/img/') || url.pathname.startsWith('/photos/')) {{
-    event.respondWith(
-      caches.open(MEDIA_CACHE).then(async (cache) => {{
-        const cached = await cache.match(req);
-        const netPromise = fetch(req).then((res) => {{
-          if (res && res.ok && !res.redirected && /public/i.test(res.headers.get('cache-control') || '') && !/private|no-store/i.test(res.headers.get('cache-control') || '')) {{
-            cache.put(req, res.clone()).then(() => trimCache(MEDIA_CACHE, MAX_MEDIA_ENTRIES));
-          }}
-          return res;
-        }}).catch(() => cached);
-        if (cached) {{
-          event.waitUntil(netPromise);
-          return cached;
-        }}
-        return netPromise;
-      }})
-    );
+  // Mutable URLs use the HTTP cache and its validators. Never serve stale media
+  // on a normal visit, after a 404, or when an origin requires revalidation.
+  const staticFile = url.pathname.startsWith('/static/');
+  const image = /^\/(?:media\/images|img|photos)\//.test(url.pathname);
+  if (staticFile || image) {{
+    if (req.headers.has('range') || req.headers.has('authorization') ||
+        req.cache === 'no-store' || /\.(?:png|jpe?g|gif|webp)$/i.test(url.pathname)) return;
+    const versioned = /^\/static\/v\/[a-f0-9]{{24}}\//.test(url.pathname) ||
+      (image && /^\?v=[a-f0-9]{{24}}$/.test(url.search));
+    const name = staticFile ? STATIC_CACHE : MEDIA_CACHE;
+    const limit = staticFile ? MAX_STATIC_ENTRIES : MAX_MEDIA_ENTRIES;
+    const task = (async () => {{
+      const cache = await caches.open(name).catch(() => null);
+      const old = cache && await cache.match(req).catch(() => null);
+      if (versioned && old && req.cache === 'default' &&
+          /immutable/i.test(old.headers.get('cache-control') || '')) return old;
+      let res;
+      try {{
+        res = await fetch(req);
+      }} catch (error) {{
+        if (old && !/must-revalidate|no-cache|no-store|private/i.test(old.headers.get('cache-control') || '')) return old;
+        throw error;
+      }}
+      const cc = res.headers.get('cache-control') || '';
+      if (cache && res.status === 200 && res.type === 'basic' && !res.redirected &&
+          /public/i.test(cc) && !/no-store|private|no-cache|must-revalidate/i.test(cc) &&
+          !/cookie|authorization|\*/i.test(res.headers.get('vary') || '') && versioned &&
+          /immutable/i.test(cc)) {{
+        const copy = res.clone();
+        event.waitUntil(cache.put(req, copy).then(() => trimCache(name, limit)).catch(() => {{}}));
+      }} else if (cache && old && (res.ok || res.status === 404 || res.status === 410)) {{
+        event.waitUntil(cache.delete(req).catch(() => {{}}));
+      }}
+      return res;
+    }})();
+    event.respondWith(task);
     return;
   }}
 
   if (req.mode === 'navigate') {{
     event.respondWith((async () => {{
-      const cache = await caches.open(DOC_CACHE);
       try {{
         const res = await fetch(req);
         if (res && res.status >= 502 && res.status <= 504) {{
-          return (await cache.match(req)) || (await caches.match(OFFLINE_URL)) || res;
-        }}
-        if (res && res.ok && !res.redirected && !res.headers.get('set-cookie')) {{
-          const cc = (res.headers.get('cache-control') || '').toLowerCase();
-          const vary = (res.headers.get('vary') || '').toLowerCase();
-          if (cc.includes('public') && !cc.includes('no-store') && !cc.includes('private') && !vary.includes('cookie')) {{
-            cache.put(req, res.clone()).then(() => trimCache(DOC_CACHE, MAX_DOC_ENTRIES));
-          }}
+          return (await caches.match(OFFLINE_URL)) || res;
         }}
         return res;
       }} catch (_) {{
-        return (await cache.match(req)) || (await caches.match(OFFLINE_URL)) || Response.error();
+        return (await caches.match(OFFLINE_URL)) || Response.error();
       }}
     }})());
   }}
@@ -354,7 +349,7 @@ self.addEventListener('fetch', (event) => {{
 
 self.addEventListener('message', (event) => {{
   if (event.data && event.data.type === 'CLEAR_DOC_CACHE') {{
-    event.waitUntil(caches.delete(DOC_CACHE));
+    event.waitUntil(caches.delete('miroc-doc-v32'));
   }}
 }});
 
@@ -454,7 +449,7 @@ self.addEventListener('pushsubscriptionchange', (event) => {{
   }})());
 }});
 "#,
-        icon_json = serde_json::to_string(icon_192).unwrap_or_else(|_| "\"/static/pwa-192.png\"".into()),
+        icon_json = serde_json::to_string(icon_192).unwrap_or_else(|_| "\"/static/pwa-192.avif\"".into()),
         css_json = serde_json::to_string(css_url).unwrap_or_else(|_| "\"/static/css/app.generated.css\"".into()),
     );
 

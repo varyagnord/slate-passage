@@ -1670,7 +1670,7 @@ pub async fn backfill_policy_replicas(state: &AppState, include_backups: bool) -
                 names.push(format!("{id}-card-832.avif"));
             }
             if social {
-                names.push(format!("{id}-social.jpg"));
+                names.push(format!("{id}-social.avif"));
             }
             for w in filmstrip.unwrap_or_default() {
                 if w == 216 || w == 324 {

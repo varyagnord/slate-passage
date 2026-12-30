@@ -231,6 +231,15 @@ function mount(picture) {
     clearTimeout(timer);
     timer = setTimeout(() => show(index, request), delay);
   }
+  picture.addEventListener('miro:frames', ({detail:items}) => {
+    reset();
+    slots.splice(1, slots.length - 1, ...items.slice(1, video ? 4 : 5).map(f => ({
+      url:f.stage, srcset:f.srcset, crop:'contain'
+    })));
+    if (video) slots.push(video);
+    indicator.replaceChildren(...slots.map(() => document.createElement('i')));
+    mark(0);
+  });
   function reset(keep = false) {
     generation++;
     listening = false;

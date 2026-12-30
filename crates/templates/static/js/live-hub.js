@@ -312,6 +312,85 @@
   let isSseLeader = !canElectLeader;
   const liveBanner = document.getElementById('storefront-live-banner');
 
+  const watchesStorefront = () => liveBanner || document.querySelector('[data-live-slug]');
+  const requests = new Map();
+  const validImage = path => /^\/(?:media\/images|static\/(?:v\/[a-f0-9]{24}\/)?products)\/[a-zA-Z0-9_/-]+\.avif(?:\?v=[a-f0-9]{24})?$/.test(path);
+  const validSet = set => !set || set.split(', ').every(part => {
+    const [url, width] = part.split(' ');
+    return validImage(url) && /^\d+w$/.test(width) && part === url + ' ' + width;
+  });
+
+  async function storefrontUpdate(event) {
+    if (event?.type !== 'item_changed') return showStorefrontLiveBanner();
+    const slug = event.slug;
+    const nodes = [...document.querySelectorAll('[data-live-slug]')].filter(el => el.dataset.liveSlug === slug);
+    if (!nodes.length) return;
+    const detail = nodes.find(node => node.hasAttribute('data-module-detail'));
+    const path = detail ? location.pathname : nodes[0].querySelector('[data-cover-link]').pathname;
+    const previous = requests.get(slug);
+    if (previous?.revision === event.revision) return;
+    previous?.controller.abort();
+    const controller = new AbortController();
+    requests.set(slug, {controller, revision:event.revision});
+    try {
+      const response = await fetch(path.replace(/\/$/, '') + '/live.json', {
+        cache:'no-store', signal:controller.signal, mode:'same-origin', redirect:'error'
+      });
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      if (data.slug !== slug || !data.gallery.every(f => validImage(f.url) && validImage(f.stage) &&
+          validImage(f.thumbnail) && validSet(f.srcset) && validSet(f.thumbset))) throw Error();
+      const first = data.gallery[0];
+      const active = detail?.querySelector('[data-gallery-item][aria-current=true]');
+      const index = Math.max(0, [...(detail?.querySelectorAll('[data-gallery-item]') || [])].indexOf(active));
+      const frame = data.gallery[index] || first;
+      if (frame) {
+        const preload = new Image();
+        preload.sizes = detail ? '(min-width: 1280px) 808px, 65vw' : '384px';
+        if (frame.srcset) preload.srcset = frame.srcset;
+        preload.src = frame.stage;
+        await preload.decode();
+      }
+      if (controller.signal.aborted) return;
+      const y = window.scrollY;
+      for (const node of nodes) {
+        const price = node.querySelector('[data-live-price]');
+        if (price && price.textContent !== data.price) {
+          price.textContent = data.price;
+          if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+            price.animate([{backgroundColor:'#fde68a'}, {backgroundColor:'transparent'}], {duration:1600});
+        }
+        const base = price?.parentElement.querySelector('del');
+        if (base) { base.hidden = !data.base; base.textContent = data.base || ''; }
+        const version = node.querySelector('[data-live-version]');
+        if (version) version.textContent = data.version;
+        if (node === detail) {
+          node.querySelector('[data-module-gallery]')?.dispatchEvent(new CustomEvent('miro:frames', {detail:data.gallery}));
+          const link = node.querySelector('[data-live-refresh]') || document.createElement('a');
+          link.dataset.liveRefresh = '';
+          link.href = path;
+          link.textContent = document.documentElement.lang === 'ru' ? 'Обновлено · посмотреть изменения' : 'Updated · view changes';
+          link.className = 'admin-link';
+          price?.parentElement.after(link);
+        } else if (first) {
+          for (const img of node.querySelectorAll('[data-card-cover],[data-card-ambient]')) {
+            img.sizes = '(min-width: 1024px) 384px, 46vw';
+            if (first.srcset) img.srcset = first.srcset;
+            else img.removeAttribute('srcset');
+            img.src = first.stage;
+          }
+          node.querySelector('[data-card-picture]')?.dispatchEvent(new CustomEvent('miro:frames', {detail:data.gallery}));
+        }
+      }
+      // Resolve anchoring now while the update is synchronous, before any user scroll.
+      if (detail && window.scrollY !== y) window.scrollTo({top:y, behavior:'instant'});
+    } catch {
+      if (!controller.signal.aborted) showStorefrontLiveBanner();
+    } finally {
+      if (requests.get(slug)?.controller === controller) requests.delete(slug);
+    }
+  }
+
   function showStorefrontLiveBanner() {
     if (liveBanner) liveBanner.hidden = false;
   }
@@ -331,14 +410,16 @@
   }
 
   function openStorefrontSseStream() {
-    if (!liveBanner || document.hidden || storefrontSse || typeof EventSource === 'undefined') return;
+    if (!watchesStorefront() || document.hidden || storefrontSse || typeof EventSource === 'undefined') return;
     try {
       storefrontSse = new EventSource('/sse/storefront');
-      storefrontSse.addEventListener('catalog_update', () => {
-        showStorefrontLiveBanner();
+      storefrontSse.addEventListener('catalog_update', ev => {
+        let event;
+        try { event = JSON.parse(ev.data); } catch { return; }
+        storefrontUpdate(event);
         if (liveBus && isSseLeader) {
           try {
-            liveBus.postMessage({ kind: 'storefront_update', origin: tabId });
+            liveBus.postMessage({ kind: 'storefront_update', origin: tabId, event });
           } catch {}
         }
       });
@@ -349,7 +430,7 @@
   }
 
   function connectStorefrontSse() {
-    if (!liveBanner || document.hidden || typeof EventSource === 'undefined') return;
+    if (!watchesStorefront() || document.hidden || typeof EventSource === 'undefined') return;
     if (!canElectLeader) {
       isSseLeader = true;
       openStorefrontSseStream();
@@ -363,7 +444,7 @@
     sseLeaderClaiming = true;
     navigator.locks.request('miro-storefront-sse-leader:' + scope, () => new Promise((resolve) => {
       sseLeaderClaiming = false;
-      if (document.hidden || !liveBanner) {
+      if (document.hidden || !watchesStorefront()) {
         resolve();
         return;
       }
@@ -423,7 +504,7 @@
       } else if (msg.kind === 'ws_state') {
         emitLiveWsState(Boolean(msg.open), false);
       } else if (msg.kind === 'storefront_update') {
-        showStorefrontLiveBanner();
+        storefrontUpdate(msg.event);
       }
     };
   }

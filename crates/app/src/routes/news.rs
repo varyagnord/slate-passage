@@ -154,7 +154,7 @@ pub async fn detail(
                 } else if item.cover_url.trim().starts_with("https://") {
                     item.cover_url.trim().to_owned()
                 } else {
-                    format!("{origin}/static/brand-logo-512.png")
+                    format!("{origin}/static/brand-logo-512.avif")
                 };
                 let news_article_json = serde_json::json!({
                     "@context": "https://schema.org",
@@ -172,7 +172,7 @@ pub async fn detail(
                         "url": origin,
                         "logo": {
                             "@type": "ImageObject",
-                            "url": format!("{origin}/static/brand-logo-512.png"),
+                            "url": format!("{origin}/static/brand-logo-512.avif"),
                             "width": 512,
                             "height": 512
                         }

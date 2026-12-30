@@ -157,9 +157,10 @@ pub async fn screen(
     let seller = owner(&state, &headers).await?;
     let bytes:Vec<u8>=sqlx::query_scalar("SELECT s.png FROM lab_screens s JOIN release_candidates c ON c.id=s.candidate_id JOIN modules m ON m.id=c.module_id AND m.seller_id=c.seller_id WHERE c.seller_id=$1 AND c.id=$2 AND s.name=$3")
  .bind(seller).bind(id).bind(name).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
+    let bytes = crate::services::media::private_preview(&state, &bytes).await?;
     Ok((
         [
-            ("content-type", "image/png"),
+            ("content-type", "image/avif"),
             ("cache-control", "private, no-store"),
             ("x-content-type-options", "nosniff"),
         ],

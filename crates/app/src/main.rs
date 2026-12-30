@@ -1,4 +1,5 @@
 mod config;
+mod asset_links;
 mod delivery;
 mod error;
 mod recovery;
@@ -746,6 +747,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState::new(pool, cfg.clone())?;
     let worker_state = state.with_db(worker_pool);
     miropencart_templates::load_assets(&cfg.static_dir)?;
+    asset_links::index(&media_root)?;
 
     // Фоновые воркеры работают через изолированный worker_state (общий SiteCache, отдельный PgPool)
     tokio::spawn(services::cache::epoch_sync_listener(worker_state.clone()));

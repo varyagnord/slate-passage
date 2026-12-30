@@ -521,6 +521,18 @@ pub fn poster_location(path: &str) -> Option<Uuid> {
     (path == poster_url(id)).then_some(id)
 }
 
+// Never overwrite an immutable URL, including concurrent backfills.
+async fn publish_variant(pending: &Path, target: std::path::PathBuf) -> std::io::Result<()> {
+    match fs::hard_link(pending, &target).await {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if fs::read(pending).await? != fs::read(target).await? { return Err(e); }
+        }
+        Err(e) => return Err(e),
+    }
+    fs::remove_file(pending).await
+}
+
 async fn make_poster(root: &Path, directory: &Path, id: Uuid) -> anyhow::Result<()> {
     let resized = root.join("poster.png");
     let result = root.join("poster.avif");
@@ -534,7 +546,7 @@ async fn make_poster(root: &Path, directory: &Path, id: Uuid) -> anyhow::Result<
     let pending = directory.join(format!(".{id}-{}.pending", Uuid::new_v4()));
     let publish = async {
         fs::copy(result, &pending).await?;
-        fs::rename(&pending, directory.join(format!("{id}-poster.avif"))).await
+        publish_variant(&pending, directory.join(format!("{id}-poster.avif"))).await
     }.await;
     if publish.is_err() { let _ = fs::remove_file(pending).await; }
     publish?;
@@ -620,7 +632,7 @@ async fn make_catalog_variant(root: &Path, directory: &Path, id: Uuid, width: u3
         let pending = directory.join(format!(".{id}-card-{}.pending",Uuid::new_v4()));
         let result = async {
             fs::copy(candidate,&pending).await?;
-            fs::rename(&pending,directory.join(format!("{id}-card-{width}.avif"))).await
+            publish_variant(&pending,directory.join(format!("{id}-card-{width}.avif"))).await
         }.await;
         if result.is_err() { let _ = fs::remove_file(pending).await; }
         result?;
@@ -707,16 +719,35 @@ pub async fn backfill_catalog_variants(state: AppState) {
 }
 
 pub fn social_preview_url(id: Uuid) -> String {
-    format!("/media/images/{id}-social.jpg")
+    format!("/media/images/{id}-social.avif")
 }
 
 pub fn social_preview_location(path: &str) -> Option<Uuid> {
-    let id = Uuid::parse_str(path.strip_prefix("/media/images/")?.strip_suffix("-social.jpg")?).ok()?;
+    let id = Uuid::parse_str(path.strip_prefix("/media/images/")?.strip_suffix("-social.avif")?).ok()?;
     (path == social_preview_url(id)).then_some(id)
 }
 
+async fn encode_still(source: &Path, result: &Path) -> anyhow::Result<()> {
+    let mut encode = program("avifenc");
+    encode.args(["--jobs","2","--speed","6","--qcolor","80","--qalpha","100","--yuv","444"])
+        .arg(source).arg(result);
+    process(encode).await?;
+    Ok(())
+}
+
+pub async fn private_preview(state: &AppState, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let _slot = state.media_jobs.try_acquire()?;
+    let root = Workspace::new()?;
+    let source = root.0.join("preview.png");
+    let result = root.0.join("preview.avif");
+    fs::write(&source, bytes).await?;
+    encode_still(&source, &result).await?;
+    Ok(fs::read(result).await?)
+}
+
 async fn make_social_preview(root: &Path, directory: &Path, id: Uuid) -> anyhow::Result<()> {
-    let result = root.join("social.jpg");
+    let result = root.join("social.avif");
+    let source = root.join("social-source.png");
     let mut command = magick();
     command
         .arg(frame(root, 0))
@@ -737,12 +768,13 @@ async fn make_social_preview(root: &Path, directory: &Path, id: Uuid) -> anyhow:
             "86",
             "-strip",
         ])
-        .arg(format!("JPEG:{}", result.display()));
+        .arg(&source);
     process(command).await?;
+    encode_still(&source, &result).await?;
     let pending = directory.join(format!(".{id}-social-{}.pending", Uuid::new_v4()));
     let publish = async {
         fs::copy(result, &pending).await?;
-        fs::rename(&pending, directory.join(format!("{id}-social.jpg"))).await
+        publish_variant(&pending, directory.join(format!("{id}-social.avif"))).await
     }
     .await;
     if publish.is_err() {
@@ -774,7 +806,7 @@ pub async fn backfill_social_previews(state: AppState) {
                 .bind(id)
                 .execute(&state.db)
                 .await?;
-            crate::services::storage_hub::enqueue_media_files(&state, id, &[format!("{id}-social.jpg")]).await;
+            crate::services::storage_hub::enqueue_media_files(&state, id, &[format!("{id}-social.avif")]).await;
             Ok::<_, anyhow::Error>(())
         }
         .await;
@@ -1025,7 +1057,7 @@ async fn convert(
         if poster_ready { created_files.push(format!("{id}-poster.avif")); }
         if small { created_files.push(format!("{id}-card-480.avif")); }
         if large { created_files.push(format!("{id}-card-832.avif")); }
-        if social_preview_ready { created_files.push(format!("{id}-social.jpg")); }
+        if social_preview_ready { created_files.push(format!("{id}-social.avif")); }
         if let Some(widths) = &filmstrip {
             for w in widths {
                 if *w == 216 || *w == 324 {
@@ -1058,7 +1090,7 @@ async fn convert(
             let _ = fs::remove_file(&pending).await;
             let _ = fs::remove_file(&path).await;
             let _ = fs::remove_file(dir.join(format!("{id}-poster.avif"))).await;
-            let _ = fs::remove_file(dir.join(format!("{id}-social.jpg"))).await;
+            let _ = fs::remove_file(dir.join(format!("{id}-social.avif"))).await;
             for width in [216,324,480,832] { let _ = fs::remove_file(dir.join(format!("{id}-card-{width}.avif"))).await; }
             return match other {
                 Ok(ImportOutcome::Existing(existing)) => Ok(existing),

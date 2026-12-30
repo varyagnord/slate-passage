@@ -1,5 +1,5 @@
 {% macro card(page, heading, summary, image, kind) %}
-  {% let fallback = "/static/social/market.jpg"|asset %}
+  {% let fallback = "/static/social/market.avif"|asset %}
   <meta property="og:type" content="{{ kind }}">
   <meta property="og:site_name" content="Мир OpenCart">
   <meta property="og:url" content="{{ page.canonical }}">
@@ -10,5 +10,5 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{{ heading }}">
   <meta name="twitter:description" content="{{ summary }}">
-  <meta name="twitter:image" content="{% if image.ends_with(".jpg") || image.ends_with(".jpeg") || image.ends_with(".png") || image.ends_with(".webp") %}{{ image }}{% else %}{{ page.market_origin }}{{ fallback }}{% endif %}">
+  <meta name="twitter:image" content="{% if !image.is_empty() %}{{ image }}{% else %}{{ page.market_origin }}{{ fallback }}{% endif %}">
 {% endmacro %}

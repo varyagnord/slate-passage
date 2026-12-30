@@ -242,7 +242,7 @@ function announcement(ctx, id, slug, title, summary, builds, price, cover) {
   );
   if (cover) {
     const a = link("Скачать обложку", cover);
-    a.download = slug + ".jpg";
+    a.download = slug + ".avif";
     d.append(a);
   }
 }
@@ -704,7 +704,7 @@ export async function render(ctx) {
         img.alt = "";
         img.src = /^\/(static|media)\//.test(x.cover)
           ? x.cover
-          : "/static/brand-logo-512.png";
+          : "/static/brand-logo-512.avif";
         const info = el("div"),
           actions = row();
         info.append(

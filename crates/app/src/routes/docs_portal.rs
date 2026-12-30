@@ -403,7 +403,7 @@ async fn render_module_doc(
             "url": marketplace_origin,
             "logo": {
                 "@type": "ImageObject",
-                "url": format!("{marketplace_origin}/static/brand-logo-512.png"),
+                "url": format!("{marketplace_origin}/static/brand-logo-512.avif"),
                 "width": 512,
                 "height": 512
             }

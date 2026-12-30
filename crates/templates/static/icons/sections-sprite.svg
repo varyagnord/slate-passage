@@ -1,129 +1,114 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-  <defs>
-    <style>
-      .ink{fill:none;stroke:#121212;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-      .ink-sm{fill:none;stroke:#121212;stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round}
-      .co{fill:#1D4ED8;fill-opacity:.14;stroke:#1D4ED8;stroke-width:1.4;stroke-linejoin:round}
-      .co-solid{fill:#1D4ED8}
-      .am{fill:#F59E0B;fill-opacity:.24;stroke:none}
-      .pe{fill:#FF5E2B;fill-opacity:.22;stroke:none}
-      .pe-solid{fill:#FF5E2B}
-      .em{fill:#15803D;fill-opacity:.18;stroke:none}
-      .em-solid{fill:#15803D}
-      .am-solid{fill:#F59E0B}
-    </style>
-  </defs>
-
   <!-- 1. All Modules (isometric core cube + orbit) -->
   <symbol id="icon-sec-all" viewBox="0 0 24 24">
-    <path class="am" d="M12 3.6 19.2 7.7 12 11.8 4.8 7.7Z"/>
-    <path class="co" d="M12 11.8 19.2 7.7v8.1L12 19.9Z"/>
-    <path class="ink" d="M12 3.6 19.2 7.7v8.1L12 19.9 4.8 15.8V7.7L12 3.6Z"/>
-    <path class="ink-sm" d="M4.8 7.7 12 11.8l7.2-4.1M12 11.8v8.1"/>
-    <path class="ink-sm" stroke="#1D4ED8" d="M3.2 14.3c-1.1 2.2 2.2 5.4 7.7 6.1"/>
-    <circle class="am-solid" cx="19.6" cy="5.4" r="1.6"/>
+    <path fill="#F59E0B" fill-opacity=".24" stroke="none" d="M12 3.6 19.2 7.7 12 11.8 4.8 7.7Z"/>
+    <path fill="#1D4ED8" fill-opacity=".14" stroke="#1D4ED8" stroke-width="1.4" stroke-linejoin="round" d="M12 11.8 19.2 7.7v8.1L12 19.9Z"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M12 3.6 19.2 7.7v8.1L12 19.9 4.8 15.8V7.7L12 3.6Z"/>
+    <path fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" d="M4.8 7.7 12 11.8l7.2-4.1M12 11.8v8.1"/>
+    <path fill="none" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" stroke="#1D4ED8" d="M3.2 14.3c-1.1 2.2 2.2 5.4 7.7 6.1"/>
+    <circle fill="#F59E0B" cx="19.6" cy="5.4" r="1.6"/>
   </symbol>
 
   <!-- 2. Themes & Templates (storefront layout grid + palette swatches) -->
   <symbol id="icon-sec-themes" viewBox="0 0 24 24">
-    <rect class="pe" x="3.2" y="4" width="17.6" height="4.4" rx="1.6"/>
-    <rect class="ink" x="3" y="3.8" width="18" height="16.4" rx="2.4"/>
-    <path class="ink-sm" d="M3 8.4h18"/>
-    <rect class="co" x="5.8" y="11" width="6.2" height="6.4" rx="1.2"/>
-    <path class="ink-sm" d="M14.2 11.5h4.2M14.2 14.3h3"/>
-    <circle class="pe-solid" cx="15" cy="17.1" r="1.2"/>
-    <circle class="am-solid" cx="18.1" cy="17.1" r="1.2"/>
+    <rect fill="#FF5E2B" fill-opacity=".22" stroke="none" x="3.2" y="4" width="17.6" height="4.4" rx="1.6"/>
+    <rect fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" x="3" y="3.8" width="18" height="16.4" rx="2.4"/>
+    <path fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" d="M3 8.4h18"/>
+    <rect fill="#1D4ED8" fill-opacity=".14" stroke="#1D4ED8" stroke-width="1.4" stroke-linejoin="round" x="5.8" y="11" width="6.2" height="6.4" rx="1.2"/>
+    <path fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" d="M14.2 11.5h4.2M14.2 14.3h3"/>
+    <circle fill="#FF5E2B" cx="15" cy="17.1" r="1.2"/>
+    <circle fill="#F59E0B" cx="18.1" cy="17.1" r="1.2"/>
   </symbol>
 
   <!-- 3. Auth & Security (shield + Passkey arc) -->
   <symbol id="icon-sec-auth" viewBox="0 0 24 24">
-    <path class="co" d="M12 3.2 19.2 6.2v5.4c0 4.5-3 7.8-7.2 9.2-4.2-1.4-7.2-4.7-7.2-9.2V6.2Z"/>
-    <path class="ink" d="M12 3.2 19.2 6.2v5.4c0 4.5-3 7.8-7.2 9.2-4.2-1.4-7.2-4.7-7.2-9.2V6.2Z"/>
-    <circle class="am" cx="12" cy="10.6" r="2.8"/>
-    <circle class="ink-sm" cx="12" cy="10.4" r="2.1"/>
-    <path class="ink-sm" d="M12 12.6v3.3M12 14.6h2"/>
-    <circle class="em-solid" cx="18.6" cy="5.2" r="1.5"/>
+    <path fill="#1D4ED8" fill-opacity=".14" stroke="#1D4ED8" stroke-width="1.4" stroke-linejoin="round" d="M12 3.2 19.2 6.2v5.4c0 4.5-3 7.8-7.2 9.2-4.2-1.4-7.2-4.7-7.2-9.2V6.2Z"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M12 3.2 19.2 6.2v5.4c0 4.5-3 7.8-7.2 9.2-4.2-1.4-7.2-4.7-7.2-9.2V6.2Z"/>
+    <circle fill="#F59E0B" fill-opacity=".24" stroke="none" cx="12" cy="10.6" r="2.8"/>
+    <circle fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" cx="12" cy="10.4" r="2.1"/>
+    <path fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" d="M12 12.6v3.3M12 14.6h2"/>
+    <circle fill="#15803D" cx="18.6" cy="5.2" r="1.5"/>
   </symbol>
 
   <!-- 4. Payments & 54-FZ (card + receipt with QR accent) -->
   <symbol id="icon-sec-payments" viewBox="0 0 24 24">
-    <rect class="am" x="2.6" y="5.6" width="14.2" height="9.4" rx="2"/>
-    <rect class="ink" x="2.6" y="5.6" width="14.2" height="9.4" rx="2"/>
-    <path class="ink-sm" d="M2.6 9h14.2M5.5 12.2h3"/>
+    <rect fill="#F59E0B" fill-opacity=".24" stroke="none" x="2.6" y="5.6" width="14.2" height="9.4" rx="2"/>
+    <rect fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" x="2.6" y="5.6" width="14.2" height="9.4" rx="2"/>
+    <path fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" d="M2.6 9h14.2M5.5 12.2h3"/>
     <path fill="#FFFFFF" stroke="#121212" stroke-width="1.5" stroke-linejoin="round" d="M12.2 10.6h8.2v9.8l-1.6-1-1.3 1-1.3-1-1.4 1-1.3-1-1.3 1Z"/>
-    <rect class="co-solid" x="14.4" y="13" width="3.8" height="3.2" rx=".5" fill-opacity=".22" stroke="#1D4ED8" stroke-width="1.2"/>
-    <path class="ink-sm" stroke="#15803D" d="M14.7 17.6h3.2"/>
+    <rect fill="#1D4ED8" x="14.4" y="13" width="3.8" height="3.2" rx=".5" fill-opacity=".22" stroke="#1D4ED8" stroke-width="1.2"/>
+    <path fill="none" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" stroke="#15803D" d="M14.7 17.6h3.2"/>
   </symbol>
 
   <!-- 5. SEO & Indexing (lens + index beam & check) -->
   <symbol id="icon-sec-seo" viewBox="0 0 24 24">
-    <circle class="co" cx="10.5" cy="10.5" r="6"/>
-    <circle class="ink" cx="10.5" cy="10.5" r="6"/>
-    <path class="ink" d="m15.1 15.1 5 5"/>
-    <path class="ink-sm" d="m7.7 11.4 1.9 1.9 3.6-4.2"/>
-    <circle class="am-solid" cx="18.2" cy="5.8" r="1.8"/>
-    <path class="ink-sm" stroke="#F59E0B" d="M18.2 2.4v1.1M21.6 5.8h-1.1"/>
+    <circle fill="#1D4ED8" fill-opacity=".14" stroke="#1D4ED8" stroke-width="1.4" stroke-linejoin="round" cx="10.5" cy="10.5" r="6"/>
+    <circle fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" cx="10.5" cy="10.5" r="6"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="m15.1 15.1 5 5"/>
+    <path fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" d="m7.7 11.4 1.9 1.9 3.6-4.2"/>
+    <circle fill="#F59E0B" cx="18.2" cy="5.8" r="1.8"/>
+    <path fill="none" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" stroke="#F59E0B" d="M18.2 2.4v1.1M21.6 5.8h-1.1"/>
   </symbol>
 
   <!-- 6. Catalog Operations (stacked SKU layers + quick toggle) -->
   <symbol id="icon-sec-catalog" viewBox="0 0 24 24">
-    <path class="am" d="M3.6 7.8 12 3.8l8.4 4-8.4 4Z"/>
-    <path class="ink" d="M3.6 7.8 12 3.8l8.4 4-8.4 4Z"/>
-    <path class="ink" d="m3.6 12.2 8.4 4 8.4-4"/>
-    <path class="ink" stroke="#1D4ED8" d="m3.6 16.5 8.4 4 8.4-4"/>
-    <circle class="pe-solid" cx="18.2" cy="7.8" r="1.5"/>
+    <path fill="#F59E0B" fill-opacity=".24" stroke="none" d="M3.6 7.8 12 3.8l8.4 4-8.4 4Z"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M3.6 7.8 12 3.8l8.4 4-8.4 4Z"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="m3.6 12.2 8.4 4 8.4-4"/>
+    <path fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" stroke="#1D4ED8" d="m3.6 16.5 8.4 4 8.4-4"/>
+    <circle fill="#FF5E2B" cx="18.2" cy="7.8" r="1.5"/>
   </symbol>
 
   <!-- 7. Speed, Cache & AVIF (gauge arc + lightning) -->
   <symbol id="icon-sec-speed" viewBox="0 0 24 24">
-    <path class="em" d="M4.2 17.5a8.5 8.5 0 1 1 15.6 0Z"/>
-    <path class="ink" d="M4.2 17.5a8.5 8.5 0 1 1 15.6 0"/>
-    <path class="ink-sm" stroke="#15803D" d="M12 5.2v2.2M5.5 11.5h2M16.5 11.5h2"/>
+    <path fill="#15803D" fill-opacity=".18" stroke="none" d="M4.2 17.5a8.5 8.5 0 1 1 15.6 0Z"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M4.2 17.5a8.5 8.5 0 1 1 15.6 0"/>
+    <path fill="none" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" stroke="#15803D" d="M12 5.2v2.2M5.5 11.5h2M16.5 11.5h2"/>
     <path fill="#F59E0B" stroke="#121212" stroke-width="1.35" stroke-linejoin="round" d="m12.8 8.4-4.2 5.4h3.2l-.7 4.4 4.3-5.6h-3.2Z"/>
   </symbol>
 
   <!-- 8. Notifications & Messaging (bell + wave arc) -->
   <symbol id="icon-sec-notify" viewBox="0 0 24 24">
-    <path class="am" d="M6.4 10.6a5.6 5.6 0 0 1 11.2 0c0 4.4 1.6 6.2 1.6 6.2H4.8s1.6-1.8 1.6-6.2Z"/>
-    <path class="ink" d="M6.4 10.6a5.6 5.6 0 0 1 11.2 0c0 4.4 1.6 6.2 1.6 6.2H4.8s1.6-1.8 1.6-6.2Z"/>
-    <path class="ink" d="M9.8 19.2a2.4 2.4 0 0 0 4.4 0"/>
-    <circle class="co-solid" cx="18.2" cy="5.6" r="2.2"/>
+    <path fill="#F59E0B" fill-opacity=".24" stroke="none" d="M6.4 10.6a5.6 5.6 0 0 1 11.2 0c0 4.4 1.6 6.2 1.6 6.2H4.8s1.6-1.8 1.6-6.2Z"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M6.4 10.6a5.6 5.6 0 0 1 11.2 0c0 4.4 1.6 6.2 1.6 6.2H4.8s1.6-1.8 1.6-6.2Z"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M9.8 19.2a2.4 2.4 0 0 0 4.4 0"/>
+    <circle fill="#1D4ED8" cx="18.2" cy="5.6" r="2.2"/>
     <circle fill="#FFFFFF" cx="18.2" cy="5.6" r=".8"/>
   </symbol>
 
   <!-- 9. Chat & Support (two clean dialog frames + SLA check) -->
   <symbol id="icon-sec-support" viewBox="0 0 24 24">
-    <path class="co" d="M3.4 5.4A2.2 2.2 0 0 1 5.6 3.2h9.2A2.2 2.2 0 0 1 17 5.4v6.2a2.2 2.2 0 0 1-2.2 2.2H9l-3.8 3.2v-3.2H5.6a2.2 2.2 0 0 1-2.2-2.2Z"/>
-    <path class="ink" d="M3.4 5.4A2.2 2.2 0 0 1 5.6 3.2h9.2A2.2 2.2 0 0 1 17 5.4v6.2a2.2 2.2 0 0 1-2.2 2.2H9l-3.8 3.2v-3.2H5.6a2.2 2.2 0 0 1-2.2-2.2Z"/>
+    <path fill="#1D4ED8" fill-opacity=".14" stroke="#1D4ED8" stroke-width="1.4" stroke-linejoin="round" d="M3.4 5.4A2.2 2.2 0 0 1 5.6 3.2h9.2A2.2 2.2 0 0 1 17 5.4v6.2a2.2 2.2 0 0 1-2.2 2.2H9l-3.8 3.2v-3.2H5.6a2.2 2.2 0 0 1-2.2-2.2Z"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M3.4 5.4A2.2 2.2 0 0 1 5.6 3.2h9.2A2.2 2.2 0 0 1 17 5.4v6.2a2.2 2.2 0 0 1-2.2 2.2H9l-3.8 3.2v-3.2H5.6a2.2 2.2 0 0 1-2.2-2.2Z"/>
     <path fill="#FFFFFF" stroke="#121212" stroke-width="1.5" stroke-linejoin="round" d="M12.2 11.8h6.4a2 2 0 0 1 2 2v3.6a2 2 0 0 1-2 2h-.6v2.2l-2.6-2.2h-3.2a2 2 0 0 1-2-2v-3.6a2 2 0 0 1 2-2Z"/>
-    <path class="ink-sm" d="M7.2 8.2h5.8"/>
-    <circle class="em-solid" cx="15.4" cy="15.6" r="1.15"/>
+    <path fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" d="M7.2 8.2h5.8"/>
+    <circle fill="#15803D" cx="15.4" cy="15.6" r="1.15"/>
   </symbol>
 
   <!-- 10. Open Source / Free (code brackets + leaf) -->
   <symbol id="icon-sec-oss" viewBox="0 0 24 24">
-    <circle class="em" cx="12" cy="12" r="8.6"/>
-    <path class="ink" d="M8.6 8.4 4.8 12l3.8 3.6M15.4 8.4l3.8 3.6-3.8 3.6"/>
-    <path class="ink" stroke="#15803D" d="M13.2 7.2 10.8 16.8"/>
-    <circle class="am-solid" cx="12" cy="4.2" r="1.3"/>
+    <circle fill="#15803D" fill-opacity=".18" stroke="none" cx="12" cy="12" r="8.6"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M8.6 8.4 4.8 12l3.8 3.6M15.4 8.4l3.8 3.6-3.8 3.6"/>
+    <path fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" stroke="#15803D" d="M13.2 7.2 10.8 16.8"/>
+    <circle fill="#F59E0B" cx="12" cy="4.2" r="1.3"/>
   </symbol>
 
   <!-- 11. Bundles (interlocking modular pair) -->
   <symbol id="icon-sec-bundles" viewBox="0 0 24 24">
-    <rect class="co" x="3.2" y="4.2" width="9.2" height="9.2" rx="2"/>
-    <rect class="ink" x="3.2" y="4.2" width="9.2" height="9.2" rx="2"/>
-    <rect class="am" x="11.6" y="10.6" width="9.2" height="9.2" rx="2"/>
-    <rect class="ink" x="11.6" y="10.6" width="9.2" height="9.2" rx="2"/>
-    <path class="ink-sm" d="M14.8 6.4h3.2M16.4 4.8V8"/>
+    <rect fill="#1D4ED8" fill-opacity=".14" stroke="#1D4ED8" stroke-width="1.4" stroke-linejoin="round" x="3.2" y="4.2" width="9.2" height="9.2" rx="2"/>
+    <rect fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" x="3.2" y="4.2" width="9.2" height="9.2" rx="2"/>
+    <rect fill="#F59E0B" fill-opacity=".24" stroke="none" x="11.6" y="10.6" width="9.2" height="9.2" rx="2"/>
+    <rect fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" x="11.6" y="10.6" width="9.2" height="9.2" rx="2"/>
+    <path fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" d="M14.8 6.4h3.2M16.4 4.8V8"/>
   </symbol>
 
   <!-- 12. B2B / EDO / Invoices (corporate folder + stamp) -->
   <symbol id="icon-sec-b2b" viewBox="0 0 24 24">
-    <path class="co" d="M3.4 6.2A2 2 0 0 1 5.4 4.2h4l2 2h7.2a2 2 0 0 1 2 2v9.6a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2Z"/>
-    <path class="ink" d="M3.4 6.2A2 2 0 0 1 5.4 4.2h4l2 2h7.2a2 2 0 0 1 2 2v9.6a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2Z"/>
-    <circle class="am" cx="15.2" cy="13.8" r="2.7"/>
-    <path class="ink-sm" d="M6.8 11.4h4.4M6.8 14.6h3"/>
-    <circle class="ink-sm" cx="15.2" cy="13.8" r="2.2"/>
-    <path class="ink-sm" stroke="#15803D" d="m14.2 13.8.8.8 1.5-1.6"/>
+    <path fill="#1D4ED8" fill-opacity=".14" stroke="#1D4ED8" stroke-width="1.4" stroke-linejoin="round" d="M3.4 6.2A2 2 0 0 1 5.4 4.2h4l2 2h7.2a2 2 0 0 1 2 2v9.6a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2Z"/>
+    <path fill="none" stroke="#121212" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M3.4 6.2A2 2 0 0 1 5.4 4.2h4l2 2h7.2a2 2 0 0 1 2 2v9.6a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2Z"/>
+    <circle fill="#F59E0B" fill-opacity=".24" stroke="none" cx="15.2" cy="13.8" r="2.7"/>
+    <path fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" d="M6.8 11.4h4.4M6.8 14.6h3"/>
+    <circle fill="none" stroke="#121212" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" cx="15.2" cy="13.8" r="2.2"/>
+    <path fill="none" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" stroke="#15803D" d="m14.2 13.8.8.8 1.5-1.6"/>
   </symbol>
 </svg>

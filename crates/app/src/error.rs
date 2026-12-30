@@ -117,7 +117,7 @@ impl<T: askama::Template> HtmlTemplate<T> {
             rest: values,
             owner: crate::routes::auth::IS_OWNER.try_with(|owner| *owner).unwrap_or_default(),
         };
-        Ok(Html(self.0.render_with_values(&scoped)?))
+        Ok(Html(crate::asset_links::html(self.0.render_with_values(&scoped)?)))
     }
 }
 

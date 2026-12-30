@@ -237,6 +237,9 @@ pub async fn public_media(
     if path.contains('%') || path.split('/').any(|part| part.starts_with('.')) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    if let Some(url) = crate::asset_links::media_alias(&path) {
+        return Redirect::permanent(&url).into_response();
+    }
     if let Some((id, width)) = media::catalog_preview_location(&path) {
         let registered: sqlx::Result<bool> = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM media_images WHERE id=$1
@@ -294,6 +297,9 @@ pub async fn serve_seo_media(
     let Some((id_part, ext)) = id_ext.rsplit_once('.') else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if matches!(ext, "jpg"|"png"|"webp"|"gif"|"jpeg") && let Ok(id)=Uuid::parse_str(id_part) {
+        return Redirect::permanent(&format!("/media/images/{id}.avif")).into_response();
+    }
     let ext = match ext {
         "avif" => "avif",
         "jpg" => "jpg",

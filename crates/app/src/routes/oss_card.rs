@@ -133,10 +133,11 @@ pub async fn screen(
     } else {
         bytes
     };
+    let bytes = crate::services::media::private_preview(&st, &bytes).await?;
     Ok((
         [
             (header::CACHE_CONTROL, "private, no-store"),
-            (header::CONTENT_TYPE, "image/png"),
+            (header::CONTENT_TYPE, "image/avif"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         bytes,

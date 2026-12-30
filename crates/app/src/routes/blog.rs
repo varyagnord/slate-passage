@@ -254,12 +254,12 @@ pub async fn detail(
                         "url": origin,
                         "logo": {
                             "@type": "ImageObject",
-                            "url": format!("{origin}/static/brand-logo-512.png"),
+                            "url": format!("{origin}/static/brand-logo-512.avif"),
                             "width": 512,
                             "height": 512
                         }
                     },
-                    "image": format!("{origin}{}", if article.cover.is_empty(){"/static/brand-logo-512.png"}else{&article.cover})
+                    "image": format!("{origin}{}", if article.cover.is_empty(){"/static/brand-logo-512.avif"}else{&article.cover})
                 })
                 .to_string()
                 .replace('<', "\\u003c");

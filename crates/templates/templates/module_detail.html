@@ -9,7 +9,7 @@
 
 {% block content %}
 {% let software = !page.noindex && !product_json.is_empty() %}
-<div{% if software %} itemscope itemtype="https://schema.org/SoftwareApplication" itemid="{{ software_identity }}"{% endif %} class="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-x-8" data-module-detail data-module-id="{{ id }}">
+<div{% if software %} itemscope itemtype="https://schema.org/SoftwareApplication" itemid="{{ software_identity }}"{% endif %} class="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-x-8" data-live-slug="{{ slug }}" data-module-detail data-module-id="{{ id }}">
   <div class="min-w-0 lg:col-start-1 lg:col-span-8 lg:row-start-1">
     <p class="mb-2 text-sm text-(--muted)">{{ category }}</p>
     {% if listing.0 == "theme" %}
@@ -45,7 +45,7 @@
         {% if is_demo %}
         <p class="mb-1 text-xs font-medium text-(--muted)">{{ "Демонстрационная карточка"|tr }}</p>
         {% endif %}
-        <p class="flex flex-wrap items-baseline gap-2"><strong class="text-3xl tabular-nums text-(--ink)">{{ price }}</strong>
+        <p class="flex flex-wrap items-baseline gap-2"><strong data-live-price aria-live="polite" class="text-3xl tabular-nums text-(--ink)">{{ price }}</strong>
           {% if let Some(base) = base_price %}<del class="text-(--muted)" aria-label="{{ "Базовая цена"|tr }}">{{ base }}</del>{% endif %}</p>
         <p class="mt-1 text-sm text-(--muted)">{{ "Лицензия ·"|tr }} {{ license_type|license_label }}</p>
       </div>
@@ -262,7 +262,7 @@
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Сборки"|tr }}</dt><dd class="text-(--ink)">{{ builds|join(", ") }}</dd></div>
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Версии PHP"|tr }}</dt><dd class="text-(--ink) tabular-nums">{{ php_versions|join(", ") }}</dd></div>
         {% for (label,v) in specs %}<div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ label }}</dt><dd>{{ v }}</dd></div>{% endfor %}
-        <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Текущая версия"|tr }}</dt><dd class="text-(--ink) tabular-nums">{{ version }}</dd></div>
+        <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Текущая версия"|tr }}</dt><dd data-live-version class="text-(--ink) tabular-nums">{{ version }}</dd></div>
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Защита кода"|tr }}</dt><dd class="text-(--ink)">{{ protection|protection_label }}</dd></div>
         <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt class="text-(--muted)">{{ "Лицензия"|tr }}</dt><dd class="text-(--ink)">{{ license_type|license_label }}</dd></div>
         {% if !is_demo %}

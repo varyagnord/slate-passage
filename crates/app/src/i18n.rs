@@ -625,7 +625,7 @@ pub async fn sitemap_section(
                         "SELECT '/module/'||m.slug,
                                 COALESCE(
                                     CASE WHEN mi.social_preview_ready
-                                         THEN '/media/images/'||mi.id::text||'-social.jpg' END,
+                                         THEN '/media/images/'||mi.id::text||'-social.avif' END,
                                     m.cover_url
                                 ),
                                 m.title

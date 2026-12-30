@@ -101,14 +101,8 @@ ENV OPENSSL_ENGINES=/opt/miro-gost
 COPY --from=media-tools /opt/media/bin/ /usr/local/bin/
 COPY --from=builder /out/miropencart-app /app/miropencart-app
 COPY --from=assets /app/crates/templates/static /app/static
-# Generate JPEGs once, without affecting AVIF delivery on the storefront.
-RUN set -eu; for file in /app/static/editorial/*.avif /app/static/products/*.avif; do \
-    avifdec -j 2 -q 90 "$file" "${file%.avif}-social.jpg" >/dev/null; \
-    case "$file" in /app/static/products/*) \
-      base=${file##*/}; social=/app/static/social/${base%.avif}.jpg; \
-      if [ ! -s "$social" ]; then magick "${file%.avif}-social.jpg" -resize 1200x630 -background white -gravity center -extent 1200x630 -quality 88 "$social"; fi;; \
-    esac; \
-    done
+# Every public raster is encoded before fingerprinting.
+RUN test -z "$(find /app/static -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) -print -quit)"
 RUN install -d -o appuser -g appuser /app/storage/public/images /app/storage/incoming /app/releases /app/monitor
 ENV STATIC_DIR=/app/static
 ENV MEDIA_DIR=/app/storage/public

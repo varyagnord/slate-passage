@@ -39,7 +39,44 @@ for (const gallery of document.querySelectorAll('[data-module-gallery]')) {
     expand();
   }
 
-  for (const item of frames) item.addEventListener('click', event => {
+  gallery.addEventListener('miro:frames', ({detail: items}) => {
+    if (!items.length) return;
+    let strip = gallery.querySelector('.gallery-filmstrip');
+    if (!strip && items.length > 1) {
+      strip = document.createElement('nav');
+      strip.className = 'gallery-filmstrip mt-2';
+      photo.after(strip);
+    }
+    while (frames.length > items.length) frames.pop().remove();
+    items.forEach((f, index) => {
+      if (!frames[index]) {
+        const a = document.createElement('a');
+        a.className = 'gallery-thumb';
+        a.dataset.galleryItem = '';
+        const img = new Image(108, 68);
+        img.alt = '';
+        a.append(img);
+        strip?.append(a);
+        frames.push(a);
+      }
+      const a = frames[index];
+      a.href = f.url;
+      a.setAttribute('aria-label', f.caption);
+      Object.assign(a.dataset, {preview:f.stage, stageSrcset:f.srcset, caption:f.caption});
+      const thumb = a.querySelector('img');
+      thumb.sizes = '108px';
+      if (f.thumbset) thumb.srcset = f.thumbset;
+      else thumb.removeAttribute('srcset');
+      thumb.src = f.thumbnail;
+    });
+    stage.sizes = '(min-width: 1280px) 808px, (min-width: 1024px) 65vw, calc(100vw - 2rem)';
+    select(current < frames.length ? current : 0);
+    if (dialog.open) expand();
+  });
+
+  gallery.addEventListener('click', event => {
+    const item = event.target.closest('[data-gallery-item]');
+    if (!item || !frames.includes(item)) return;
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     select(frames.indexOf(item));

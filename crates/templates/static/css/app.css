@@ -2399,3 +2399,82 @@ form.htmx-request button[type="submit"] {
   .news-story.surface { padding-inline: .75rem; }
   .prose-content :is(th,td) { padding: .54em .34em; }
 }
+
+/* Keep all account controls reachable when both unread counters are active. */
+@media(max-width: 480px) {
+ .site-header:has(.account-switcher) .header-inner{gap:2px;padding-inline:6px}
+ .site-header:has(.account-switcher) .header-actions{gap:0}
+ .header-actions .account-trigger{position:relative;padding:0;width:44px;justify-content:center}
+ .account-trigger .account-chevron{display:none}
+ .account-trigger .live-counter-badge{position:absolute;right:0;top:0}
+}
+@media(max-width: 368px) {
+ .site-header:has(.account-switcher) .header-search-slot{display:none}
+ .site-header:has(.account-switcher) [data-site-menu]>summary{padding-inline:4px}
+}
+@media(min-width:1024px) and (max-width:1366px) {
+ .site-header:has(.account-switcher) .account-trigger-label{position:absolute;width:1px;clip-path:inset(50%);overflow:hidden}
+}
+
+/* Shared editorial tables in product descriptions, guides and articles. */
+:is(.prose,.prose-content,.article-prose) table:not(.not-prose *) {
+  display: table;
+  width: 100%;
+  max-width: 100%;
+  table-layout: auto;
+  margin-block: 1rem 1.35rem;
+  border: 1px solid #d8e1f0;
+  border-radius: .85rem;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+  font-size: .94rem;
+  line-height: 1.48;
+  color: #334560;
+  background: white;
+}
+:is(.prose,.prose-content,.article-prose) table:not(.not-prose *) :is(th,td) {
+  padding: .78rem 1rem;
+  text-align: start;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+  border: 0;
+}
+:is(.prose,.prose-content,.article-prose) table:not(.not-prose *) :is(td,th) + :is(td,th) { border-inline-start: 1px solid #e3eaf4; }
+:is(.prose,.prose-content,.article-prose) table:not(.not-prose *) :is(tr + tr,thead + tbody > tr:first-child) > * { border-top: 1px solid #e3eaf4; }
+:is(.prose,.prose-content,.article-prose) table:not(.not-prose *) th { background:#edf3ff; color:#183c7d; font-weight:700; }
+:is(.prose,.prose-content,.article-prose) table:not(.not-prose *) td:first-child { color:#182f54; font-weight:600; }
+:is(.prose,.prose-content,.article-prose) table:not(.not-prose *) tr > :first-child:nth-last-child(2) { width:34%; }
+:is(.prose,.prose-content,.article-prose) table:not(.not-prose *) tbody tr:nth-child(even) { background:#f8faff; }
+:is(.prose,.prose-content,.article-prose) table:not(.not-prose *) :is(th,td) code { white-space: normal; overflow-wrap:anywhere; }
+@media(hover:hover) {
+  :is(.prose,.prose-content,.article-prose) table:not(.not-prose *) tbody tr:hover { background:#eff6ff; }
+}
+@media(max-width:640px) {
+  :is(.prose,.prose-content,.article-prose) table:not(.not-prose *) { font-size:.875rem; line-height:1.4; }
+  :is(.prose,.prose-content,.article-prose) table:not(.not-prose *) :is(th,td) { padding:.66rem .55rem; }
+  :is(.prose,.prose-content,.article-prose) table:not(.not-prose *) tr > :first-child:nth-last-child(2) { width:39% }
+  :is(.prose,.prose-content,.article-prose) table:not(.not-prose *):has(tr > :nth-child(4)) { display:block; overflow-x:auto; }
+  :is(.prose,.prose-content,.article-prose) table:not(.not-prose *):has(tr > :nth-child(4)) :is(th,td) { min-width:7rem; }
+}
+#section-overview ul:has(> li:first-child > span:first-child + strong) {list-style:none; padding:0; margin:.55rem 0 1rem; display:grid; gap:.4rem}
+#section-overview ul:has(> li:first-child > span:first-child + strong) > li {margin:0; padding-inline-start:1.85rem; position:relative}
+#section-overview ul:has(> li:first-child > span:first-child + strong) > li > span:first-child:has(+ strong) {position:absolute; inset-inline-start:0; width:1.5rem; text-align:center}
+#section-overview ul:has(> li:first-child > span:first-child + strong) strong {color:#142f55}
+
+/* Allow room for the seller switcher and the author offer in the same row. */
+@media (min-width:64rem){
+ .site-header .header-sections{gap:.68rem;font-size:.86rem}
+ .site-header:has(.account-switcher) .header-search-trigger{min-width:44px;padding:0;justify-content:center}
+ .site-header:has(.account-switcher) :is(.header-search-trigger-label,.header-search-trigger-kbd){display:none}
+}
+@media (min-width:64rem) and (max-width:76rem){
+ .site-header .header-nav-inline{display:none}
+ .site-header [data-site-menu]{display:block}
+ .site-header .header-search-slot{margin-inline-start:auto}
+}
+@media (min-width:76rem){
+ html:is(:lang(de),:lang(fr),:lang(hy)) .site-header .account-trigger-label{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+}

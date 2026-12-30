@@ -146,6 +146,7 @@ pub enum StorefrontEvent {
         slug: String,
         title: String,
     },
+    ItemChanged { slug: String, revision: String },
     CatalogUpdated {
         epoch: u64,
     },
@@ -686,7 +687,7 @@ impl ChatHub {
         }
     }
 
-    fn emit_storefront_local(&self, event: &StorefrontEvent) {
+    pub(crate) fn emit_storefront_local(&self, event: &StorefrontEvent) {
         let seq = self.storefront_seq.fetch_add(1, Ordering::AcqRel) + 1;
         let payload: Arc<str> = Arc::from(
             serde_json::to_string(event).unwrap_or_else(|_| "{}".to_owned()),

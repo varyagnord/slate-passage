@@ -1469,7 +1469,18 @@ pub async fn epoch_sync_listener(state: crate::state::AppState) {
         {
             state.cache.purge_all_local();
             while let Ok(Some(notif)) = listener.try_recv().await {
-                state.cache.apply_remote_epoch(notif.payload());
+                if let Some(item) = notif.payload().strip_prefix("public-item:")
+                    && let Some((slug, revision)) = item.split_once(':')
+                    && !slug.is_empty() && slug.len() <= 180
+                    && slug.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    state.cache.apply_remote_epoch("catalog");
+                    state.chat_hub.emit_storefront_local(&crate::services::chat_hub::StorefrontEvent::ItemChanged {
+                        slug: slug.to_owned(), revision: revision.to_owned(),
+                    });
+                } else {
+                    state.cache.apply_remote_epoch(notif.payload());
+                }
             }
         }
         tokio::time::sleep(Duration::from_secs(5)).await;

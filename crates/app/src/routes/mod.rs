@@ -500,6 +500,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/api/v1/recommendations", get(ecosystem::api_recommendations))
         .route("/docs-portal", get(docs_portal::redirect_to_docs))
         .route("/module/{slug}", get(catalog::module_detail))
+        .route("/module/{slug}/live.json", get(catalog::module_detail))
         .route("/module/{slug}/reviews/{anchor}", get(catalog::watch_review))
         .route("/authors", get(catalog::authors_wall))
         .route("/authors/{slug}", get(catalog::author_profile))

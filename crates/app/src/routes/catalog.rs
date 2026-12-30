@@ -887,6 +887,7 @@ fn static_stage_width(name: &str) -> Option<u32> {
 }
 
 pub async fn module_detail(
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Path(slug): Path<String>,
@@ -1225,19 +1226,19 @@ pub async fn module_detail(
     };
     let media_fut = async {
         if media_ids.is_empty() {
-            return Ok::<Vec<(Uuid, bool, Vec<i32>)>, AppError>(Vec::new());
+            return Ok::<Vec<(Uuid, bool, Vec<i32>, bool, bool, i32)>, AppError>(Vec::new());
         }
         let media_key = format!("mod:media:{id}:{}", state.cache.catalog_epoch());
         let db_media = state.db.clone();
         let ids_owned = media_ids.clone();
         let cached = state
             .cache
-            .get_or_load::<Vec<(Uuid, bool, Vec<i32>)>, _, _>(
+            .get_or_load::<Vec<(Uuid, bool, Vec<i32>, bool, bool, i32)>, _, _>(
                 media_key,
                 |rows| (rows.len() * 64 + 64) as u32,
                 move || async move {
-                    let rows: Vec<(Uuid, bool, Vec<i32>)> = sqlx::query_as(
-                        "SELECT id,poster_ready,coalesce(filmstrip_widths,'{}') FROM media_images WHERE id=ANY($1)",
+                    let rows: Vec<(Uuid, bool, Vec<i32>, bool, bool, i32)> = sqlx::query_as(
+                        "SELECT id,poster_ready,coalesce(filmstrip_widths,'{}'),catalog_preview_480,catalog_preview_832,width::int FROM media_images WHERE id=ANY($1)",
                     )
                     .bind(ids_owned)
                     .fetch_all(&db_media)
@@ -1269,8 +1270,8 @@ pub async fn module_detail(
         && !reviews_rows.is_empty()
         && (buyer == Some(module.seller_id) || admin_can_reply);
     let mut uploaded = std::collections::HashMap::with_capacity(media_rows.len());
-    for (mid, poster, widths) in media_rows {
-        uploaded.insert(mid, (poster, widths));
+    for (mid, poster, widths, small, large, original_width) in media_rows {
+        uploaded.insert(mid, (poster, widths, small, large, original_width));
     }
     let images: Vec<_> = frames.into_iter().map(|(url, caption)| {
         let original = asset_url(url).to_owned();
@@ -1278,8 +1279,20 @@ pub async fn module_detail(
         let mut variants = Vec::new();
         let mut stage_srcset = String::new();
         if let Some((id,_)) = media::image_location(url) {
-            if let Some((poster,widths)) = uploaded.get(&id) {
+            if let Some((poster,widths,small,large,original_width)) = uploaded.get(&id) {
                 if *poster {stage=media::poster_url(id);}
+                else if *small || *large {
+                    let mut choices=Vec::new();
+                    for (size, present) in [(480,*small),(832,*large)] {
+                        if present && size < *original_width {
+                            choices.push(format!("{} {size}w", media::catalog_preview_url(id,size as u32)));
+                        }
+                    }
+                    if !choices.is_empty() {
+                        choices.push(format!("{original} {original_width}w"));
+                        stage_srcset=choices.join(", ");
+                    }
+                }
                 variants.extend(widths.iter().map(|w| (*w,media::catalog_preview_url(id,*w as u32))));
             }
         } else if let Some(name) = url.strip_prefix("/static/products/").and_then(|s|s.strip_suffix(".avif")) {
@@ -1307,10 +1320,26 @@ pub async fn module_detail(
         let srcset = variants.iter().map(|(w,url)|format!("{url} {w}w")).collect::<Vec<_>>().join(", ");
         ModuleGalleryImage {url:original,stage,stage_srcset,thumbnail,srcset,caption:caption.to_owned()}
     }).collect();
+    if uri.path().ends_with("/live.json") {
+        let versioned = |value: &str| crate::asset_links::html(format!(" {value}"))[1..].to_owned();
+        let gallery: Vec<_> = images.iter().map(|frame| serde_json::json!({
+            "url":versioned(&frame.url), "stage":versioned(&frame.stage),
+            "srcset":versioned(&frame.stage_srcset), "thumbnail":versioned(&frame.thumbnail),
+            "thumbset":versioned(&frame.srcset), "caption":frame.caption
+        })).collect();
+        return Ok(super::visitor::no_store(axum::Json(serde_json::json!({
+            "slug":slug, "gallery":gallery, "version":module.current_version,
+            "price":Kopecks(if module.is_free {0} else {module.public_price}).to_string(),
+            "base":(module.public_price<module.price_kopecks).then(||Kopecks(module.price_kopecks).to_string())
+        }))));
+    }
     if !videos.is_empty() && !original_language {
         for video in &mut videos {
             video.title = copy[format!("video:{}", video.original_url)].as_str().unwrap_or_default().into();
         }
+    }
+    for video in &mut videos {
+        video.thumbnail = video_poster(&state, images.first().map(|f| f.stage.as_str()));
     }
     let gallery_videos = videos.iter().filter(|v|v.in_gallery).cloned().collect();
     let canonical = crate::i18n::PAGE.try_with(|page| page.canonical.clone()).unwrap_or_default();
@@ -1718,13 +1747,20 @@ pub async fn module_detail(
     Ok(response)
 }
 
+// Third-party embed posters may silently change format. Use the local AVIF cover.
+fn video_poster(state: &AppState, cover: Option<&str>) -> String {
+    let path = cover.filter(|p| p.ends_with(".avif") && (p.starts_with("/static/") || p.starts_with("/media/images/")))
+        .unwrap_or("/static/social/market.avif");
+    state.config.primary_origin.join(asset_url(path)).map(|url|url.to_string()).unwrap_or_default()
+}
+
 pub async fn watch_review(
     State(state): State<AppState>,
     Path((slug,anchor)): Path<(String,String)>,
 ) -> Result<impl IntoResponse, AppError> {
     let (module_opt, listed) = tokio::try_join!(
-        sqlx::query_as::<_, (String, String, serde_json::Value, Vec<String>)>(
-            "SELECT title,description_html,gallery_media,coalesce(description_videos,ARRAY[]::text[])
+        sqlx::query_as::<_, (String, String, serde_json::Value, Vec<String>, Option<String>)>(
+            "SELECT title,description_html,gallery_media,coalesce(description_videos,ARRAY[]::text[]),cover_url
              FROM modules WHERE slug=$1 AND status='published' AND NOT is_demo",
         )
         .bind(&slug)
@@ -1736,7 +1772,7 @@ pub async fn watch_review(
         .bind(&anchor)
         .fetch_one(&state.db),
     )?;
-    let (module_title, source, gallery, inline) = module_opt.ok_or(AppError::NotFound)?;
+    let (module_title, source, gallery, inline, cover) = module_opt.ok_or(AppError::NotFound)?;
     if !listed { return Err(AppError::NotFound); }
     let (_, extracted) = crate::services::video_embed::description(&source);
     let mut all = inline;
@@ -1744,6 +1780,7 @@ pub async fn watch_review(
     let mut video = gallery_videos(&gallery,&all).into_iter().find(|video|video.anchor==anchor)
         .ok_or(AppError::NotFound)?;
     enrich_videos(&state,std::iter::once(&mut video)).await?;
+    video.thumbnail = video_poster(&state, cover.as_deref());
     let date = video.published_on.as_deref().filter(|_|!video.thumbnail.is_empty()).ok_or(AppError::NotFound)?;
     let title = if video.title.trim().is_empty() { format!("Видеообзор · {module_title}") } else {video.title.clone()};
     let description = if video.description.trim().is_empty() { format!("Видеообзор модуля «{module_title}» для OpenCart.") } else {video.description.clone()};
@@ -2384,6 +2421,11 @@ async fn load_module_cards_uncached(
         }})
         .collect();
     if previews && video_mode!="off" {enrich_videos(state, cards.iter_mut().filter_map(|m|m.video.as_mut())).await?;}
+    for card in &mut cards {
+        if let Some(video) = &mut card.video {
+            video.thumbnail = video_poster(state, card.cover_url.as_ref().map(|f| f.source.as_str()));
+        }
+    }
     Ok(cards)
 }
 
@@ -2604,7 +2646,7 @@ cover.and_then(|path| {
         path.strip_prefix("/static/products/")
             .and_then(|name| name.strip_suffix(".avif"))
             .and_then(|name| {
-                let social_path = format!("/static/social/{name}.jpg");
+                let social_path = format!("/static/social/{name}.avif");
                 let asset = asset_url(&social_path);
                 (!name.contains('/') && !name.is_empty()).then(|| asset.to_owned())
             })

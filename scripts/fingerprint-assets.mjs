@@ -4,7 +4,7 @@ import { extname, join, relative, resolve } from 'node:path';
 
 const root = resolve('crates/templates/static');
 const manifest = {};
-const extensions = new Set(['.avif', '.css', '.gif', '.ico', '.jpeg', '.jpg', '.js', '.png', '.svg', '.wasm', '.webp', '.woff2']);
+const extensions = new Set(['.avif', '.css', '.js', '.svg', '.wasm', '.woff2']);
 const stylesheet = 'css/app.generated.css';
 
 async function publish(path, bytes) {
