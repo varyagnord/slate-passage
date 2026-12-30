@@ -7,6 +7,9 @@ pub struct MailOptions {
     pub web: bool,
     pub idle: bool,
     pub covers: bool,
+    pub max_enabled: bool,
+    pub max_result: bool,
+    pub show_subject: bool,
     pub notify: bool,
     pub host: String,
     pub senders: String,
@@ -19,7 +22,7 @@ pub struct MailOptions {
 }
 impl Default for MailOptions {
     fn default() -> Self {
-        Self{web:false,enabled:false,automatic:true,idle:true,covers:true,notify:true,
+        Self{max_enabled:false,max_result:true,show_subject:false,web:false,enabled:false,automatic:true,idle:true,covers:true,notify:true,
  host:"mail.master83.ru".into(),senders:String::new(),formats:"docx pdf md txt".into(),interval:5,days:7,retention:30,limit:10,
  prompts:vec![
  "Определи формат по замыслу автора. Если текст уже готов, ограничься корректурой.",
@@ -40,6 +43,8 @@ pub struct LetterView {
     pub sender: String,
     pub original: String,
     pub draft: String,
+    pub max_status: String,
+    pub focused: bool,
     pub retry: bool,
 }
 #[derive(Template)]
@@ -76,6 +81,8 @@ fn mail_desk_escapes_letter_and_preserves_controls() {
             sender: "editor@example.org".into(),
             original: "Черновик <b>текст</b>".into(),
             draft: String::new(),
+            max_status: String::new(),
+            focused: false,
             retry: true,
         }],
         before: String::new(),

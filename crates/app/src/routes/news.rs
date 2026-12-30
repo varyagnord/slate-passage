@@ -264,12 +264,14 @@ pub async fn feed(State(state): State<AppState>, headers: HeaderMap) -> Result<i
 
 #[derive(Deserialize)]
 pub struct EditQuery {
+    letter: Option<Uuid>,
     id: Option<Uuid>,
 }
 
 pub async fn editor(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Extension(admin): Extension<AdminSession>,
     Query(query): Query<EditQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let (list_rows, selected_row) = tokio::try_join!(
@@ -305,7 +307,22 @@ pub async fn editor(
         },
     )?;
     let items = list_rows.into_iter().map(NewsItem::from).collect();
-    let selected = match (query.id, selected_row) {
+    let selected = if let Some(letter) = query.letter {
+        // Read-only prefill. No social channels, scheduled task or publication on GET.
+        let (sqlx::types::Json(d),cover_url) = sqlx::query_as::<_,(sqlx::types::Json<crate::services::blog_drafts::DraftContent>,String)>(
+            "SELECT d.content,d.cover_url FROM editorial_letters l
+             JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
+             JOIN editorial_mailbox m ON m.owner_id=l.owner_id
+             JOIN users u ON u.id=m.owner_id AND u.role_code='superadmin' AND NOT u.is_anonymized
+             WHERE l.id=$1 AND l.owner_id=$2 AND l.status='done' AND d.status='ready'"
+        ).bind(letter).bind(admin.user_id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
+        NewsItem {
+            title:d.title,excerpt:d.excerpt,content_md:d.content,cover_url,
+            slug:format!("news-{}",letter.simple()),dzen_category:"Технологии".into(),
+            publish_tg:false,publish_max:false,publish_vk:false,publish_dzen_rss:false,
+            ..NewsItem::default()
+        }
+    } else { match (query.id, selected_row) {
         (Some(_), Some(row)) => NewsItem::from(row),
         (Some(_), None) => return Err(AppError::NotFound),
         (None, _) => NewsItem {
@@ -316,7 +333,7 @@ pub async fn editor(
             dzen_category: "Технологии".into(),
             ..NewsItem::default()
         },
-    };
+    }};
     Ok(super::visitor::no_store(HtmlTemplate(AdminNewsTemplate {
         lang,
         items,

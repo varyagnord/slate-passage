@@ -24,7 +24,7 @@ pub async fn worker(state: AppState) {
             sleep(Duration::from_secs(8)).await;
         }
     };
-    tokio::join!(receiver, editor);
+    tokio::join!(receiver, editor, super::mail_max::worker(&state));
 }
 
 async fn read(cfg: Value) -> Result<Value> {
@@ -87,7 +87,7 @@ async fn receive(state: &AppState) -> Result<()> {
             } else {
                 None
             };
-            count+=sqlx::query("INSERT INTO editorial_letters(owner_id,fingerprint,status,encrypted,note) VALUES($1,$2,$3,$4,$5) ON CONFLICT(fingerprint) DO NOTHING").bind(owner).bind(key).bind(if !error.is_empty(){"failed"}else if c.automatic{"queued"}else{"waiting"}).bind(encrypted).bind(error).execute(&mut *tx).await?.rows_affected();
+            count+=sqlx::query("INSERT INTO editorial_letters(owner_id,fingerprint,status,encrypted,note,max_due) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() END) ON CONFLICT(fingerprint) DO NOTHING").bind(owner).bind(key).bind(if !error.is_empty(){"failed"}else if c.automatic{"queued"}else{"waiting"}).bind(encrypted).bind(error).bind(error.is_empty() && c.max_enabled).execute(&mut *tx).await?.rows_affected();
         }
     }
     let report = if probe {
@@ -275,7 +275,28 @@ async fn work(state: &AppState) -> Result<()> {
         match result {
             Ok((Some(d), urls)) => {
                 let did:Uuid=sqlx::query_scalar("INSERT INTO ai_blog_drafts(author_id,topic,source_lang,status,content) VALUES ($1,$2,'ru','ready',$3) RETURNING id").bind(owner).bind(&d.title).bind(json!(d)).fetch_one(&mut *tx).await?;
-                sqlx::query("INSERT INTO editorial_plan(author_id,topic,due,draft_id) VALUES ($1,$2,(now() AT TIME ZONE 'Europe/Moscow')::date,$3)").bind(owner).bind(&d.title).bind(did).execute(&mut *tx).await?;
+                // Only the planning calendar requires four characters and a unique title.
+                // Keep the author's headline intact, including when a second edition arrives.
+                let calendar = "INSERT INTO editorial_plan(author_id,topic,due,draft_id)
+                    VALUES ($1,$2,(now() AT TIME ZONE 'Europe/Moscow')::date,$3)
+                    ON CONFLICT DO NOTHING";
+                if d.title.trim().chars().count() < 4
+                    || sqlx::query(calendar)
+                        .bind(owner)
+                        .bind(&d.title)
+                        .bind(did)
+                        .execute(&mut *tx)
+                        .await?
+                        .rows_affected()
+                        == 0
+                {
+                    sqlx::query(calendar)
+                        .bind(owner)
+                        .bind(format!("{} · {}", d.title, &id.simple().to_string()[20..]))
+                        .bind(did)
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 if c.covers {
                     blog_drafts::queue_cover(&mut tx, did, &d.title).await?
                 }
@@ -314,7 +335,7 @@ async fn work(state: &AppState) -> Result<()> {
             ),
         }
     };
-    ensure!(sqlx::query("UPDATE editorial_letters SET status=$1,note=$2,draft_id=$3,links=$4 WHERE id=$5 AND lease=$6 AND status='running'").bind(status).bind(note).bind(draft).bind(links).bind(id).bind(lease).execute(&mut *tx).await?.rows_affected()==1,"stale");
+    ensure!(sqlx::query("UPDATE editorial_letters SET status=$1,note=$2,draft_id=$3,links=$4,max_due=CASE WHEN $7 THEN coalesce(max_due,now()) END,max_attempts=0 WHERE id=$5 AND lease=$6 AND status='running'").bind(status).bind(note).bind(draft).bind(links).bind(id).bind(lease).bind(valid && c.max_enabled && c.max_result).execute(&mut *tx).await?.rows_affected()==1,"stale");
     tx.commit().await?;
     if draft.is_some() {
         state.cache.invalidate_all_admin_nav_counts()

@@ -3,7 +3,7 @@
 {% block admin_content %}
 <div class="desk" hx-history="false">
 <nav class="desk-links" aria-label="Редакция"><a class="admin-link" href="/admin/blog">Статьи</a><a class="admin-link" href="/admin/newsroom">Обзоры</a><a aria-current="page" href="/admin/newsroom/mail">Редакционная почта</a><a class="admin-link" href="/admin/blog/plan">Календарь</a></nav>
-<div class="desk-heading">
+<div class="desk-heading mt-5">
 <div><h1 class="text-2xl font-bold">Редакционная почта</h1><p class="mt-2 break-all">newsroom@miropencart.ru</p></div>
 <form method="post" class="desk-actions"><input type="hidden" name="revision" value="{{ revision }}">
 <a class="admin-link" href="/admin/newsroom/mail">Обновить</a>
@@ -18,11 +18,12 @@
 {% if rows.is_empty() %}<p class="my-4">Заданий пока нет. Отправьте письмо с разрешённого адреса и нажмите «Забрать письма».</p>{% endif %}
 {% for row in rows %}
 <article class="py-5 border-b border-(--line) [overflow-wrap:anywhere]">
-<div class="flex flex-wrap gap-3 justify-between text-sm"><strong class="text-blue-700">{{ row.status }}</strong><time>{{ row.date }} МСК</time></div>
+<div class="flex flex-wrap gap-3 justify-between text-sm"><strong class="text-blue-700">{{ row.status }}</strong><span>{{ row.max_status }}</span><time>{{ row.date }} МСК</time></div>
 <h3 class="font-bold mt-2 text-lg">{{ row.subject }}</h3>
 <p class="text-sm text-(--muted)">{{ row.sender }}</p><p class="my-2">{{ row.note }}</p>
-{% if !row.original.is_empty() %}<details class="my-3"><summary class="font-semibold cursor-pointer">Письмо и текст вложений</summary><div class="mt-2 whitespace-pre-wrap max-h-96 overflow-auto text-sm" tabindex="0">{{ row.original }}</div></details>{% endif %}
-{% if !row.draft.is_empty() %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть черновик →</a>{% endif %}
+{% if !row.original.is_empty() %}<details class="my-3" {% if row.focused %}open{% endif %}><summary class="font-semibold cursor-pointer">Письмо и текст вложений</summary><div class="mt-2 whitespace-pre-wrap max-h-96 overflow-auto text-sm" tabindex="0">{{ row.original }}</div></details>{% endif %}
+{% if !row.draft.is_empty() %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть черновик →</a> <a class="admin-link ml-3" href="/admin/news?letter={{ row.id }}">Открыть как новость →</a>{% endif %}
+{% if row.max_status=="Ошибка MAX" && c.max_enabled %}<form method="post"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="id" value="{{ row.id }}"><button class="btn" name="action" value="max_retry">Повторить отправку в MAX</button></form>{% endif %}
 {% if row.retry && c.enabled %}<form method="post"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="id" value="{{ row.id }}"><button class="btn" name="action" value="retry">{% if row.status=="Ожидает решения" %}Подготовить материал{% else %}Повторить обработку{% endif %}</button></form>{% endif %}
 </article>
 {% endfor %}
@@ -45,6 +46,11 @@
 <label class="block"><input type="checkbox" name="web" {% if c.web %}checked{% endif %}> Искать источники по теме письма через веб-поиск из обзоров</label>
 <label class="block"><input type="checkbox" name="covers" {% if c.covers %}checked{% endif %}> Создавать обложки, если включены в обзорах</label>
 <label class="block"><input type="checkbox" name="notify" {% if c.notify %}checked{% endif %}> Уведомлять меня на сайте</label>
+<details><summary class="font-semibold cursor-pointer py-2">Личные сообщения в MAX · {% if c.max_enabled %}включены{% else %}выключены{% endif %}</summary>
+<label class="block my-3"><input type="checkbox" name="max_enabled" {% if c.max_enabled %}checked{% endif %}> Сообщать о новых заданиях</label>
+<label class="block my-3"><input type="checkbox" name="max_result" {% if c.max_result %}checked{% endif %}> Обновлять сообщение по готовности</label>
+<label class="block my-3"><input type="checkbox" name="show_subject" {% if c.show_subject %}checked{% endif %}> Показывать тему письма</label>
+<p class="text-sm">Только в личный MAX владельца, подключённый в уведомлениях автора. Текст письма, адрес и файлы остаются в редакции.</p></details>
 <label class="block">Разрешённые отправители<textarea name="senders" class="field-input mt-2" rows="3" placeholder="По адресу на строку">{{ c.senders }}</textarea></label>
 <p class="text-sm">Проверяем цифровую подпись почтового домена. Используйте адрес, с которого отправляете письмо.</p>
 <details><summary class="font-semibold cursor-pointer py-2">Форматы и ограничения</summary>

@@ -992,3 +992,5 @@ mod tests {
 }
 
 pub mod inbox;
+
+mod mail_max;
