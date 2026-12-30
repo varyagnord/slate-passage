@@ -70,12 +70,12 @@ document.addEventListener('change', async ({target: input}) => {
 
 // Sidebar collapsible groups (persisted per admin, active group always stays open)
 (() => {
-  const KEY = 'staff-nav-collapsed-v1';
+  const sidebarStorageName = 'staff-nav-collapsed-v1';
   const groups = [...document.querySelectorAll('.staff-sidebar details[data-nav-group]')];
   if (!groups.length) return;
   let collapsed = new Set();
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || '[]');
+    const raw = JSON.parse(localStorage.getItem(sidebarStorageName) || '[]');
     if (Array.isArray(raw)) collapsed = new Set(raw);
   } catch {}
 
@@ -88,7 +88,7 @@ document.addEventListener('change', async ({target: input}) => {
     details.addEventListener('toggle', () => {
       if (details.open) collapsed.delete(name);
       else collapsed.add(name);
-      try { localStorage.setItem(KEY, JSON.stringify([...collapsed])); } catch {}
+      try { localStorage.setItem(sidebarStorageName, JSON.stringify([...collapsed])); } catch {}
     });
   }
 })();
