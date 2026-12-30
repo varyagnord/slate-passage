@@ -467,7 +467,7 @@ async fn inspect_bot(
             .as_array()
             .ok_or_else(|| bad("Не удалось проверить подписки MAX."))?
             .iter()
-            .any(|v| v["url"] == url)
+            .any(|v| v["url"] == url && v["update_types"].as_array().is_none_or(|types| types.is_empty() || types.iter().any(|t|t=="message_callback")))
     };
     Ok((name.into(), found))
 }
@@ -555,7 +555,7 @@ async fn configure(
                 .json(&json!({
                     "url": webhook_url.as_str(),
                     "secret": webhook_secret,
-                    "update_types": ["message_created", "bot_started"]
+                    "update_types": ["message_created", "bot_started", "message_callback"]
                 }))
         }
         .send()
@@ -1337,6 +1337,12 @@ pub async fn webhook_receive(
 
     // 1. Interactive inline button clicks (MAX `message_callback` & Telegram `callback_query`)
     if let Some(cb) = crate::services::messenger_buttons::extract_callback(&provider, &body) {
+        if provider=="max" && cb.payload.starts_with("letter:") {
+            if let Some(token)=token_opt.as_deref() {
+                crate::services::newsroom::mail_max::callback(&state,token,&cb,&body).await;
+            }
+            return Ok(StatusCode::OK)
+        }
         if let Some(ref token) = token_opt {
             let _ =
                 crate::services::messenger_buttons::handle_callback(&state, &provider, token, &cb)

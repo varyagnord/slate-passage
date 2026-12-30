@@ -50,6 +50,8 @@
 <label class="block my-3"><input type="checkbox" name="max_enabled" {% if c.max_enabled %}checked{% endif %}> Сообщать о новых заданиях</label>
 <label class="block my-3"><input type="checkbox" name="max_result" {% if c.max_result %}checked{% endif %}> Обновлять сообщение по готовности</label>
 <label class="block my-3"><input type="checkbox" name="show_subject" {% if c.show_subject %}checked{% endif %}> Показывать тему письма</label>
+<label class="block my-3"><input type="checkbox" name="max_publish" {% if c.max_publish %}checked{% endif %}> Разрешить выпуск новости на сайте из MAX</label>
+<p class="text-sm">Перед выпуском бот покажет текст и попросит подтверждение. В соцсети новость не отправится.</p>
 <p class="text-sm">Только в личный MAX владельца, подключённый в уведомлениях автора. Текст письма, адрес и файлы остаются в редакции.</p></details>
 <label class="block">Разрешённые отправители<textarea name="senders" class="field-input mt-2" rows="3" placeholder="По адресу на строку">{{ c.senders }}</textarea></label>
 <p class="text-sm">Проверяем цифровую подпись почтового домена. Используйте адрес, с которого отправляете письмо.</p>

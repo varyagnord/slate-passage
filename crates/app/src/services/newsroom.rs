@@ -993,4 +993,4 @@ mod tests {
 
 pub mod inbox;
 
-mod mail_max;
+pub(crate) mod mail_max;

@@ -542,19 +542,60 @@ pub async fn add_key(
     start_pending(&state, &headers, actor.user_id, epoch, "add_key").await
 }
 
+const BACK: &str = "__Host-miro-admin-return";
+fn destination(uri: &str) -> Option<&str> {
+    let path=uri.split('?').next()?;
+    let tail=path.strip_prefix("/admin/")?;
+    if uri.len()>2000 || !uri.bytes().all(|c|c.is_ascii_graphic() && !matches!(c,b'#'|b'\\'))
+       || tail.split('/').any(|p|matches!(p,""|"."|"..") || !p.bytes().all(|c|c.is_ascii_alphanumeric() || matches!(c,b'-'|b'_'|b'.')))
+       || matches!(tail.split('/').next()?, "login"|"passkey"|"logout"|"invite"|"oauth")
+       || tail.starts_with("promotion/oauth/") {return None}
+    Some(uri)
+}
+fn back_cookie(target:&str)->cookie::Cookie<'static>{
+    use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};
+    cookie::Cookie::build((BACK,URL_SAFE_NO_PAD.encode(target))).secure(true).http_only(true).path("/").same_site(cookie::SameSite::Lax)
+        .max_age(Duration::from_secs(if target.is_empty(){0}else{600})).build()
+}
+fn resume(headers:&HeaderMap)->Option<String>{
+    use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};
+    let c=headers.get_all("cookie").iter().filter_map(|v|v.to_str().ok()).flat_map(cookie::Cookie::split_parse).flatten().find(|c|c.name()==BACK)?;
+    let path=String::from_utf8(URL_SAFE_NO_PAD.decode(c.value()).ok()?).ok()?;
+    destination(&path).map(str::to_owned)
+}
+
+#[test]
+fn admin_destination_roundtrip(){
+    let target="/admin/news?letter=abc&filter=%D0%90";
+    let mut headers=HeaderMap::new();
+    headers.insert("cookie",format!("{}={}",BACK,back_cookie(target).value()).parse().unwrap());
+    assert_eq!(resume(&headers).as_deref(),Some(target));
+    for url in ["/admin","/admin/../x","/admin/%2f%2fother","/admin/login","//external","/admin/news\r\n","/admin//x","/admin/promotion/oauth/vk"] {assert!(destination(url).is_none())}
+}
+
 pub async fn require_admin(
     State(state): State<AppState>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
     let Some(actor) = admin_session(&state, request.headers()).await? else {
-        let response = if request.headers().get("hx-request").is_some_and(|value| value == "true") {
+        let mut response = if request.headers().get("hx-request").is_some_and(|value| value == "true") {
             (axum::http::StatusCode::OK, [("HX-Redirect", "/admin/login")]).into_response()
         } else {
             Redirect::to("/admin/login").into_response()
         };
+        let uri=request.extensions().get::<axum::extract::OriginalUri>().map_or(request.uri(),|v|&v.0);
+        let hx=request.headers().get("hx-current-url").and_then(|v|v.to_str().ok()).and_then(|v|url::Url::parse(v).ok()).filter(|u|u.origin()==state.config.primary_origin.origin());
+        let target=if let Some(u)=hx.as_ref(){Some(&u[url::Position::BeforePath..url::Position::AfterQuery])}
+            else if request.method()==axum::http::Method::GET && request.headers().get("sec-fetch-dest").is_none_or(|d|d=="document"){uri.path_and_query().map(|p|p.as_str())}else{None};
+        if let Some(path)=target.and_then(destination){
+            session::append_cookie(&mut response,back_cookie(path))?;
+        }
         return Ok(session::no_store(response));
     };
+    if request.method()==axum::http::Method::GET && request.uri().path()=="/admin" && let Some(path)=resume(request.headers()){
+        return session::redirect(&path,back_cookie(""));
+    }
     if !request.method().is_safe() {
         require_same_origin(&state, request.headers())?;
     }
@@ -578,6 +619,7 @@ pub async fn logout(
             .await?;
     }
     let mut response = session::redirect("/admin/login", Kind::Admin.clear(&state))?;
+    session::append_cookie(&mut response,back_cookie(""))?;
     session::append_cookie(&mut response, Kind::AdminPending.clear(&state))?;
     Ok(response)
 }

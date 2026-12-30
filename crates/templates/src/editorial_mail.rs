@@ -7,6 +7,7 @@ pub struct MailOptions {
     pub web: bool,
     pub idle: bool,
     pub covers: bool,
+    pub max_publish: bool,
     pub max_enabled: bool,
     pub max_result: bool,
     pub show_subject: bool,
@@ -22,7 +23,7 @@ pub struct MailOptions {
 }
 impl Default for MailOptions {
     fn default() -> Self {
-        Self{max_enabled:false,max_result:true,show_subject:false,web:false,enabled:false,automatic:true,idle:true,covers:true,notify:true,
+        Self{max_publish:false,max_enabled:false,max_result:true,show_subject:false,web:false,enabled:false,automatic:true,idle:true,covers:true,notify:true,
  host:"mail.master83.ru".into(),senders:String::new(),formats:"docx pdf md txt".into(),interval:5,days:7,retention:30,limit:10,
  prompts:vec![
  "Определи формат по замыслу автора. Если текст уже готов, ограничься корректурой.",
