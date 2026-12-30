@@ -296,7 +296,7 @@ pub async fn growth(
         super::growth_program::load_transfer_funnel(&state),
         async {
             sqlx::query_scalar::<_, i64>(
-                "SELECT count(*)::bigint FROM author_launch_program WHERE status IN ('invited', 'active', 'completed')",
+                "SELECT count(*)::bigint FROM first50_seats",
             )
             .fetch_one(&state.db)
             .await

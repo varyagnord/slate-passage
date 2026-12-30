@@ -36,6 +36,13 @@ pub async fn page(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let path = |route| miropencart_templates::locale::path(&lang, route);
+    let (remaining,direct,base,extra,quota,cap,first_rate):(i64,i16,i16,i16,i32,i64,i16)=sqlx::query_as(
+        "SELECT cfg.capacity-(SELECT count(*) FROM first50_seats),d.direct_traffic_fee_bps,
+          f.default_agent_fee_bps,f.sublicense_extra_fee_bps,cfg.sales,cfg.cap,cfg.rate1
+         FROM first50_offer cfg CROSS JOIN author_fee_policy d CROSS JOIN platform_fiscal_config f
+         WHERE d.singleton AND f.singleton"
+    ).fetch_one(&state.db).await?;
+    let direct_label=super::growth_program::pct_input(direct);
     let Some(user) = customer::current(&state, &headers).await? else {
         if query.begin {
             return session::redirect(
@@ -44,6 +51,7 @@ pub async fn page(
             );
         }
         return Ok(session::no_store(HtmlTemplate(AuthorApplicationTemplate {
+        remaining,direct,base,extra,direct_label,quota,cap,first_rate,
             lang, status:"guest".into(), name:String::new(), proposal:String::new(), feedback:String::new(),
         })));
     };
@@ -56,6 +64,7 @@ pub async fn page(
         return Ok(session::no_store(Redirect::to("/seller/modules")));
     }
     Ok(session::no_store(HtmlTemplate(AuthorApplicationTemplate {
+        remaining,direct,base,extra,direct_label,quota,cap,first_rate,
         lang,
         status,
         name,
@@ -206,6 +215,11 @@ async fn deliver_one(state: &AppState) -> anyhow::Result<bool> {
 }
 pub async fn deliver_decisions(state: AppState) {
     loop {
+        match deliver_first50(&state).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(_) => tracing::warn!("first50 notice deferred"),
+        }
         match deliver_one(&state).await {
             Ok(true) => continue,
             Ok(false) => {}
@@ -213,4 +227,34 @@ pub async fn deliver_decisions(state: AppState) {
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
+}
+
+// Commit the deduplicated inbox item before SMTP. Retry only the mail, without
+// keeping a database connection open or writing recipient information to logs.
+async fn deliver_first50(state: &AppState) -> anyhow::Result<bool> {
+    let next:Option<(Uuid,String,Option<String>,String)>=sqlx::query_as(
+        "WITH picked AS (
+            SELECT n.participant,n.event,p.seller_id,u.email,u.email_verified_at
+            FROM first50_notices n JOIN first50_active p ON p.id=n.participant
+            JOIN users u ON u.id=p.seller_id
+            WHERE n.delivered IS NULL AND n.due<=now() AND NOT u.is_anonymized
+              AND (n.lease_until IS NULL OR n.lease_until<now())
+            ORDER BY n.due LIMIT 1 FOR UPDATE OF n SKIP LOCKED
+         ), leased AS (
+            UPDATE first50_notices n SET lease_until=now()+interval '10 minutes'
+            FROM picked k WHERE (n.participant,n.event)=(k.participant,k.event)
+            RETURNING n.*, k.seller_id, CASE WHEN k.email_verified_at IS NOT NULL THEN k.email END AS recipient
+         ), inbox AS (
+            INSERT INTO user_notifications(id,user_id,category,severity,title,body,href,dedupe_key)
+            SELECT uuidv7(),seller_id,'sales','info','Первые 50 авторов',body,'/seller/modules',
+                'first50:'||participant||':'||event FROM leased ON CONFLICT DO NOTHING
+         ) SELECT participant,event,recipient,body FROM leased")
+        .fetch_optional(&state.db).await?;
+    let Some((id,event,email,body))=next else {return Ok(false)};
+    if let Some(email)=email {
+        mail::send_first50(&state.config.primary_origin,&email,&body).await?;
+    }
+    sqlx::query("UPDATE first50_notices SET delivered=now() WHERE participant=$1 AND event=$2")
+        .bind(id).bind(event).execute(&state.db).await?;
+    Ok(true)
 }

@@ -67,6 +67,7 @@ const LEGAL: &[&str] = &[
     "/legal/author-offer",
     "/legal/author-tax-memo",
     "/legal/author-tariffs",
+    "/legal/first-authors",
     "/legal/refund-policy",
     "/legal/privacy",
     "/contact-admin",

@@ -253,7 +253,9 @@ class TestV44CodebaseAndMigrations(unittest.TestCase):
         self.assertIn("/admin/authors/program50/{{ s.id }}/update", ap)
 
         tariffs = (ROOT / "docs/legal/author-tariffs.md").read_text(encoding="utf-8")
-        self.assertIn("Редакция № 2.3", tariffs)
+        self.assertIn("Редакция № 2.4", tariffs)
+        self.assertIn("первым 20 оплаченным продажам", tariffs)
+        self.assertIn("60 000 рублей", tariffs)
         self.assertIn("первые 10 оплаченных продаж каждого модуля", tariffs)
         self.assertIn("30 000 рублей", tariffs)
 

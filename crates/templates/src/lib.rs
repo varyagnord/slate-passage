@@ -1998,6 +1998,14 @@ mod gallery_editor_tests {
 #[derive(Template)]
 #[template(path = "author_application.html")]
 pub struct AuthorApplicationTemplate {
+    pub quota: i32,
+    pub cap: i64,
+    pub first_rate: i16,
+    pub remaining: i64,
+    pub direct: i16,
+    pub direct_label: String,
+    pub base: i16,
+    pub extra: i16,
     pub lang: String,
     pub status: String,
     pub name: String,

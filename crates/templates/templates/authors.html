@@ -6,6 +6,7 @@
 {% block before_footer %}{% include "author_invite.html" %}{% endblock %}
 {% block content %}
 <h1 class="text-[clamp(2rem,3.6vw,3rem)] leading-tight font-extrabold tracking-tight">{{ "Авторы модулей"|tr }}</h1>
+<a class="admin-link inline-flex min-h-11 items-center" href="{{ ""|locale_prefix }}/authors/apply">{{ "Первые 50 авторов"|tr }} · {{ "0% на старте агентских продаж"|tr }} →</a>
 {% if authors.is_empty() %}
 <p class="mt-5 text-(--ink-secondary)">{{ "Одобренные авторы появятся здесь после регистрации."|tr }}</p>
 {% else %}

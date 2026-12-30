@@ -59,5 +59,6 @@ pub struct Activity {
     pub operations: Vec<(String, String, String, String, String, String, i32)>,
     pub next: String,
     pub prev: String,
+    pub launch_summary: String,
     pub launch_program_banner: String,
 }

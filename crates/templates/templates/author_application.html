@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ "Стать автором"|tr }} — Мир OpenCart{% endblock %}
-{% block seo %}<meta name="description" content="{{ "Опубликуйте модуль для OpenCart, добавьте установщики и документацию, отвечайте покупателям из кабинета автора."|tr }}">{% endblock %}
+{% block seo %}<meta name="description" content="{{ "0% на старте агентских продаж"|tr }}">{% endblock %}
 {% block head_scripts %}<link rel="stylesheet" href="{{ "/static/css/growth.css"|asset }}"><script src="{{ "/static/js/estimate.js"|asset }}" defer></script>{% endblock %}
 {% block content %}
 {% if status == "guest" || status == "none" || status == "" %}
@@ -9,6 +9,7 @@
 {% if status != "guest" %}
 <section id="application" class="surface mx-auto max-w-2xl space-y-5">
   <h2 class="text-3xl font-bold tracking-tight">{{ "Стать автором"|tr }}</h2>
+  <p><a href="/legal/first-authors" class="admin-link">{{ "Первые 50 авторов"|tr }} · {{ "Правила программы"|tr }} →</a></p>
   {% if status == "approved" %}
   <p>{{ "Ваша заявка автора одобрена"|tr }}</p><a class="primary-button" href="/seller/modules">{{ "Открыть кабинет автора"|tr }}</a>
   {% else if status == "pending" %}

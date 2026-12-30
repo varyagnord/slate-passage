@@ -35,6 +35,7 @@ pub struct GrowthFunnelRow {
 
 #[derive(Clone, Debug)]
 pub struct Program50SlotRow {
+    pub automatic: bool,
     pub id: String,
     pub slot_number: i16,
     pub seller_id: String,
@@ -75,11 +76,13 @@ pub struct TestChannelRunRow {
 #[derive(Template)]
 #[template(path = "admin_program50.html")]
 pub struct AdminProgram50Template {
+    pub sales: String,
+    pub saved: String,
+    pub pending: i64,
     pub direct_default_pct: String,
     pub used_slots: i64,
     pub remaining_slots: i64,
     pub slots: Vec<Program50SlotRow>,
-    pub candidate_sellers: Vec<(String, String)>,
     pub test_runs: Vec<TestChannelRunRow>,
     pub test_channel_count: i64,
     pub notice: String,

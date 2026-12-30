@@ -1,31 +1,54 @@
 <div class="join">
-  <section class="join-intro">
-    <div>
+  <section class="join-intro launch">
+    <div class="launch-copy">
+      <div class="join-kicker">{{ "Первые 50 авторов"|tr }}{% if remaining > 0 && remaining < 16 %} · {{ "Осталось мест"|tr }}: {{ remaining }}{% endif %}</div>
+      {% if remaining > 0 %}
+      <h1><em>0%</em> {{ "комиссии на старте"|tr }}</h1>
+      <p>{{ "Продавайте модули для OpenCart"|tr }}. {{ "До 20 продаж или 60 000 ₽ за 180 дней на каждый модуль. Действует первый достигнутый лимит."|tr }}</p>
+      <div class="launch-note">{{ "Агентская продажа"|tr }} · {{ "Сублицензия с НДС"|tr }} +{{ extra / 100 }} {{ "п. п."|tr }}</div>
+      {% else %}
       <h1>{{ "Продавайте модули для OpenCart"|tr }}</h1>
-      <p>{{ "Публикуйте обновления, ведите документацию и отвечайте покупателям в одном кабинете."|tr }}</p>
+      <p>{{ "Места в программе закончились. Можно продавать по обычному тарифу."|tr }}</p>
+      {% endif %}
       <div class="join-actions">
         <a class="primary-button" href="{% if status == "guest" %}{{ ""|locale_prefix }}/authors/apply?begin=true{% else %}#application{% endif %}">{{ "Подать заявку"|tr }} →</a>
-        <a href="#start">{{ "Как начать"|tr }}</a>
+        <a href="{{ ""|locale_prefix }}/legal/first-authors">{{ "Правила программы"|tr }}</a>
       </div>
+      <div class="launch-support">{{ "Поможем с первой карточкой, инструкцией и проверкой модуля. Можно продавать и на других площадках."|tr }}</div>
     </div>
     <section class="estimate" aria-labelledby="calc-title">
       <h2 id="calc-title">{{ "Сколько вы получите"|tr }}</h2>
-      <fieldset disabled data-estimate>
-        <label>{{ "Цена лицензии, ₽"|tr }}<input type="number" inputmode="decimal" min="0" max="9999999.99" step="0.01" value="2000" required></label>
-        <label>{{ "Продаж в месяц"|tr }}<input type="number" inputmode="numeric" min="1" max="100000" value="10" required></label>
-        <label>{{ "Комиссия"|tr }}<select><option value="15">15% · {{ "Агентская продажа"|tr }}</option><option value="20">20% · {{ "Сублицензия с НДС"|tr }}</option></select></label>
+      <fieldset disabled data-estimate data-limit="{{ quota }}" data-cap="{{ cap }}" data-first="{{ first_rate }}" data-base="{{ base }}" data-direct="{{ direct }}" data-extra="{{ extra }}" data-open="{{ remaining > 0 }}">
+        <label>{{ "Цена лицензии, ₽"|tr }}<input type="number" inputmode="decimal" min="0.01" max="999999.99" step="0.01" value="3000" required></label>
+        <label>{{ "Количество модулей"|tr }}<input type="number" inputmode="numeric" min="1" max="120" value="1" required></label>
+        <label>{{ "Продаж на модуль"|tr }}<input type="number" inputmode="numeric" min="1" max="1000" value="20" required></label>
+        <label>{{ "Комиссия"|tr }}<select>
+          {% if remaining > 0 %}<option value="start">{{ "Первые 50 авторов"|tr }}</option>{% endif %}
+          <option value="base">{{ "Базовый тариф"|tr }}</option>
+          <option value="direct">{{ "Базовый тариф"|tr }} · {{ "Свой клиент"|tr }} {{ direct_label }}%</option>
+        </select></label>
+        <label class="launch-check"><input type="checkbox">{{ "Сублицензия с НДС"|tr }}</label>
       </fieldset>
       <div aria-live="polite" aria-atomic="true">
-        <p>{{ "Продажи"|tr }} <span>20 000 ₽</span></p>
-        <p>{{ "Вознаграждение площадки"|tr }} <span>3 000 ₽</span></p>
-        <p>{{ "Автору"|tr }} <strong>17 000 ₽</strong></p>
+        <p>{{ "Продажи"|tr }} <span>60 000 ₽</span></p>
+        <p>{{ "Вознаграждение площадки"|tr }} <span>{% if remaining > 0 %}0{% else %}{{ base * 6 }}{% endif %} ₽</span></p>
+        <p class="estimate-compare">{{ "Экономия"|tr }} <span>{% if remaining > 0 %}{{ base * 6 }}{% else %}0{% endif %} ₽</span></p>
+        <p>{{ "Автору"|tr }} <strong>{% if remaining > 0 %}60 000{% else %}{{ 60000i32 - (base as i32) * 6 }}{% endif %} ₽</strong></p>
       </div>
-      <small>{{ "Оценка до налогов и возвратов, без индивидуальных скидок. Резерв — 14 дней."|tr }}</small>
-      <a href="{{ ""|locale_prefix }}/legal/author-tariffs">{{ "Тарифы и условия выплат"|tr }} →</a>
+      <small>{{ "Пример за первые 180 дней. Одна лицензия в заказе. Экономия относительно базового тарифа, до налогов и возвратов."|tr }}</small>
     </section>
+  </section>
+  <section class="launch-terms">
+    <h2>{{ "Тарифы и условия выплат"|tr }}</h2>
+    <dl>
+      {% if remaining > 0 %}<div><dt>5% → 10%</dt><dd>{{ "Вне квоты — 5% первые 180 дней участия, затем 10% ещё 180 дней. Далее действует базовый тариф."|tr }}</dd></div>{% endif %}
+      <div><dt>{{ direct_label }}%</dt><dd>{{ "За покупателя по вашей ссылке или промокоду, если это выгоднее текущей ставки."|tr }}</dd></div>
+      <div><dt>{{ base / 100 }}%</dt><dd>{{ "Базовый тариф"|tr }} · {{ "Агентская продажа"|tr }}<br><a href="{{ ""|locale_prefix }}/legal/author-tariffs">{{ "Тарифы и условия выплат"|tr }} →</a></dd></div>
+    </dl>
   </section>
   <section id="start">
     <h2>{{ "От заявки до первой продажи"|tr }}</h2>
+    {% if remaining > 0 %}<p class="launch-explain">{{ "Подключение автоматическое после одобрения, проверки реквизитов, подписания договора и публикации платного модуля. Квоты получают модули первого года."|tr }}</p>{% endif %}
     <ol>
       <li><h3>{{ "Подайте заявку"|tr }}</h3>{{ "Расскажите о модуле и укажите поддерживаемые версии OpenCart."|tr }}</li>
       <li><h3>{{ "Подготовьте карточку"|tr }}</h3>{{ "После одобрения заполните карточку, приложите файлы и инструкции."|tr }}</li>

@@ -6,11 +6,12 @@ use crate::error::AppError;
 pub const OFFER: &str = include_str!("../../../../docs/legal/author-agency-offer.md");
 const TAX_MEMO: &str = include_str!("../../../../docs/legal/author-tax-and-kkt-memo.md");
 const TARIFFS: &str = include_str!("../../../../docs/legal/author-tariffs.md");
-pub const VERSION: &str = "2.3";
+const FIRST_AUTHORS: &str = include_str!("../../../../docs/legal/first-authors.md");
+pub const VERSION: &str = "2.4";
 
 pub fn agreement_text(id: Uuid, name: &str, inn: &str) -> String {
     format!(
-        "Заявление о присоединении {id}\nАвтор: {name}\nИНН: {inn}\nРедакция: {VERSION}\n\n{OFFER}\n\n{TAX_MEMO}\n\n{TARIFFS}"
+        "Заявление о присоединении {id}\nАвтор: {name}\nИНН: {inn}\nРедакция: {VERSION}\n\n{OFFER}\n\n{TAX_MEMO}\n\n{TARIFFS}\n\n{FIRST_AUTHORS}"
     )
 }
 

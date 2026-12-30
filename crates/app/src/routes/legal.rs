@@ -108,6 +108,12 @@ pub async fn author_tax_memo(
     )
 }
 
+pub async fn first_authors(Extension(ActiveLang(lang)): Extension<ActiveLang>) -> impl IntoResponse {
+    static HTML: OnceLock<String> = OnceLock::new();
+    document(lang, "Первые 50 авторов", "Миграция автора. Квоты и сроки программы Мир OpenCart.",
+        &HTML, include_str!("../../../../docs/legal/first-authors.md"))
+}
+
 pub async fn author_tariffs(
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
 ) -> impl IntoResponse {

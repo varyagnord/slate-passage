@@ -1,5 +1,5 @@
 //! Consolidated P0 Growth Program & Analytics:
-//! - GR-05: First 50 Authors Program (`5%` 90d -> `10%` 270d -> base schedule) on `commission_schedules`
+//! - GR-05: Automatic enrollment on first eligible publication, contract 2.4.
 //! - GR-04: Seller Domain Verification (DNS TXT / HTML meta) & Transfer Funnel Telemetry
 //! - GR-06: Owner Cohort, Net Margin, Per-Module Conversion & CSV Export
 //! - Automated Test-Channel Smoke Rollout (isolated `is_test_channel = true` targets only)
@@ -324,6 +324,7 @@ pub async fn admin_program50(
     #[derive(sqlx::FromRow)]
     struct Program50RawRow {
         id: Uuid,
+        automatic: bool,
         slot_number: i16,
         seller_id: Uuid,
         seller_name: String,
@@ -351,7 +352,7 @@ pub async fn admin_program50(
     ).fetch_one(&state.db).await?;
     let raw_slots: Vec<Program50RawRow> = sqlx::query_as(
         "SELECT p.id,
-                p.slot_number,
+                p.joining_id IS NOT NULL AS automatic,p.slot_number,
                 p.seller_id,
                 coalesce(nullif(btrim(u.display_name), ''), u.email) AS seller_name,
                 p.status,
@@ -387,7 +388,11 @@ pub async fn admin_program50(
     .fetch_all(&state.db)
     .await?;
 
-    let used_slots = raw_slots.len() as i64;
+    let used_slots: i64 = sqlx::query_scalar("SELECT count(*) FROM first50_seats").fetch_one(&state.db).await?;
+    let (sales,saved,pending):(i64,i64,i64)=sqlx::query_as(
+        "SELECT coalesce(sum(gross),0)::bigint,coalesce(sum(saved),0)::bigint,
+        (SELECT count(*) FROM first50_notices WHERE due<=now() AND delivered IS NULL) FROM first50_totals"
+    ).fetch_one(&state.db).await?;
     let remaining_slots = (50 - used_slots).max(0);
 
     let slots = raw_slots
@@ -420,7 +425,7 @@ pub async fn admin_program50(
             };
             Program50SlotRow {
                 id: r.id.to_string(),
-                slot_number: r.slot_number,
+                automatic:r.automatic,slot_number: r.slot_number,
                 seller_id: r.seller_id.to_string(),
                 seller_name: r.seller_name,
                 status: r.status,
@@ -446,19 +451,6 @@ pub async fn admin_program50(
             }
         })
         .collect();
-
-    let candidate_sellers: Vec<(String, String)> = sqlx::query_as(
-        "SELECT u.id::text, coalesce(nullif(btrim(u.display_name), ''), u.email)
-         FROM users u
-         WHERE u.is_seller AND u.seller_status = 'approved' AND NOT u.is_anonymized
-           AND u.id <> $1
-           AND NOT EXISTS (SELECT 1 FROM author_launch_program p WHERE p.seller_id = u.id)
-         ORDER BY u.created_at DESC
-         LIMIT 100",
-    )
-    .bind(admin_access::OWNER)
-    .fetch_all(&state.db)
-    .await?;
 
     let test_channel_count: i64 = sqlx::query_scalar(
         "SELECT count(*)::bigint FROM autopublish_channels WHERE is_test_channel AND enabled",
@@ -500,50 +492,15 @@ pub async fn admin_program50(
         .collect();
 
     Ok(no_store(HtmlTemplate(AdminProgram50Template {
+        sales:fmt_rub(sales),saved:fmt_rub(saved),pending,
         direct_default_pct: pct_input(direct_default),
         used_slots,
         remaining_slots,
         slots,
-        candidate_sellers,
         test_runs,
         test_channel_count,
         notice: q.notice,
     })))
-}
-
-#[derive(Deserialize)]
-pub struct EnrollProgram50Form {
-    seller_id: Uuid,
-    #[serde(default)]
-    preset: String,
-    #[serde(default = "default_promo_scope")]
-    promo_zero_scope: String,
-    #[serde(default = "default_zero_sales")]
-    promo_zero_sales_limit: i32,
-    #[serde(default = "default_zero_gmv_rub")]
-    promo_zero_gmv_cap_rub: i64,
-    #[serde(default = "default_zero_days")]
-    promo_zero_days: i32,
-    #[serde(default = "default_stage1_bps")]
-    stage1_fee_bps: i16,
-    #[serde(default)]
-    stage1_fee_input: String,
-    #[serde(default = "default_stage1_days")]
-    stage1_days: i32,
-    #[serde(default = "default_stage2_bps")]
-    stage2_fee_bps: i16,
-    #[serde(default)]
-    stage2_fee_input: String,
-    #[serde(default = "default_stage2_days")]
-    stage2_days: i32,
-    #[serde(default)]
-    direct_traffic_fee_bps: String,
-    #[serde(default = "default_ref_cap")]
-    referral_cap_bps: i16,
-    #[serde(default)]
-    referral_cap_input: String,
-    #[serde(default)]
-    notes: String,
 }
 
 fn default_promo_scope() -> String { "per_module".to_owned() }
@@ -591,6 +548,9 @@ pub async fn update_direct_policy(
     let rate = parse_direct_pct(&form.direct_pct)?
         .ok_or_else(|| AppError::BadRequest("Укажите общую ставку.".into()))?;
     let mut tx = admin_access::management(&state, admin).await?;
+    if rate>700 {
+        return Err(AppError::BadRequest("Ставка выше 7% требует новой редакции тарифов.".into()));
+    }
     sqlx::query("UPDATE author_fee_policy SET direct_traffic_fee_bps=$1, updated_by=$2, updated_at=now() WHERE singleton RETURNING singleton")
         .bind(rate).bind(admin.user_id).fetch_one(&mut *tx).await?;
     tx.commit().await?;
@@ -697,131 +657,6 @@ fn resolve_terms(
             }
         }
     }
-}
-
-/// Atomically assigns the next slot (1..=50) with flexible 0% launch quota (default 10 sales / 30 000 RUB per module),
-/// configurable Stage 1 & Stage 2 commission schedules, and Direct Author Traffic (default 5%).
-pub async fn enroll_program50(
-    State(state): State<AppState>,
-    Extension(admin): Extension<AdminSession>,
-    headers: HeaderMap,
-    Form(form): Form<EnrollProgram50Form>,
-) -> Result<Redirect, AppError> {
-    require_same_origin(&state, &headers)?;
-    let mut tx = admin_access::management(&state, admin).await?;
-
-    let terms = resolve_terms(
-        form.preset.trim(),
-        form.promo_zero_scope.trim(),
-        form.promo_zero_sales_limit,
-        form.promo_zero_gmv_cap_rub,
-        form.promo_zero_days,
-        parse_pct(&form.stage1_fee_input, 50)?.unwrap_or(form.stage1_fee_bps),
-        form.stage1_days,
-        parse_pct(&form.stage2_fee_input, 50)?.unwrap_or(form.stage2_fee_bps),
-        form.stage2_days,
-        parse_direct_pct(&form.direct_traffic_fee_bps)?,
-        parse_pct(&form.referral_cap_input, 100)?.unwrap_or(form.referral_cap_bps),
-    );
-    let notes: String = form.notes.trim().chars().take(500).collect();
-
-    sqlx::query("SELECT pg_advisory_xact_lock(50502026)")
-        .execute(&mut *tx)
-        .await?;
-
-    let next_slot: i16 = sqlx::query_scalar(
-        "SELECT (coalesce(max(slot_number), 0) + 1)::smallint FROM author_launch_program",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-
-    if next_slot > 50 {
-        return Err(AppError::BadRequest(
-            "Квота программы первых 50 авторов исчерпана.".into(),
-        ));
-    }
-
-    let seller_ok: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND is_seller AND seller_status = 'approved' AND NOT is_anonymized)",
-    )
-    .bind(form.seller_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !seller_ok {
-        return Err(AppError::BadRequest(
-            "Выбранный аккаунт не является одобренным автором.".into(),
-        ));
-    }
-
-    let invite_code = format!("FIRST50-{:02}-{}", next_slot, &Uuid::now_v7().simple().to_string()[..8].to_uppercase());
-    let total_days = terms.stage1_days + terms.stage2_days;
-
-    let stage1_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO commission_schedules (scope_kind, scope_id, fee_bps, effective_period, consent_policy, reason, created_by)
-         VALUES ('seller', $1, $2, tstzrange(now(), now() + make_interval(days => $3), '[)'), 'none', 'Программа роста авторов — этап 1', $4)
-         RETURNING id",
-    )
-    .bind(form.seller_id)
-    .bind(terms.stage1_fee_bps)
-    .bind(terms.stage1_days)
-    .bind(admin.user_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| AppError::BadRequest("У автора уже задано пересекающееся расписание комиссий на этот период.".into()))?;
-
-    let stage2_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO commission_schedules (scope_kind, scope_id, fee_bps, effective_period, consent_policy, reason, created_by)
-         VALUES ('seller', $1, $2, tstzrange(now() + make_interval(days => $3), now() + make_interval(days => $4), '[)'), 'none', 'Программа роста авторов — этап 2', $5)
-         RETURNING id",
-    )
-    .bind(form.seller_id)
-    .bind(terms.stage2_fee_bps)
-    .bind(terms.stage1_days)
-    .bind(total_days)
-    .bind(admin.user_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| AppError::BadRequest("Не удалось создать 2-й этап расписания комиссий (пересечение интервалов).".into()))?;
-
-    sqlx::query(
-        "INSERT INTO author_launch_program (
-            slot_number, seller_id, status, invite_code, referral_cap_bps,
-            stage1_fee_bps, stage2_fee_bps, started_at, stage1_ends_at, stage2_ends_at,
-            stage1_schedule_id, stage2_schedule_id, enrolled_by, notes,
-            promo_zero_scope, promo_zero_sales_limit, promo_zero_gmv_cap_kopecks,
-            promo_zero_days, stage1_days, stage2_days, direct_traffic_fee_bps, starts_on_first_publish, first_published_at
-         )
-         VALUES (
-            $1, $2, 'active', $3, $4,
-            $5, $6, now(), now() + make_interval(days => $7), now() + make_interval(days => $8),
-            $9, $10, $11, $12,
-            $13, $14, $15, $16, $7, $17, $18, true,
-            CASE WHEN EXISTS (SELECT FROM modules WHERE seller_id=$2 AND status='published' AND NOT is_demo) THEN now() END
-         )",
-    )
-    .bind(next_slot)
-    .bind(form.seller_id)
-    .bind(invite_code)
-    .bind(terms.referral_cap_bps)
-    .bind(terms.stage1_fee_bps)
-    .bind(terms.stage2_fee_bps)
-    .bind(terms.stage1_days)
-    .bind(total_days)
-    .bind(stage1_id)
-    .bind(stage2_id)
-    .bind(admin.user_id)
-    .bind(notes)
-    .bind(&terms.promo_zero_scope)
-    .bind(terms.promo_zero_sales_limit)
-    .bind(terms.promo_zero_gmv_cap_kopecks)
-    .bind(terms.promo_zero_days)
-    .bind(terms.stage2_days)
-    .bind(terms.direct_traffic_fee_bps)
-    .execute(&mut *tx)
-    .await?;
-
-    tx.commit().await?;
-    Ok(Redirect::to("/admin/authors/program50?notice=enrolled"))
 }
 
 #[derive(Deserialize)]
@@ -952,6 +787,8 @@ pub async fn update_program50_terms(
 
 #[derive(Deserialize)]
 pub struct ToggleProgram50Form {
+    #[serde(default)]
+    reason: String,
     status: String,
 }
 
@@ -967,13 +804,23 @@ pub async fn update_program50_status(
         return Err(AppError::BadRequest("Некорректный статус слота.".into()));
     }
     let mut tx = admin_access::management(&state, admin).await?;
-    sqlx::query(
-        "UPDATE author_launch_program SET status = $2, updated_at = now() WHERE id = $1",
-    )
-    .bind(id)
-    .bind(&form.status)
-    .execute(&mut *tx)
-    .await?;
+    let reason=form.reason.trim();
+    if form.status!="active" && !(5..=300).contains(&reason.chars().count()) {
+        return Err(AppError::BadRequest("Укажите причину для автора (5–300 знаков).".into()));
+    }
+    let owner: Uuid=sqlx::query_scalar(
+        "UPDATE author_launch_program SET status=$2, updated_at=now()
+         WHERE id=$1 AND status<>$2 AND status IN ('active','paused') RETURNING seller_id"
+    ).bind(id).bind(&form.status).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let body=if form.status=="active" {
+        sqlx::query("SELECT first50_sync($1)").bind(owner).execute(&mut *tx).await?;
+        "Участие возобновлено. Сроки не изменились.".to_owned()
+    } else {
+        format!("Участие приостановлено. Причина — {reason}")
+    };
+    sqlx::query("INSERT INTO user_notifications(id,user_id,category,severity,title,body,href)
+      VALUES(uuidv7(),$1,'sales','info','Первые 50 авторов',$2,'/seller/modules')")
+      .bind(owner).bind(body).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Redirect::to("/admin/authors/program50?notice=status_updated"))
 }

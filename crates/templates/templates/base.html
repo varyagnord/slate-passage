@@ -60,7 +60,7 @@
     </details>
   </div>
   {% else %}
-  <a href="{{ link.href }}"{% if (page.on_docs && link.id == "docs") || (!page.on_docs && link.id != "docs") %} hx-preload="mousedown"{% endif %} data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}{% if link.id == "forum" %}<span class="live-counter-badge" data-live-counter="forum" hidden>0</span>{% else if link.id == "exchange" %}<span class="live-counter-badge" data-live-counter="exchange" hidden>0</span>{% endif %}</a>
+  <a href="{{ link.href }}"{% if (page.on_docs && link.id == "docs") || (!page.on_docs && link.id != "docs") %} hx-preload="mousedown"{% endif %} data-nav-section="{{ link.id }}"{% if !link.current.is_empty() %} aria-current="{{ link.current }}"{% endif %}>{{ link.label }}{% if link.id == "authors" %}<small class="ms-1 text-(--accent) font-bold" aria-label="{{ "0% на старте агентских продаж"|tr }}">0%</small>{% endif %}{% if link.id == "forum" %}<span class="live-counter-badge" data-live-counter="forum" hidden>0</span>{% else if link.id == "exchange" %}<span class="live-counter-badge" data-live-counter="exchange" hidden>0</span>{% endif %}</a>
   {% endif %}
   {% endif %}
   {% endfor %}
@@ -327,6 +327,7 @@
         <a href="{{ marketplace }}/bundles" class="hover:text-(--accent)">{{ "Комплекты модулей"|tr }}</a>
         <a href="{{ marketplace }}/status" class="hover:text-(--accent)">{{ "Статус сервисов"|tr }}</a>
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/author-offer" class="hover:text-(--accent)">{{ "Агентская оферта для авторов"|tr }}</a>
+        <a href="{{ marketplace }}{{ ""|locale_prefix }}/authors/apply" class="hover:text-(--accent)">{{ "Первые 50 авторов"|tr }}</a>
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/author-tariffs" class="hover:text-(--accent)">{{ "Тарифы для авторов (Прил. № 2)"|tr }}</a>
         <a href="{{ marketplace }}{{ ""|locale_prefix }}/legal/author-tax-memo" class="hover:text-(--accent)">{{ "Налоги и 54-ФЗ (Прил. № 1)"|tr }}</a>
       </div>

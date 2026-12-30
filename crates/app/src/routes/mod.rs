@@ -376,7 +376,6 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/growth/export.csv", get(growth_program::export_cohorts_csv))
         .route("/admin/authors/program50", get(growth_program::admin_program50))
         .route("/admin/authors/program50/direct", post(growth_program::update_direct_policy).layer(DefaultBodyLimit::max(1024)))
-        .route("/admin/authors/program50/enroll", post(growth_program::enroll_program50).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/authors/program50/{id}/status", post(growth_program::update_program50_status).layer(DefaultBodyLimit::max(1024)))
         .route("/admin/authors/program50/{id}/update", post(growth_program::update_program50_terms).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/autopublish/test-rollout", post(growth_program::admin_trigger_test_channel_rollout).layer(DefaultBodyLimit::max(1024)))
@@ -540,6 +539,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/legal/author-offer", get(legal::author_offer))
         .route("/legal/author-tax-memo", get(legal::author_tax_memo))
         .route("/legal/author-tariffs", get(legal::author_tariffs))
+        .route("/legal/first-authors", get(legal::first_authors))
         .route("/legal/refund-policy", get(legal::refund_policy))
         .route("/legal/privacy", get(legal::privacy_policy))
         .layer(crate::delivery::public_compression());

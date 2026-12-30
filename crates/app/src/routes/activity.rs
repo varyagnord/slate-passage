@@ -121,15 +121,36 @@ async fn report(
     .await?
     .unwrap_or_default();
     let launch_cfg: (String,i32,i64,i16) = sqlx::query_as(
-        "SELECT CASE WHEN (CASE WHEN p.starts_on_first_publish THEN p.first_published_at ELSE p.started_at END)
+        "SELECT CASE WHEN p.joining_id IS NOT NULL OR (CASE WHEN p.starts_on_first_publish THEN p.first_published_at ELSE p.started_at END)
                           + make_interval(days=>p.promo_zero_days)>now() THEN p.promo_zero_scope ELSE 'disabled' END,
                 coalesce(p.promo_zero_sales_limit,0),coalesce(p.promo_zero_gmv_cap_kopecks,0),
                 coalesce(p.direct_traffic_fee_bps,d.direct_traffic_fee_bps)
-         FROM author_fee_policy d LEFT JOIN author_launch_program p ON p.seller_id=$1 AND p.status='active'
+         FROM author_fee_policy d LEFT JOIN first50_active p ON p.seller_id=$1
          WHERE d.singleton"
     ).bind(owner).fetch_one(&mut *tx).await?;
     let direct_pct = super::growth_program::pct_input(launch_cfg.3);
     let mut launch_program_banner = format!("По вашей прямой ссылке или авторскому промокоду ставка — {direct_pct}%, если она выгоднее текущего тарифа.");
+    let mut windows = std::collections::HashMap::new();
+    let membership: Option<(i16,String,String,String,String,i64)> = sqlx::query_as(
+        "SELECT p.slot_number,coalesce(p.launch_rate::text,''),
+         to_char(stage1_ends_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),
+         to_char(stage2_ends_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),
+         to_char(catalog_until AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI'),
+         coalesce((SELECT saved FROM first50_totals WHERE participant=p.id),0)
+         FROM first50_active p WHERE seller_id=$1 AND joining_id IS NOT NULL"
+    ).bind(owner).fetch_optional(&mut *tx).await?;
+    let mut launch_summary=String::new();
+    if let Some((number,rate,first,second,catalog,saved)) = &membership {
+        let current = rate.parse::<i16>().map(|r|format!("{}%",super::growth_program::pct_input(r)))
+            .unwrap_or_else(|_| "базовый тариф".to_owned());
+        launch_summary = format!("Первые 50 авторов · № {number}  /  Ставка вне квоты — {current}  /  Экономия за всё время — {}",money(*saved));
+        launch_program_banner = format!("5% до {first}, затем 10% до {second}. Новые модули участвуют до {catalog} (МСК). При сублицензии +5 п. п. {launch_program_banner}");
+        let dates: Vec<(Uuid,String)> = sqlx::query_as(
+          "SELECT module_id,to_char(expires AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')
+           FROM first50_windows WHERE seller_id=$1 AND expires>now()")
+          .bind(owner).fetch_all(&mut *tx).await?;
+        windows.extend(dates);
+    }
     let mut lifetime_usage = std::collections::HashMap::new();
     if launch_cfg.0 != "disabled" && launch_cfg.1>0 && launch_cfg.2>0 {
         launch_program_banner.push_str(" До оплаты квота временно резервируется. Просроченный резерв освобождается.");
@@ -167,7 +188,7 @@ async fn report(
         .map(
             |(mid, slug, title, status, free, downloads, orders, qty, gross, cover, ..)| {
                 let (scope, sales_lim, gmv_cap, _) = &launch_cfg;
-                let promo_zero_label = if free {
+                let mut promo_zero_label = if free || (membership.is_some() && !windows.contains_key(&mid)) {
                     String::new()
                 } else if scope != "disabled"
                     && *sales_lim > 0
@@ -179,14 +200,14 @@ async fn report(
                         (seller_total_sales, seller_total_gmv, seller_reserved)
                     };
                     if reserved > 0 {
-                        format!("0% · оплачено {} из {sales_lim} · в резерве {reserved} · занято {} из {} ₽", used_s - reserved, used_g / 100, gmv_cap / 100)
+                        format!("0% · оплачено {} из {sales_lim} · в резерве {reserved} · занято {} из {}", used_s - reserved, money(used_g), money(*gmv_cap))
                     } else if used_s < i64::from(*sales_lim) && used_g < *gmv_cap {
                         format!(
-                            "0% квота: {}/{} продаж · {} / {} ₽",
-                            used_s,
+                            "0% · осталось {} из {} продаж · {} из {}",
+                            i64::from(*sales_lim) - used_s,
                             sales_lim,
-                            used_g / 100,
-                            gmv_cap / 100
+                            money(*gmv_cap - used_g),
+                            money(*gmv_cap)
                         )
                     } else {
                         "0% квота выбрана → ступень тарифа".to_owned()
@@ -194,6 +215,9 @@ async fn report(
                 } else {
                     String::new()
                 };
+                if let Some(expiry) = windows.get(&mid) {
+                    promo_zero_label.push_str(&format!(" · до {expiry} МСК"));
+                }
                 let direct_ref_url = if !free && !seller_username.is_empty() && status == "published" {
                     format!("{origin}/module/{slug}?ref=author-{seller_username}")
                 } else {
@@ -316,7 +340,7 @@ async fn report(
         operations,
         next,
         prev,
-        launch_program_banner,
+        launch_program_banner,launch_summary,
     };
     let mut response = if crate::delivery::hx_target_is(&h,"section","author-report")
     {

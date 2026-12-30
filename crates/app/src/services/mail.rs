@@ -708,3 +708,12 @@ pub async fn send_demand_notice(
     transport.send(message.body(body)?).await?;
     Ok(())
 }
+
+pub async fn send_first50(origin: &Url, email: &str, body: &str) -> anyhow::Result<()> {
+    let link=origin.join("/seller/modules")?;
+    let (transport,sender,reply)=transport(origin)?;
+    let mut msg=Message::builder().from(sender).to(email.parse()?).subject("Первые 50 авторов · Мир OpenCart");
+    if let Some(mailbox)=reply { msg=msg.reply_to(mailbox); }
+    transport.send(msg.body(format!("{body}\r\n\r\n{link}"))?).await?;
+    Ok(())
+}

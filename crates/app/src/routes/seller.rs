@@ -196,6 +196,11 @@ pub async fn finance_dashboard(State(state): State<AppState>,headers:HeaderMap) 
     let (fiscal_cfg, global_bps, personal) =
         tokio::try_join!(fiscal_fut, global_bps_fut, personal_fut)?;
     let fee_bps = i64::from(personal.or(global_bps).unwrap_or(fiscal_cfg.default_agent_fee_bps)).clamp(0, 5000);
+    let launch: Option<i16> = if personal.is_none() && let Some(user)=super::customer::current(&state,&headers).await? {
+        sqlx::query_scalar("SELECT launch_rate FROM first50_active WHERE seller_id=$1 AND launch_rate IS NOT NULL")
+            .bind(user.id).fetch_optional(&state.db).await?
+    } else { None };
+    let fee_bps = launch.map_or(fee_bps, |r| fee_bps.min(i64::from(r)));
     let commission_percent = (fee_bps as f64) / 100.0;
     let seller_share_percent = ((10_000 - fee_bps) as f64) / 100.0;
 
@@ -209,6 +214,7 @@ pub async fn finance_dashboard(State(state): State<AppState>,headers:HeaderMap) 
         "author_offer_version": crate::services::esignature::VERSION,
         "author_offer_url": "/legal/author-offer",
         "author_tax_memo_url": "/legal/author-tax-memo",
+        "program_rules_url": "/legal/first-authors",
         "author_tariffs_url": "/legal/author-tariffs"
     }))))
 }

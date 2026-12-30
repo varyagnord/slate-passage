@@ -712,17 +712,26 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
                 }
             };
 
-        let (scope,sales_limit,gmv_cap,direct_rate,window_open,cap): (String,i32,i64,i16,bool,i16) = sqlx::query_as(
-            "SELECT coalesce(p.promo_zero_scope,'disabled'),coalesce(p.promo_zero_sales_limit,0),
-                    coalesce(p.promo_zero_gmv_cap_kopecks,0),
-                    coalesce(p.direct_traffic_fee_bps,d.direct_traffic_fee_bps),
-                    coalesce((CASE WHEN p.starts_on_first_publish THEN p.first_published_at ELSE p.started_at END)
-                        + make_interval(days=>p.promo_zero_days)>now(),false),
-                    coalesce(p.referral_cap_bps,5000)::smallint
-             FROM author_fee_policy d LEFT JOIN author_launch_program p ON p.seller_id=$1 AND p.status='active'
-             WHERE d.singleton"
-        ).bind(product.seller_id).fetch_one(&mut *tx).await?;
+        // Recover a concurrent publication/signature where neither trigger could see the
+        // other transaction. Normal checkout only reads the already materialised window.
+        if !test && !smoke {
+            sqlx::query("SELECT first50_sync($1) WHERE NOT EXISTS (
+               SELECT FROM author_launch_program p WHERE p.seller_id=$1 AND
+                 (p.joining_id IS NULL OR p.catalog_until<=now() OR p.status<>'active' OR EXISTS(
+                   SELECT FROM first50_modules m WHERE m.participant=p.id AND m.module_id=$2)))
+               AND NOT EXISTS(SELECT FROM first50_seats WHERE slot=50 AND NOT EXISTS
+                 (SELECT FROM author_launch_program WHERE seller_id=$1))")
+              .bind(product.seller_id).bind(product.id).execute(&mut *tx).await?;
+        }
+        let (scope,sales_limit,gmv_cap,direct_rate,window_open,cap,launch): (String,i32,i64,i16,bool,i16,Option<i16>) =
+            sqlx::query_as(include_str!("first50_quote.sql"))
+             .bind(product.seller_id).bind(product.id).fetch_one(&mut *tx).await?;
         partner_cap_bps = cap;
+        if let Some(rate) = launch.filter(|rate| *rate < best_bps) {
+            best_bps = rate;
+            best_sched = None;
+            best_reason = format!("first50_migration_{rate}bps");
+        }
         if is_direct_author_traffic && direct_rate < best_bps {
             best_bps = direct_rate;
             best_sched = None;
@@ -730,7 +739,7 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
         }
 
         if window_open && scope != "disabled" && sales_limit > 0 && gmv_cap > 0
-            && best_bps > 0 && !test && !smoke {
+            && best_bps > 0 && quote.total > 0 && !test && !smoke {
             let scope_key = if scope == "per_module" {
                 format!("miro_promo_zero:{}:{}", product.seller_id, product.id)
             } else {
