@@ -28,7 +28,7 @@ function stop(failed = false) {
   if (status) status.hidden = !failed;
 }
 function restorePhotoSelection() {
-  const source = photo?.querySelector('[data-gallery-open]')?.href;
+  const source = gallery?.querySelector('[data-gallery-open]')?.href;
   gallery?.querySelectorAll('[data-gallery-item], [data-gallery-video]').forEach(item => {
     item.setAttribute('aria-current', String(item.hasAttribute('data-gallery-item') && item.href === source));
   });

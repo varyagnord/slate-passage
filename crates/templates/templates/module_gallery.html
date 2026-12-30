@@ -1,12 +1,15 @@
 {% if !images.is_empty() || !gallery_videos.is_empty() %}
 <section class="module-gallery" data-module-gallery aria-label="{{ "Галерея модуля"|tr }}">
   {% if let Some(first) = images.first() %}
-  <figure data-gallery-photo>
-    <a class="gallery-stage" data-gallery-open href="{{ first.url }}" aria-label="{{ "Увеличить изображение"|tr }}">
+  <a class="gallery-view" data-gallery-photo data-gallery-open href="{{ first.url }}" aria-label="{{ "Увеличить изображение"|tr }}" aria-haspopup="dialog" aria-describedby="gallery-caption">
+    <span class="gallery-stage">
       <img src="{{ first.stage }}" data-gallery-image {% if !first.stage_srcset.is_empty() %}srcset="{{ first.stage_srcset }}" sizes="(min-width: 1280px) 808px, (min-width: 1024px) 65vw, calc(100vw - 2rem)"{% endif %} alt="{{ first.caption }}" width="960" height="600" fetchpriority="high" decoding="async">
-    </a>
-    <figcaption class="mt-2 text-sm text-(--muted)" data-gallery-caption aria-live="polite">{{ first.caption }}</figcaption>
-  </figure>
+    </span>
+    <span class="gallery-legend">
+      <span id="gallery-caption" data-gallery-caption aria-live="polite">{{ first.caption }}</span>
+      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>
+    </span>
+  </a>
   {% endif %}
 
   {% if !gallery_videos.is_empty() %}
@@ -22,7 +25,7 @@
   {% endif %}
 
   {% if images.len() + gallery_videos.len() > 1 %}
-  <nav class="gallery-filmstrip mt-2" aria-label="{{ "Кадры галереи"|tr }}">
+  <nav class="gallery-filmstrip" aria-label="{{ "Кадры галереи"|tr }}">
     {% for image in images %}
     <a class="gallery-thumb" data-gallery-item data-preview="{{ image.stage }}"{% if !image.stage_srcset.is_empty() %} data-stage-srcset="{{ image.stage_srcset }}"{% endif %} data-caption="{{ image.caption }}" href="{{ image.url }}" aria-label="{{ image.caption }}" {% if loop.first %}aria-current="true"{% endif %}>
       <img src="{{ image.thumbnail }}" {% if !image.srcset.is_empty() %}srcset="{{ image.srcset }}" sizes="108px"{% endif %} alt="" width="108" height="68" loading="lazy" fetchpriority="low" decoding="async">
@@ -35,16 +38,36 @@
 
   {% if !images.is_empty() %}
   <dialog class="gallery-lightbox" data-gallery-dialog aria-label="{{ "Просмотр изображения"|tr }}">
-    <div class="gallery-lightbox-controls">
-      <a target="_blank" rel="noopener" data-gallery-original>{{ "Открыть оригинал ↗"|tr }}</a>
-      <button type="button" class="admin-link" data-gallery-close autofocus>{{ "Закрыть"|tr }}</button>
+    <div class="gallery-heading" aria-live="polite" aria-atomic="true">
+      <span class="gallery-position" hidden><b data-gallery-number></b> / <span data-gallery-total></span></span>
+      <span data-gallery-full-caption></span>
     </div>
-    <div class="gallery-lightbox-frame">
-      {% if images.len() > 1 %}<button type="button" class="admin-link" data-gallery-prev aria-label="{{ "Предыдущий кадр"|tr }}">←</button>{% endif %}
-      <img data-gallery-full alt="">
-      {% if images.len() > 1 %}<button type="button" class="admin-link" data-gallery-next aria-label="{{ "Следующий кадр"|tr }}">→</button>{% endif %}
+    <div class="gallery-tools">
+      <button type="button" class="gallery-tool" data-gallery-zoom aria-label="{{ "Увеличить изображение"|tr }}" title="{{ "Увеличить изображение"|tr }}" data-fit="{{ "Показать целиком"|tr }}">
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5M7.5 10.5h6"/><path class="gallery-plus" d="M10.5 7.5v6"/></svg>
+      </button>
+      <a class="gallery-tool" target="_blank" rel="noopener" data-gallery-original aria-label="{{ "Открыть оригинал"|tr }}" title="{{ "Открыть оригинал"|tr }}">
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h7v7m0-7L10 14M9 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-4"/></svg>
+        <span>{{ "Открыть оригинал"|tr }}</span>
+      </a>
+      <button type="button" class="gallery-tool" data-gallery-close autofocus aria-label="{{ "Закрыть"|tr }}" title="{{ "Закрыть"|tr }} (Esc)">
+        <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
     </div>
-    <p data-gallery-full-caption aria-live="polite"></p>
+    <button type="button" class="gallery-arrow" data-gallery-prev hidden aria-label="{{ "Предыдущий кадр"|tr }}" title="{{ "Предыдущий кадр"|tr }}">
+      <svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+    </button>
+    <div class="gallery-viewport">
+      <img data-gallery-full draggable="false" alt="">
+      <div role="status" class="gallery-status">
+        <span data-gallery-loading hidden>{{ "Загрузка…"|tr }}</span>
+        <button type="button" data-gallery-retry hidden>{{ "Не удалось загрузить изображение. Повторить"|tr }}</button>
+      </div>
+    </div>
+    <button type="button" class="gallery-arrow" data-gallery-next hidden aria-label="{{ "Следующий кадр"|tr }}" title="{{ "Следующий кадр"|tr }}">
+      <svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+    </button>
+    <nav class="gallery-reel" hidden aria-label="{{ "Кадры галереи"|tr }}"></nav>
   </dialog>
   <script src="{{ "/static/js/module-gallery.js"|asset }}" defer fetchpriority="low"></script>
   {% endif %}

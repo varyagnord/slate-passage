@@ -5,6 +5,7 @@
 {% block social %}{{ preview::card(page, search_title, summary, social_image, "website") }}{% endblock %}
 {% block title %}{{ search_title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
 {% block head_preload %}{% if let Some(first) = images.first() %}<link rel="preload" as="image" href="{{ first.stage }}"{% if !first.stage_srcset.is_empty() %} imagesrcset="{{ first.stage_srcset }}" imagesizes="(min-width: 1280px) 808px, (min-width: 1024px) 65vw, calc(100vw - 2rem)"{% endif %} fetchpriority="high" />{% else if let Some(video) = gallery_videos.first() %}{% if !video.thumbnail.is_empty() %}<link rel="preload" as="image" href="{{ video.thumbnail }}" fetchpriority="high" referrerpolicy="no-referrer" />{% endif %}{% endif %}{% endblock %}
+{% block head_scripts %}{% if !images.is_empty() || !gallery_videos.is_empty() %}<link rel="stylesheet" href="{{ "/static/css/module-gallery.css"|asset }}">{% endif %}{% endblock %}
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, title, "Каталог"|tr, "/catalog", category, primary_category_url) }}{% endblock %}
 
 {% block content %}
