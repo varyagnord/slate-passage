@@ -385,7 +385,9 @@ pub async fn editor(
         evidence:vec![],
         owner, default_rules, rules_revision:history.first().map_or(0,|r|r.0),
         rules:history.first().map_or_else(||default_rules.to_owned(),|r|r.1.clone()),
-        rules_history:history,cover:String::new(), dzen:"publish".into(),
+        rules_history:history,cover:String::new(), dzen:match crate::services::autopublish::dispatch::options(&state.db).await?.blog_dzen.as_str(){
+            "publish"=>"publish", "draft"=>"1", _=>"off"
+        }.into(),
         lang,
         ai_enabled: settings.drafts,
         assistant_enabled: settings.writing,
@@ -865,7 +867,15 @@ pub async fn publish_post(
     }
     attach_evidence(&mut tx,admin.user_id,form.draft_id,Some(id),&form.evidence,&form.content).await?;
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
-    if form.announce {crate::services::press::announce(&state,&mut tx,"blog",id,&slug,&form.title,&form.excerpt,&form.cover).await?;}
+    if form.announce || form.dzen != "off" {
+        let graph=crate::services::autopublish::load_graph_cached(&state).await?;
+        crate::services::autopublish::enqueue_event(&state,&mut tx,&graph,crate::services::autopublish::EnqueueInput{
+            source_kind:"blog",source_id:id,category_slug:String::new(),tags:vec![],dedupe_suffix:String::new(),
+            title:title.into(),excerpt:excerpt.into(),cover_url:form.cover.clone(),
+            canonical_url:format!("{}/blog/{slug}", state.config.primary_origin.as_str().trim_end_matches('/')),
+            allow_telegram:form.announce,allow_max:form.announce,allow_vk:form.announce,
+        }).await?;
+    }
     crate::services::editorial::enqueue(&mut tx).await?;
     tx.commit().await?;
     state.cache.bump_content();

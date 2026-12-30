@@ -1467,6 +1467,8 @@ pub struct NewsTemplate {
 #[derive(Template)]
 #[template(path = "admin_news.html")]
 pub struct AdminNewsTemplate {
+    pub letter: String,
+    pub dzen_direct: bool,
     pub lang: String,
     pub items: Vec<NewsItem>,
     pub selected: NewsItem,

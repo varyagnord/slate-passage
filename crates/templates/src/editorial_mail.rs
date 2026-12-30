@@ -1,7 +1,54 @@
 use super::*;
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(default)]
+pub struct DispatchOptions {
+    pub mail_tg: bool,
+    pub mail_max: bool,
+    pub mail_vk: bool,
+    pub mail_dzen: String,
+    pub blog_tg: bool,
+    pub blog_max: bool,
+    pub blog_vk: bool,
+    pub blog_dzen: String,
+    pub adapt: bool,
+    pub report: bool,
+    pub retry: bool,
+    pub prompt: String,
+    pub timeout: i32,
+    pub retry_days: i32,
+}
+impl Default for DispatchOptions {
+    fn default() -> Self {
+        Self{mail_tg:true,mail_max:true,mail_vk:true,mail_dzen:"publish".into(),
+            blog_tg:true,blog_max:true,blog_vk:true,blog_dzen:"publish".into(),
+            adapt:true,report:true,retry:true,retry_days:7,timeout:90,
+            prompt:"Пиши для владельцев магазинов OpenCart. Начни с практической пользы или конкретного изменения. Для Telegram выдели действия, для MAX дай короткую суть, для VK объясни на примере из текста. Не повторяй заголовок, избегай канцелярита, кликбейта и неподтверждённых обещаний.".into()}
+    }
+}
+impl DispatchOptions {
+    pub fn mail_summary(&self) -> String {
+        let mut names = vec!["сайт"];
+        if self.mail_tg {
+            names.push("Telegram")
+        }
+        if self.mail_max {
+            names.push("MAX")
+        }
+        if self.mail_vk {
+            names.push("VK")
+        }
+        match self.mail_dzen.as_str() {
+            "publish" => names.push("Дзен"),
+            "draft" => names.push("черновик Дзена"),
+            _ => {}
+        }
+        names.join(", ")
+    }
+}
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(default)]
 pub struct MailOptions {
+    pub distribution: DispatchOptions,
     pub enabled: bool,
     pub automatic: bool,
     pub publish_copy: bool,
@@ -28,7 +75,7 @@ pub struct MailOptions {
 }
 impl Default for MailOptions {
     fn default() -> Self {
-        Self{publish_copy:false,copy_missing:"generate".into(),max_edit_minutes:10,max_edit_steps:40,max_cover:true,max_publish:false,max_enabled:false,max_result:true,show_subject:false,web:false,enabled:false,automatic:true,idle:true,covers:true,notify:true,
+        Self{distribution:DispatchOptions::default(),publish_copy:false,copy_missing:"generate".into(),max_edit_minutes:10,max_edit_steps:40,max_cover:true,max_publish:false,max_enabled:false,max_result:true,show_subject:false,web:false,enabled:false,automatic:true,idle:true,covers:true,notify:true,
  host:"mail.master83.ru".into(),senders:String::new(),formats:"docx pdf md txt".into(),interval:5,days:7,retention:30,limit:10,
  prompts:vec![
  "Определи формат по замыслу автора. Если текст уже готов, ограничься корректурой.",
@@ -115,10 +162,17 @@ fn mail_desk_escapes_letter_and_preserves_controls() {
     }
 }
 
-
 #[test]
 fn older_mailboxes_do_not_consent_to_publication() {
-    let c:MailOptions=serde_json::from_str(r#"{"enabled":true,"automatic":true,"max_publish":true}"#).unwrap();
+    let c: MailOptions =
+        serde_json::from_str(r#"{"enabled":true,"automatic":true,"max_publish":true}"#).unwrap();
     assert!(!c.publish_copy);
-    assert_eq!(c.copy_missing,"generate");
+    assert_eq!(c.copy_missing, "generate");
+    let d = c.distribution;
+    assert!(d.mail_max && d.mail_tg && d.mail_vk && d.blog_max && d.blog_tg && d.blog_vk);
+    assert!(d.adapt && d.report && d.retry);
+    assert_eq!(
+        (d.mail_dzen.as_str(), d.blog_dzen.as_str()),
+        ("publish", "publish")
+    );
 }

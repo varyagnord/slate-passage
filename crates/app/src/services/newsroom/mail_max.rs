@@ -110,6 +110,14 @@ async fn upload_photo(
     path: &str,
 ) -> Result<String> {
     let png = crate::services::media::letter::max_preview(state, path).await?;
+    upload_png(client, token, png).await
+}
+
+pub(crate) async fn upload_png(
+    client: &reqwest::Client,
+    token: &str,
+    png: Vec<u8>,
+) -> Result<String> {
     let upload: Value = client
         .post(format!("{MAX_API}/uploads?type=image"))
         .header("Authorization", token)
@@ -165,7 +173,7 @@ async fn decorate(
          FROM editorial_letters l JOIN editorial_mailbox m ON m.owner_id=l.owner_id
          JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
          WHERE l.id=$1 AND l.status='done' AND l.art_base=d.cover_url AND l.copy_revision IS NULL
-         AND ((d.status='ready' AND l.released_news IS NULL AND NOT EXISTS(SELECT FROM site_news n WHERE n.slug='news-'||replace(l.id::text,'-','')))
+         AND ((d.status='ready' AND l.released_news IS NULL AND NOT EXISTS(SELECT FROM site_news n WHERE n.origin_letter=l.id OR n.slug='news-'||replace(l.id::text,'-','')))
            OR (d.status='published' AND EXISTS(SELECT FROM site_news n WHERE n.id=l.released_news AND n.cover_url=d.cover_url AND n.published_at<=now())))")
         .bind(id).fetch_optional(&state.db).await? else{return Ok(())};
     if !published {
@@ -464,7 +472,7 @@ fn command(cb: &IncomingCallback, body: &Value) -> Result<(String, Uuid, i64)> {
     ensure!(
         matches!(
             action,
-            "read" | "send" | "cancel" | "art" | "edit" | "back" | "undo"
+            "retry" | "read" | "send" | "cancel" | "art" | "edit" | "back" | "undo"
         ),
         "action"
     );
@@ -477,6 +485,11 @@ async fn decide(
     body: &Value,
 ) -> Result<(String, Vec<Vec<InlineButton>>)> {
     let (action, key, sender) = command(cb, body)?;
+    if action == "retry" {
+        let result =
+            crate::services::autopublish::dispatch::report::retry(state, key, cb, sender).await?;
+        return Ok((result, vec![]));
+    }
     use actions::Action;
     let cover_action = match action.as_str() {
         "art" => Some(Action::Redraw),
@@ -508,7 +521,7 @@ async fn decide(
        AND l.art_until IS NULL AND l.art_state<>'pending' AND (l.art_state<>'failed' OR d.cover_url<>'') AND l.art_base=d.cover_url
        AND l.encrypted IS NOT NULL
        AND m.settings->>'max_enabled'='true' AND m.settings->>'max_publish'='true'
-       AND NOT EXISTS(SELECT FROM site_news n WHERE n.slug='news-'||replace(l.id::text,'-',''))
+       AND NOT EXISTS(SELECT FROM site_news n WHERE n.origin_letter=l.id OR n.slug='news-'||replace(l.id::text,'-',''))
      FOR UPDATE OF l,d FOR SHARE OF p,u,m")
     .bind(action=="read").bind(key).bind(cb.message_id.as_deref()).bind(cb.chat_id).bind(sender).fetch_one(&mut *tx).await?;
     ensure!(d.valid() && cover.len() <= 400, "invalid");
@@ -524,6 +537,9 @@ async fn decide(
         intent: "default",
     };
     if action == "read" {
+        let destinations = crate::services::autopublish::dispatch::options(&mut *tx)
+            .await?
+            .mail_summary();
         let nonce:Uuid=sqlx::query_scalar("UPDATE editorial_letters SET confirm_id=gen_random_uuid(),confirm_until=now()+interval '2 minutes',confirm_revision=$2 WHERE id=$1 RETURNING confirm_id").bind(id).bind(revision).fetch_one(&mut *tx).await?;
         let image = if cover.is_empty() {
             "Без обложки"
@@ -542,7 +558,7 @@ async fn decide(
         tx.commit().await?;
         return Ok((
             format!(
-                "Выпустить в новостях сайта? {image} · без соцсетей.\nПодтверждение действует 2 минуты.\n\n{text}"
+                "Подтвердить выпуск? {image}\nПлощадки — {destinations}.\nПодтверждение действует 2 минуты.\n\n{text}"
             ),
             vec![
                 vec![link(
@@ -576,7 +592,7 @@ async fn decide(
             ],
         ));
     }
-    let path = super::mail_release::publish(&mut tx, id, owner, draft, &d, &cover, false)
+    let path = super::mail_release::publish(state, &mut tx, id, owner, draft, &d, &cover, false)
         .await?
         .ok_or_else(|| anyhow::anyhow!("duplicate or empty"))?;
     tx.commit().await?;

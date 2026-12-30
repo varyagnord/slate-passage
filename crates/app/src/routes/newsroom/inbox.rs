@@ -117,6 +117,21 @@ pub struct Input {
     limit: Option<i32>,
     enabled: Option<String>,
     automatic: Option<String>,
+    distribution: Option<String>,
+    mail_dzen: Option<String>,
+    blog_dzen: Option<String>,
+    social_prompt: Option<String>,
+    social_timeout: Option<i32>,
+    retry_days: Option<i32>,
+    mail_tg: Option<String>,
+    mail_max: Option<String>,
+    mail_vk: Option<String>,
+    blog_tg: Option<String>,
+    blog_max: Option<String>,
+    blog_vk: Option<String>,
+    adapt: Option<String>,
+    report: Option<String>,
+    retry: Option<String>,
     publish_copy: Option<String>,
     copy_missing: Option<String>,
     web: Option<String>,
@@ -166,7 +181,28 @@ pub async fn save(
  if publish_copy && (f.enabled.is_none() || f.automatic.is_none()) {
     return Err(AppError::BadRequest("Для автоматического выпуска включите приём и обработку писем или снимите флажок публикации без правок.".into()))
  }
- c=MailOptions{publish_copy,copy_missing,max_edit_minutes:minutes,max_edit_steps:steps,max_cover:f.max_cover.is_some(),max_publish:f.max_publish.is_some(),max_enabled:f.max_enabled.is_some(),show_subject:f.show_subject.is_some(),max_result:f.max_result.is_some(),web:f.web.is_some(),enabled:f.enabled.is_some(),automatic:f.automatic.is_some(),idle:f.idle.is_some(),covers:f.covers.is_some(),notify:f.notify.is_some(),host:f.host.ok_or_else(bad)?,senders:f.senders.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join("\n"),formats:f.formats.unwrap_or_default().to_ascii_lowercase(),interval:f.interval.ok_or_else(bad)?,days:f.days.ok_or_else(bad)?,retention:f.retention.ok_or_else(bad)?,limit:f.limit.ok_or_else(bad)?,prompts:[f.p0,f.p1,f.p2,f.p3,f.p4,f.p5].into_iter().map(Option::unwrap_or_default).collect()};
+ let distribution=if f.distribution.as_deref()==Some("1") {
+     let mut d=miropencart_templates::DispatchOptions{
+         mail_dzen:f.mail_dzen.ok_or_else(bad)?,blog_dzen:f.blog_dzen.ok_or_else(bad)?,
+         timeout:f.social_timeout.ok_or_else(bad)?,prompt:f.social_prompt.unwrap_or_default().trim().into(),
+         mail_tg:f.mail_tg.is_some(),
+         mail_max:f.mail_max.is_some(),
+         mail_vk:f.mail_vk.is_some(),
+         blog_tg:f.blog_tg.is_some(),
+         blog_max:f.blog_max.is_some(),
+         blog_vk:f.blog_vk.is_some(),
+         adapt:f.adapt.is_some(),
+         report:f.report.is_some(),
+         retry:f.retry.is_some(),retry_days:f.retry_days.unwrap_or(old.distribution.retry_days),
+     };
+     if d.prompt.is_empty(){d.prompt=miropencart_templates::DispatchOptions::default().prompt}
+     if !(1..=30).contains(&d.retry_days) || !(15..=180).contains(&d.timeout) || d.prompt.chars().count()>1500 ||
+         [&d.blog_dzen,&d.mail_dzen].iter().any(|mode|!matches!(mode.as_str(),"off"|"draft"|"publish")){
+         return Err(AppError::BadRequest("Проверьте режим Дзена, задание для анонсов и время ожидания ИИ.".into()))
+     }
+     d
+ }else{old.distribution.clone()};
+ c=MailOptions{distribution,publish_copy,copy_missing,max_edit_minutes:minutes,max_edit_steps:steps,max_cover:f.max_cover.is_some(),max_publish:f.max_publish.is_some(),max_enabled:f.max_enabled.is_some(),show_subject:f.show_subject.is_some(),max_result:f.max_result.is_some(),web:f.web.is_some(),enabled:f.enabled.is_some(),automatic:f.automatic.is_some(),idle:f.idle.is_some(),covers:f.covers.is_some(),notify:f.notify.is_some(),host:f.host.ok_or_else(bad)?,senders:f.senders.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join("\n"),formats:f.formats.unwrap_or_default().to_ascii_lowercase(),interval:f.interval.ok_or_else(bad)?,days:f.days.ok_or_else(bad)?,retention:f.retention.ok_or_else(bad)?,limit:f.limit.ok_or_else(bad)?,prompts:[f.p0,f.p1,f.p2,f.p3,f.p4,f.p5].into_iter().map(Option::unwrap_or_default).collect()};
  if let Some(p)=f.password.filter(|p|!p.is_empty()){if p.len()>256{return Err(bad())}secret=Some(ai_provider::seal(&p).map_err(|_|bad())?)}
  if !matches!(c.host.as_str(),"mail.master83.ru"|"imap.yandex.ru"|"imap.mail.ru")|| (c.host!=old.host&&secret.is_none())||c.enabled&&(!has&&secret.is_none()||c.senders.is_empty())||c.senders.len()>1500||c.senders.split_whitespace().any(|a|!a.is_ascii()||a.matches('@').count()!=1||a.starts_with('@')||!a.contains('.')||a.contains('*'))||c.formats.split_whitespace().any(|s|!matches!(s,"txt"|"md"|"pdf"|"docx"))||!(1..=60).contains(&c.interval)||!(1..=30).contains(&c.days)||!(1..=90).contains(&c.retention)||!(1..=100).contains(&c.limit)||c.prompts.iter().any(|p|p.trim().is_empty()||p.chars().count()>1500){return Err(bad())}
  }

@@ -272,8 +272,13 @@ pub async fn editor(
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Extension(admin): Extension<AdminSession>,
-    Query(query): Query<EditQuery>,
+    Query(mut query): Query<EditQuery>,
 ) -> Result<impl IntoResponse, AppError> {
+    if let Some(letter) = query.letter {
+        query.id = sqlx::query_scalar("SELECT n.id FROM site_news n JOIN editorial_letters l ON l.id=n.origin_letter WHERE l.id=$1 AND l.owner_id=$2")
+            .bind(letter).bind(admin.user_id).fetch_optional(&state.db).await?;
+        if query.id.is_some() { query.letter=None; }
+    }
     let (list_rows, selected_row) = tokio::try_join!(
         async {
             sqlx::query_as::<_, NewsRow>(
@@ -307,8 +312,12 @@ pub async fn editor(
         },
     )?;
     let items = list_rows.into_iter().map(NewsItem::from).collect();
+    let distribution=crate::services::autopublish::dispatch::options(&state.db).await?;
+    let dzen_direct=if let Some(id)=query.id {
+        sqlx::query_scalar::<_,bool>("SELECT dzen_publish FROM site_news WHERE id=$1").bind(id).fetch_optional(&state.db).await?.unwrap_or(false)
+    }else{distribution.mail_dzen=="publish"};
     let selected = if let Some(letter) = query.letter {
-        // Read-only prefill. No social channels, scheduled task or publication on GET.
+        // Read-only prefill. The editor must explicitly publish the form.
         let (sqlx::types::Json(d),cover_url) = sqlx::query_as::<_,(sqlx::types::Json<crate::services::blog_drafts::DraftContent>,String)>(
             "SELECT d.content,d.cover_url FROM editorial_letters l
              JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
@@ -319,23 +328,23 @@ pub async fn editor(
         NewsItem {
             title:d.title,excerpt:d.excerpt,content_md:d.content,cover_url,
             slug:format!("news-{}",letter.simple()),dzen_category:"Технологии".into(),
-            publish_tg:false,publish_max:false,publish_vk:false,publish_dzen_rss:false,
+            publish_tg:distribution.mail_tg,publish_max:distribution.mail_max,publish_vk:distribution.mail_vk,publish_dzen_rss:distribution.mail_dzen!="off",
             ..NewsItem::default()
         }
     } else { match (query.id, selected_row) {
         (Some(_), Some(row)) => NewsItem::from(row),
         (Some(_), None) => return Err(AppError::NotFound),
         (None, _) => NewsItem {
-            publish_tg: true,
-            publish_max: true,
-            publish_vk: false,
-            publish_dzen_rss: false,
+            publish_tg: distribution.mail_tg,
+            publish_max: distribution.mail_max,
+            publish_vk: distribution.mail_vk,
+            publish_dzen_rss: distribution.mail_dzen!="off",
             dzen_category: "Технологии".into(),
             ..NewsItem::default()
         },
     }};
     Ok(super::visitor::no_store(HtmlTemplate(AdminNewsTemplate {
-        lang,
+        letter:query.letter.map(|id| id.to_string()).unwrap_or_default(),dzen_direct,lang,
         items,
         selected,
     })))
@@ -343,6 +352,8 @@ pub async fn editor(
 
 #[derive(Deserialize)]
 pub struct NewsForm {
+    letter: Option<Uuid>,
+    dzen_mode: Option<String>,
     id: String,
     slug: String,
     title: String,
@@ -356,6 +367,7 @@ pub struct NewsForm {
     publish_vk: Option<String>,
     #[serde(default)]
     publish_dzen_rss: Option<String>,
+    dzen_direct: Option<String>,
     #[serde(default)]
     cover_url: String,
     #[serde(default)]
@@ -398,7 +410,13 @@ pub async fn save(
     let publish_tg = form.publish_tg.is_some();
     let publish_vk = form.publish_vk.is_some();
     let publish_max = form.publish_max.is_some();
-    let publish_dzen_rss = form.publish_dzen_rss.is_some();
+    let (publish_dzen_rss,direct)=match form.dzen_mode.as_deref() {
+        Some("publish") => (true,true),
+        Some("draft") => (true,false),
+        Some("off") => (false,false),
+        None => (form.publish_dzen_rss.is_some(),form.dzen_direct.is_some()),
+        _ => return Err(AppError::BadRequest("Выберите режим передачи в Дзен.".into())),
+    };
     let cover_url = form.cover_url.trim().to_owned();
     let dzen_category = if form.dzen_category.trim().is_empty() {
         "Технологии".to_owned()
@@ -418,7 +436,7 @@ pub async fn save(
     if publish_dzen_rss && form.action=="publish" {
         crate::services::autopublish::dzen::check_media(&state,&cover_url,&html,true).await?;
     }
-    let graph = if form.action == "publish" && (publish_tg || publish_max || publish_vk) {
+    let graph = if form.action == "publish" {
         Some(crate::services::autopublish::load_graph_cached(&state).await?)
     } else { None };
     let mut tx = state.db.begin().await?;
@@ -426,10 +444,10 @@ pub async fn save(
         sqlx::query_scalar(
             "INSERT INTO site_news (
                 author_id,slug,title,excerpt,content_md,content_html,published_at,
-                publish_tg,publish_max,publish_dzen_rss,cover_url,dzen_category,tags,publish_vk
+                publish_tg,publish_max,publish_dzen_rss,cover_url,dzen_category,tags,publish_vk,dzen_publish,origin_letter
              )
-             VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $7='publish' THEN now() END,$8,$9,$10,$11,$12,$13,$14)
-             ON CONFLICT (slug) DO NOTHING RETURNING id",
+             VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $7='publish' THEN now() END,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+             ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(admin.user_id)
         .bind(slug)
@@ -445,6 +463,8 @@ pub async fn save(
         .bind(&dzen_category)
         .bind(&tags)
         .bind(publish_vk)
+        .bind(publish_dzen_rss && direct)
+        .bind(form.letter)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::BadRequest("Адрес уже занят другой новостью".into()))?
@@ -453,7 +473,7 @@ pub async fn save(
         sqlx::query_scalar(
             "UPDATE site_news SET slug=$2,title=$3,excerpt=$4,content_md=$5,content_html=$6,
                 published_at=CASE WHEN $7='publish' THEN coalesce(published_at,now()) WHEN $7='unpublish' THEN NULL ELSE published_at END,
-                publish_tg=$8,publish_max=$9,publish_dzen_rss=$10,cover_url=$11,dzen_category=$12,tags=$13,publish_vk=$14,
+                publish_tg=$8,publish_max=$9,publish_dzen_rss=$10,cover_url=$11,dzen_category=$12,tags=$13,publish_vk=$14,dzen_publish=$15,
                 updated_at=now()
              WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM site_news WHERE slug=$2 AND id<>$1) RETURNING id",
         )
@@ -471,11 +491,35 @@ pub async fn save(
         .bind(&dzen_category)
         .bind(&tags)
         .bind(publish_vk)
+        .bind(publish_dzen_rss && direct)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::BadRequest("Проверьте адрес новости".into()))?
     };
 
+    // A manual save must keep the association even after a slug edit. The
+    // letter and its ready draft are the same locks used by the MAX callback.
+    let origin:Option<Uuid>=if form.id.is_empty() { form.letter } else {
+        sqlx::query_scalar("SELECT origin_letter FROM site_news WHERE id=$1").bind(id).fetch_one(&mut *tx).await?
+    };
+    if let Some(letter)=origin {
+        let (draft, released)=sqlx::query_as::<_,(Uuid,Option<Uuid>)>("SELECT d.id,l.released_news FROM editorial_letters l
+             JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
+             WHERE l.id=$1 AND l.owner_id=$2 AND l.status='done' AND l.copy_revision IS NULL
+             AND (l.released_news=$3 OR (l.released_news IS NULL AND d.status='ready' AND l.art_state<>'pending'))
+             FOR UPDATE OF l,d")
+            .bind(letter).bind(admin.user_id).bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::EditConflict)?;
+        if released.is_none() {
+            sqlx::query("UPDATE editorial_letters SET confirm_id=NULL,confirm_until=NULL,confirm_revision=NULL,art_asked=NULL,art_until=NULL WHERE id=$1")
+                .bind(letter).execute(&mut *tx).await?;
+            if form.action=="publish" {
+                sqlx::query("UPDATE editorial_letters SET released_news=$2,max_due=NULL,note='Новость опубликована в редакции.' WHERE id=$1")
+                    .bind(letter).bind(id).execute(&mut *tx).await?;
+                sqlx::query("UPDATE ai_blog_drafts SET status='published' WHERE id=$1").bind(draft).execute(&mut *tx).await?;
+                sqlx::query("UPDATE editorial_plan SET archived=true WHERE draft_id=$1").bind(draft).execute(&mut *tx).await?;
+            }
+        }
+    }
     let events = if let Some(graph) = graph {
         let origin = state.config.primary_origin.as_str().trim_end_matches('/');
         let canonical_url = format!("{origin}/news/{slug}");

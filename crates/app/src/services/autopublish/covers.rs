@@ -8,8 +8,8 @@ use reqwest::{Client, RequestBuilder, multipart};
 use std::path::PathBuf;
 
 fn variant(path: &str) -> Option<String> {
-    if let Some((id, _)) = media::image_location(path) {
-        return Some(media::social_preview_url(id));
+    if let Some((id, "avif")) = media::image_location(path) {
+        return Some(format!("/media/images/{id}.avif"));
     }
     let product = path
         .strip_prefix("/static/products/")?
@@ -18,7 +18,7 @@ fn variant(path: &str) -> Option<String> {
         && product
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
-    .then(|| format!("/static/products/{product}-social.jpg"))
+    .then(|| format!("/static/products/{product}.avif"))
 }
 
 fn editorial(title: &str) -> &'static str {
@@ -53,15 +53,14 @@ pub(super) fn path(raw: &str, origin: &str, title: &str) -> String {
     } else {
         editorial(title)
     };
-    original.replace(".avif", "-social.jpg")
+    original.to_owned()
 }
 
 fn file(app: &AppState, path: &str) -> Option<PathBuf> {
-    if media::social_preview_location(path).is_some() {
+    if matches!(media::image_location(path), Some((_, "avif"))) {
         return Some(app.config.media_dir.join(path.strip_prefix("/media/")?));
     }
-    let original = path.strip_suffix("-social.jpg")?.to_owned() + ".avif";
-    if dzen::COVERS.contains(&original.as_str()) || variant(&original).as_deref() == Some(path) {
+    if dzen::COVERS.contains(&path) || variant(path).as_deref() == Some(path) {
         return Some(app.config.static_dir.join(path.strip_prefix("/static/")?));
     }
     None
@@ -69,22 +68,26 @@ fn file(app: &AppState, path: &str) -> Option<PathBuf> {
 
 const MAX_SOCIAL_COVER_BYTES: usize = 5_000_000;
 
-fn is_valid_jpeg(bytes: &[u8]) -> bool {
-    (1..=MAX_SOCIAL_COVER_BYTES).contains(&bytes.len()) && bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+fn is_valid_avif(bytes: &[u8]) -> bool {
+    (1..=MAX_SOCIAL_COVER_BYTES).contains(&bytes.len()) && bytes.get(4..12) == Some(b"ftypavif")
 }
 
-/// Fetches a canonical social preview JPEG from synced S3 targets when the local
+/// Fetches a canonical social preview AVIF from synced S3 targets when the local
 /// media disk does not retain a copy (e.g. S3-only storage mode) and caches it
 /// atomically under `media_dir` for both RSS enclosure sizing and VK uploads.
-async fn hydrate_media_cover_from_s3(app: &AppState, candidate: &str, dest: &std::path::Path) -> Option<Vec<u8>> {
-    if media::social_preview_location(candidate).is_none() {
+async fn hydrate_media_cover_from_s3(
+    app: &AppState,
+    candidate: &str,
+    dest: &std::path::Path,
+) -> Option<Vec<u8>> {
+    if !matches!(media::image_location(candidate), Some((_, "avif"))) {
         return None;
     }
     let rel = candidate.strip_prefix("/media/")?;
     let targets = storage_hub::synced_media_targets(app, rel).await;
     for (target, object_key) in targets {
         if let Ok((bytes, _)) = storage_hub::s3_get_bytes(&target, &object_key).await
-            && is_valid_jpeg(&bytes)
+            && is_valid_avif(&bytes)
         {
             if let Some(parent) = dest.parent() {
                 let _ = tokio::fs::create_dir_all(parent).await;
@@ -101,20 +104,43 @@ async fn hydrate_media_cover_from_s3(app: &AppState, candidate: &str, dest: &std
 
 pub(super) async fn resolve(app: &AppState, raw: &str, title: &str) -> Option<(String, u64)> {
     let origin = app.config.primary_origin.as_str().trim_end_matches('/');
-    for candidate in [path(raw, origin, title), path("", origin, title)] {
-        if let Some(f) = file(app, &candidate) {
-            if let Ok(meta) = tokio::fs::metadata(&f).await
-                && meta.is_file()
-                && (1..=MAX_SOCIAL_COVER_BYTES as u64).contains(&meta.len())
-            {
-                return Some((format!("{origin}{candidate}"), meta.len()));
-            }
-            if let Some(bytes) = hydrate_media_cover_from_s3(app, &candidate, &f).await {
-                return Some((format!("{origin}{candidate}"), bytes.len() as u64));
-            }
+    let candidate = path(raw, origin, title);
+    let f = file(app, &candidate)?;
+    let size = if let Ok(mut input) = tokio::fs::File::open(&f).await {
+        use tokio::io::AsyncReadExt;
+        let meta = input.metadata().await.ok()?;
+        let mut header = [0; 12];
+        if !meta.is_file()
+            || meta.len() > MAX_SOCIAL_COVER_BYTES as u64
+            || input.read_exact(&mut header).await.is_err()
+            || !is_valid_avif(&header)
+        {
+            return None;
         }
+        meta.len()
+    } else {
+        hydrate_media_cover_from_s3(app, &candidate, &f)
+            .await?
+            .len() as u64
+    };
+    Some((format!("{origin}{candidate}"), size))
+}
+
+pub(crate) async fn png(state: &AppState, raw: &str, title: &str) -> Option<Vec<u8>> {
+    let origin = state.config.primary_origin.as_str().trim_end_matches('/');
+    let candidate = path(raw, origin, title);
+    let disk = file(state, &candidate)?;
+    let bytes = match tokio::fs::metadata(&disk).await {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_SOCIAL_COVER_BYTES as u64 => {
+            tokio::fs::read(&disk).await.ok()?
+        }
+        Ok(_) => return None,
+        Err(_) => hydrate_media_cover_from_s3(state, &candidate, &disk).await?,
+    };
+    if !is_valid_avif(&bytes) {
+        return None;
     }
-    None
+    media::letter::transport_png(state, &bytes).await.ok()
 }
 
 fn upload_host(url: &str) -> bool {
@@ -184,18 +210,7 @@ pub(super) async fn vk_photo(
     group: &str,
     url: &str,
 ) -> Result<String, Failure> {
-    let origin = app.config.primary_origin.as_str().trim_end_matches('/');
-    let rel_path = url.strip_prefix(origin).ok_or_else(invalid)?;
-    let disk_path = file(app, rel_path).ok_or_else(invalid)?;
-    let bytes = match tokio::fs::read(&disk_path).await {
-        Ok(b) => b,
-        Err(_) => hydrate_media_cover_from_s3(app, rel_path, &disk_path)
-            .await
-            .ok_or(Failure::Retry(60))?,
-    };
-    if !is_valid_jpeg(&bytes) {
-        return Err(invalid());
-    }
+    let bytes = png(app, url, "").await.ok_or(Failure::Retry(60))?;
     let auth = [
         ("access_token", token),
         ("v", VK_API_VERSION),
@@ -212,8 +227,8 @@ pub(super) async fn vk_photo(
         .filter(|s| upload_host(s))
         .ok_or_else(invalid)?;
     let photo = multipart::Part::bytes(bytes)
-        .file_name("cover.jpg")
-        .mime_str("image/jpeg")
+        .file_name("cover.png")
+        .mime_str("image/png")
         .map_err(|_| invalid())?;
     let uploaded = read(
         client
@@ -270,6 +285,22 @@ mod tests {
     }
 
     #[test]
+    fn validate_avif_signature_and_limit() {
+        assert!(is_valid_avif(b"0000ftypavif"));
+        for bad in [
+            b"0000ftypavis".as_slice(),
+            b"0000ftypav",
+            b"0000ftypheic",
+            b"<svg></svg>",
+        ] {
+            assert!(!is_valid_avif(bad));
+        }
+        let mut oversize = vec![0; MAX_SOCIAL_COVER_BYTES + 1];
+        oversize[4..12].copy_from_slice(b"ftypavif");
+        assert!(!is_valid_avif(&oversize));
+    }
+
+    #[test]
     fn restrict_sources() {
         for raw in [
             "https://example.net/photo.jpg",
@@ -279,7 +310,7 @@ mod tests {
         ] {
             assert_eq!(
                 path(raw, "https://example.org", "Поиск"),
-                "/static/editorial/find-social.jpg"
+                "/static/editorial/find.avif"
             );
         }
         assert_eq!(
@@ -288,7 +319,7 @@ mod tests {
                 "https://example.org",
                 ""
             ),
-            "/static/products/shop-social.jpg"
+            "/static/products/shop.avif"
         );
         assert!(upload_host("https://pu.vk.ru/u"));
         for url in [

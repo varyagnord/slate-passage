@@ -90,7 +90,7 @@ async fn collect(input: Value) -> Result<Value> {
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
-async fn ask(
+pub(crate) async fn ask(
     state: &AppState,
     p: &Provider,
     key: String,

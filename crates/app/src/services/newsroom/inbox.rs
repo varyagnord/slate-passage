@@ -406,7 +406,7 @@ async fn work(state: &AppState) -> Result<()> {
     }
     ensure!(sqlx::query("UPDATE editorial_letters SET copy_revision=CASE WHEN $8 THEN copy_revision END,status=$1,note=$2,draft_id=$3,links=$4,max_due=CASE WHEN $7 THEN coalesce(max_due,now()) END,max_attempts=0 WHERE id=$5 AND lease=$6 AND status='running'").bind(status).bind(note).bind(draft).bind(links).bind(id).bind(lease).bind(valid && c.max_enabled && c.max_result).bind(release).execute(&mut *tx).await?.rows_affected()==1,"stale");
     let published = if release {
-        let (path, msg) = super::mail_release::try_copy(&mut tx, id).await?;
+        let (path, msg) = super::mail_release::try_copy(state, &mut tx, id).await?;
         note = msg;
         path
     } else {

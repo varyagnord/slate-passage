@@ -81,6 +81,27 @@ pub(crate) async fn ingest(
 }
 
 // MAX rejects AVIF uploads. Only the authenticated bot gets the transient PNG.
+/// Transient multipart representation for messengers. Only AVIF is stored on the site.
+pub(crate) async fn transport_png(state: &AppState, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+    ensure!((1..=MAX_INPUT).contains(&bytes.len()), "cover size");
+    let _slot = timeout(Duration::from_secs(8), state.media_jobs.acquire()).await??;
+    let root = Workspace::new()?;
+    let input = root.0.join("original.avif");
+    fs::write(&input, bytes).await?;
+    let meta = inspect(&input).await?;
+    ensure!(
+        meta.delays.len() == 1 && u64::from(meta.width) * u64::from(meta.height) <= 16_000_000,
+        "cover dimensions"
+    );
+    let png = root.0.join("cover.png");
+    decode(&input, 0, &png).await?;
+    ensure!(
+        fs::metadata(&png).await?.len() <= 10_000_000,
+        "upload limit"
+    );
+    Ok(fs::read(png).await?)
+}
+
 pub(crate) async fn max_preview(state: &AppState, path: &str) -> anyhow::Result<Vec<u8>> {
     let (id, "avif") = image_location(path).context("cover path")? else {
         anyhow::bail!("cover format")

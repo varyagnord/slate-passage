@@ -118,7 +118,8 @@
     <h2 class="font-bold text-lg">Перед публикацией</h2>
     <p id="article-metrics" class="text-sm text-(--muted)"></p>
     <p>Проверьте факты и версии, ссылки, права на изображения и отсутствие данных покупателей.</p>
-    <label class="flex gap-2 items-start"><input type="checkbox" name="announce" value="1" {% if post_id.is_empty() %}checked{% endif %}>Анонс в подключённых каналах по правилам автопубликатора</label>
+    <label class="flex gap-2 items-start"><input type="checkbox" name="announce" value="1" {% if post_id.is_empty() %}checked{% endif %}>Отправить анонсы с обложкой в выбранные каналы</label>
+    <a class="admin-link" href="/admin/newsroom/mail#distribution">Каналы, стиль анонсов и отчёт MAX →</a>
     <label for="dzen-mode" class="font-semibold">Дзен после публикации на сайте</label>
     <select name="dzen" id="dzen-mode" aria-describedby="dzen-info" class="input w-full">
       <option value="off"{% if dzen == "off" %} selected{% endif %}>Не передавать</option>

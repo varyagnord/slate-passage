@@ -46,7 +46,10 @@ def check_locales() -> None:
 def check_runtime_safeguards() -> None:
     covers = (ROOT / "crates/app/src/services/autopublish/covers.rs").read_text(encoding="utf-8")
     assert "hydrate_media_cover_from_s3" in covers, "Missing S3 cover hydration"
-    assert "is_valid_jpeg" in covers, "Missing JPEG magic validation"
+    assert 'Some(b"ftypavif")' in covers and 'is_valid_avif(&header)' in covers, "Missing AVIF header validation"
+    assert covers.count("is_valid_avif(&bytes)") >= 2, "Validate S3 downloads and social attachments"
+    for image in (ROOT / "crates/templates/static/editorial").glob("*.avif"):
+        assert image.read_bytes()[4:12] == b"ftypavif", f"Invalid editorial cover {image.name}"
 
     hub = (ROOT / "crates/app/src/services/chat_hub.rs").read_text(encoding="utf-8")
     assert "LIVE_BUS_CHANNEL" in hub and "live_bus_listener" in hub, "Missing PG live bus"

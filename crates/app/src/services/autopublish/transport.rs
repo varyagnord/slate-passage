@@ -57,6 +57,9 @@ fn classify(
     if status == 408 || status >= 500 || status < 200 || (300..400).contains(&status) {
         return Err(Failure::Uncertain);
     }
+    if provider == "max" && status == 400 && data["code"] == "attachment.not.ready" {
+        return Err(Failure::Retry(15));
+    }
     if status >= 400 {
         return Err(Failure::Rejected(format!(
             "HTTP {status}. Проверьте права, адресат и формат сообщения."
@@ -92,6 +95,30 @@ fn classify(
     let link = match provider {
         "vk" => format!("https://vk.com/wall-{target}_{id}"),
         "telegram" if target.starts_with('@') => format!("https://t.me/{}/{id}", &target[1..]),
+        "telegram" => {
+            if let Some(user) = data
+                .pointer("/result/chat/username")
+                .and_then(Value::as_str)
+                .filter(|s| {
+                    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+            {
+                format!("https://t.me/{user}/{id}")
+            } else if let Some(chat) = target
+                .strip_prefix("-100")
+                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            {
+                format!("https://t.me/c/{chat}/{id}")
+            } else {
+                String::new()
+            }
+        }
+        "max" => data
+            .pointer("/message/url")
+            .and_then(Value::as_str)
+            .and_then(|u| dispatch::report::safe_url("max", u))
+            .unwrap_or_default()
+            .into(),
         _ => String::new(),
     };
     Ok((id, link))
@@ -101,6 +128,7 @@ async fn send(
     req: reqwest::RequestBuilder,
     provider: &str,
     target: &str,
+    expect_photo: bool,
 ) -> Result<(String, String), Failure> {
     // Never log a provider response or reqwest error containing credentials or the request URL.
     let mut resp = req.send().await.map_err(|e| {
@@ -124,19 +152,33 @@ async fn send(
         }
         body.extend_from_slice(&chunk);
     }
-    classify(
-        provider,
-        target,
-        status,
-        wait,
-        &serde_json::from_slice(&body).unwrap_or_default(),
-    )
+    let data = serde_json::from_slice(&body).unwrap_or_default();
+    let result = classify(provider, target, status, wait, &data)?;
+    if expect_photo && !has_photo(provider, &data) {
+        // A message id means the platform may have published it. Never send it twice.
+        return Err(Failure::Uncertain);
+    }
+    Ok(result)
+}
+
+fn has_photo(provider: &str, data: &Value) -> bool {
+    match provider {
+        "telegram" => data
+            .pointer("/result/photo")
+            .and_then(Value::as_array)
+            .is_some_and(|photos| !photos.is_empty()),
+        "max" => data
+            .pointer("/message/body/attachments")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(|i| i["type"] == "image")),
+        _ => false,
+    }
 }
 fn max_body(text: &str, photo: Option<&str>, button: bool, url: &str, label: &str) -> Value {
     let mut body = json!({"text":text,"notify":true});
     let mut attachments = Vec::new();
-    if let Some(url) = photo {
-        attachments.push(json!({"type":"image","payload":{"url":url}}));
+    if let Some(token) = photo {
+        attachments.push(json!({"type":"image","payload":{"token":token}}));
     }
     if button && !url.is_empty() {
         attachments.push(json!({"type":"inline_keyboard","payload":{"buttons":[[{"type":"link","text":label,"url":url}]]}}));
@@ -247,14 +289,31 @@ pub(super) async fn deliver_one(
                 ("sendMessage", obj)
             };
 
-            send(
-                client
-                    .post(format!("{TG_API}/bot{token}/{method}"))
-                    .json(&body),
-                provider,
-                target_ref,
-            )
-            .await
+            let post = client.post(format!("{TG_API}/bot{token}/{method}"));
+            let req = if let Some(url) = photo_url {
+                let bytes = covers::png(state, url, "")
+                    .await
+                    .ok_or(Failure::Retry(60))?;
+                let part = reqwest::multipart::Part::bytes(bytes)
+                    .file_name("cover.png")
+                    .mime_str("image/png")
+                    .map_err(|_| Failure::Retry(60))?;
+                let mut form = reqwest::multipart::Form::new()
+                    .text("chat_id", target_ref.to_owned())
+                    .text("parse_mode", "HTML")
+                    .text(
+                        "caption",
+                        body["caption"].as_str().unwrap_or_default().to_owned(),
+                    )
+                    .part("photo", part);
+                if body["reply_markup"].is_object() {
+                    form = form.text("reply_markup", body["reply_markup"].to_string())
+                }
+                post.multipart(form)
+            } else {
+                post.json(&body)
+            };
+            send(req, provider, target_ref, photo_url.is_some()).await
         }
         "vk" => {
             let attachment = match photo_url {
@@ -278,17 +337,33 @@ pub(super) async fn deliver_one(
                 client.post(format!("{VK_API}/wall.post")).form(&form),
                 provider,
                 target_ref,
+                false,
             )
             .await
         }
         "max" => {
-            let body = max_body(
+            let photo_token = if let Some(url) = photo_url {
+                let bytes = covers::png(state, url, "")
+                    .await
+                    .ok_or(Failure::Retry(60))?;
+                Some(
+                    crate::services::newsroom::mail_max::upload_png(&client, token, bytes)
+                        .await
+                        .map_err(|_| Failure::Retry(30))?,
+                )
+            } else {
+                None
+            };
+            let mut body = max_body(
                 rendered_text,
-                photo_url,
+                photo_token.as_deref(),
                 include_btn,
                 post_url,
                 button_label,
             );
+            if payload["rich"] == true {
+                body["format"] = json!("html")
+            }
             send(
                 client
                     .post(format!("{MAX_API}/messages"))
@@ -297,6 +372,7 @@ pub(super) async fn deliver_one(
                     .json(&body),
                 provider,
                 target_ref,
+                photo_token.is_some(),
             )
             .await
         }
@@ -307,6 +383,39 @@ pub(super) async fn deliver_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn platform_must_confirm_the_photo() {
+        assert!(has_photo(
+            "telegram",
+            &json!({"result":{"photo":[{"file_id":"x"}]}})
+        ));
+        assert!(!has_photo("telegram", &json!({"result":{"photo":[]}})));
+        assert!(has_photo(
+            "max",
+            &json!({"message":{"body":{"attachments":[{"type":"image"}]}}})
+        ));
+        assert!(!has_photo(
+            "max",
+            &json!({"message":{"body":{"attachments":[{"type":"inline_keyboard"}]}}})
+        ));
+        assert_eq!(
+            classify("max", "-3", 400, 0, &json!({"code":"attachment.not.ready"})),
+            Err(Failure::Retry(15))
+        );
+        assert_eq!(
+            classify(
+                "telegram",
+                "-100123",
+                200,
+                0,
+                &json!({"ok":true,"result":{"message_id":7}})
+            )
+            .unwrap()
+            .1,
+            "https://t.me/c/123/7"
+        );
+    }
+
     #[test]
     fn image_and_button_coexist() {
         let body = max_body(

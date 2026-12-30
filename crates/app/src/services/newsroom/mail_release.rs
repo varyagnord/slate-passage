@@ -35,6 +35,7 @@ pub(super) fn eligible<'a>(
 }
 
 pub(super) async fn publish(
+    state: &AppState,
     tx: &mut Tx<'_>,
     id: Uuid,
     owner: Uuid,
@@ -49,10 +50,12 @@ pub(super) async fn publish(
     if html.trim().is_empty() {
         return Ok(None);
     }
-    let Some(news)=sqlx::query_scalar::<_,Uuid>("INSERT INTO site_news(author_id,slug,title,excerpt,content_md,content_html,published_at,publish_tg,publish_max,publish_dzen_rss,cover_url,dzen_category,tags,publish_vk)
-     VALUES($1,$2,$3,$4,$5,$6,now(),false,false,false,$7,'Технологии','{}',false)
-     ON CONFLICT (slug) DO NOTHING RETURNING id")
-    .bind(owner).bind(&slug).bind(&d.title).bind(&d.excerpt).bind(&d.content).bind(html).bind(cover).fetch_optional(&mut **tx).await? else{return Ok(None)};
+    let rules = crate::services::autopublish::dispatch::options(&mut **tx).await?;
+    let Some(news)=sqlx::query_scalar::<_,Uuid>("INSERT INTO site_news(author_id,slug,title,excerpt,content_md,content_html,published_at,publish_tg,publish_max,publish_dzen_rss,cover_url,dzen_category,tags,publish_vk,dzen_publish,origin_letter)
+     VALUES($1,$2,$3,$4,$5,$6,now(),$8,$9,$10,$7,'Технологии','{}',$11,$12,$13)
+     ON CONFLICT DO NOTHING RETURNING id")
+    .bind(owner).bind(&slug).bind(&d.title).bind(&d.excerpt).bind(&d.content).bind(html).bind(cover)
+    .bind(rules.mail_tg).bind(rules.mail_max).bind(rules.mail_dzen!="off").bind(rules.mail_vk).bind(rules.mail_dzen=="publish").bind(id).fetch_optional(&mut **tx).await? else{return Ok(None)};
     ensure!(sqlx::query("UPDATE ai_blog_drafts SET status='published' WHERE id=$1 AND author_id=$2 AND status='ready'")
       .bind(draft).bind(owner).execute(&mut **tx).await?.rows_affected()==1,"stale draft");
     sqlx::query("UPDATE editorial_plan SET archived=true WHERE draft_id=$1")
@@ -64,6 +67,31 @@ pub(super) async fn publish(
         confirm_id=NULL,confirm_until=NULL,confirm_revision=NULL,max_due=CASE WHEN $3 THEN max_due END
         WHERE id=$1 AND draft_id=$4 AND released_news IS NULL")
         .bind(id).bind(news).bind(automatic).bind(draft).execute(&mut **tx).await?.rows_affected()==1,"stale letter");
+    let graph = crate::services::autopublish::load_graph_cached(state).await?;
+    crate::services::autopublish::enqueue_event(
+        state,
+        tx,
+        &graph,
+        crate::services::autopublish::EnqueueInput {
+            source_kind: "news",
+            source_id: news,
+            category_slug: String::new(),
+            title: d.title.clone(),
+            excerpt: d.excerpt.clone(),
+            canonical_url: state
+                .config
+                .primary_origin
+                .join(&format!("/news/{slug}"))?
+                .to_string(),
+            cover_url: cover.to_owned(),
+            tags: vec![],
+            allow_telegram: rules.mail_tg,
+            allow_vk: rules.mail_vk,
+            allow_max: rules.mail_max,
+            dedupe_suffix: String::new(),
+        },
+    )
+    .await?;
     Ok(Some(format!("/news/{slug}")))
 }
 
@@ -85,7 +113,11 @@ pub(super) const SENT: &str = "Новость автоматически опу�
 
 // The mailbox, letter and draft remain locked from revalidation through commit.
 // Never grant release permissions to existing drafts, retries or manual edits.
-pub(super) async fn try_copy(tx: &mut Tx<'_>, id: Uuid) -> Result<(Option<String>, &'static str)> {
+pub(super) async fn try_copy(
+    state: &AppState,
+    tx: &mut Tx<'_>,
+    id: Uuid,
+) -> Result<(Option<String>, &'static str)> {
     let row=sqlx::query_as::<_,(Uuid,Uuid,Value,String,String,Vec<u8>,Json<MailOptions>,String,i64,i64)>(
     "SELECT l.owner_id,d.id,d.content,d.cover_url,l.art_state,l.encrypted,m.settings,l.copy_digest,
      ceil(extract(epoch FROM m.copy_since))::bigint,floor(extract(epoch FROM clock_timestamp()))::bigint
@@ -120,7 +152,9 @@ pub(super) async fn try_copy(tx: &mut Tx<'_>, id: Uuid) -> Result<(Option<String
         } else {
             art.is_empty() && cover.is_empty() && c.copy_missing == "plain"
         };
-        if allowed && let Some(path) = publish(tx, id, owner, draft, &d, &cover, true).await? {
+        if allowed
+            && let Some(path) = publish(state, tx, id, owner, draft, &d, &cover, true).await?
+        {
             return Ok((Some(path), SENT));
         }
     }

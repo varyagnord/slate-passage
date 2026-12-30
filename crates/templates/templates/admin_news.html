@@ -15,6 +15,7 @@
   <div class="space-y-5">
     <form method="post" class="surface space-y-4">
       <input type="hidden" name="id" value="{{ selected.id }}">
+      {% if !letter.is_empty() %}<input type="hidden" name="letter" value="{{ letter }}">{% endif %}
       <label class="block">Заголовок<input name="title" value="{{ selected.title }}" maxlength="160" class="field-input mt-1" required></label>
       <label class="block">Адрес<input name="slug" value="{{ selected.slug }}" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="96" class="field-input mt-1" required></label>
       <label class="block">Короткий анонс<textarea name="excerpt" class="field-input mt-1" maxlength="350" rows="2" required>{{ selected.excerpt }}</textarea></label>
@@ -23,7 +24,8 @@
       {% let media_insert = "news-markdown" %}
       {% include "media_uploader.html" %}
       <fieldset class="rounded-lg border border-(--border) bg-(--surface-warm)/70 p-4 space-y-3">
-        <legend class="px-1 text-sm font-semibold text-(--ink-secondary)">Автопубликация и лента Дзен RSS 2.0</legend>
+        <legend class="px-1 text-sm font-semibold text-(--ink-secondary)">Куда отправить новость</legend>
+        <p class="text-sm mb-3">Если включена лента Дзена, выберите прямой выпуск или оставьте материал в черновиках Дзена.</p>
         <div class="grid gap-3 sm:grid-cols-3">
           <label class="flex items-center gap-2 text-sm">
             <input type="checkbox" name="publish_tg" value="1"{% if selected.publish_tg %} checked{% endif %}>
@@ -37,11 +39,15 @@
             <input type="checkbox" name="publish_vk" value="1"{% if selected.publish_vk %} checked{% endif %}>
             <span>На стену сообщества VK</span>
           </label>
-          <label class="flex items-center gap-2 text-sm">
-            <input type="checkbox" name="publish_dzen_rss" value="1"{% if selected.publish_dzen_rss %} checked{% endif %}>
-            <span>Включить в Дзен RSS</span>
-          </label>
         </div>
+        <label class="block">Дзен
+          <select class="field-input mt-1" name="dzen_mode">
+            <option value="publish"{% if selected.publish_dzen_rss && dzen_direct %} selected{% endif %}>Публиковать через RSS</option>
+            <option value="draft"{% if selected.publish_dzen_rss && !dzen_direct %} selected{% endif %}>Отправить в черновики</option>
+            <option value="off"{% if !selected.publish_dzen_rss %} selected{% endif %}>Не передавать</option>
+          </select>
+        </label>
+        <a class="admin-link" href="/admin/newsroom/mail#distribution">Настроить анонсы и личный отчёт в MAX →</a>
         <div class="grid gap-3 sm:grid-cols-3">
           <label class="block text-sm">Обложка новости
             {% if selected.cover_url.starts_with("/media/images/") && selected.cover_url.ends_with(".avif") %}

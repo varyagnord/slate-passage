@@ -28,6 +28,44 @@
 </article>
 {% endfor %}
 {% if !before.is_empty() %}<a class="admin-link" href="?before={{ before }}">Более ранние письма →</a>{% endif %}
+<section id="distribution" class="mt-8 border-t border-(--border) pt-5 scroll-mt-24" aria-labelledby="destinations">
+<h2 class="text-xl font-bold" id="destinations">Куда публиковать</h2>
+<p class="text-sm mt-2">Материал всегда выходит на сайте. Выберите, где ещё его публиковать. Уже вышедшие материалы повторно не отправим.</p>
+<input form="mail-settings" type="hidden" name="distribution" value="1">
+<div class="grid gap-5 lg:grid-cols-2 mt-4 rounded-lg bg-blue-50 p-4">
+<fieldset class="min-w-0"><legend class="font-semibold">Новости из почты</legend><div class="flex flex-wrap gap-3 my-3">
+<label class="inline-flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="mail_tg" {% if c.distribution.mail_tg %}checked{% endif %}> Telegram</label>
+<label class="inline-flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="mail_max" {% if c.distribution.mail_max %}checked{% endif %}> MAX</label>
+<label class="inline-flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="mail_vk" {% if c.distribution.mail_vk %}checked{% endif %}> VK</label>
+</div><label class="block">Дзен<select form="mail-settings" name="mail_dzen" class="field-input mt-2">
+<option value="publish" {% if c.distribution.mail_dzen == "publish" %}selected{% endif %}>Публиковать</option>
+<option value="draft" {% if c.distribution.mail_dzen == "draft" %}selected{% endif %}>Отправить в черновики</option>
+<option value="off" {% if c.distribution.mail_dzen == "off" %}selected{% endif %}>Не передавать</option>
+</select></label></fieldset>
+<fieldset class="min-w-0"><legend class="font-semibold">Статьи блога</legend><div class="flex flex-wrap gap-3 my-3">
+<label class="inline-flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="blog_tg" {% if c.distribution.blog_tg %}checked{% endif %}> Telegram</label>
+<label class="inline-flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="blog_max" {% if c.distribution.blog_max %}checked{% endif %}> MAX</label>
+<label class="inline-flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="blog_vk" {% if c.distribution.blog_vk %}checked{% endif %}> VK</label>
+</div><label class="block">Дзен<select form="mail-settings" name="blog_dzen" class="field-input mt-2">
+<option value="publish" {% if c.distribution.blog_dzen == "publish" %}selected{% endif %}>Публиковать</option>
+<option value="draft" {% if c.distribution.blog_dzen == "draft" %}selected{% endif %}>Отправить в черновики</option>
+<option value="off" {% if c.distribution.blog_dzen == "off" %}selected{% endif %}>Не передавать</option>
+</select></label></fieldset>
+</div>
+<p class="text-sm my-3">Дзен забирает полные статьи с обложками из RSS по своему расписанию. Каналы получают анонс, картинку и ссылку.</p>
+<a class="admin-link" href="/admin/autopublish">Каналы, обложки и расписание →</a>
+<label class="block mt-4 py-2"><input form="mail-settings" type="checkbox" name="adapt" {% if c.distribution.adapt %}checked{% endif %}> Подготовить разные анонсы с ИИ</label>
+<details><summary class="font-semibold cursor-pointer py-2">Стиль анонсов и время ожидания</summary>
+<label class="block mt-3">Задание редактору<textarea form="mail-settings" name="social_prompt" class="field-input mt-2" maxlength="1500" rows="5">{{ c.distribution.prompt }}</textarea></label>
+<p class="text-sm mt-2">Очистите задание и сохраните настройки, чтобы вернуть исходный текст.</p>
+<label class="block mt-3">Сколько ждать ИИ, секунд<input form="mail-settings" class="field-input mt-2" type="number" min="15" max="180" required name="social_timeout" value="{{ c.distribution.timeout }}"></label>
+<p class="text-sm mt-2">Если ИИ не ответит, соберём анонсы из заголовка и краткого описания. Статья на сайте останется без изменений.</p></details>
+<label class="block mt-3 py-2"><input form="mail-settings" name="report" type="checkbox" {% if c.distribution.report %}checked{% endif %}> Присылать единый отчёт в личный MAX</label>
+<label class="block py-2"><input form="mail-settings" name="retry" type="checkbox" {% if c.distribution.retry %}checked{% endif %}> Разрешить повтор неудачных отправок из отчёта</label>
+<label class="flex items-center justify-between gap-3 mt-2">Сколько дней доступен повтор<input form="mail-settings" class="field-input max-w-24" type="number" min="1" max="30" required name="retry_days" value="{{ c.distribution.retry_days }}"></label>
+<p class="text-sm mt-2">{% if !c.max_enabled || !c.max_result %}Для отчёта включите <a class="admin-link" href="#private-max">личные сообщения в MAX</a> и обновление по готовности. {% endif %}Если канал не подтвердит публикацию, сначала проверьте её вручную. Повторить можно только отправки с явной ошибкой.</p>
+<button form="mail-settings" type="submit" class="primary-button mt-4" name="action" value="save">Сохранить настройки редакции</button>
+</section>
 <h2 class="text-xl mt-8 font-bold">Как отправить материал</h2>
 <p class="my-3">Начните тему с формата в квадратных скобках. Без него редактор определит задачу по тексту.</p>
 <ul class="space-y-3">
@@ -41,8 +79,8 @@
 <p class="mt-4 text-sm">До трёх документов, до 8 МБ на письмо и 30 000 знаков суммарно. PDF должен содержать текст. Не отправляйте пароли и личные данные. Для редактирования текст и извлечённые материалы передаются ИИ.</p>
 </div>
 <aside class="min-w-0">
-<h2 class="font-bold text-xl">Настройки</h2>
-<form method="post" class="space-y-4 mt-4">
+<h2 class="font-bold text-xl">Настройки</h2><a class="admin-link" href="#distribution">Куда публиковать ↓</a>
+<form method="post" class="space-y-4 mt-4" id="mail-settings">
 <input type="hidden" name="revision" value="{{ revision }}">
 <label class="block"><input type="checkbox" name="enabled" {% if c.enabled %}checked{% endif %}> Принимать задания</label>
 <label class="block"><input type="checkbox" name="automatic" {% if c.automatic %}checked{% endif %}> Обрабатывать сразу после получения</label>
@@ -52,7 +90,7 @@
 <fieldset class="min-w-0 rounded-xl bg-blue-50 p-4">
 <legend class="sr-only">Выпуск готовых новостей</legend>
 <label class="block font-semibold"><input type="checkbox" name="publish_copy" aria-describedby="copy-rule" {% if c.publish_copy %}checked{% endif %}> Сразу публиковать письма «Без правок»</label>
-<p id="copy-rule" class="text-sm mt-2">Начните тему с <strong>[Без правок]</strong> и укажите заголовок. Новость выйдет на сайте без согласования в MAX и без отправки в соцсети.</p>
+<p id="copy-rule" class="text-sm mt-2">Начните тему с <strong>[Без правок]</strong> и укажите заголовок. Новость выйдет на сайте без согласования в MAX. Анонсы уйдут по правилам раздела «Куда публиковать».</p>
 <p class="text-sm mt-2">Только для новых писем с разрешённых адресов при включённой обработке. Обложку из письма сначала преобразуем в AVIF.</p>
 <label class="block mt-3">Если в письме нет обложки
 <select class="field-input mt-2" name="copy_missing" aria-describedby="copy-fallback">
@@ -63,7 +101,7 @@
 <p class="text-sm mt-2" id="copy-fallback">Если создать или проверить обложку не удастся, выпуск остановится. В MAX можно получать ссылку на готовую новость.</p>
 </fieldset>
 <label class="block"><input type="checkbox" name="notify" {% if c.notify %}checked{% endif %}> Уведомлять меня на сайте</label>
-<details><summary class="font-semibold cursor-pointer py-2">Личные сообщения в MAX · {% if c.max_enabled %}включены{% else %}выключены{% endif %}</summary>
+<details class="scroll-mt-24" id="private-max"><summary class="font-semibold cursor-pointer py-2">Личные сообщения в MAX · {% if c.max_enabled %}включены{% else %}выключены{% endif %}</summary>
 <label class="block my-3"><input type="checkbox" name="max_enabled" {% if c.max_enabled %}checked{% endif %}> Сообщать о новых заданиях</label>
 <label class="block my-3"><input type="checkbox" name="max_result" {% if c.max_result %}checked{% endif %}> Обновлять сообщение по готовности</label>
 <label class="block my-3"><input type="checkbox" name="show_subject" {% if c.show_subject %}checked{% endif %}> Показывать тему письма</label>
@@ -81,7 +119,7 @@
 </select></label>
 </details>
 <label class="block my-3"><input type="checkbox" name="max_publish" {% if c.max_publish %}checked{% endif %}> Разрешить выпуск новости на сайте из MAX</label>
-<p class="text-sm">При ручном выпуске бот покажет текст и попросит подтверждение. В соцсети новость не отправится.</p>
+<p class="text-sm">При ручном выпуске бот покажет текст и попросит подтверждение. Список площадок будет виден до подтверждения.</p>
 <p class="text-sm">Только в личный MAX владельца, подключённый в уведомлениях автора. Исходные файлы и адрес не отправляем. В предпросмотре выпуска видны текст новости и выбранная обложка, если включён её показ.</p></details>
 <label class="block">Разрешённые отправители<textarea name="senders" class="field-input mt-2" rows="3" placeholder="По адресу на строку">{{ c.senders }}</textarea></label>
 <p class="text-sm">Проверяем цифровую подпись почтового домена. Используйте адрес, с которого отправляете письмо.</p>

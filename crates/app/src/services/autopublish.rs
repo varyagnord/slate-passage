@@ -194,7 +194,7 @@ pub async fn load_graph_cached(state: &AppState) -> Result<Arc<AutopublishGraphS
                         "SELECT id, provider, label, target_ref, template_body, utm_source,
                                 attach_cover, include_link_button, button_label
                          FROM autopublish_channels
-                         WHERE enabled AND (provider = 'dzen_rss' OR token_ciphertext IS NOT NULL)",
+                         WHERE enabled AND NOT is_test_channel AND (provider = 'dzen_rss' OR token_ciphertext IS NOT NULL)",
                     )
                     .fetch_all(&state.db)
                     .await
@@ -379,11 +379,14 @@ fn default_discussion_prompt(tags: &[String]) -> &'static str {
 }
 
 fn is_generic_template(tpl: &str) -> bool {
-    let norm: String = tpl.split_whitespace().collect::<Vec<_>>().join(" ");
+    let norm: String = tpl.replace("\\n", " ").split_whitespace().collect::<Vec<_>>().join(" ");
     norm.is_empty()
         || matches!(
             norm.as_str(),
             "{{title}} {{excerpt}} {{url}}"
+                | "{{title}} {{excerpt}} {{tags}}"
+                | "<b>{{title}}</b> {{excerpt}}"
+                | "📢 <b>{{title}}</b> {{excerpt}} {{tags}}"
                 | "<b>{{title}}</b> {{excerpt}} {{url}}"
                 | "{{title}} {{excerpt}} {{url}} {{tags}}"
                 | "<b>{{title}}</b> {{excerpt}} {{url}} {{tags}}"
@@ -531,7 +534,11 @@ fn validate_cover_for_origin(state: &AppState, raw: &str) -> Option<String> {
 
 /// Решает граф маршрутизации в памяти (через Moka L1) и ставит посты в очередь `autopublish_outbox`.
 pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
-    graph: &AutopublishGraphSnapshot, input: EnqueueInput) -> Result<Vec<AutopublishEvent>, AppError> {
+    graph: &AutopublishGraphSnapshot, mut input: EnqueueInput) -> Result<Vec<AutopublishEvent>, AppError> {
+    let editorial=matches!(input.source_kind,"news"|"blog");
+    if editorial {
+        dispatch::plan(tx,&mut input,graph).await?;
+    }
     if !graph.settings.enabled {
         return Ok(Vec::new());
     }
@@ -604,6 +611,9 @@ pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
             &tracked_url,
             &input.tags,
         );
+        let rendered_text = if editorial && is_generic_template(&channel.template_body) {
+            dispatch::compose(&channel.provider,&input.title,&input.excerpt,&[],&tracked_url,channel.include_link_button)
+        } else {rendered_text};
         let dedupe_key = if input.dedupe_suffix.is_empty() {
             format!("{}:{}:{}", input.source_kind, input.source_id, channel.id)
         } else {
@@ -615,6 +625,8 @@ pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
         let payload = json!({
             "target": channel.target_ref,
             "category": input.category_slug,
+            "editorial": editorial,
+            "rich": editorial && is_generic_template(&channel.template_body),
             "title": input.title,
             "excerpt": input.excerpt,
             "url": tracked_url,
@@ -803,7 +815,7 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
                     "SELECT slug,title,excerpt,content_html,cover_url,section,guid,direct,
                            to_char(published_at AT TIME ZONE 'UTC', 'Dy, DD Mon YYYY HH24:MI:SS \"GMT\"') AS pub_rfc2822
                      FROM (
-                       (SELECT id,slug,title,excerpt,content_html,cover_url,published_at,'news' AS section,'' AS guid,false AS direct
+                       (SELECT id,slug,title,excerpt,content_html,cover_url,published_at,'news' AS section,'' AS guid,dzen_publish AS direct
                         FROM site_news WHERE published_at<=now() AND publish_dzen_rss
                         ORDER BY published_at DESC,id DESC LIMIT 50)
                        UNION ALL
@@ -835,13 +847,15 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
                     xml_escape(origin),
                 );
 
-                let count = rows.len();
+                let mut count = 0;
                 for item in rows {
                     use std::fmt::Write;
                     let canonical = format!("{origin}/{}/{}",item.section,item.slug);
                     let Some((cover,size))=covers::resolve(state,&item.cover_url,&item.title).await else {
-                        return Err(AppError::NotFound);
+                        tracing::warn!(section=%item.section, "omitting item with unavailable cover from Dzen feed");
+                        continue;
                     };
+                    count += 1;
                     let mut text = dzen::with_cover(origin,&item.content_html,&cover,&item.title);
                     if !item.cover_url.is_empty() {
                         let original = format!("src=\"{}\"",xml_escape(&format!("{origin}{}",item.cover_url)));
@@ -874,6 +888,7 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
 pub mod dzen;
 mod covers;
 mod transport;
+pub(crate) mod dispatch;
 mod vk_id;
 use transport::{Failure,deliver_one};
 
@@ -978,6 +993,7 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
             JOIN autopublish_channels c ON c.id=o.channel_id
             CROSS JOIN autopublish_settings s
             WHERE o.status = 'queued' AND o.next_run_at <= now()
+              AND NOT EXISTS (SELECT FROM editorial_dispatch ed WHERE ed.kind=o.source_kind AND ed.source_id=o.source_id AND ed.adapt IN ('pending','working') AND ed.deadline>now())
               AND NOT EXISTS (SELECT FROM autopublish_outbox busy
                               WHERE busy.channel_id=c.id AND busy.status='sending')
               AND (o.source_kind='test' OR (s.enabled
@@ -999,7 +1015,7 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
         SELECT u.id, u.channel_id, u.source_kind, u.payload_json, u.rendered_text, u.attempts,
                c.provider, c.label, c.target_ref, c.token_ciphertext, (c.enabled AND c.target_ref IS NOT DISTINCT FROM (u.payload_json->>'target')
                   AND CASE WHEN u.source_kind='test' THEN u.created_at>now()-interval '10 minutes' AND (u.payload_json->>'test_only' IS DISTINCT FROM 'true' OR c.is_test_channel)
-                  ELSE EXISTS (SELECT FROM autopublish_route_graph r
+                  ELSE NOT c.is_test_channel AND EXISTS (SELECT FROM autopublish_route_graph r
                     WHERE r.channel_id=c.id AND r.source_kind=u.source_kind AND r.auto_publish AND r.enabled
                       AND (r.category_slug='' OR r.category_slug=u.payload_json->>'category'))
                   AND (u.source_kind<>'blog' OR EXISTS (SELECT FROM blog_posts p WHERE p.id=u.source_id AND p.is_published AND p.published_at<=now()
@@ -1089,10 +1105,13 @@ async fn process_one_outbox(state: &AppState) -> anyhow::Result<bool> {
 }
 
 pub async fn worker(state: AppState) {
-    vk_id::preflight(&state).await;
+    tokio::join!(send_loop(&state), dispatch::worker(&state),dispatch::report::worker(&state));
+}
+async fn send_loop(state: &AppState) {
+    vk_id::preflight(state).await;
     loop {
         let slot = state.priority.admit().await;
-        match process_one_outbox(&state).await {
+        match process_one_outbox(state).await {
             Ok(true) => continue,
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "autopublish worker cycle error"),

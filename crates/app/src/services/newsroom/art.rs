@@ -80,7 +80,7 @@ async fn attach(state: &AppState) -> Result<()> {
         AND m.settings->>'max_enabled'='true' AND coalesce(m.settings->>'max_result','true')='true' THEN now() END
         FROM editorial_mailbox m WHERE l.id=$1 AND l.owner_id=m.owner_id").bind(id).bind(status).bind(url).execute(&mut *tx).await?;
     let published = if requested {
-        super::mail_release::try_copy(&mut tx, id).await?.0
+        super::mail_release::try_copy(state, &mut tx, id).await?.0
     } else {
         None
     };
