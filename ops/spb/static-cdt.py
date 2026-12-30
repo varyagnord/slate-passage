@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a Caddy route and RFC 9842 DCB/DCZ sidecars from two trusted asset trees."""
+"""Build a Caddy route and RFC 9842 DCB/DCZ sidecars from trusted asset trees."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import base64
@@ -34,7 +34,29 @@ def manifest(root):
     return entries
 
 
-def encode(base, target, codec):
+def verified_cache(bundle):
+    """The index only suggests candidates. Check bytes and decode on every reuse."""
+    entries = {}
+    if bundle and (bundle / 'static.caddy').is_file():
+        for line in (bundle / 'static.caddy').read_text().splitlines():
+            if line.startswith('/static/v/') and '|:' in line:
+                entry, name, _ = line.split()
+                if re.fullmatch(r'[a-f0-9]{64}\.dc[bz]', name):
+                    url, available = entry.split('|')
+                    entries[url, base64.b64decode(available.strip(':'), validate=True), name[-3:]] = bundle / name
+    return entries
+
+
+def encode(base, target, codec, cached=None):
+    if cached and cached.is_file() and not cached.is_symlink() and cached.stat().st_size <= MAX:
+        data = cached.read_bytes()
+        header = (b"\xffDCB" if codec == "dcb" else MAGIC) + base[2]
+        if data.startswith(header) and hashlib.sha256(data).hexdigest() == cached.stem:
+            cmd = (["brotli", "-D", str(base[1]), "-dc"] if codec == "dcb" else
+                   ["zstd", "-q", "--patch-from=" + str(base[1]), "-dc"])
+            if subprocess.check_output(cmd, input=data[len(header):]) == target[1].read_bytes():
+                return data
+
     if codec == "dcb":
         prefix = ["brotli", "-D", str(base[1]), "-c"]
         stream = subprocess.check_output(prefix + ["-q", "11", "-w", "22", str(target[1])])
@@ -44,17 +66,22 @@ def encode(base, target, codec):
     # Raw prefix, no trained dictionary ID. Bound both inputs to 4 MiB.
     prefix = ["zstd", "-q", "--patch-from=" + str(base[1]), "-c"]
     frame = subprocess.check_output(prefix + ["-19", str(target[1])])
+    if target[1].stat().st_size >= 1024 * 1024:
+        # Keep level 19 if the extra offline work does not reduce the response.
+        ultra = subprocess.check_output(prefix + ["--ultra", "-22", str(target[1])])
+        frame = min(frame, ultra, key=len)
     wire = MAGIC + base[2] + frame
     if subprocess.check_output(prefix + ["-d"], input=wire[40:]) != target[1].read_bytes():
         raise ValueError("Invalid delta " + target[0])
     return wire
 
 
-def build(current, previous, out, remote):
-    if not re.fullmatch(r"/var/lib/caddy/miro-cdt/[a-z0-9-]+", remote):
+def build(current, previous, out, remote, *, workers=4, reuse=None):
+    if not re.fullmatch(r"/var/lib/(?:caddy/)?miro-cdt/[a-z0-9-]+", remote):
         raise ValueError(remote)
     assets = manifest(current)
-    old = manifest(previous) if previous else {}
+    roots = [previous] if isinstance(previous, Path) else previous or []
+    old = [manifest(tree) for tree in roots]
     out.mkdir(exist_ok=False)
     rows, jobs = [], []
     for key, target in sorted(assets.items()):
@@ -72,21 +99,25 @@ def build(current, previous, out, remote):
                 pattern = "/static/v/*/js/symbols*.min.js"
             elif path.suffix == ".wasm" and path.name in ("avif-mt.wasm", "avif_enc.wasm"):
                 pattern = "/static/v/*/image-editor/avif*.wasm"
-        bases = [old.get(key)]
+        bases = [tree.get(key) for tree in old]
         if re.fullmatch(r"/static/js/symbols-[a-z]+\.min\.js", key):
             bases.append(assets.get("/static/js/symbols.min.js"))
         if path.name in ("avif-mt.wasm", "avif_enc.wasm"):
             other = "avif_enc.wasm" if path.name == "avif-mt.wasm" else "avif-mt.wasm"
             bases.append(assets.get("/static/image-editor/" + other))
+        seen = {digest}
         for base in bases:
-            if not base or base[2] == digest or best < 1024:
+            if not base or base[2] in seen or best < 1024:
                 continue
+            seen.add(base[2])
             jobs.append((base, target, best))
         rows.append((url, "br" if best < zst.stat().st_size else "-", pattern))
     deltas = {"dcb": [], "dcz": []}
     eligible = set()
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        tasks = [(base, target, best, codec, pool.submit(encode, base, target, codec))
+    cache = verified_cache(reuse)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        tasks = [(base, target, best, codec, pool.submit(encode, base, target, codec,
+                     cache.get((target[0], base[2], codec))))
                  for base, target, best in jobs for codec in deltas]
         for base, target, best, codec, task in tasks:
             wire = task.result()
@@ -165,6 +196,6 @@ if __name__ == "__main__":
     parser.add_argument("current", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("remote")
-    parser.add_argument("--previous", type=Path)
+    parser.add_argument("--previous", type=Path, action="append", help="repeat for retained dictionary versions")
     args = parser.parse_args()
     build(args.current, args.previous, args.out, args.remote)

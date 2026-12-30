@@ -1,0 +1,16 @@
+[Unit]
+Description=Expire inactive SPB deployment scratch files older than seven days
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/spb-build-clean.py --apply
+Nice=15
+MemoryMax=96M
+MemorySwapMax=0
+CPUQuota=25%
+TimeoutStartSec=3min
+ProtectSystem=strict
+ReadWritePaths=/tmp /var/tmp
+PrivateTmp=no
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX

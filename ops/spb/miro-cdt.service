@@ -1,0 +1,25 @@
+[Unit]
+Description=Publish and verify RFC 9842 dictionaries for the running storefront
+After=miropencart.service caddy.service network-online.target
+ConditionPathExists=/etc/caddy/miropencart.caddy
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/systemctl is-active --quiet miropencart.service
+ExecStart=/usr/bin/python3 -I -u /usr/local/lib/miro-cdt/refresh-cdt.py
+TimeoutStartSec=12min
+Restart=on-failure
+RestartSec=45s
+Nice=12
+CPUQuota=65%
+IOWeight=20
+MemoryHigh=320M
+MemoryMax=448M
+MemorySwapMax=0
+UMask=0022
+Environment=TMPDIR=/var/lib/miro-cdt/state
+
+[Install]
+WantedBy=miropencart.service

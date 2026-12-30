@@ -1,0 +1,10 @@
+[Unit]
+Description=Retry missed storefront dictionary changes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+Unit=miro-cdt.service
+
+[Install]
+WantedBy=timers.target

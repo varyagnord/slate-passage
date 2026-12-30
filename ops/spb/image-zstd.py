@@ -62,14 +62,19 @@ def export(engine, image, folder, wanted):
 
 
 def space_budget(size, same_disk):
-    # Base export, extracted layers and docker.tar; allow room for Podman's copy.
-    work = 3 * size + (128 << 20)
-    return (2 << 30) + 2 * size + (work if same_disk else 0), work
+    # The export is deleted before assembly. Retire input layers as they are
+    # appended. Keep two additional image sizes for Podman and 2 GiB in reserve.
+    work = 2 * size + (128 << 20)
+    # Import overlaps only with the assembled archive. Recheck before podman load.
+    # The 128 MiB scratch allowance belongs to assembly only. At import we
+    # use the actual archive length (including tar headers) in preflight.
+    peak = max(work, 3 * size) if same_disk else 2 * size
+    return (2 << 30) + peak, work
 
 
 def preflight(size, loading=False):
     store = Path('/var/lib/containers/storage')
-    tmp = Path(tempfile.gettempdir())
+    tmp = Path("/var/tmp")
     shared = store.stat().st_dev == tmp.stat().st_dev
     required, work = space_budget(size, shared and not loading)
     require(shutil.disk_usage(store).free >= required,
@@ -110,6 +115,8 @@ def receive(folder, apply):
     check(folder / image, image)
     cfg = json.loads((folder / image).read_bytes())
     require(cfg['rootfs']['diff_ids'] == ['sha256:'+h for h in layers], 'layer order mismatch')
+    for ref in needed - set(layers):
+        (folder / ref).unlink()
     tag = 'localhost/miropencart:stage-' + image[:16]
     archive = folder / 'docker.tar'
     with tarfile.open(archive, 'w') as dst:
@@ -121,6 +128,7 @@ def receive(folder, apply):
         dst.add(folder / image, image+'.json')
         for h in dict.fromkeys(layers):
             dst.add(folder / h, h+'.tar')
+            (folder / h).unlink()
     if apply:
         require(info('podman', BASE)['id']==base['id'], 'server changed during transfer')
         preflight(archive.stat().st_size, loading=True)
@@ -129,18 +137,44 @@ def receive(folder, apply):
     print('staged' if apply else 'verified', image, flush=True)
 
 
+def check_host():
+    fs = sp.check_output(['stat', '-f', '-c', '%T', '/var/tmp'], text=True).strip()
+    require(fs in ('ext2/ext3', 'xfs', 'btrfs'), 'need disk-backed /var/tmp')
+    mem = Path('/proc/meminfo').read_text()
+    available = re.search(r'^MemAvailable:\s+(\d+) kB', mem, re.M)
+    require(available and int(available[1]) >= 1024 * 1024, 'less than 1 GiB available RAM')
+    pressure = Path('/proc/pressure/memory').read_text()
+    full = re.search(r'^full avg10=([0-9.]+)', pressure, re.M)
+    require(full and float(full[1]) < 1, 'current memory pressure too high')
+
+
+def receive_on_disk(apply):
+    check_host()
+    with tempfile.TemporaryDirectory(dir='/var/tmp', prefix='miro-image-') as d:
+        os.environ['TMPDIR'] = d
+        receive(Path(d), apply)
+
+
 # Local sender below
-def remote(host, statement):
+def remote(host, statement, *, limited=False):
     # Small receiver travels over the authenticated SSH connection. No remote installation.
     code = Path(__file__).read_text().partition('\n# Local sender below')[0] + '\n' + statement
-    return ['ssh','-T','-oBatchMode=yes','-oCompression=no',host,shlex.join(['python3','-c',code])]
+    # A fixed transient unit name serialises receivers across workstations.
+    # Fail closed if systemd cannot provide the constrained worker.
+    prefix = ['systemd-run', '--quiet', '--pipe', '--wait', '--collect',
+              '--unit=miro-image-receive', '--property=MemoryHigh=384M',
+              '--property=MemoryMax=640M', '--property=MemorySwapMax=0',
+              '--property=CPUQuota=80%', '--property=IOWeight=10',
+              '--property=Nice=12', '--property=RuntimeMaxSec=900'] if limited else []
+    return ['ssh','-T','-oBatchMode=yes','-oCompression=no',host,
+            shlex.join(prefix + ['python3','-c',code])]
 
 
 def send(args, folder):
     image = info('docker', args.image)
     size = int(sp.check_output(['docker','inspect','--type=image','--format','{{.Size}}',args.image]))
     base = json.loads(sp.check_output(remote(args.host,
-        f"base=info('podman', BASE); base['size']=max({size},int(sp.check_output(['podman','image','inspect','--format','{{{{.Size}}}}',BASE]))); preflight(base['size']); print(json.dumps(base))")))
+        f"check_host(); base=info('podman', BASE); base['size']=max({size},int(sp.check_output(['podman','image','inspect','--format','{{{{.Size}}}}',BASE]))); preflight(base['size']); print(json.dumps(base))")))
     changed = set(image['layers']) - set(base['layers'])
     if image['id'] == base['id']:
         print('Already active, 0 data bytes')
@@ -168,8 +202,8 @@ def send(args, folder):
         header['parts'] = dict(pool.map(compress, jobs))
     header['size'] = base['size']
     print('Compressed payload:',sum(n for n,_ in header['parts'].values()),flush=True)
-    command = 'with tempfile.TemporaryDirectory() as d: receive(Path(d), '+str(args.load)+')'
-    with sp.Popen(remote(args.host,command),stdin=sp.PIPE) as proc:
+    command = f'receive_on_disk({args.load})'
+    with sp.Popen(remote(args.host,command,limited=True),stdin=sp.PIPE) as proc:
         with proc.stdin as stream:
             stream.write(json.dumps(header).encode()+b'\n')
             for h in header['parts']:

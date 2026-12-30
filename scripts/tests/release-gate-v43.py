@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,16 +39,35 @@ class Release(unittest.TestCase):
             list(retain['candidates'](rows, 'unknown', set()))
 
     def test_disk(self):
-        size = 400 << 20
-        required, work = transfer['space_budget'](size, False)
-        self.assertEqual(transfer['space_budget'](size, True)[0], required + work)
-        with patch('pathlib.Path.stat') as st, patch('shutil.disk_usage') as usage:
-            st.return_value.st_dev = 1
-            usage.return_value.free = required + work - 1
-            with self.assertRaises(ValueError):
-                transfer['preflight'](size)
-            usage.return_value.free += 1
-            transfer['preflight'](size)
+        # Reuse disk between assembly and import. At load time the archive
+        # is already on disk, so only two image sizes remain to be allocated.
+        for mb in (64, 128, 400, 512):
+            size = mb << 20
+            reserve = 2 << 30
+            scratch = 2 * size + (128 << 20)
+            store = reserve + 2 * size
+            shared = reserve + max(scratch, 3 * size)
+            self.assertEqual(transfer['space_budget'](size, True), (shared, scratch))
+            self.assertEqual(transfer['space_budget'](size, False), (store, scratch))
+            for same, loading, store_need, tmp_need in (
+                (True, False, shared, 0), (False, False, store, scratch),
+                (True, True, store, 0), (False, True, store, 0)
+            ):
+                with self.subTest(mb=mb, same=same, loading=loading), \
+                        patch('pathlib.Path.stat', autospec=True) as st, \
+                        patch('shutil.disk_usage') as usage:
+                    tmp = Path('/var/tmp')
+                    root = Path('/var/lib/containers/storage')
+                    st.side_effect = lambda p: SimpleNamespace(st_dev=1 if same or p == root else 2)
+                    free = {root: store_need, tmp: tmp_need}
+                    usage.side_effect = lambda p: SimpleNamespace(free=free[p])
+                    transfer['preflight'](size, loading=loading)
+                    for path, required in free.items():
+                        if required:
+                            free[path] -= 1
+                            with self.assertRaises(ValueError):
+                                transfer['preflight'](size, loading=loading)
+                            free[path] += 1
 
     def test_migrations(self):
         versions = [int(f.name.split('_')[0]) for f in (ROOT / 'migrations').glob('*.sql')]

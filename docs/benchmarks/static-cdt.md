@@ -1,5 +1,9 @@
 # Предсжатие и словари Мир OpenCart · 28 декабря 2026
 
+С 30 декабря словари и правила Caddy обновляются автоматически при старте рабочего контейнера. После переключения выполните `scripts/verify-spb-cdt.sh "$image"`. [Проверка выпуска и восстановление](spb-cdt-automation.md). Ручные команды сборки ниже предназначены для диагностики и восстановления.
+
+Актуальные замеры и проверка манифеста описаны в [повторном аудите от 30 декабря](static-cdt-2026-12-30.md).
+
 Область выпуска — публичные JS, CSS и WebAssembly с проверяемым отпечатком в /static/v/. В SPB активен образ 42fed5ae, предыдущий для сравнения 0caa1d9d. Образ, схема, касса, маршруты авторизации и сервер RED не менялись. Проверки выпуска выполнены по commit-push-release и регламенту SPB.
 
 ## Механизм
@@ -34,7 +38,7 @@ python3 ops/spb/static-cdt.py "$CURRENT" "$OUT" "/var/lib/caddy/miro-cdt/$RELEAS
 4. На обоих доменах повторить проверки. Для браузерного теста нужен Chromium со словарями и Playwright. CHROMIUM может указывать на исполняемый файл.
 
 ```sh
-python3 scripts/tests/static-cdt.py "$OUT" https://miropencart.ru
+python3 scripts/tests/static-cdt.py "$OUT" https://miropencart.ru "$CURRENT"
 python3 scripts/tests/static-cdt-browser.py "$CURRENT" https://miropencart.ru
 ```
 
