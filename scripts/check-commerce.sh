@@ -2,7 +2,7 @@
 # Disposable standalone database. No production credentials.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-db=$(docker run --rm -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture postgres:19-bookworm)
+db=$(docker run --rm -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture pgvector/pgvector:0.8.7-pg19-bookworm)
 trap 'docker stop -t 1 "$db" >/dev/null' EXIT
 export PRIMARY_ORIGIN=http://localhost:18587 DOCS_ORIGIN=http://docs.localhost:18587
 export RENEWAL_FIXTURE=1

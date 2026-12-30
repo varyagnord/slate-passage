@@ -151,7 +151,15 @@ def run():
             SELECT order_id,k,1000,op,'local_stub','{{}}',now(),'{{}}',now() FROM c CROSS JOIN (VALUES('Income','sale'),('IncomeReturn','cloud:99999')) kind(k,op);
             """)
             print(sql("select slug,status,download_source,checkout_ready,release_status,security_scan_status from modules m join module_releases r on r.module_id=m.id where m.slug in ('strizh','indexnow')"))
-            subprocess.run(['cargo','test','--locked','-p','miropencart-app','routes::basket::one_','--','--ignored','--nocapture'],env={**{k:os.environ[k] for k in ("HOME","RUSTUP_HOME","CARGO_HOME") if k in os.environ},**env},check=True)
+            output = subprocess.run(
+                ["scripts/miro-cargo", "test", "--locked", "-p", "miropencart-app",
+                 "routes::basket::one_", "--", "--ignored", "--test-threads=1"],
+                env={**{k: os.environ[k] for k in ("HOME", "RUSTUP_HOME", "CARGO_HOME") if k in os.environ}, **env},
+                text=True, stdout=subprocess.PIPE,
+            )
+            print(output.stdout)
+            output.check_returncode()
+            assert "test routes::basket::one_cart_placement ... ok" in output.stdout
             order = sql("SELECT order_id FROM cloudpayments_refunds WHERE transaction_id='77331199092'")
             assert order
             # A seller's new policy must not revoke a purchased entitlement.

@@ -205,7 +205,7 @@ try {
   const fixtureSession=randomBytes(32);
   sql(`INSERT INTO users(username,display_name,ref_code) VALUES('fixture_market','Тестовый покупатель','market-fixture'); INSERT INTO customer_sessions SELECT decode('${createHash('sha256').update(fixtureSession).digest('hex')}','hex'),id,now()+interval '1 hour',now()+interval '1 hour' FROM users WHERE username='fixture_market'`);
   await testBuyer.context().addCookies([{url:site,name:'miropencart-customer',value:fixtureSession.toString('base64url')}]);
-  const task={title:'Проверить скорость магазина',summary:'Ускорить открытие карточки товара на телефоне',category:'speed-cwv',budget_min_rub:'500',budget_max_rub:'900',deadline_days:'10',settlement_mode:'b2c_cloudpayments'};
+  const task={title:'Проверить скорость магазина',summary:'Ускорить открытие карточки товара на телефоне',category:'speed-cwv',budget_min_rub:'500',budget_max_rub:'900',deadline_days:'10',settlement_mode:'agent_transfer'};
   for(const enabled of [false,true]) {
     await intake.setChecked(enabled);
     const saved=owner.waitForResponse(r=>r.url().endsWith('/admin/exchange/settings'));
@@ -218,17 +218,22 @@ try {
       assert.equal(await publicExchange.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       assert.equal((await publicExchange.locator('main').innerText()).includes('приостановлен'),!enabled);
     }
+    if (enabled) {
+      // A new installation offers invoices. A forged request for disabled card intake must fail.
+      assert.equal(sql('select invoice_enabled and not card_enabled from exchange_settings'),'t');
+      assert.equal((await post(testBuyer,'/exchange/tasks',{...task,settlement_mode:'b2c_cloudpayments'})).status(),400);
+    }
     const sent=await post(testBuyer,'/exchange/tasks',task);
     if (!enabled) assert.ok([400,403].includes(sent.status()),'disabled intake '+sent.status());
     else {
       assert.equal(sent.status(),303);
       assert.equal(sql("select count(*) from exchange_tasks where category='speed-cwv' and title='Проверить скорость магазина'"),'1');
-      await testBuyer.goto(site+'/exchange?module=tbank-acquiring&service=install');
-      assert.equal(await testBuyer.locator('#new-task a[href="/module/tbank-acquiring"]').count(),1);
+      await testBuyer.goto(site+'/exchange/new?module=tbank-acquiring&service=install');
+      assert.equal(await testBuyer.locator('main .exchange-card a[href="/module/tbank-acquiring"]').count(),1);
       assert.equal(await testBuyer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-      await testBuyer.goto(site+'/exchange?module=not-a-real-module&service=install');
-      assert.equal(await testBuyer.locator('#new-task a[href="/module/tbank-acquiring"]').count(),0);
-      await testBuyer.goto(site+'/exchange?category=speed-cwv');
+      await testBuyer.goto(site+'/exchange/new?module=not-a-real-module&service=install');
+      assert.equal(await testBuyer.locator('main .exchange-card a[href="/module/tbank-acquiring"]').count(),0);
+      await testBuyer.goto(site+'/exchange/new?category=speed-cwv');
       assert.equal(await testBuyer.locator('#exchange-create-form select[name=category]').inputValue(),'speed-cwv');
       assert.equal(await testBuyer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       if (process.env.EXCHANGE_PREVIEWS) await testBuyer.screenshot({path:process.env.EXCHANGE_PREVIEWS+'/buyer.png',fullPage:true});

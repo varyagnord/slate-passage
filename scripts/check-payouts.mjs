@@ -236,7 +236,14 @@ export async function checkPayouts({owner,ownerPass,site,app,db,post,docker,sql,
     // Simulate only the external issuer assigning its document number.
     sql(`update elba_documents set provider_id='${bill}',status='issued' where order_id='${nominal}' and kind='bill'`);
     if(n===2)await expectStatus(await action('/settings',{...settings,revision:3}),303);
-    const sendNews=()=>execFileSync('cargo',['test','--offline','--locked','deliver_bank_news','--','--ignored'],{env:{...process.env,DATABASE_URL:fixtureUrl,PAYOUT_FIXTURE_DATABASE_URL:fixtureUrl,PAYOUT_FIXTURE_BILL:bill,PAYOUT_FIXTURE_EVENT:String(n)},stdio:['ignore','pipe','pipe']});
+    const sendNews=()=>{
+      const output=execFileSync('scripts/miro-cargo',[
+        'test','--offline','--locked','--bin','miropencart-app',
+        'services::elba::worker::payout_fixture::deliver_bank_news','--','--ignored','--exact'
+      ],{env:{...process.env,DATABASE_URL:fixtureUrl,PAYOUT_FIXTURE_DATABASE_URL:fixtureUrl,
+        PAYOUT_FIXTURE_BILL:bill,PAYOUT_FIXTURE_EVENT:String(n)},encoding:'utf8',stdio:['ignore','pipe','pipe']});
+      assert.match(output,/test result: ok\. 1 passed;/);
+    };
     if(n===1)sendNews();
     const c={order:nominal,account_number:source,beneficiary:'beneficiary-1',operation:'credit-'+n,value_date:date,amount:'4000'};
     await expectStatus(await action('/credits',c),400);
