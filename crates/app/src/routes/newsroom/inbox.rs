@@ -20,7 +20,7 @@ pub async fn desk(
 ) -> Result<Response, AppError> {
     access(&state, admin.user_id).await?;
     let (revision,Json(c),password,report,checked):(i64,Json<MailOptions>,bool,String,String)=sqlx::query_as("SELECT revision,settings,secret IS NOT NULL,report,coalesce(to_char(checked_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),'') FROM editorial_mailbox").fetch_one(&state.db).await?;
-    let data=sqlx::query_as::<_,(Uuid,String,String,String,Option<Vec<u8>>,String,String)>("SELECT id,to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),status,note,encrypted,coalesce(draft_id::text,''),CASE WHEN max_error AND max_due IS NULL THEN 'Ошибка MAX' WHEN max_due IS NOT NULL THEN 'Отправляем в MAX' WHEN max_mid IS NOT NULL THEN 'Доставлено в MAX' ELSE '' END FROM editorial_letters WHERE owner_id=$1 AND ($2::uuid IS NULL OR id<$2) AND ($3::uuid IS NULL OR id=$3) ORDER BY id DESC LIMIT 11").bind(admin.user_id).bind(page.before).bind(page.open).fetch_all(&state.db).await?;
+    let data=sqlx::query_as::<_,(Uuid,String,String,String,Option<Vec<u8>>,String,String)>("SELECT id,to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),status,note||CASE art_state WHEN 'pending' THEN ' Готовим обложку.' WHEN 'failed' THEN ' Обложку не удалось обновить.' WHEN 'mail' THEN ' Обложка из письма.' WHEN 'ready' THEN ' Обложка создана и прикреплена.' ELSE '' END,encrypted,coalesce(draft_id::text,''),CASE WHEN max_error AND max_due IS NULL THEN 'Ошибка MAX' WHEN max_due IS NOT NULL THEN 'Отправляем в MAX' WHEN max_mid IS NOT NULL THEN 'Доставлено в MAX' ELSE '' END FROM editorial_letters WHERE owner_id=$1 AND ($2::uuid IS NULL OR id<$2) AND ($3::uuid IS NULL OR id=$3) ORDER BY id DESC LIMIT 11").bind(admin.user_id).bind(page.before).bind(page.open).fetch_all(&state.db).await?;
     let before = if data.len() > 10 {
         data[9].0.to_string()
     } else {
@@ -117,6 +117,7 @@ pub struct Input {
     web: Option<String>,
     idle: Option<String>,
     covers: Option<String>,
+    max_cover: Option<String>,
     max_publish: Option<String>,
     max_enabled: Option<String>,
     max_result: Option<String>,
@@ -149,7 +150,7 @@ pub async fn save(
  let mut c=old.0.clone();
  let mut secret=None;
  if f.action=="reset"{c.prompts=MailOptions::default().prompts}else{
- c=MailOptions{max_publish:f.max_publish.is_some(),max_enabled:f.max_enabled.is_some(),show_subject:f.show_subject.is_some(),max_result:f.max_result.is_some(),web:f.web.is_some(),enabled:f.enabled.is_some(),automatic:f.automatic.is_some(),idle:f.idle.is_some(),covers:f.covers.is_some(),notify:f.notify.is_some(),host:f.host.ok_or_else(bad)?,senders:f.senders.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join("\n"),formats:f.formats.unwrap_or_default().to_ascii_lowercase(),interval:f.interval.ok_or_else(bad)?,days:f.days.ok_or_else(bad)?,retention:f.retention.ok_or_else(bad)?,limit:f.limit.ok_or_else(bad)?,prompts:[f.p0,f.p1,f.p2,f.p3,f.p4,f.p5].into_iter().map(Option::unwrap_or_default).collect()};
+ c=MailOptions{max_cover:f.max_cover.is_some(),max_publish:f.max_publish.is_some(),max_enabled:f.max_enabled.is_some(),show_subject:f.show_subject.is_some(),max_result:f.max_result.is_some(),web:f.web.is_some(),enabled:f.enabled.is_some(),automatic:f.automatic.is_some(),idle:f.idle.is_some(),covers:f.covers.is_some(),notify:f.notify.is_some(),host:f.host.ok_or_else(bad)?,senders:f.senders.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join("\n"),formats:f.formats.unwrap_or_default().to_ascii_lowercase(),interval:f.interval.ok_or_else(bad)?,days:f.days.ok_or_else(bad)?,retention:f.retention.ok_or_else(bad)?,limit:f.limit.ok_or_else(bad)?,prompts:[f.p0,f.p1,f.p2,f.p3,f.p4,f.p5].into_iter().map(Option::unwrap_or_default).collect()};
  if let Some(p)=f.password.filter(|p|!p.is_empty()){if p.len()>256{return Err(bad())}secret=Some(ai_provider::seal(&p).map_err(|_|bad())?)}
  if !matches!(c.host.as_str(),"mail.master83.ru"|"imap.yandex.ru"|"imap.mail.ru")|| (c.host!=old.host&&secret.is_none())||c.enabled&&(!has&&secret.is_none()||c.senders.is_empty())||c.senders.len()>1500||c.senders.split_whitespace().any(|a|!a.is_ascii()||a.matches('@').count()!=1||a.starts_with('@')||!a.contains('.')||a.contains('*'))||c.formats.split_whitespace().any(|s|!matches!(s,"txt"|"md"|"pdf"|"docx"))||!(1..=60).contains(&c.interval)||!(1..=30).contains(&c.days)||!(1..=90).contains(&c.retention)||!(1..=100).contains(&c.limit)||c.prompts.iter().any(|p|p.trim().is_empty()||p.chars().count()>1500){return Err(bad())}
  }

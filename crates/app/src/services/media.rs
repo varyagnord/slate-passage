@@ -1308,3 +1308,5 @@ pub async fn private_screenshot(input: Vec<u8>) -> anyhow::Result<Vec<u8>> {
     process(cmd).await?;
     Ok(fs::read(target).await?)
 }
+
+pub(crate) mod letter;

@@ -43,7 +43,10 @@
           </label>
         </div>
         <div class="grid gap-3 sm:grid-cols-3">
-          <label class="block text-sm">URL обложки (для TG и Дзен)
+          <label class="block text-sm">Обложка новости
+            {% if selected.cover_url.starts_with("/media/images/") && selected.cover_url.ends_with(".avif") %}
+            <img class="my-2 rounded-lg w-full object-contain" width="1280" height="720" src="{{ selected.cover_url }}" alt="Обложка выбранной новости">
+            {% endif %}
             <input name="cover_url" value="{{ selected.cover_url }}" maxlength="400" placeholder="/media/..." class="field-input mt-1">
           </label>
           <label class="block text-sm">Рубрика Дзен

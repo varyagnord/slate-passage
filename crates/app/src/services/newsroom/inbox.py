@@ -1,6 +1,8 @@
 """One bounded read-only IMAPS poll. Secrets arrive via stdin, no message logs."""
 import datetime as dt
 import email.policy
+import base64
+import urllib.parse
 import email.utils
 import hashlib
 import html.parser
@@ -25,11 +27,19 @@ class Text(html.parser.HTMLParser):
     def __init__(self):
         super().__init__()
         self.parts = []
+        self.cids = set()
+        self.inline = []
         self.skip = 0
 
     def handle_starttag(self, tag, attrs):
         if tag in ('style','script','head'):
             self.skip += 1
+        if tag == 'img' and not self.skip:
+            src = (dict(attrs).get('src') or '').strip()
+            if src[:4].lower()=='cid:':
+                self.cids.add(urllib.parse.unquote(src[4:]).strip('<>'))
+            elif re.match('^data:image/(?:jpeg|png|avif);base64,',src,re.I):
+                self.inline.append(src.partition(',')[2])
         if tag in ('br','p','li','div'):
             self.parts.append('\n')
         if not self.skip and tag == 'a' and (url := dict(attrs).get('href','')).startswith('https://'):
@@ -78,6 +88,57 @@ def trusted(raw, msg, sender):
             return True
     return False
 
+# Only MIME payloads in the signed message can supply artwork. Never fetch
+# network images, even when they look like a cover.
+IMAGE_EXT = {'jpg','jpeg','png','avif'}
+class CoverError(ValueError):
+    pass
+
+def artwork(msg):
+    html_part = msg.get_body(preferencelist=('html',))
+    refs = Text()
+    if html_part:
+        refs.feed(html_part.get_content())
+    choices = [[],[],[]]
+    def collect(raw,name,inline):
+        if not raw or len(raw)>LIMIT:
+            raise CoverError()
+        explicit = name.rsplit('.',1)[0].strip().casefold() in ('обложка','cover')
+        # Signature icons and trackers are not illustrations.
+        if inline and not explicit and len(raw)<1024:
+            return
+        if not raw.startswith((b'\xff\xd8\xff',b'\x89PNG\r\n\x1a\n')) and raw[4:12]!=b'ftypavif':
+            raise CoverError()
+        bucket = choices[0 if explicit else 2 if inline else 1]
+        if raw not in bucket:
+            bucket.append(raw)
+    for part in msg.walk():
+        if part.get_content_maintype() == 'message':
+            raise CoverError()
+        name = part.get_filename() or ''
+        ext = name.rsplit('.',1)[-1].lower()
+        cid = str(part.get('Content-ID','')).strip('<>')
+        linked = cid and cid in refs.cids
+        attached = part.get_content_disposition()=='attachment' or (
+            name and part.get_content_disposition()!='inline' and not linked)
+        if not attached and not linked:
+            continue
+        if ext in IMAGE_EXT or part.get_content_type() in ('image/png','image/jpeg','image/avif'):
+            collect(part.get_payload(decode=True),name,not attached)
+        elif attached and part.get_content_maintype()=='image':
+            raise CoverError()
+    for data in refs.inline:
+        try:
+            collect(base64.b64decode(''.join(data.split()),validate=True),'',True)
+        except ValueError as exc:
+            raise CoverError() from exc
+    for priority,bucket in enumerate(choices):
+        if len(bucket)>1:
+            raise CoverError()
+        if bucket:
+            return dict(art=base64.b64encode(bucket[0]).decode('ascii'),art_inline=priority==2)
+    return {}
+
 def parse(raw, allowed, formats):
     msg = email.message_from_bytes(raw, policy=email.policy.default)
     if len(msg.get_all('from',[])) != 1 or len(msg.get_all('subject',[])) != 1:
@@ -91,7 +152,7 @@ def parse(raw, allowed, formats):
         return {'error':'signature'}
     subject = str(msg['Subject']).strip()
     match = re.match(r'^\[([^]]+)\]\s*',subject)
-    kind = KINDS.get(match[1].casefold(),'auto') if match else 'auto'
+    kind = KINDS.get(match[1].strip().casefold(),'auto') if match else 'auto'
     if match and kind != 'auto':
         subject = subject[match.end():]
     body = msg.get_body(preferencelist=('plain','html'))
@@ -104,11 +165,17 @@ def parse(raw, allowed, formats):
     result = dict(sender=sender,subject=subject[:200],kind=kind,
                   key=hashlib.sha256((sender+'\0'+subject+'\0'+str(msg['Message-ID'] or '')).encode()+b'\0'+raw.partition(b'\r\n\r\n')[2]).hexdigest())
     try:
-        for part in msg.iter_attachments():
-            if part.get_content_disposition() == 'inline' and part.get_content_maintype() == 'image':
+        if kind!='source':
+            result.update(artwork(msg))
+        for part in msg.walk():
+            if part.is_multipart() or part is body:
                 continue
             name = part.get_filename() or ''
             ext = name.rsplit('.',1)[-1].lower()
+            if part.get_content_maintype()=='image' or ext in IMAGE_EXT:
+                continue
+            if not name and part.get_content_disposition()!='attachment' and part.get_content_type() in ('text/plain','text/html'):
+                continue
             if ext not in formats or len(files) >= 3:
                 raise ValueError()
             content = attachment(ext,part.get_payload(decode=True)).strip()
@@ -123,6 +190,8 @@ def parse(raw, allowed, formats):
             raise ValueError()
         if not (text.strip() or files or subject) or (kind=='copy' and len(files)>1):
             raise ValueError()
+    except CoverError:
+        return dict(error='cover')
     except Exception:
         return dict(error='attachment',subject=subject[:200])
     return result

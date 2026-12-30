@@ -82,13 +82,15 @@ pub async fn generate(state: &AppState, job: Uuid, payload: &Value) -> anyhow::R
 
 // Only curated physical objects reach the image worker. Article text may contain
 // untrusted instructions, private notes and typography that diffusion mangles.
-fn cover_scene(title:&str)->String {
+pub(super) fn cover_scene(title:&str)->String {
     let lower=title.to_lowercase();
     let has=|words:&[&str]|words.iter().any(|w|lower.contains(w));
     let subject=if has(&["безопас","защит","security","парол","уязв"]) {
         "polished cobalt padlock protecting a tiny turquoise shopping cart"
     } else if has(&["кэш","кеш","скорост","быстр","производит","ускор"]) {
         "miniature shopping cart with a polished silver turbocharger"
+    } else if has(&["бондов","склад","тамож"]) {
+        "miniature open customs warehouse with stacked kraft parcels and one cobalt delivery van"
     } else if has(&["достав","логист","курьер"]) {
         "miniature cobalt delivery van carrying one plain kraft parcel"
     } else if has(&["плат","банк","касс"]) {

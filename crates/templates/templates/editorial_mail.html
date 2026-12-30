@@ -33,9 +33,12 @@
 <ul class="space-y-3">
 <li><strong>[Новость] Новый способ доставки</strong><br>Опишите событие, добавьте ссылки. Для других форматов используйте [Статья], [Обзор] или [Инструкция].</li>
 <li><strong>[Доработать] Обновление модуля</strong><br>Приложите почти готовую новость. В письме укажите пожелания. Редактор выполнит корректуру.</li>
-<li><strong>[Без правок] Заголовок</strong><br>Текст письма или одного файла станет черновиком без участия ИИ в написании текста.</li>
+<li><strong>[Без правок] Заголовок</strong><br>Метка исчезнет из заголовка. Возьмём текст одного документа или самого письма без редактирования.</li>
 <li><strong>[Источник]</strong><br>Проверенные ссылки пополнят подборку для обзоров. Текст письма останется в редакции.</li></ul>
-<p class="mt-4 text-sm">До трёх файлов, до 8 МБ на письмо и 30 000 знаков суммарно. PDF должен содержать текст. Не отправляйте пароли и личные данные. Для редактирования текст и извлечённые материалы передаются ИИ.</p>
+<details class="mt-4"><summary class="font-semibold cursor-pointer py-2">Как отправить свою обложку</summary>
+<p class="text-sm mt-2">Приложите JPG, PNG или AVIF от 640 × 360 либо вставьте картинку в письмо. Лучше всего подойдёт 1280 × 720. Сохраним в AVIF без обрезки.</p>
+<p class="text-sm mt-2">Если картинок несколько, назовите нужную «обложка.jpg» или «cover.png». Иначе приоритет у отдельного файла, затем у картинки в тексте. Внешние ссылки на картинки не загружаем.</p></details>
+<p class="mt-4 text-sm">До трёх документов, до 8 МБ на письмо и 30 000 знаков суммарно. PDF должен содержать текст. Не отправляйте пароли и личные данные. Для редактирования текст и извлечённые материалы передаются ИИ.</p>
 </div>
 <aside class="min-w-0">
 <h2 class="font-bold text-xl">Настройки</h2>
@@ -44,15 +47,17 @@
 <label class="block"><input type="checkbox" name="enabled" {% if c.enabled %}checked{% endif %}> Принимать задания</label>
 <label class="block"><input type="checkbox" name="automatic" {% if c.automatic %}checked{% endif %}> Обрабатывать сразу после получения</label>
 <label class="block"><input type="checkbox" name="web" {% if c.web %}checked{% endif %}> Искать источники по теме письма через веб-поиск из обзоров</label>
-<label class="block"><input type="checkbox" name="covers" {% if c.covers %}checked{% endif %}> Создавать обложки, если включены в обзорах</label>
+<label class="block"><input type="checkbox" name="covers" {% if c.covers %}checked{% endif %}> Создавать и прикреплять обложку, если в письме её нет</label>
+<p class="text-sm">Для генерации включите обложки и в настройках обзоров. Своя картинка из письма работает независимо от генерации.</p>
 <label class="block"><input type="checkbox" name="notify" {% if c.notify %}checked{% endif %}> Уведомлять меня на сайте</label>
 <details><summary class="font-semibold cursor-pointer py-2">Личные сообщения в MAX · {% if c.max_enabled %}включены{% else %}выключены{% endif %}</summary>
 <label class="block my-3"><input type="checkbox" name="max_enabled" {% if c.max_enabled %}checked{% endif %}> Сообщать о новых заданиях</label>
 <label class="block my-3"><input type="checkbox" name="max_result" {% if c.max_result %}checked{% endif %}> Обновлять сообщение по готовности</label>
 <label class="block my-3"><input type="checkbox" name="show_subject" {% if c.show_subject %}checked{% endif %}> Показывать тему письма</label>
+<label class="block my-3"><input type="checkbox" name="max_cover" {% if c.max_cover %}checked{% endif %}> Показывать обложку и разрешать её замену в MAX</label>
 <label class="block my-3"><input type="checkbox" name="max_publish" {% if c.max_publish %}checked{% endif %}> Разрешить выпуск новости на сайте из MAX</label>
 <p class="text-sm">Перед выпуском бот покажет текст и попросит подтверждение. В соцсети новость не отправится.</p>
-<p class="text-sm">Только в личный MAX владельца, подключённый в уведомлениях автора. Текст письма, адрес и файлы остаются в редакции.</p></details>
+<p class="text-sm">Только в личный MAX владельца, подключённый в уведомлениях автора. Исходные файлы и адрес не отправляем. В предпросмотре выпуска видны текст новости и выбранная обложка, если включён её показ.</p></details>
 <label class="block">Разрешённые отправители<textarea name="senders" class="field-input mt-2" rows="3" placeholder="По адресу на строку">{{ c.senders }}</textarea></label>
 <p class="text-sm">Проверяем цифровую подпись почтового домена. Используйте адрес, с которого отправляете письмо.</p>
 <details><summary class="font-semibold cursor-pointer py-2">Форматы и ограничения</summary>

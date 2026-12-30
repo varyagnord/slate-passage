@@ -24,7 +24,12 @@ pub async fn worker(state: AppState) {
             sleep(Duration::from_secs(8)).await;
         }
     };
-    tokio::join!(receiver, editor, super::mail_max::worker(&state));
+    tokio::join!(
+        receiver,
+        editor,
+        super::art::worker(&state),
+        super::mail_max::worker(&state)
+    );
 }
 
 async fn read(cfg: Value) -> Result<Value> {
@@ -51,7 +56,7 @@ async fn receive(state: &AppState) -> Result<()> {
     let Some((owner,rev,Json(c),password,validity,last,probe,manual))=sqlx::query_as::<_,(Uuid,i64,Json<MailOptions>,Vec<u8>,i64,i64,bool,bool)>(
  "UPDATE editorial_mailbox SET next_poll=now()+interval '3 minutes' WHERE next_poll<=now() AND secret IS NOT NULL AND (probe OR settings->>'enabled'='true') AND EXISTS(SELECT FROM users WHERE id=owner_id AND role_code='superadmin' AND NOT is_anonymized) RETURNING owner_id,poll_version,settings,secret,validity,last_uid,probe,report LIKE 'Запрос принят%'").fetch_optional(&state.db).await? else{return Ok(())};
     let input = json!({"host":c.host,"senders":c.senders,"password":ai_provider::unseal(&password)?,"formats":c.formats,"validity":validity,"last":last,"days":c.days,"idle":if c.idle&&!manual&&!probe{40}else{0},"probe":probe});
-    let Ok(Ok(data)) = timeout(Duration::from_secs(145), read(input)).await else {
+    let Ok(Ok(mut data)) = timeout(Duration::from_secs(145), read(input)).await else {
         sqlx::query("UPDATE editorial_mailbox SET report='Не удалось проверить почту. Проверьте подключение и пароль.',checked_at=now(),probe=false,next_poll=now()+interval '2 minutes' WHERE poll_version=$1").bind(rev).execute(&state.db).await?;
         return Ok(());
     };
@@ -66,12 +71,16 @@ async fn receive(state: &AppState) -> Result<()> {
     );
     let mut count = 0;
     if !probe {
-        for row in data["rows"].as_array().into_iter().flatten() {
+        let validity_label = data["validity"].to_string();
+        for row in data["rows"].as_array_mut().into_iter().flatten() {
             let error = match row["error"].as_str() {
                 Some("signature") => {
                     "Подпись домена не подтверждена. Проверьте письмо и отправьте заново."
                 }
                 Some("size") => "Письмо больше 8 МБ.",
+                Some("cover") => {
+                    "Пришлите одно изображение JPG, PNG или AVIF. Если их несколько, назовите нужное «обложка» или cover."
+                }
                 Some("attachment") => {
                     "Не удалось извлечь весь текст. Проверьте форматы, размер и наличие текста в PDF."
                 }
@@ -81,13 +90,17 @@ async fn receive(state: &AppState) -> Result<()> {
             let key = row["key"]
                 .as_str()
                 .map(String::from)
-                .unwrap_or_else(|| format!("{}-{}", data["validity"], row["uid"]));
+                .unwrap_or_else(|| format!("{}-{}", validity_label, row["uid"]));
+            // The original file is separately sealed. It never enters the
+            // model input, the desk preview or the notification text.
+            let art = row["art"].take();
+            let art_input = art.as_str().map(ai_provider::seal).transpose()?;
             let encrypted = if error.is_empty() {
                 Some(ai_provider::seal(&row.to_string())?)
             } else {
                 None
             };
-            count+=sqlx::query("INSERT INTO editorial_letters(owner_id,fingerprint,status,encrypted,note,max_due) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() END) ON CONFLICT(fingerprint) DO NOTHING").bind(owner).bind(key).bind(if !error.is_empty(){"failed"}else if c.automatic{"queued"}else{"waiting"}).bind(encrypted).bind(error).bind(error.is_empty() && c.max_enabled).execute(&mut *tx).await?.rows_affected();
+            count+=sqlx::query("INSERT INTO editorial_letters(owner_id,fingerprint,status,encrypted,note,max_due,art_input) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() END,$7) ON CONFLICT(fingerprint) DO NOTHING").bind(owner).bind(key).bind(if !error.is_empty(){"failed"}else if c.automatic{"queued"}else{"waiting"}).bind(encrypted).bind(error).bind(error.is_empty() && c.max_enabled).bind(art_input).execute(&mut *tx).await?.rows_affected();
         }
     }
     let report = if probe {
@@ -147,7 +160,8 @@ async fn create(
     .await?;
     let mut links: Vec<String> = serde_json::from_value(v["links"].clone())?;
     let supplied = !links.is_empty();
-    if kind != "edit" && kind != "copy"
+    if kind != "edit"
+        && kind != "copy"
         && kind != "source"
         && c.web
         && cfg["web"] == true
@@ -161,7 +175,11 @@ async fn create(
         )
         .await
         .unwrap_or_default();
-        for url in extra { if !links.contains(&url) {links.push(url)} }
+        for url in extra {
+            if !links.contains(&url) {
+                links.push(url)
+            }
+        }
     }
     let mut sources = vec![];
     if !links.is_empty() {
@@ -244,24 +262,32 @@ async fn create(
 async fn work(state: &AppState) -> Result<()> {
     let mut tx = state.db.begin().await?;
     let Some((owner,rev,Json(c)))=sqlx::query_as::<_,(Uuid,i64,Json<MailOptions>)>("SELECT m.owner_id,m.revision,m.settings FROM editorial_mailbox m JOIN users u ON u.id=m.owner_id WHERE u.role_code='superadmin' AND NOT u.is_anonymized FOR UPDATE OF m SKIP LOCKED").fetch_optional(&mut *tx).await? else{return Ok(())};
-    sqlx::query("UPDATE editorial_letters SET encrypted=NULL,note='Срок хранения копии истёк',status=CASE WHEN status IN ('queued','waiting') THEN 'failed' ELSE status END WHERE encrypted IS NOT NULL AND status<>'running' AND created_at<now()-make_interval(days=>$1)").bind(c.retention).execute(&mut *tx).await?;
+    sqlx::query("UPDATE editorial_letters SET encrypted=NULL,art_input=NULL,max_photo=NULL,note='Срок хранения копии истёк',status=CASE WHEN status IN ('queued','waiting') THEN 'failed' ELSE status END WHERE encrypted IS NOT NULL AND status<>'running' AND created_at<now()-make_interval(days=>$1)").bind(c.retention).execute(&mut *tx).await?;
     sqlx::query("UPDATE editorial_letters SET status='failed',note='Истекло время обработки' WHERE status='running' AND started_at<now()-interval '25 minutes'").execute(&mut *tx).await?;
     if !c.enabled {
         tx.commit().await?;
         return Ok(());
     }
     let lease = Uuid::now_v7();
-    let job=sqlx::query_as::<_,(Uuid,Vec<u8>)>("UPDATE editorial_letters SET status='running',started_at=now(),lease=$1,note='' WHERE id=(SELECT id FROM editorial_letters WHERE owner_id=$2 AND status='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) AND NOT EXISTS(SELECT FROM editorial_letters WHERE status='running') AND (SELECT CASE WHEN attempt_day=(now() AT TIME ZONE 'Europe/Moscow')::date THEN attempts ELSE 0 END FROM editorial_mailbox)<$3 RETURNING id,encrypted").bind(lease).bind(owner).bind(i64::from(c.limit)).fetch_optional(&mut *tx).await?;
+    let job=sqlx::query_as::<_,(Uuid,Vec<u8>,Option<Vec<u8>>)>("UPDATE editorial_letters SET status='running',started_at=now(),lease=$1,note='' WHERE id=(SELECT id FROM editorial_letters WHERE owner_id=$2 AND status='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) AND NOT EXISTS(SELECT FROM editorial_letters WHERE status='running') AND (SELECT CASE WHEN attempt_day=(now() AT TIME ZONE 'Europe/Moscow')::date THEN attempts ELSE 0 END FROM editorial_mailbox)<$3 RETURNING id,encrypted,art_input").bind(lease).bind(owner).bind(i64::from(c.limit)).fetch_optional(&mut *tx).await?;
     if job.is_some() {
         sqlx::query("UPDATE editorial_mailbox SET attempts=CASE WHEN attempt_day=(now() AT TIME ZONE 'Europe/Moscow')::date THEN attempts+1 ELSE 1 END,attempt_day=(now() AT TIME ZONE 'Europe/Moscow')::date").execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    let Some((id, raw)) = job else { return Ok(()) };
+    let Some((id, raw, art)) = job else {
+        return Ok(());
+    };
     let v: Value = serde_json::from_str(&ai_provider::unseal(&raw)?)?;
+    let mut selected = None;
     let result = if c.senders.split_whitespace().any(|a| v["sender"] == a) {
-        timeout(Duration::from_secs(1200), create(state, &c, &v, lease))
-            .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("timeout")))
+        timeout(Duration::from_secs(1200), async {
+            selected = super::art::incoming(state, owner, art, &v)
+                .await
+                .map_err(|_| anyhow::anyhow!("cover"))?;
+            create(state, &c, &v, lease).await
+        })
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("timeout")))
     } else {
         Err(anyhow::anyhow!("sender"))
     };
@@ -274,7 +300,7 @@ async fn work(state: &AppState) -> Result<()> {
     } else {
         match result {
             Ok((Some(d), urls)) => {
-                let did:Uuid=sqlx::query_scalar("INSERT INTO ai_blog_drafts(author_id,topic,source_lang,status,content) VALUES ($1,$2,'ru','ready',$3) RETURNING id").bind(owner).bind(&d.title).bind(json!(d)).fetch_one(&mut *tx).await?;
+                let did:Uuid=sqlx::query_scalar("INSERT INTO ai_blog_drafts(author_id,topic,source_lang,status,content,cover_url) VALUES ($1,$2,'ru','ready',$3,$4) RETURNING id").bind(owner).bind(&d.title).bind(json!(d)).bind(selected.as_deref().unwrap_or_default()).fetch_one(&mut *tx).await?;
                 // Only the planning calendar requires four characters and a unique title.
                 // Keep the author's headline intact, including when a second edition arrives.
                 let calendar = "INSERT INTO editorial_plan(author_id,topic,due,draft_id)
@@ -297,9 +323,13 @@ async fn work(state: &AppState) -> Result<()> {
                         .execute(&mut *tx)
                         .await?;
                 }
-                if c.covers {
+                if c.covers && selected.is_none() {
                     blog_drafts::queue_cover(&mut tx, did, &d.title).await?
                 }
+                sqlx::query("UPDATE editorial_letters SET art_base=$2,art_input=NULL,art_job=b.job,
+                    art_state=CASE WHEN $2<>'' THEN 'mail' WHEN b.job IS NOT NULL THEN 'pending' ELSE '' END
+                    FROM (SELECT (SELECT job FROM blog_art WHERE draft=$3) AS job) b WHERE id=$1")
+                    .bind(id).bind(selected.as_deref().unwrap_or_default()).bind(did).execute(&mut *tx).await?;
                 draft = Some(did);
                 (
                     "done",
@@ -319,6 +349,9 @@ async fn work(state: &AppState) -> Result<()> {
             Err(e) => (
                 "failed",
                 match e.to_string().as_str() {
+                    "cover" => {
+                        "Не удалось подготовить обложку. Проверьте файл и размер от 640 × 360. Пришлите исправленное письмо."
+                    }
                     "sources" => {
                         "Страницы не прочитаны. Проверьте адреса и список разрешённых источников в обзорах."
                     }
