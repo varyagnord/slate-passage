@@ -1433,9 +1433,7 @@ h1, h2, h3, h4 {
 }
 .live-counter-badge[hidden] { display: none; }
 @media (prefers-reduced-motion: no-preference) {
-  @view-transition {
-    navigation: auto;
-  }
+  @view-transition { navigation: auto; }
   ::view-transition-group(root) {
     animation-duration: 200ms;
     animation-timing-function: ease-out;
@@ -1966,8 +1964,8 @@ dialog.search-palette::backdrop{background:rgb(15 23 42 / .38)}
 @media (max-width: 48rem) { .brand-ai-draft { grid-template-columns: 1fr; } }
 
 /* v48: HTMX 4 View Transitions & tactile in-flight feedback */
-@view-transition { navigation: auto; }
 @media (prefers-reduced-motion: reduce) {
+  @view-transition { navigation: none; }
   ::view-transition-group(*),
   ::view-transition-old(*),
   ::view-transition-new(*) { animation: none !important; }
@@ -2037,12 +2035,11 @@ body.staff-workspace{--surface-warm:#fafafa;background:var(--surface)} .staff-wo
   }
 }
 
-.htmx-request[hx-get],
-.htmx-request[hx-post],
+/* Keep form copy readable while a fragment loads. */
+:is(a, button).htmx-request:is([hx-get], [hx-post]),
 form.htmx-request button[type="submit"] {
-  opacity: 0.72;
+  box-shadow: inset 0 -3px 0 currentColor;
   cursor: progress;
-  transition: opacity 120ms ease;
 }
 
 /* Keep schedule and quota together at tablet and phone widths. */
