@@ -16,10 +16,10 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "signal", "time", "process", "fs", "io-util"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs", "trace", "compression-full"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
 uuid = { version = "1.29.3", features = ["serde", "v4", "v7"] }
-ammonia = "4.2.6"
+ammonia = "4.2.8"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 argon2 = { version = "0.6.0", features = ["getrandom"] }
 cookie = "0.19.0-rc.0"
