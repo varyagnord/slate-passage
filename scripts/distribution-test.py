@@ -565,6 +565,26 @@ def channel_checks():
     entries = feed()
     assert len(entries) == 1 and entries[0].findtext("title") == "A & B"
     assert entries[0].findtext("guid").endswith("/news/distribution-test")
+    # Verify both RSS references, including when a writer supplied their own inline image.
+    uploaded=docker("exec",site,"curl","-siS","-H","Host: miropencart.ru","-H","Origin: "+origin,
+        "-b","__Host-miropencart-admin="+token,"-H","Content-Type: application/octet-stream",
+        "--data-binary","@/app/static/editorial/parcel.avif","http://127.0.0.1:8080/admin/media/upload")
+    assert b" 201 " in uploaded[:60], uploaded[:110]
+    cover=json.loads(uploaded.split(b"\r\n\r\n",1)[1])["url"]
+    assert cover.endswith(".avif")
+    for mode, marker, inline in [("draft", "native-draft", False), ("publish", "native-yes", True)]:
+        content = article["content"] + ("\n\n![Illustration](" + cover + ")" if inline else "")
+        call("/admin/news", dict(article, cover_url=cover, dzen_mode=mode, content=content))
+        item, = feed()
+        assert item.findtext("category") == marker
+        media = item.find("enclosure").attrib
+        assert media["url"] == origin + cover and media["type"] == "image/avif"
+        body = item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded")
+        assert body.count(media["url"]) == 1 and "<b>Test</b>" in body
+    call("/admin/news", dict(article, dzen_mode="off"))
+    assert not feed()
+    call("/admin/news", dict(article, dzen_mode="invalid"), 400)
+    assert sql("SELECT count(*) FROM autopublish_outbox") == b"0"
     for cid in channels.values():
         call(base + "/routes", dict(source_kind="news", category_slug="", channel_id=cid,
                                     priority=10, delay_minutes=30, auto_publish=1))

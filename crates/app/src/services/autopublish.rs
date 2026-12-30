@@ -763,19 +763,6 @@ fn cdata_safe(html: &str) -> String {
     html.replace("]]>", "]]]]><![CDATA[>")
 }
 
-fn image_mime_for_url(url: &str) -> &'static str {
-    let lower = url.to_ascii_lowercase();
-    if lower.ends_with(".png") {
-        "image/png"
-    } else if lower.ends_with(".webp") {
-        "image/webp"
-    } else if lower.ends_with(".avif") {
-        "image/avif"
-    } else {
-        "image/jpeg"
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct CachedDzenFeed {
     pub xml: String,
@@ -856,13 +843,8 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
                         continue;
                     };
                     count += 1;
-                    let mut text = dzen::with_cover(origin,&item.content_html,&cover,&item.title);
-                    if !item.cover_url.is_empty() {
-                        let original = format!("src=\"{}\"",xml_escape(&format!("{origin}{}",item.cover_url)));
-                        if text.contains(&original) {
-                            text=dzen::article_html(origin,&item.content_html).replace(&original,&format!("src=\"{}\"",xml_escape(&cover)));
-                        }
-                    }
+                    // The enclosure and the inline figure share the same canonical AVIF.
+                    let text = dzen::with_cover(origin,&item.content_html,&cover,&item.title);
                     let mode=if item.direct {"native-yes"} else {"native-draft"};
                     let link=xml_escape(&canonical);
                     let guid=if item.guid.is_empty(){format!("<guid isPermaLink=\"true\">{link}</guid>")}
@@ -870,9 +852,7 @@ pub async fn render_dzen_rss_cached(state: &AppState) -> Result<Arc<CachedDzenFe
                     let _=write!(xml,"<item><title>{}</title><link>{link}</link><pdalink>{link}</pdalink>{guid}<pubDate>{}</pubDate>
                         <category>{mode}</category><category>format-article</category>
                         <dc:creator>Мир OpenCart</dc:creator>",xml_escape(&item.title),xml_escape(&item.pub_rfc2822));
-                    {
-                        let _=write!(xml,"<enclosure url=\"{}\" type=\"{}\" length=\"{size}\"/>",xml_escape(&cover), image_mime_for_url(&cover));
-                    }
+                    let _=write!(xml,r#"<enclosure url="{}" type="image/avif" length="{size}"/>"#,xml_escape(&cover));
                     let _=writeln!(xml,"<description><![CDATA[{}]]></description><content:encoded><![CDATA[{}]]></content:encoded></item>",cdata_safe(&item.excerpt),cdata_safe(&text));
                 }
                 xml.push_str("</channel>\n</rss>");

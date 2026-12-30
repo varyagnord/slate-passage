@@ -58,7 +58,7 @@ pub fn article_html(origin: &str, html: &str) -> String {
         .attribute_filter(move |tag, attr, value| match (tag, attr) {
             ("img", "src")
                 if COVERS.contains(&value)
-                    || media::image_location(value).is_some()
+                    || matches!(media::image_location(value),Some((_, "avif")))
                     || (value.starts_with("/static/products/")
                         && value.ends_with(".avif")
                         && !value.contains("..")
@@ -163,6 +163,18 @@ pub async fn check_media(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn avif_figure_precedes_an_article_without_an_inline_cover() {
+        let origin = "https://example.org";
+        for path in [COVERS[0], "/media/images/01900111-7ac0-7da5-a0c9-6033c34c5bb7.avif"] {
+            let url=format!("{origin}{path}");
+            let body=with_cover(origin, "<p>Body</p>", &url, "A & B");
+            assert!(body.starts_with("<figure><img "));
+            assert_eq!(body.matches(&url).count(),1);
+            assert!(body.contains("A &amp; B") && body.ends_with("<p>Body</p>"));
+        }
+    }
+
     #[test]
     fn original_avif_and_absolute_links() {
         let origin = "https://example.org";
