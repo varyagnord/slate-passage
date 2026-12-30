@@ -13,7 +13,7 @@
   const position = dialog.querySelector('.gallery-position');
   const loading = find('loading');
   const retry = find('retry');
-  let album, current, baseWidth, scale = 1;
+  let album, current, scale = 1;
 
   function modified(event) {
     return event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || Boolean(event.button);
@@ -103,37 +103,86 @@
     if (count > 1) select((current + direction + count) % count);
   }
 
-  function setZoom(next, event) {
-    if (next !== 1 && (zoom.disabled || !full.naturalWidth)) return;
+  const clamp = (x, min, max) => Math.min(max, Math.max(min, x));
+  const scales = [1, 1.5, 2, 3, 4];
+  let view;
+  // Normalized image coordinates survive both rotation and a change of caption height.
+  function imagePoint(point) {
+    const rect = full.getBoundingClientRect();
+    const area = viewport.getBoundingClientRect();
+    return {
+      x: clamp(((point?.clientX ?? area.left + area.width / 2) - rect.left) / rect.width, 0, 1),
+      y: clamp(((point?.clientY ?? area.top + area.height / 2) - rect.top) / rect.height, 0, 1)
+    };
+  }
+
+  function setZoom(next, event, anchor) {
+    if (next !== 1 && (zoom.disabled || !full.naturalWidth || !dialog.open)) return;
     const active = next > 1;
-    const rect = active && full.getBoundingClientRect();
+    const point = active && (anchor || imagePoint(event));
     const area = active && viewport.getBoundingClientRect();
-    if (active && scale === 1) baseWidth = rect.width;
-    const x = active && ((event?.clientX ?? area.left + area.width / 2) - rect.left) / rect.width;
-    const y = active && ((event?.clientY ?? area.top + area.height / 2) - rect.top) / rect.height;
+    if (active && (!area.width || !area.height)) return;
+    if (active !== (scale > 1)) {
+      dialog.classList.toggle('is-zoomed', active);
+      zoom.title = active ? zoom.dataset.fit : enlarge;
+      zoom.setAttribute('aria-label', zoom.title);
+      if (active) viewport.tabIndex = 0;
+      else viewport.removeAttribute('tabindex');
+    }
     scale = next;
-    dialog.classList.toggle('is-zoomed', active);
-    zoom.title = active ? zoom.dataset.fit : enlarge;
-    zoom.setAttribute('aria-label', zoom.title);
     if (!active) {
-      viewport.removeAttribute('tabindex');
+      view = null;
       full.removeAttribute('width');
       viewport.scrollTo(0, 0);
       return;
     }
-    full.width = Math.max(1, Math.round(baseWidth * scale));
-    viewport.tabIndex = 0;
-    if (!event) viewport.focus({preventScroll: true});
-    viewport.scrollTo(full.width * x - viewport.clientWidth / 2, full.height * y - viewport.clientHeight / 2);
+    // Fit against the available area, not the previously zoomed pixel width.
+    const ratio = full.naturalWidth / full.naturalHeight;
+    const fit = Math.min(full.naturalWidth, area.width, area.height * ratio);
+    const width = Math.max(1, Math.round(fit * scale));
+    const height = width / ratio;
+    // Keep the detail under the midpoint of the fingers (or the wheel cursor).
+    const pin = event && (anchor || event.type === 'wheel');
+    const left = point.x * width - (pin ? event.clientX - area.left : area.width / 2);
+    const top = point.y * height - (pin ? event.clientY - area.top : area.height / 2);
+    // Scroll updates must not mutate the anchor shared by all frames of a pinch.
+    view = {width:area.width, height:area.height, center:{...point}};
+    full.width = width;
+    viewport.scrollTo(left, top);
+    if (!event && !anchor) viewport.focus({preventScroll:true});
   }
+
+  function sameSize(rect) {
+    return view?.width === rect.width && view?.height === rect.height;
+  }
+
+  viewport.addEventListener('scroll', () => {
+    // A browser may clamp scroll offsets before notifying us of a resize.
+    if (!view || !sameSize(viewport.getBoundingClientRect())) return;
+    const center = imagePoint();
+    // A tall image may fit horizontally in landscape. Retain the previous
+    // horizontal detail for the return to portrait (and vice versa).
+    if (viewport.scrollWidth > viewport.clientWidth) view.center.x = center.x;
+    if (viewport.scrollHeight > viewport.clientHeight) view.center.y = center.y;
+  });
+  const resize = () => {
+    if (!dialog.open) return;
+    const area = viewport.getBoundingClientRect();
+    if (view && !sameSize(area)) {
+      cancelGesture();
+      setZoom(scale, null, view.center);
+    }
+    reveal(reel.children[current]);
+  };
+  if (typeof ResizeObserver === 'function') new ResizeObserver(resize).observe(viewport);
+  else window.addEventListener('resize', resize);
 
   function toggleZoom(event) {
     if (scale > 1) return setZoom(1);
     const ratio = full.naturalWidth / full.getBoundingClientRect().width;
-    setZoom(Math.max(2, Math.min(4, ratio)), event);
+    setZoom(clamp(ratio, 2, scales.at(-1)), event);
   }
 
-  const scales = [1, 1.5, 2, 3, 4];
   function stepZoom(increase, event) {
     const next = increase ? scales.find(n => n > scale) : scales.findLast(n => n < scale);
     if (next) setZoom(next, event);
@@ -153,6 +202,7 @@
   });
 
   function showImage(url) {
+    cancelGesture();
     setZoom(1);
     original.href = url;
     if (full.complete && full.naturalWidth && full.currentSrc === url) return loaded();
@@ -166,6 +216,7 @@
     const {trigger, finish, watch} = album;
     watch?.disconnect();
     album = null;
+    cancelGesture();
     setZoom(1);
     reel.replaceChildren();
     // Discard references to removed posts and attachments.
@@ -209,56 +260,147 @@
   dialog.addEventListener('click', event => {
     if (event.target === dialog || event.target === viewport) dialog.close();
   });
-  // Preserve page scrolling and native pinch zoom. While enlarged, touch pans natively.
+  // Only the open viewer owns two-finger gestures. The inline product preview
+  // still allows vertical page scrolling and the browser's own zoom.
   function gestures(surface, move) {
-    let drag;
+    const modal = surface === viewport;
+    const fingers = new Map();
+    let drag, pinch, lastLift, frame;
     let suppressClick = false;
-    surface.addEventListener('pointerdown', event => {
-      suppressClick = false;
-      drag = null;
-      if (!event.isPrimary || event.button || event.target.closest('button')) return;
-      const pan = dialog.classList.contains('is-zoomed');
-      if (pan && event.pointerType === 'touch') return;
-      if (!pan && event.pointerType !== 'touch') return;
+
+    function reset() {
+      if (frame) cancelAnimationFrame(frame);
+      frame = drag = pinch = lastLift = null;
+      fingers.clear();
+      dialog.classList.remove('is-dragging');
+    }
+
+    function pair(a, b) {
+      return {
+        clientX:(a.clientX + b.clientX) / 2,
+        clientY:(a.clientY + b.clientY) / 2,
+        distance:Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+      };
+    }
+
+    function applyPinch(start, mid, ending = false) {
+      const next = clamp(start.scale * mid.distance / start.distance, 1, scales.at(-1));
+      setZoom(ending && next < 1.03 ? 1 : next, mid, start.anchor);
+    }
+
+    function updatePinch() {
+      frame = null;
+      applyPinch(pinch, pair(...fingers.values()));
+    }
+
+    function start(event, pan) {
       drag = {id:event.pointerId, x:event.clientX, y:event.clientY, pan,
         left:surface.scrollLeft, top:surface.scrollTop};
+    }
+
+    surface.addEventListener('pointerdown', event => {
+      if (event.button || event.target.closest('button')) return;
+      const touch = event.pointerType === 'touch';
+      if (touch && !event.isPrimary) {
+        if (!fingers.size) return;
+        suppressClick = true;
+        drag = null;
+        if (!modal || zoom.disabled || fingers.size !== 1) return reset();
+        fingers.set(event.pointerId, event);
+        lastLift = null;
+        const mid = pair(...fingers.values());
+        pinch = {distance:Math.max(1, mid.distance), scale, anchor:imagePoint(mid)};
+        return;
+      }
+      if (!touch && fingers.size) return;
+      reset();
+      suppressClick = false;
+      const pan = modal && scale > 1;
+      if (!touch && !pan) return;
+      if (touch) fingers.set(event.pointerId, event);
+      start(event, pan);
     });
+
     surface.addEventListener('pointermove', event => {
+      if (fingers.has(event.pointerId)) {
+        lastLift = null;
+        fingers.set(event.pointerId, event);
+        if (pinch) {
+          if (!frame) frame = requestAnimationFrame(updatePinch);
+          return;
+        }
+      }
       if (event.pointerId !== drag?.id || !drag.pan) return;
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
       if (Math.abs(dx) + Math.abs(dy) < 5) return;
-      surface.setPointerCapture(event.pointerId);
-      dialog.classList.add('is-dragging');
-      suppressClick = true;
+      if (!suppressClick) {
+        // Touch already has implicit capture on the hit image. Transferring
+        // it to its parent would cancel the pan via lostpointercapture.
+        if (event.pointerType !== 'touch') surface.setPointerCapture(event.pointerId);
+        dialog.classList.add('is-dragging');
+        suppressClick = true;
+      }
       surface.scrollTo(drag.left - dx, drag.top - dy);
     });
+
     surface.addEventListener('pointerup', event => {
+      if (pinch && fingers.has(event.pointerId)) {
+        if (frame) cancelAnimationFrame(frame);
+        frame = null;
+        fingers.delete(event.pointerId);
+        const remaining = fingers.values().next().value;
+        // Android may report the final positions only in the two up events.
+        // Keep the first until the other finger moves or lifts in the same gesture.
+        lastLift = {pinch, event};
+        applyPinch(pinch, pair(event, remaining), true);
+        pinch = null;
+        if (scale > 1) start(remaining, true);
+        return;
+      }
+      if (lastLift && fingers.has(event.pointerId)) {
+        if (event.timeStamp - lastLift.event.timeStamp < 100) {
+          applyPinch(lastLift.pinch, pair(lastLift.event, event), true);
+        }
+        return reset();
+      }
+      fingers.delete(event.pointerId);
       if (event.pointerId !== drag?.id) return;
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-      if (drag.pan) {
-        dialog.classList.remove('is-dragging');
-      } else if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-        suppressClick = true;
+      const pan = drag.pan;
+      reset();
+      if (Math.hypot(dx, dy) > 8) suppressClick = true;
+      if (pan) return;
+      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) {
         move(dx < 0 ? 1 : -1);
-      } else if (surface === viewport && dy > 80 && dy > Math.abs(dx) * 1.5) {
-        suppressClick = true;
+      } else if (modal && dy > 80 && dy > Math.abs(dx) * 1.5) {
         dialog.close();
       }
-      drag = null;
     });
-    surface.addEventListener('pointercancel', () => {
-      dialog.classList.remove('is-dragging');
-      drag = null;
-    });
+    function cancel(event) {
+      if (event.pointerId !== drag?.id && !fingers.has(event.pointerId)) return;
+      suppressClick = true;
+      reset();
+    }
+    surface.addEventListener('pointercancel', cancel);
+    surface.addEventListener('lostpointercapture', cancel);
     surface.addEventListener('click', event => {
-      if (suppressClick && event.detail) {
+      if (suppressClick && event.detail && !event.target.closest('button')) {
         event.preventDefault();
         event.stopPropagation();
       }
       suppressClick = false;
     }, true);
+    function interrupt() {
+      if (drag || fingers.size) suppressClick = true;
+      reset();
+    }
+    screen.orientation?.addEventListener('change', interrupt);
+    return interrupt;
   }
-  gestures(viewport, step);
+  const cancelGesture = gestures(viewport, step);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) cancelGesture();
+  });
 
   // The product stage owns its selection, even when a separate description album opens.
   for (const gallery of document.querySelectorAll('[data-module-gallery]')) {

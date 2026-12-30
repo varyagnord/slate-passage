@@ -178,7 +178,8 @@ html:has(.gallery-lightbox[open]) { overflow: hidden; }
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  touch-action: pinch-zoom;
+  /* Local gestures only inside the modal image. Keep the rest of the page zoomable. */
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -198,7 +199,7 @@ html:has(.gallery-lightbox[open]) { overflow: hidden; }
 [data-gallery-full-caption]:empty { display: none; }
 .gallery-status { position: absolute; text-align: center; color: #d3ddf2; }
 [data-gallery-retry] { min-height: 2.75rem; cursor: pointer; text-decoration: underline; text-underline-offset: .25em; }
-.gallery-lightbox.is-zoomed .gallery-viewport { overflow: auto; touch-action: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.gallery-lightbox.is-zoomed .gallery-viewport { overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .gallery-lightbox.is-zoomed [data-gallery-full] { max-width: none; max-height: none; height: auto; cursor: zoom-out; }
 .gallery-lightbox.is-zoomed .gallery-plus { display: none; }
 .gallery-lightbox .gallery-viewport:focus-visible { outline-offset: -3px; }
