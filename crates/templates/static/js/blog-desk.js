@@ -149,8 +149,14 @@
     try{
       const res=await fetch(url,{cache:'no-store'});
       if(!res.ok)throw Error();
-      const {job,phase,online}=await res.json();
-      const busy=phase==='queued'||phase==='running';
+      const {job,phase,online,attached}=await res.json();
+      const busy=phase==='queued'||phase==='running'||phase==='attaching';
+      const original=form.elements.initial_cover;
+      if(attached && original && cover.value===original.value && cover.value!==attached){
+        cover.value=original.value=attached;
+        cover.dispatchEvent(new Event('change'));
+      }
+      const selected=phase==='ready' && !!attached && cover.value===attached;
       button.disabled=busy;
       button.textContent=busy?'Готовим обложку…':phase==='ready'?'Создать другой вариант':'Создать обложку';
       state.textContent=({
@@ -158,17 +164,21 @@
         queued:'Задание в очереди. Можно закрыть страницу и вернуться позже.',
         running:'Готовим иллюстрацию. Текст можно продолжать редактировать.',
         failed:'Три попытки не удались. Проверьте Red и повторите.',
-        ready:'Обложка готова. Выберите её и сохраните черновик. Новый вариант заменит этот предпросмотр.'
+        attaching:'Прикрепляем обложку к черновику…',
+        ready:selected?'Обложка уже прикреплена. При необходимости можно создать другой вариант.':'Обложка готова. Выберите её и сохраните черновик. Новый вариант заменит этот предпросмотр.'
       })[phase];
       if(!online && (busy||phase==='empty'))state.textContent+=' Red пока не на связи.';
       image.hidden=apply.hidden=document.getElementById('edit-art').hidden=phase!=='ready';
-      if(phase==='ready')image.src='/admin/blog/illustrations/'+job;
-      if(busy)timer=setTimeout(check,12000);
+      if(selected)image.hidden=apply.hidden=true;
+      if(phase==='ready')image.dataset.job=job;
+      if(phase==='ready' && !selected)image.src='/admin/blog/illustrations/'+job;
+      if(busy)timer=setTimeout(check,phase==='attaching'?3000:12000);
     }catch{
       state.textContent='Не удалось проверить очередь. Повторим через минуту.';
       timer=setTimeout(check,60000);
     }finally{pending=false}
   }
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)check()});
   document.getElementById('edit-run').onclick=()=>submitArt(true);
   button.onclick=()=>submitArt(false);
   async function submitArt(edit){
@@ -178,7 +188,7 @@
     saving=button.disabled=apply.disabled=true;
     try{
       const res=await fetch(url,{method:'POST',body:new URLSearchParams(edit?{
-        prompt,source:image.src.split('/').pop(),quality:document.getElementById('edit-quality').value
+        prompt,source:image.dataset.job,quality:document.getElementById('edit-quality').value
       }:{prompt})});
       if(!res.ok && res.status!==409)throw Error();
       await res.json().catch(()=>null);

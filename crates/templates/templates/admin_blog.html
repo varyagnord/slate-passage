@@ -5,7 +5,7 @@
 <script defer src="{{ "/static/js/blog-desk.js"|asset }}"></script>
 <script defer src="{{ "/static/js/writing-editor.js"|asset }}"></script>
 <div class="desk" id="article"><form method="post" action="{% if post_id.is_empty() %}/admin/blog{% else %}/admin/blog/posts/{{ post_id }}{% endif %}" class="article-form" data-writing-editor data-blog-post="{{ post_id }}" data-blog-draft="{{ draft_id }}" data-slug="{{ post_slug }}" data-preview="/admin/blog/preview" {% if assistant_enabled %}data-assistant="/admin/blog/assist"{% endif %}>
-  {% if !draft_id.is_empty() %}<input type="hidden" name="draft_id" value="{{ draft_id }}">{% endif %}
+  {% if !draft_id.is_empty() %}<input type="hidden" name="draft_id" value="{{ draft_id }}"><input type="hidden" name="initial_cover" value="{{ cover }}">{% endif %}
 <div class="desk-heading">
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">{% if post_id.is_empty() %}Новая статья{% else %}Редактировать статью{% endif %}</h1>
 <div class="desk-actions">

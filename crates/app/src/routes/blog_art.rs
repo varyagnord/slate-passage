@@ -67,14 +67,19 @@ pub async fn status(
     Extension(a): Extension<AdminSession>,
     Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
-    let (job,phase,online): (Option<Uuid>,String,bool)=sqlx::query_as("SELECT b.job,CASE
- WHEN b.job IS NULL THEN 'empty' WHEN b.finished IS NOT NULL THEN 'ready'
+    let (job,phase,online,attached): (Option<Uuid>,String,bool,Option<String>)=sqlx::query_as("SELECT b.job,CASE
+ WHEN b.job IS NULL THEN 'empty'
+ WHEN l.art_state='pending' AND b.finished IS NOT NULL THEN 'attaching'
+ WHEN b.finished IS NOT NULL THEN 'ready'
  WHEN b.until_at>now() THEN 'running' WHEN b.attempts=3 THEN 'failed' ELSE 'queued' END,
- EXISTS(SELECT FROM blog_art_worker WHERE seen_at>now()-interval '16 minutes')
- FROM ai_blog_drafts d LEFT JOIN blog_art b ON b.draft=d.id WHERE d.id=$1 AND d.author_id=$2 AND d.status='ready'")
+ EXISTS(SELECT FROM blog_art_worker WHERE seen_at>now()-interval '16 minutes'),
+ CASE WHEN l.art_state='ready' AND l.art_base=d.cover_url THEN d.cover_url END
+ FROM ai_blog_drafts d LEFT JOIN blog_art b ON b.draft=d.id
+ LEFT JOIN editorial_letters l ON l.draft_id=d.id AND l.owner_id=d.author_id AND l.art_job=b.job AND l.status='done'
+ WHERE d.id=$1 AND d.author_id=$2 AND d.status='ready'")
  .bind(id).bind(a.user_id).fetch_optional(&s.db).await?.ok_or(AppError::NotFound)?;
     Ok(no_store(Json(
-        json!({"job":job,"phase":phase,"online":online}),
+        json!({"job":job,"phase":phase,"online":online,"attached":attached}),
     )))
 }
 pub async fn preview(

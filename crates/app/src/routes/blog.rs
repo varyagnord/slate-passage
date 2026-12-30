@@ -565,7 +565,8 @@ pub async fn save_draft(
     }
     let mut tx=state.db.begin().await?;
     let result = sqlx::query(
-        "UPDATE ai_blog_drafts SET content=$3,source_lang=$4,cover_url=coalesce($5,cover_url)
+        "UPDATE ai_blog_drafts SET content=$3,source_lang=$4,cover_url=CASE
+         WHEN $6::text IS NOT NULL AND $5=$6 THEN cover_url ELSE coalesce($5,cover_url) END
         WHERE id=$1 AND author_id=$2 AND status='ready'",
     )
     .bind(draft)
@@ -573,6 +574,7 @@ pub async fn save_draft(
     .bind(sqlx::types::Json(&content))
     .bind(form.source_lang)
     .bind(form.cover)
+    .bind(form.initial_cover)
     .execute(&mut *tx)
     .await?;
     if result.rows_affected() == 0 {
@@ -585,6 +587,7 @@ pub async fn save_draft(
 
 #[derive(Deserialize)]
 pub struct PublishBlogForm {
+    initial_cover: Option<String>,
     cover: Option<String>,
     #[serde(default)] evidence:String,
     draft_id: Option<Uuid>,
