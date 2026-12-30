@@ -1,4 +1,5 @@
 /* One workspace. Hierarchy comes from alignment, type and dividers. */
+.staff-main :where(button,summary,input,textarea,select,a[href],[tabindex],[contenteditable=true]){scroll-margin-block-start:calc(var(--staff-top) + 1rem)}
 .staff-main{--line:var(--border,#dfe4eb);--ink:var(--foreground,#162033);--accent:var(--primary,#234ed7)}
 .staff-main .staff-content {max-width:1480px;margin-inline:auto;min-width:0}
 .staff-main .staff-content :is(.surface,fieldset,.rounded-xl,.rounded-2xl){border-radius:6px;box-shadow:none}
@@ -304,7 +305,7 @@ details.staff-nav-group:not([open]) .staff-nav-caret{transform:rotate(-90deg)}
 .nr-earlier-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
 .nr-empty,.nr-empty-filter{padding:18px 16px;border:1px solid var(--line);border-radius:8px;font-size:14px;color:var(--muted);background:var(--surface-warm)}
 
-.desk-save-bar{position:sticky;bottom:0;background:var(--surface,var(--canvas,#fff));padding:12px 0 6px;margin-top:16px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:6px;z-index:2}
+.desk-save-bar{background:var(--surface,var(--canvas,#fff));padding:12px 0 6px;margin-top:16px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
 .desk-dirty-note{font-size:12px;font-weight:600;color:#b45309}
 
 @view-transition { navigation: auto; }

@@ -59,7 +59,7 @@ async function tabThrough(page, start, count) {
       const rect = el.getClientRects()[0];
       if (!rect || rect.width < 5 || rect.height < 5) return '';
       const top = document.elementFromPoint(rect.left+rect.width/2, rect.top+rect.height/2);
-      if (top && !el.contains(top) && top.closest('.site-header,.pe-save,.consent-bar,.home-chat-dock'))
+      if (top && !el.contains(top) && top.closest('.site-header,.pe-save,.desk-save-bar,.staff-topbar,.consent-bar,.home-chat-dock'))
         return el.tagName+' '+el.className+' behind '+top.tagName;
       return '';
     });
@@ -117,9 +117,11 @@ async function owner(browser, cookie) {
     assert(i > 0);
     return {name:pair.slice(0,i),value:pair.slice(i+1)};
   }));
-  for (const path of ['/admin','/admin/blog','/admin/storage','/admin/payments/subscriptions','/admin/announcements','/admin/modules','/admin/forum']) {
+  for (const path of ['/admin','/admin/blog','/admin/newsroom','/admin/storage','/admin/payments/subscriptions','/admin/announcements','/admin/modules','/admin/forum']) {
     await visit(path);
     await layout(page);
+    if (path === '/admin/newsroom')
+      await tabThrough(page,'.nr-settings-form input[name=daily]',12);
     if (path === '/admin/blog') {
       const trigger = page.locator('.staff-help-trigger').first();
       await page.keyboard.press('Tab');
