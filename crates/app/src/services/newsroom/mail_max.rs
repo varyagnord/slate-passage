@@ -222,10 +222,41 @@ fn controls(
             json!([[button("Создать заново", "art"), button("Отмена", "back")]]);
         return Ok(());
     }
-    let pending = status == "pending";
+    if status == "pending" {
+        // Keep the draft link but remove the ready-to-publish language while RED works.
+        let heading = if has_cover {
+            "Готовим новый вариант обложки"
+        } else {
+            "Создаём обложку"
+        };
+        let details = if has_cover && preview {
+            "Сейчас вы видите прежний вариант. Он останется в черновике, если правка не удастся."
+        } else {
+            "Текст уже можно проверить в черновике."
+        };
+        let next = match (preview, publish) {
+            (true, true) => {
+                "Когда обложка будет готова, здесь появятся изображение и кнопки правки и публикации."
+            }
+            (true, false) => {
+                "После обработки здесь появятся изображение и кнопки управления обложкой."
+            }
+            (false, true) => "После обработки здесь появится кнопка публикации.",
+            (false, false) => "Результат можно будет посмотреть в черновике.",
+        };
+        let text = body["text"].as_str().unwrap_or_default();
+        let context = text
+            .split("\n<b>Формат")
+            .next()
+            .unwrap_or_default()
+            .split_once('\n')
+            .map_or("", |(_, v)| v.trim());
+        body["text"] = json!(format!(
+            "🎨 <b>{heading}</b>\n{context}\n\n{details}\n\n{next}\n<i>Автопубликации нет.</i>"
+        ));
+        return Ok(());
+    }
     let caption = match status {
-        "pending" if !has_cover => "🎨 Готовим обложку. Она появится здесь.",
-        "pending" => "🎨 Готовим новый вариант. Пока оставили прежнюю обложку.",
         "failed" if !has_cover => "Не удалось создать обложку. Попробуйте ещё раз.",
         "failed" => "Не удалось обновить обложку. Оставили прежнюю.",
         "mail" => "Обложка из письма прикреплена.",
@@ -233,7 +264,7 @@ fn controls(
         "ready" => "Обложка создана и прикреплена.",
         _ => "",
     };
-    if !caption.is_empty() && (preview || !pending) {
+    if !caption.is_empty() {
         body["text"] = json!(format!(
             "{}\n\n{}",
             body["text"].as_str().unwrap_or_default(),
@@ -243,9 +274,6 @@ fn controls(
     let buttons = body["attachments"][0]["payload"]["buttons"]
         .as_array_mut()
         .ok_or_else(|| anyhow::anyhow!("keyboard"))?;
-    if pending {
-        return Ok(());
-    }
     if preview && status != "manual" {
         let mut row = vec![];
         if redraw {
@@ -671,4 +699,32 @@ fn cover_choices_follow_draft_state() {
         .unwrap();
         assert!(b.to_string().contains(needed) && !b.to_string().contains(absent));
     }
+}
+
+#[test]
+fn processing_explains_the_missing_actions_before_the_fold() {
+    let n = Uuid::now_v7();
+    let mut b = card(
+        &"https://miropencart.ru".parse().unwrap(),
+        n,
+        Some(n),
+        &json!({"subject":"Склад <МСК>"}),
+        "done",
+        "Редактор закончил работу",
+        "12:53",
+        true,
+    )
+    .unwrap();
+    controls(
+        &mut b, n, "pending", true, true, true, true, true, false, "",
+    )
+    .unwrap();
+    let caption = b["text"].as_str().unwrap();
+    assert!(caption.starts_with("🎨 <b>Готовим новый вариант обложки"));
+    assert!(
+        caption.contains("Склад &lt;МСК&gt;") && caption.contains("кнопки правки и публикации")
+    );
+    assert!(!caption.contains("Черновик готов") && !caption.contains("Проверьте текст"));
+    assert!(!b.to_string().contains("letter:"));
+    assert!(b.to_string().contains("Открыть черновик"));
 }
