@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
+import fcntl
 import hashlib
 import io
 import json
@@ -72,6 +73,20 @@ def space_budget(size, same_disk):
     return (2 << 30) + peak, work
 
 
+def reserve_stage(image, record=Path('/var/lib/miro-archived-images.json')):
+    # Called under the switch lock. A retry left by a previous interrupted
+    # cleanup must not remove this build between import and activation.
+    if not record.exists():
+        return
+    ids = json.loads(record.read_text())
+    require(isinstance(ids, list) and ids and all(isinstance(k, str) and
+            re.fullmatch('[a-f0-9]{64}', k) for k in ids), 'invalid archive record')
+    if image in ids[1:]:
+        tmp = record.with_suffix('.tmp')
+        tmp.write_text(json.dumps([ids[0], *(k for k in ids[1:] if k != image)]))
+        tmp.replace(record)
+
+
 def preflight(size, loading=False):
     store = Path('/var/lib/containers/storage')
     tmp = Path("/var/tmp")
@@ -130,10 +145,13 @@ def receive(folder, apply):
             dst.add(folder / h, h+'.tar')
             (folder / h).unlink()
     if apply:
-        require(info('podman', BASE)['id']==base['id'], 'server changed during transfer')
-        preflight(archive.stat().st_size, loading=True)
-        sp.run(['podman', 'load', '-i', archive], check=True)
-        require(info('podman', tag)['id'] == image, 'loaded image ID mismatch')
+        with open('/run/lock/miro-switch.lock', 'a') as switch:
+            fcntl.flock(switch, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            require(info('podman', BASE)['id']==base['id'], 'server changed during transfer')
+            preflight(archive.stat().st_size, loading=True)
+            reserve_stage(image)
+            sp.run(['podman', 'load', '-i', archive], check=True)
+            require(info('podman', tag)['id'] == image, 'loaded image ID mismatch')
     print('staged' if apply else 'verified', image, flush=True)
 
 

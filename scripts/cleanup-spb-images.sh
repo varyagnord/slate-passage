@@ -1,6 +1,7 @@
 #!/bin/bash
 # Run locally after release checks. Dry run by default. Scope is fixed.
 set -euo pipefail
+(( $# <= 1 )) || exit 2
 case "${1:-}" in ""|--apply) ;; *) exit 2;; esac
 live=$(ssh spb "podman image inspect -f '{{.Id}}' localhost/miropencart:spb")
 [[ $live =~ ^[a-f0-9]{64}$ ]]
@@ -14,7 +15,13 @@ for id in $ids; do
     continue
   fi
   if [[ ${1:-} == --apply ]]; then
-    docker tag "$id" "miropencart:archive-${id:7:16}"
+    tag="miropencart:archive-${id:7:16}"
+    if saved=$(docker image inspect -f '{{.Id}}' "$tag" 2>/dev/null); then
+      [[ $saved == "$id" ]] || { echo "Archive tag collision: $tag" >&2; exit 1; }
+    else
+      docker tag "$id" "$tag"
+    fi
+    [[ $(docker image inspect -f '{{.Id}}' "$tag") == "$id" ]]
   fi
   verified+=("${id#sha256:}")
 done
