@@ -1,0 +1,47 @@
+(miropencart_upstream) {
+	header Strict-Transport-Security "max-age=31536000"
+	@early_write {
+		header Early-Data 1
+		not method GET HEAD OPTIONS
+	}
+	error @early_write 425
+	# Public files issued by the site ownership validators for these two hosts.
+	@search_ownership {
+		method GET HEAD
+		path_regexp ^/(google[0-9a-f]{16}|__OWNERSHIP_NAME__|yandex_[0-9a-f]{16})[.]html$
+	}
+	handle @search_ownership {
+		root * /var/lib/caddy/miropencart-verification/{host}
+		file_server
+	}
+    import miro-sber-statement.caddy
+	import miropencart-recovery.caddy
+	import /var/lib/miro-cdt/__DICTIONARY__/static.caddy
+	reverse_proxy 127.0.0.1:18087 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Miro-Request-Id {http.request.uuid}
+        transport http {
+			dial_timeout 3s
+			compression off
+		}
+	}
+}
+
+miropencart.ru, docs.miropencart.ru {
+	import miropencart_upstream
+}
+
+www.miropencart.ru, xn--80ajijhifihgw.xn--p1ai, www.xn--80ajijhifihgw.xn--p1ai {
+	redir https://miropencart.ru{uri} permanent
+}
+
+mta-sts.miropencart.ru {
+	@policy path /.well-known/mta-sts.txt
+	header @policy Content-Type "text/plain; charset=utf-8"
+	respond @policy "version: STSv1
+mode: testing
+mx: mail.master83.ru
+max_age: 86400
+" 200
+	respond 404
+}

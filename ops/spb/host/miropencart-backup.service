@@ -1,0 +1,10 @@
+[Unit]
+Description=Backup the Мир OpenCart database, releases and configuration
+Requires=miropencart-db.service
+After=miropencart-db.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/miropencart-backup
+Nice=10
+IOSchedulingClass=idle

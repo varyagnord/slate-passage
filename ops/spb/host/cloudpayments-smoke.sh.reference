@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ $(id -u) == 0 ]]
+buyer_email=${1:-}
+[[ "$buyer_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || {
+    printf 'Передайте адрес подтверждённого покупателя.\n' >&2
+    exit 2
+}
+
+root=/etc/miropencart
+live="$root/cloudpayments-live.env"
+test="$root/cloudpayments-test.env"
+active="$root/app.env"
+for profile in "$live" "$test"; do
+    [[ -s "$profile" && $(stat -c '%u:%a' "$profile") == '0:600' ]] || {
+        printf 'Требуется защищённый файл профиля %s.\n' "$profile" >&2
+        exit 1
+    }
+done
+
+live_id=$(sed -n 's/^CLOUDPAYMENTS_PUBLIC_ID=//p' "$live")
+live_key=$(sed -n 's/^CLOUDPAYMENTS_API_SECRET=//p' "$live")
+test_id=$(sed -n 's/^CLOUDPAYMENTS_PUBLIC_ID=//p' "$test")
+test_key=$(sed -n 's/^CLOUDPAYMENTS_API_SECRET=//p' "$test")
+for public_id in "$live_id" "$test_id"; do
+    [[ "$public_id" =~ ^pk_[A-Za-z0-9_-]+$ && "$public_id" != *replace_me* ]]
+done
+for api_key in "$live_key" "$test_key"; do
+    [[ "$api_key" =~ ^[A-Za-z0-9_-]{20,128}$ && "$api_key" != *replace_me* ]]
+done
+
+backup=$(mktemp "$root/app.env.before-cloud-smoke.XXXXXX")
+install -m 0600 "$active" "$backup"
+updated=$(mktemp "$root/.app.env.cloud-smoke.XXXXXX")
+trap 'rm -f "$updated"' EXIT
+sed -E '/^CLOUDPAYMENTS_(MODE|PUBLIC_ID|API_SECRET|FISCAL_MODE|LIVE_SCOPE|SMOKE_BUYER|SMOKE_MODULE|SMOKE_EMAIL|TEST_BUYER|RETIRED_TEST_PUBLIC_ID|RETIRED_TEST_API_SECRET|COMPANY_CARD)=/d' "$active" > "$updated"
+{
+    printf '\nCLOUDPAYMENTS_MODE=live\nCLOUDPAYMENTS_FISCAL_MODE=cloud_checks\n'
+    printf 'CLOUDPAYMENTS_LIVE_SCOPE=smoke\nCLOUDPAYMENTS_COMPANY_CARD=0\n'
+    printf 'CLOUDPAYMENTS_PUBLIC_ID=%s\nCLOUDPAYMENTS_API_SECRET=%s\n' "$live_id" "$live_key"
+    printf 'CLOUDPAYMENTS_RETIRED_TEST_PUBLIC_ID=%s\nCLOUDPAYMENTS_RETIRED_TEST_API_SECRET=%s\n' "$test_id" "$test_key"
+    printf 'CLOUDPAYMENTS_SMOKE_EMAIL=%s\nCLOUDPAYMENTS_SMOKE_MODULE=store-contact-schema\n' "$buyer_email"
+} >> "$updated"
+mv "$updated" "$active"
+if ! systemctl restart miropencart || ! curl -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 3 http://127.0.0.1:18087/readyz; then
+    install -m 0600 "$backup" "$active"
+    systemctl restart miropencart
+    exit 1
+fi
+printf 'Закрытый заказ подготовлен. Публичный приём карт выключен.\n'

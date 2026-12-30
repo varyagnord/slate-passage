@@ -1,0 +1,23 @@
+[Unit]
+Description=Мир OpenCart — журнал ошибок и оповещения
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/miropencart:spb
+Pull=never
+ContainerName=miropencart-monitor
+Network=host
+Exec=http-monitor
+EnvironmentFile=/etc/miropencart/monitor.env
+Environment=MONITOR_DIR=/app/monitor MONITOR_EDGE_DIR=/var/log/miro-monitor
+Volume=/var/lib/miropencart/monitor:/app/monitor:z
+Volume=/var/log/miro-monitor:/var/log/miro-monitor:ro
+PodmanArgs=--memory=128m --memory-swap=128m --cap-drop=ALL --security-opt=no-new-privileges
+
+[Service]
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

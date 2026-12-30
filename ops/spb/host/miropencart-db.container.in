@@ -1,0 +1,23 @@
+[Unit]
+Description=PostgreSQL for Мир OpenCart
+
+[Container]
+Image=docker.io/pgvector/pgvector:0.8.7-pg19-bookworm
+Pull=never
+ContainerName=miropencart-db
+Network=miropencart.network
+IP=__SUBNET_PREFIX__.2
+EnvironmentFile=/etc/miropencart/db.env
+Volume=/var/lib/miropencart/postgres:/var/lib/postgresql:Z,U
+HealthCmd=pg_isready -U miropencart -d miropencart
+HealthInterval=5s
+HealthRetries=12
+PodmanArgs=--memory=768m --memory-swap=768m
+Exec=-c shared_buffers=128MB -c max_connections=32 -c work_mem=2MB -c maintenance_work_mem=32MB -c wal_level=replica -c max_wal_size=512MB -c io_method=worker -c io_min_workers=1 -c io_max_workers=2
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

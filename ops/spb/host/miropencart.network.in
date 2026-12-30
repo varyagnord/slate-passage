@@ -1,0 +1,4 @@
+[Network]
+NetworkName=miropencart
+Subnet=__SUBNET_PREFIX__.0/24
+DisableDNS=true

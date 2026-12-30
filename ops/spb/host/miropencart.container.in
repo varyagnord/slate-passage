@@ -1,0 +1,32 @@
+[Unit]
+Description=Мир OpenCart marketplace
+Requires=miropencart-db.service
+After=miropencart-db.service
+
+[Container]
+Image=localhost/miropencart:spb
+Pull=never
+ContainerName=miropencart
+Network=miropencart.network
+IP=__SUBNET_PREFIX__.4
+DNS=77.88.8.8
+DNS=77.88.8.1
+PublishPort=127.0.0.1:18087:8080
+EnvironmentFile=/etc/miropencart/app.env
+Environment=MONITOR_DIR=/app/monitor MONITOR_TRUST_PROXY_ID=1
+Volume=/var/lib/miropencart/monitor:/app/monitor:z
+Volume=/var/lib/miropencart/storage:/app/storage:Z
+Volume=/var/lib/miropencart/releases:/app/releases:Z
+HealthCmd=curl -fsS --max-time 3 http://127.0.0.1:8080/readyz
+HealthInterval=15s
+HealthStartPeriod=30s
+HealthRetries=3
+PodmanArgs=--memory=768m --memory-swap=768m
+
+[Service]
+ExecStartPre=/bin/sh -c 'for attempt in $(seq 1 40); do podman healthcheck run miropencart-db >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1'
+Restart=on-failure
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target
