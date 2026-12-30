@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} {{ "— Биржа Мир OpenCart"|tr }}{% endblock %}
-{% block head_scripts %}<script defer src="{{ "/static/js/exchange-live.js"|asset }}"></script>{% endblock %}
+{% block head_scripts %}{% if !pages.is_empty() %}<link rel="stylesheet" href="{{ "/static/css/image-gallery.css"|asset }}">{% endif %}<script defer src="{{ "/static/js/exchange-live.js"|asset }}"></script>{% endblock %}
 {% block content %}
 {% include "exchange_strings.html" %}
 <div class="mx-auto max-w-5xl space-y-6" data-exchange-task-slug="{{ slug }}" {% if is_private_nda %}data-private-task{% endif %}>
@@ -23,7 +23,7 @@
         <summary class="cursor-pointer py-4 font-semibold">{{ "Техническое задание"|tr }}</summary>
         <div class="whitespace-pre-wrap break-words pb-5 leading-relaxed [overflow-wrap:anywhere]">{{ brief }}</div>
         {% if !pages.is_empty() %}
-        <div class="grid gap-4 pb-5 sm:grid-cols-2">
+        <div data-gallery-content class="grid gap-4 pb-5 sm:grid-cols-2">
         {% for n in pages %}
           <a class="block rounded-xl border border-(--border) p-3 text-sm font-semibold text-blue-700" href="/exchange/tasks/{{ slug }}/preview/{{ n }}" target="_blank" rel="noopener noreferrer">
             <img class="w-full rounded-lg object-contain max-h-80 mb-3" loading="lazy" src="/exchange/tasks/{{ slug }}/preview/{{ n }}" alt="{{ "Иллюстрация к заданию, страница"|tr }} {{ n }}">
@@ -82,4 +82,5 @@
     {% endif %}
   </div>
 </div>
+{% if !pages.is_empty() %}{% include "image_gallery.html" %}{% endif %}
 {% endblock %}

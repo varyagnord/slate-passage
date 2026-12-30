@@ -3,6 +3,7 @@
 {% block seo %}<meta name="description" content="{{ t.snippet }}">{% if !page.noindex %}<script type="application/ld+json">{{ t.qa_json|safe }}</script>{% endif %}{% endblock %}
 {% block title %}{{ t.title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, t.title, "Форум"|tr, "/forum", t.category_name, "/forum/{}"|format(t.category)) }}{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="{{ "/static/css/image-gallery.css"|asset }}">{% endblock %}
 {% block content %}
 <div class="forum-wrap forum-thread" data-forum-topic-id="{{ t.id }}"
      data-typing="{{ "печатает ответ…"|tr }}" data-member="{{ "Участник"|tr }}"
@@ -66,7 +67,7 @@
     </div>
     {% endif %}
 
-    <div class="prose forum-body" id="topic-body" data-post-body data-post-author="{{ t.author }}" hx-ignore>{{ t.html|safe }}</div>
+    <div class="prose forum-body" id="topic-body" data-gallery-content data-post-body data-post-author="{{ t.author }}" hx-ignore>{{ t.html|safe }}</div>
 
     <div id="forum-solution-banner">
       {% if !t.solution.is_empty() %}
@@ -116,5 +117,6 @@
   {% endif %}
 </div>
 {% include "forum_scripts.html" %}
-<script defer src="{{ "/static/js/docs-lightbox.js"|asset }}"></script>
+{% include "image_gallery.html" %}
+
 {% endblock %}

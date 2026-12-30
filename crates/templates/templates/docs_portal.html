@@ -12,8 +12,9 @@
 {% endif %}
 {% endblock %}
 
+{% block head_scripts %}<link rel="stylesheet" href="{{ "/static/css/image-gallery.css"|asset }}">{% endblock %}
 {% block content %}
-<div id="doc-page-shell" class="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(10rem,1fr)_minmax(0,3fr)_minmax(9rem,1fr)]" data-doc-page data-active-title="{{ active_title }}">
+<div id="doc-page-shell" hx-history-elt class="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(10rem,1fr)_minmax(0,3fr)_minmax(9rem,1fr)]" data-doc-page data-active-title="{{ active_title }}">
   <aside class="min-w-0 space-y-2">
     <div class="text-xs font-semibold text-(--muted)">{{ "Документация · v"|tr }}{{ module_version }}</div>
     <div class="text-base font-bold text-(--ink) pb-3 border-b border-(--border)">{{ module_title }}</div>
@@ -39,7 +40,7 @@
 
   <article class="min-w-0 rounded-xl border border-(--border) bg-white p-4 sm:p-8">
     <h1 class="text-2xl font-bold text-(--ink)">{{ active_title }}</h1><button type="button" class="fav-later" data-bookmark>＋ {{ "Сохранить"|tr }}</button> <button type="button" class="fav-later" data-share="">↗ {{ "Поделиться"|tr }}</button>
-    <div class="docs-copy prose mt-6 text-(--ink-secondary) leading-relaxed" data-doc-content hx-ignore>
+    <div class="docs-copy prose mt-6 text-(--ink-secondary) leading-relaxed" data-doc-content data-gallery-content hx-ignore>
       {{ active_html|safe }}
     </div>
     {% if docs_ai %}{% include "docs_help.html" %}{% endif %}
@@ -64,5 +65,6 @@
   </aside>
 </div>
 <script defer src="{{ "/static/js/locale-live.js"|asset }}"></script>
-<script defer src="{{ "/static/js/docs-lightbox.js"|asset }}"></script><script data-doc-grammar="{{ "/static/js/forum-highlight.min.js"|asset }}" src="{{ "/static/js/docs-page.js"|asset }}" defer></script>
+{% include "image_gallery.html" %}
+<script data-doc-grammar="{{ "/static/js/forum-highlight.min.js"|asset }}" src="{{ "/static/js/docs-page.js"|asset }}" defer></script>
 {% endblock %}

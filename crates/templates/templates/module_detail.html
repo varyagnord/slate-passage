@@ -5,7 +5,7 @@
 {% block social %}{{ preview::card(page, search_title, summary, social_image, "website") }}{% endblock %}
 {% block title %}{{ search_title }} {{ "— Мир OpenCart"|tr }}{% endblock %}
 {% block head_preload %}{% if let Some(first) = images.first() %}<link rel="preload" as="image" href="{{ first.stage }}"{% if !first.stage_srcset.is_empty() %} imagesrcset="{{ first.stage_srcset }}" imagesizes="(min-width: 1280px) 808px, (min-width: 1024px) 65vw, calc(100vw - 2rem)"{% endif %} fetchpriority="high" />{% else if let Some(video) = gallery_videos.first() %}{% if !video.thumbnail.is_empty() %}<link rel="preload" as="image" href="{{ video.thumbnail }}" fetchpriority="high" referrerpolicy="no-referrer" />{% endif %}{% endif %}{% endblock %}
-{% block head_scripts %}{% if !images.is_empty() || !gallery_videos.is_empty() %}<link rel="stylesheet" href="{{ "/static/css/module-gallery.css"|asset }}">{% endif %}{% endblock %}
+{% block head_scripts %}{% if !images.is_empty() || !gallery_videos.is_empty() || description_html.contains("<img") || changelog_html.contains("<img") %}<link rel="stylesheet" href="{{ "/static/css/image-gallery.css"|asset }}">{% endif %}{% endblock %}
 {% block breadcrumbs %}{{ crumbs::trail(marketplace, title, "Каталог"|tr, "/catalog", category, primary_category_url) }}{% endblock %}
 
 {% block content %}
@@ -224,7 +224,7 @@
         </ul>
       </nav>
       {% endif %}
-      <div hx-ignore>{{ description_html|safe }}</div>
+      <div data-gallery-content hx-ignore>{{ description_html|safe }}</div>
       {% if !faq.is_empty() %}
       <section id="product-questions" class="mt-6 border-t border-(--border) pt-3">
         <h2>{{ "Вопросы и ответы"|tr }}</h2>
@@ -320,7 +320,7 @@
     {% if !changelog_html.is_empty() && "history"|module_section %}
     <section id="section-history" data-pane="history"{% if default_pane == "history" %} data-default-pane{% endif %} class="prose mt-4 rounded-xl border border-(--border) bg-white p-5 leading-relaxed text-(--ink-secondary) sm:p-6">
       <h2>{{ "История версий"|tr }}</h2>
-      <div hx-ignore>{{ changelog_html|safe }}</div>
+      <div data-gallery-content hx-ignore>{{ changelog_html|safe }}</div>
     </section>
     {% endif %}
 
@@ -351,4 +351,5 @@
     {% endif %}
   </div>
 </div>
+{% if !images.is_empty() || !gallery_videos.is_empty() || description_html.contains("<img") || changelog_html.contains("<img") %}{% include "image_gallery.html" %}{% endif %}
 {% endblock %}

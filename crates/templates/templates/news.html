@@ -5,6 +5,7 @@
 {% block social %}{% if article %}{% for item in items %}{{ preview::card(page, item.title, item.excerpt, "", "article") }}{% endfor %}{% else %}{{ preview::card(page, "Новости сайта"|tr, "Изменения маркетплейса"|tr, "", "website") }}{% endif %}{% endblock %}
 {% block title %}{% if article %}{% for item in items %}{{ item.title }}{% endfor %}{% else %}{{ "Новости сайта"|tr }}{% endif %} {{ "— Мир OpenCart"|tr }}{% endblock %}
 {% block breadcrumbs %}{% if article %}{% for item in items %}{{ crumbs::trail(marketplace, item.title, "Новости сайта"|tr, "/news") }}{% endfor %}{% else %}{{ crumbs::trail(marketplace, "Новости сайта"|tr) }}{% endif %}{% endblock %}
+{% block head_scripts %}{% if article %}<link rel="stylesheet" href="{{ "/static/css/image-gallery.css"|asset }}">{% endif %}{% endblock %}
 {% block content %}
 <section class="mx-auto max-w-4xl space-y-5">
   {% if article %}
@@ -36,11 +37,14 @@
   </section>
   {% endif %}
   {% for item in items %}
-  <article class="surface{% if article %} news-story{% endif %}">
+  <article{% if article %} data-gallery-content{% endif %} class="surface{% if article %} news-story{% endif %}">
     <p class="mb-2 text-sm text-slate-600">{{ item.date }}</p>
     {% if article %}
     <h1 class="text-3xl font-bold">{{ item.title }}</h1><button type="button" class="fav-later" data-bookmark>＋ {{ "Сохранить"|tr }}</button> <button type="button" class="fav-later" data-share="">↗ {{ "Поделиться"|tr }}</button>
     <p class="mt-4 text-lg">{{ item.excerpt }}</p>
+    {% if (item.cover_url.starts_with("/media/images/") || item.cover_url.starts_with("/static/")) && item.cover_url.ends_with(".avif") && !item.content_html.contains(item.cover_url.as_str()) %}
+    <img src="{{ item.cover_url }}" alt="{{ item.title }}" class="w-full aspect-video rounded-2xl object-contain mt-6" width="1280" height="720" fetchpriority="high">
+    {% endif %}
     <div class="prose-content mt-6" hx-ignore>{{ item.content_html|safe }}</div>
     {% else %}
     <h2 class="text-xl font-bold"><a class="text-blue-800 hover:underline" href="{{ ""|locale_prefix }}/news/{{ item.slug }}" hx-preload="mousedown">{{ item.title }}</a></h2>
@@ -51,4 +55,5 @@
   <p class="surface text-slate-600">{{ "Здесь будут появляться новости о работе сайта и новых возможностях."|tr }}</p>
   {% endfor %}
 </section>
+{% if article %}{% include "image_gallery.html" %}{% endif %}
 {% endblock %}

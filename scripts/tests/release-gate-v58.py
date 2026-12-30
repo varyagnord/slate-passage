@@ -1,63 +1,51 @@
 #!/usr/bin/env python3
-"""Release gate v58: Native <dialog> Documentation Image Lightbox & Zoom."""
+"""The v58 reader and the storefront must use a single native gallery."""
 from pathlib import Path
-import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+templates = ROOT / "crates/templates/templates"
+assets = ROOT / "crates/templates/static"
+js = (assets / "js/image-gallery.js").read_text()
+css = (assets / "css/image-gallery.css").read_text()
+viewer = (templates / "image_gallery.html").read_text()
 errors = []
 
-def check(cond, msg):
-    if not cond:
-        errors.append(msg)
 
-js_path = ROOT / "crates/templates/static/js/docs-lightbox.js"
-css_path = ROOT / "crates/templates/static/css/app.css"
-docs_page_js = ROOT / "crates/templates/static/js/docs-page.js"
-docs_tpl = ROOT / "crates/templates/templates/docs_portal.html"
-blog_tpl = ROOT / "crates/templates/templates/blog_article.html"
-forum_tpl = ROOT / "crates/templates/templates/forum_topic.html"
-doc_file = ROOT / "docs/agents/38-docs-image-lightbox-v58.md"
-agents_file = ROOT / "AGENTS.md"
+def check(ok, error):
+    if not ok:
+        errors.append(error)
 
-for p in [js_path, css_path, docs_page_js, docs_tpl, blog_tpl, forum_tpl, doc_file, agents_file]:
-    check(p.exists(), f"Missing required file: {p.relative_to(ROOT)}")
 
-if not errors:
-    js = js_path.read_text(encoding="utf-8")
-    css = css_path.read_text(encoding="utf-8")
-    dp = docs_page_js.read_text(encoding="utf-8")
-
-    # Core JS best practices & security
-    check("showModal()" in js, "docs-lightbox.js must use native <dialog>.showModal()")
-    check("data-no-zoom" in js, "docs-lightbox.js must honor data-no-zoom exclusions")
-    check("MIN_DIMENSION = 120" in js, "docs-lightbox.js must exclude icons < 120px")
-    check("SAFE_RASTER_DATA_RE" in js and "isSafeUrl" in js, "docs-lightbox.js must validate safe URL schemes")
-    check("ctrlKey" in js and "metaKey" in js, "docs-lightbox.js must bypass Ctrl/Cmd clicks")
-    check("ArrowRight" in js and "ArrowLeft" in js, "docs-lightbox.js must support ArrowLeft/ArrowRight gallery navigation")
-    check("htmx:after:swap" in js, "docs-lightbox.js must survive HTMX 4 swaps")
-    check("onclick=" not in js, "docs-lightbox.js must not inject inline onclick handlers (strict CSP)")
-    check("target = '_blank'" in js or 'target="_blank"' in js or "openOrig.target = '_blank'" in js, "docs-lightbox.js must provide Open Original link")
-    check("noopener noreferrer" in js, "Open Original link must set rel=noopener noreferrer")
-
-    # CSS best practices
-    check("dialog.doc-lightbox::backdrop" in css, "app.css must style dialog.doc-lightbox::backdrop")
-    check("@starting-style" in css, "app.css must use @starting-style animation for dialog.doc-lightbox")
-    check("prefers-reduced-motion: no-preference" in css, "app.css must respect prefers-reduced-motion")
-    check("cursor: zoom-in" in css, "app.css must apply cursor: zoom-in on zoomable doc images")
-    check("min-height: 2.75rem" in css and "min-width: 2.75rem" in css, "app.css lightbox buttons must meet 44x44px touch target minimum")
-
-    # Wiring
-    check("__miroDocLightbox?.enhance" in dp, "docs-page.js must call window.__miroDocLightbox?.enhance")
-    for tpl in [docs_tpl, blog_tpl, forum_tpl]:
-        txt = tpl.read_text(encoding="utf-8")
-        check("docs-lightbox.js" in txt, f"{tpl.name} must load docs-lightbox.js")
-
-    check("38-docs-image-lightbox-v58.md" in agents_file.read_text(encoding="utf-8"), "AGENTS.md must reference 38-docs-image-lightbox-v58.md")
-
+for token in (
+    "showModal()", "data-no-zoom", "MIN_DIMENSION = 120", "imageURL(", "url.protocol",
+    "ctrlKey", "metaKey", "ArrowRight", "ArrowLeft", "htmx:after:swap",
+    "htmx:history:restore", "miro:frames", "preventScroll", "pointercancel",
+):
+    check(token in js, f"Missing gallery behavior: {token}")
+for token in ("innerHTML", "onclick=", "insertAdjacentHTML", "eval("):
+    check(token not in js, f"Unsafe gallery operation: {token}")
+for token in ('<dialog ', 'target="_blank"', 'rel="noopener noreferrer"', 'data-gallery-retry',
+              'aria-live="polite"', 'data-gallery-close', 'image-gallery.js'):
+    check(token in viewer, f"Missing shared dialog feature: {token}")
+for token in (".gallery-lightbox::backdrop", "prefers-reduced-motion: no-preference",
+              "cursor: zoom-in", "width: 2.75rem", "height: 2.75rem"):
+    check(token in css, f"Missing gallery style: {token}")
+for name in ("docs_portal", "blog_article", "forum_topic", "module_detail", "news",
+             "exchange_task", "legal_page", "home"):
+    html = (templates / f"{name}.html").read_text()
+    check(html.count('include "image_gallery.html"') == 1, f"{name}: include one shared dialog")
+    check("image-gallery.css" in html and "docs-lightbox.js" not in html, f"{name}: shared assets")
+    if name != "home":
+        check("data-gallery-content" in html, f"{name}: mark reading area")
+    else:
+        check('<template id="chat-gallery">' in html, "Chat must load gallery on demand")
+check('id="doc-page-shell" hx-history-elt' in (templates / "docs_portal.html").read_text(),
+      "HTMX history must restore the chapter without replacing the viewer")
+check("data-gallery-content" in (templates / "forum_discussion.html").read_text(),
+      "Forum replies must be separate albums")
+check('galleryContent' in (assets / "js/community-chat.js").read_text(), "Missing chat attachments")
+check("38-docs-image-lightbox-v58.md" in (ROOT / "AGENTS.md").read_text(), "Missing gallery guide")
+check((ROOT / "docs/agents/38-docs-image-lightbox-v58.md").is_file(), "Missing gallery guide file")
 if errors:
-    print("FAIL release-gate-v58:")
-    for e in errors:
-        print(" -", e)
-    sys.exit(1)
-
-print("PASS release-gate-v58 (native <dialog> lightbox, zoom/pan, HTMX 4 delegation, strict CSP, a11y)")
+    raise SystemExit("\n".join(errors))
+print("PASS v58: shared viewer, scoped albums, direct links, CSP, HTMX and keyboard controls")

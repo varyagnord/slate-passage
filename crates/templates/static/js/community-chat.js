@@ -442,6 +442,13 @@
     row.append(meta, body);
     if (message.attachment?.startsWith('/media/images/')) {
       const link = document.createElement('a');
+      // Keep gallery assets off the homepage until an attachment actually appears.
+      const template = document.getElementById('chat-gallery');
+      if (template) {
+        document.body.append(document.importNode(template.content, true));
+        template.remove();
+      }
+      link.dataset.galleryContent = '';
       link.href = message.attachment;
       const image = document.createElement('img');
       image.src = message.attachment;
@@ -450,21 +457,6 @@
       image.className = 'max-h-40 rounded';
       link.append(image);
       row.append(link);
-      const preview = async () => {
-        if (link.dataset.checked) return;
-        link.dataset.checked = '1';
-        try {
-          const response = await fetch('/api/v1/catalog/suggestions?q='+encodeURIComponent(product[2].replaceAll('-', ' ')), {signal:AbortSignal.timeout(3500)});
-          if (!response.ok) return;
-          const item = (await response.json()).find(x => x.slug === product[2]);
-          if (item && link.isConnected) {
-            link.textContent = '▣ ' + item.title + ' ↗';
-            link.title = item.summary || '';
-          }
-        } catch { delete link.dataset.checked; }
-      };
-      link.addEventListener('pointerenter',preview);
-      link.addEventListener('focus',preview);
     }
     decorate(row,message,body,batch);
     return row;
@@ -474,7 +466,7 @@
     const unchanged = displayed?.messages.length === next.messages.length
       && next.messages.every((message, index) => {
         const previous = displayed.messages[index];
-        return message.id === previous.id && message.body === previous.body
+        return message.id === previous.id && message.attachment === previous.attachment && message.body === previous.body
           && JSON.stringify(message.reactions) === JSON.stringify(previous.reactions) && message.author === previous.author && message.translated === previous.translated;
       });
     const viewportTop = viewport.getBoundingClientRect().top;
