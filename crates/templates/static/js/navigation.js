@@ -512,7 +512,22 @@ whenActivated(() => {
 
       const bar = document.querySelector('[data-consent-bar]');
       if (!choice && bar) {
-        const revealBar = () => requestAnimationFrame(() => { bar.hidden = false; });
+        // WebKit can leave the keyboard focus under a fixed bar despite scroll-padding.
+        const keepFocusVisible = () => {
+          const field = document.activeElement;
+          if (!field?.matches('main :focus-visible, footer :focus-visible') ||
+              field.closest('dialog, [popover]') || bar.hidden || !matchMedia('(min-width:901px)').matches) return;
+          const rect = field.getBoundingClientRect(), panel = bar.getBoundingClientRect();
+          if (rect.left < panel.right && rect.right > panel.left &&
+              rect.bottom > panel.top && rect.top < panel.bottom) {
+            window.scrollBy({top:rect.bottom - panel.top + 12, behavior:'instant'});
+          }
+        };
+        document.addEventListener('focusin', keepFocusVisible);
+        const revealBar = () => requestAnimationFrame(() => {
+          bar.hidden = false;
+          keepFocusVisible();
+        });
         if (document.readyState === 'complete') setTimeout(revealBar, 350);
         else window.addEventListener('load', () => setTimeout(revealBar, 350), {once: true});
 
@@ -540,7 +555,10 @@ whenActivated(() => {
               body: params.toString(),
             });
             if (!res.ok) bar.hidden = false;
-            else if (value !== 'no') { trackArticle(); scheduleAnalytics(true); }
+            else {
+              document.removeEventListener('focusin', keepFocusVisible);
+              if (value !== 'no') { trackArticle(); scheduleAnalytics(true); }
+            }
           } catch {
             // Keep the choice available for a retry.
             bar.hidden = false;
