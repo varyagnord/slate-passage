@@ -21,6 +21,8 @@ async function galleryTest(browser, engine, width, height) {
     const url = await link.evaluate(a => a.href);
     assert.equal(await el('original').getAttribute('href'), url);
     assert.equal(await el('full').evaluate(i => i.currentSrc), url);
+    assert.equal(await el('open').evaluate(a => a.href), url);
+    assert.equal(await el('caption').textContent(), await link.getAttribute('data-caption'));
     assert.equal(await el('full-caption').textContent(), await link.getAttribute('data-caption'));
     assert.equal(await el('full').getAttribute('alt'), await link.getAttribute('data-caption'));
     assert.equal(await link.getAttribute('aria-current'), 'true');

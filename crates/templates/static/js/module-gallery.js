@@ -38,8 +38,6 @@ for (const gallery of document.querySelectorAll('[data-module-gallery]')) {
     } else stage.removeAttribute('srcset');
     if (stage.getAttribute('src') !== frame.dataset.preview) stage.src = frame.dataset.preview;
     stage.alt = frame.dataset.caption;
-    caption.textContent = stage.alt;
-    open.href = frame.href;
     reveal(frame);
   }
 
@@ -114,7 +112,13 @@ for (const gallery of document.querySelectorAll('[data-module-gallery]')) {
     }
     current = index;
     const frame = frames[current];
-    frame?.setAttribute('aria-current', 'true');
+    if (frame) {
+      frame.setAttribute('aria-current', 'true');
+      // Escape restores focus before the asynchronous close event. Keep the link
+      // and its accessible name current, but defer the hidden preview download.
+      open.href = frame.href;
+      if (caption.textContent !== frame.dataset.caption) caption.textContent = frame.dataset.caption;
+    }
     if (!dialog.open) {
       preview();
       if (focus) frame?.focus({preventScroll: true});
@@ -129,10 +133,10 @@ for (const gallery of document.querySelectorAll('[data-module-gallery]')) {
       reveal(thumb);
     }
     find('number').textContent = current + 1;
-    full.alt = frame ? frame.dataset.caption : stage.alt;
+    full.alt = caption.textContent;
     find('full-caption').textContent = full.alt;
     find('full-caption').scrollTop = 0;
-    showImage(frame ? frame.href : open.href);
+    showImage(open.href);
   }
 
   function step(direction) {
