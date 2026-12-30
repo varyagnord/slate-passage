@@ -156,29 +156,32 @@ async fn decorate(
     token: &str,
     body: &mut Value,
 ) -> Result<()> {
-    let Some((nonce,status,path,cached,preview,redraw,publish,previous,reverted,deadline))=sqlx::query_as::<_,(Uuid,String,String,Option<Vec<u8>>,bool,bool,bool,bool,bool,String)>(
+    let Some((nonce,status,path,cached,preview,redraw,publish,previous,reverted,deadline,published))=sqlx::query_as::<_,(Uuid,String,String,Option<Vec<u8>>,bool,bool,bool,bool,bool,String,bool)>(
         "SELECT l.art_nonce,l.art_state,d.cover_url,l.max_photo,
           coalesce(m.settings->>'max_cover','true')='true',
           coalesce(m.settings->>'max_result','true')='true' AND coalesce(m.settings->>'covers','true')='true' AND coalesce((SELECT config->>'covers' FROM newsroom),'true')='true',
           coalesce(m.settings->>'max_publish','false')='true',l.art_previous<>'',l.art_reverted,
-          coalesce(to_char(l.art_until AT TIME ZONE 'Europe/Moscow','HH24:MI'),'')
+          coalesce(to_char(l.art_until AT TIME ZONE 'Europe/Moscow','HH24:MI'),''),l.released_news IS NOT NULL
          FROM editorial_letters l JOIN editorial_mailbox m ON m.owner_id=l.owner_id
          JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
-         WHERE l.id=$1 AND d.status='ready' AND l.status='done' AND l.art_base=d.cover_url
-         AND NOT EXISTS(SELECT FROM site_news n WHERE n.slug='news-'||replace(l.id::text,'-',''))")
+         WHERE l.id=$1 AND l.status='done' AND l.art_base=d.cover_url AND l.copy_revision IS NULL
+         AND ((d.status='ready' AND l.released_news IS NULL AND NOT EXISTS(SELECT FROM site_news n WHERE n.slug='news-'||replace(l.id::text,'-','')))
+           OR (d.status='published' AND EXISTS(SELECT FROM site_news n WHERE n.id=l.released_news AND n.cover_url=d.cover_url AND n.published_at<=now())))")
         .bind(id).fetch_optional(&state.db).await? else{return Ok(())};
-    controls(
-        body,
-        nonce,
-        &status,
-        !path.is_empty(),
-        preview,
-        redraw,
-        publish,
-        previous,
-        reverted,
-        &deadline,
-    )?;
+    if !published {
+        controls(
+            body,
+            nonce,
+            &status,
+            !path.is_empty(),
+            preview,
+            redraw,
+            publish,
+            previous,
+            reverted,
+            &deadline,
+        )?;
+    }
     if preview && !path.is_empty() && status != "manual" {
         let photo = if let Some(cached) = cached {
             ai_provider::unseal(&cached)?
@@ -303,10 +306,25 @@ fn controls(
     Ok(())
 }
 
+fn receipt(origin: &url::Url, slug: &str, v: &Value, show: bool) -> Result<Value> {
+    let mut text = String::from("<b>✅ Новость опубликована на сайте</b>");
+    if show && let Some(s) = v["subject"].as_str() {
+        text += &format!("\n{}", html(s))
+    }
+    let link = InlineButton::Link {
+        text: "Читать новость".into(),
+        url: origin.join(&format!("/news/{slug}"))?.to_string(),
+    };
+    Ok(
+        json!({"text":text,"format":"html","attachments":encode_keyboard_payload("max",&vec![vec![link]])}),
+    )
+}
+
 async fn deliver(state: &AppState, id: Uuid) -> Result<(String, i64)> {
-    let (secret,target,old_target,mid,raw,status,note,draft,time,show)=sqlx::query_as::<_,(Vec<u8>,i64,Option<i64>,Option<String>,Vec<u8>,String,String,Option<Uuid>,String,bool)>(
+    let (secret,target,old_target,mid,raw,status,note,draft,time,show,news,waiting)=sqlx::query_as::<_,(Vec<u8>,i64,Option<i64>,Option<String>,Vec<u8>,String,String,Option<Uuid>,String,bool,Option<String>,bool)>(
  "SELECT a.token_cipher,p.max_user_id,l.max_target,l.max_mid,l.encrypted,l.status,l.note,l.draft_id,
- to_char(l.created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),coalesce((m.settings->>'show_subject')::bool,false)
+ to_char(l.created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),coalesce((m.settings->>'show_subject')::bool,false),
+ (SELECT slug FROM site_news WHERE id=l.released_news AND published_at<=now()),l.copy_revision IS NOT NULL
  FROM editorial_letters l JOIN editorial_mailbox m ON m.owner_id=l.owner_id
  JOIN users u ON u.id=m.owner_id AND u.role_code='superadmin' AND NOT u.is_anonymized
  JOIN author_notification_prefs p ON p.seller_id=u.id AND p.max_enabled AND p.max_linked_at IS NOT NULL AND p.max_user_id>0
@@ -314,16 +332,22 @@ async fn deliver(state: &AppState, id: Uuid) -> Result<(String, i64)> {
  WHERE l.id=$1 AND m.settings->>'max_enabled'='true' AND m.settings->>'enabled'='true'")
  .bind(id).fetch_one(&state.db).await?;
     let data = serde_json::from_str(&ai_provider::unseal(&raw)?)?;
-    let mut body = card(
-        &state.config.primary_origin,
-        id,
-        draft,
-        &data,
-        &status,
-        &note,
-        &time,
-        show,
-    )?;
+    let mut body = if let Some(slug) = news {
+        receipt(&state.config.primary_origin, &slug, &data, show)?
+    } else if waiting {
+        json!({"text":super::mail_release::WAIT,"format":"html","attachments":[]})
+    } else {
+        card(
+            &state.config.primary_origin,
+            id,
+            draft,
+            &data,
+            &status,
+            &note,
+            &time,
+            show,
+        )?
+    };
     let token = open_token("max", &secret)?;
     let client = build_http_client(state, "max").await?;
     if status == "done" && draft.is_some() {
@@ -488,7 +512,6 @@ async fn decide(
      FOR UPDATE OF l,d FOR SHARE OF p,u,m")
     .bind(action=="read").bind(key).bind(cb.message_id.as_deref()).bind(cb.chat_id).bind(sender).fetch_one(&mut *tx).await?;
     ensure!(d.valid() && cover.len() <= 400, "invalid");
-    let slug = format!("news-{}", id.simple());
     let link = |text: &str, path: String| -> Result<InlineButton> {
         Ok(InlineButton::Link {
             text: text.into(),
@@ -553,29 +576,11 @@ async fn decide(
             ],
         ));
     }
-    let html = crate::routes::media::clean_editor_html(&crate::routes::news::markdown(&d.content));
-    ensure!(!html.trim().is_empty(), "empty");
-    sqlx::query("INSERT INTO site_news(author_id,slug,title,excerpt,content_md,content_html,published_at,publish_tg,publish_max,publish_dzen_rss,cover_url,dzen_category,tags,publish_vk)
-     VALUES($1,$2,$3,$4,$5,$6,now(),false,false,false,$7,'Технологии','{}',false)")
-    .bind(owner).bind(&slug).bind(&d.title).bind(&d.excerpt).bind(&d.content).bind(html).bind(cover).execute(&mut *tx).await?;
-    sqlx::query("UPDATE ai_blog_drafts SET status='published' WHERE id=$1")
-        .bind(draft)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("UPDATE editorial_plan SET archived=true WHERE draft_id=$1")
-        .bind(draft)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("UPDATE editorial_letters SET note='Новость опубликована на сайте через MAX.',max_due=NULL WHERE id=$1").bind(id).execute(&mut *tx).await?;
+    let path = super::mail_release::publish(&mut tx, id, owner, draft, &d, &cover, false)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("duplicate or empty"))?;
     tx.commit().await?;
-    state.cache.bump_content();
-    let path = format!("/news/{slug}");
-    if crate::services::indexnow::enqueue_path(&state.db, false, &path)
-        .await
-        .is_ok()
-    {
-        crate::services::indexnow::wake();
-    }
+    super::mail_release::after(state, &path).await;
     Ok((
         format!("✅ Опубликовано на сайте\n{}", d.title),
         vec![vec![link("Читать новость", path)?]],

@@ -12,7 +12,7 @@
 </div>
 <div class="desk-layout">
 <div class="desk-story min-w-0">
-<div role="status" class="rounded-xl bg-blue-50 p-4 text-slate-950"><strong>{% if c.enabled %}Приём включён{% else %}Приём выключен{% endif %}</strong> · Только черновики
+<div role="status" class="rounded-xl bg-blue-50 p-4 text-slate-950"><strong>{% if c.enabled %}Приём включён{% else %}Приём выключен{% endif %}</strong> · {% if c.enabled && c.automatic && c.publish_copy %}Письма «Без правок» выходят сразу{% else %}Только черновики{% endif %}
 <p class="text-sm mt-1">{{ report }} {% if !checked.is_empty() %} · {{ checked }} МСК{% endif %}</p></div>
 <h2 class="mt-6 text-xl font-bold">Входящие</h2>
 {% if rows.is_empty() %}<p class="my-4">Заданий пока нет. Отправьте письмо с разрешённого адреса и нажмите «Забрать письма».</p>{% endif %}
@@ -22,7 +22,7 @@
 <h3 class="font-bold mt-2 text-lg">{{ row.subject }}</h3>
 <p class="text-sm text-(--muted)">{{ row.sender }}</p><p class="my-2">{{ row.note }}</p>
 {% if !row.original.is_empty() %}<details class="my-3" {% if row.focused %}open{% endif %}><summary class="font-semibold cursor-pointer">Письмо и текст вложений</summary><div class="mt-2 whitespace-pre-wrap max-h-96 overflow-auto text-sm" tabindex="0">{{ row.original }}</div></details>{% endif %}
-{% if !row.draft.is_empty() %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть черновик →</a> <a class="admin-link ml-3" href="/admin/news?letter={{ row.id }}">Открыть как новость →</a>{% endif %}
+{% if !row.news_slug.is_empty() %}<a class="admin-link" href="/news/{{ row.news_slug }}">Читать новость →</a>{% else if !row.draft.is_empty() %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть черновик →</a> <a class="admin-link ml-3" href="/admin/news?letter={{ row.id }}">Открыть как новость →</a>{% endif %}
 {% if row.max_status=="Ошибка MAX" && c.max_enabled %}<form method="post"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="id" value="{{ row.id }}"><button class="btn" name="action" value="max_retry">Повторить отправку в MAX</button></form>{% endif %}
 {% if row.retry && c.enabled %}<form method="post"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="id" value="{{ row.id }}"><button class="btn" name="action" value="retry">{% if row.status=="Ожидает решения" %}Подготовить материал{% else %}Повторить обработку{% endif %}</button></form>{% endif %}
 </article>
@@ -49,6 +49,19 @@
 <label class="block"><input type="checkbox" name="web" {% if c.web %}checked{% endif %}> Искать источники по теме письма через веб-поиск из обзоров</label>
 <label class="block"><input type="checkbox" name="covers" {% if c.covers %}checked{% endif %}> Создавать и прикреплять обложку, если в письме её нет</label>
 <p class="text-sm">Для генерации включите обложки и в настройках обзоров. Своя картинка из письма работает независимо от генерации.</p>
+<fieldset class="min-w-0 rounded-xl bg-blue-50 p-4">
+<legend class="sr-only">Выпуск готовых новостей</legend>
+<label class="block font-semibold"><input type="checkbox" name="publish_copy" aria-describedby="copy-rule" {% if c.publish_copy %}checked{% endif %}> Сразу публиковать письма «Без правок»</label>
+<p id="copy-rule" class="text-sm mt-2">Начните тему с <strong>[Без правок]</strong> и укажите заголовок. Новость выйдет на сайте без согласования в MAX и без отправки в соцсети.</p>
+<p class="text-sm mt-2">Только для новых писем с разрешённых адресов при включённой обработке. Обложку из письма сначала преобразуем в AVIF.</p>
+<label class="block mt-3">Если в письме нет обложки
+<select class="field-input mt-2" name="copy_missing" aria-describedby="copy-fallback">
+<option value="generate" {% if c.copy_missing == "generate" %}selected{% endif %}>Создать и опубликовать</option>
+<option value="review" {% if c.copy_missing == "review" %}selected{% endif %}>Оставить черновик</option>
+<option value="plain" {% if c.copy_missing == "plain" %}selected{% endif %}>Выпустить без обложки</option>
+</select></label>
+<p class="text-sm mt-2" id="copy-fallback">Если создать или проверить обложку не удастся, выпуск остановится. В MAX можно получать ссылку на готовую новость.</p>
+</fieldset>
 <label class="block"><input type="checkbox" name="notify" {% if c.notify %}checked{% endif %}> Уведомлять меня на сайте</label>
 <details><summary class="font-semibold cursor-pointer py-2">Личные сообщения в MAX · {% if c.max_enabled %}включены{% else %}выключены{% endif %}</summary>
 <label class="block my-3"><input type="checkbox" name="max_enabled" {% if c.max_enabled %}checked{% endif %}> Сообщать о новых заданиях</label>
@@ -68,7 +81,7 @@
 </select></label>
 </details>
 <label class="block my-3"><input type="checkbox" name="max_publish" {% if c.max_publish %}checked{% endif %}> Разрешить выпуск новости на сайте из MAX</label>
-<p class="text-sm">Перед выпуском бот покажет текст и попросит подтверждение. В соцсети новость не отправится.</p>
+<p class="text-sm">При ручном выпуске бот покажет текст и попросит подтверждение. В соцсети новость не отправится.</p>
 <p class="text-sm">Только в личный MAX владельца, подключённый в уведомлениях автора. Исходные файлы и адрес не отправляем. В предпросмотре выпуска видны текст новости и выбранная обложка, если включён её показ.</p></details>
 <label class="block">Разрешённые отправители<textarea name="senders" class="field-input mt-2" rows="3" placeholder="По адресу на строку">{{ c.senders }}</textarea></label>
 <p class="text-sm">Проверяем цифровую подпись почтового домена. Используйте адрес, с которого отправляете письмо.</p>

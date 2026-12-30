@@ -4,6 +4,8 @@ use super::*;
 pub struct MailOptions {
     pub enabled: bool,
     pub automatic: bool,
+    pub publish_copy: bool,
+    pub copy_missing: String,
     pub web: bool,
     pub idle: bool,
     pub covers: bool,
@@ -26,7 +28,7 @@ pub struct MailOptions {
 }
 impl Default for MailOptions {
     fn default() -> Self {
-        Self{max_edit_minutes:10,max_edit_steps:40,max_cover:true,max_publish:false,max_enabled:false,max_result:true,show_subject:false,web:false,enabled:false,automatic:true,idle:true,covers:true,notify:true,
+        Self{publish_copy:false,copy_missing:"generate".into(),max_edit_minutes:10,max_edit_steps:40,max_cover:true,max_publish:false,max_enabled:false,max_result:true,show_subject:false,web:false,enabled:false,automatic:true,idle:true,covers:true,notify:true,
  host:"mail.master83.ru".into(),senders:String::new(),formats:"docx pdf md txt".into(),interval:5,days:7,retention:30,limit:10,
  prompts:vec![
  "Определи формат по замыслу автора. Если текст уже готов, ограничься корректурой.",
@@ -47,6 +49,7 @@ pub struct LetterView {
     pub sender: String,
     pub original: String,
     pub draft: String,
+    pub news_slug: String,
     pub max_status: String,
     pub focused: bool,
     pub retry: bool,
@@ -85,6 +88,7 @@ fn mail_desk_escapes_letter_and_preserves_controls() {
             sender: "editor@example.org".into(),
             original: "Черновик <b>текст</b>".into(),
             draft: String::new(),
+            news_slug: String::new(),
             max_status: String::new(),
             focused: false,
             retry: true,
@@ -109,4 +113,12 @@ fn mail_desk_escapes_letter_and_preserves_controls() {
     if let Some(path) = std::env::var_os("MIRO_MAIL_UI_FIXTURE") {
         std::fs::write(path, page).unwrap();
     }
+}
+
+
+#[test]
+fn older_mailboxes_do_not_consent_to_publication() {
+    let c:MailOptions=serde_json::from_str(r#"{"enabled":true,"automatic":true,"max_publish":true}"#).unwrap();
+    assert!(!c.publish_copy);
+    assert_eq!(c.copy_missing,"generate");
 }

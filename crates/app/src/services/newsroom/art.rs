@@ -52,8 +52,11 @@ async fn attach(state: &AppState) -> Result<()> {
         None
     };
     let mut tx = state.db.begin().await?;
-    let Some((current,same))=sqlx::query_as::<_,(String,bool)>(
-        "SELECT d.cover_url, EXISTS(SELECT FROM blog_art WHERE draft=d.id AND job=$3 AND finished IS NOT NULL)
+    sqlx::query("SELECT FROM editorial_mailbox FOR SHARE")
+        .execute(&mut *tx)
+        .await?;
+    let Some((current,same,requested))=sqlx::query_as::<_,(String,bool,bool)>(
+        "SELECT d.cover_url, EXISTS(SELECT FROM blog_art WHERE draft=d.id AND job=$3 AND finished IS NOT NULL),l.copy_revision IS NOT NULL
          FROM editorial_letters l JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
          WHERE l.id=$1 AND d.id=$2 AND l.art_job=$3 AND l.art_state='pending' AND d.status='ready' AND l.status='done'
          FOR UPDATE OF l,d").bind(id).bind(draft).bind(job).fetch_optional(&mut *tx).await? else {return Ok(())};
@@ -76,6 +79,14 @@ async fn attach(state: &AppState) -> Result<()> {
         max_attempts=0,max_error=false,max_due=CASE WHEN l.encrypted IS NOT NULL AND m.settings->>'enabled'='true'
         AND m.settings->>'max_enabled'='true' AND coalesce(m.settings->>'max_result','true')='true' THEN now() END
         FROM editorial_mailbox m WHERE l.id=$1 AND l.owner_id=m.owner_id").bind(id).bind(status).bind(url).execute(&mut *tx).await?;
+    let published = if requested {
+        super::mail_release::try_copy(&mut tx, id).await?.0
+    } else {
+        None
+    };
     tx.commit().await?;
+    if let Some(path) = published {
+        super::mail_release::after(state, &path).await;
+    }
     Ok(())
 }

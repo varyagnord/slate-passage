@@ -26,6 +26,58 @@ def read(m, trust=True, allowed=(sender,)):
         return parse(m.as_bytes(),allowed,('txt','md','pdf','docx'))
 
 class Mail(unittest.TestCase):
+    def test_delivery_metadata_read_only(self):
+        raw=message('[Без правок] Склад').as_bytes()
+        poll=mail['poll']
+        params=dict(host='mail.master83.ru',password='dummy',senders=sender,formats='txt md',
+                    days=1,validity=3,last=1,idle=0)
+        with patch.object(mail['imaplib'],'IMAP4_SSL') as connect, \
+                patch.dict(poll.__globals__,trusted=lambda *_:{'signed_at':123}):
+            imap=connect.return_value.__enter__.return_value
+            imap.select.return_value=('OK',[])
+            imap.response.return_value=('UIDVALIDITY',[b'3'])
+            imap.uid.side_effect=[('OK',[b'2 3']),('OK',[(b'2 (INTERNALDATE "30-Dec-2026 13:00:00 +0300"',raw)]),
+                                  ('OK',[(b'3 (RFC822.SIZE 500',raw)])]
+            first,second=poll(params)['rows']
+            imap.select.assert_called_once_with('INBOX',readonly=True)
+            self.assertIn('BODY.PEEK[]',imap.uid.call_args.args[2])
+            self.assertIn('INTERNALDATE',imap.uid.call_args.args[2])
+            self.assertEqual(first['received_at'],int(mail['dt'].datetime(2026,12,30,10,tzinfo=mail['dt'].timezone.utc).timestamp()))
+            self.assertIsNone(second['received_at'])
+            self.assertEqual(first['signed_at'],123)
+            self.assertEqual(first['subject'],'Склад')
+
+    def test_release_envelope(self):
+        m=message('[Без правок] Склад')
+        m['To']=mail['BOX']
+        m['Date']='Wed, 30 Dec 2026 10:00:00 +0000'
+        signed={'from','to','subject','date'}
+        stamp=mail['release_time'](m,signed,{})
+        self.assertIsInstance(stamp,int)
+        for key in signed:
+            self.assertIsNone(mail['release_time'](m,signed-{key},{}))
+        self.assertIsNone(mail['release_time'](m,signed,{'t':'1'}))
+        m.replace_header('To','elsewhere@example.org')
+        self.assertIsNone(mail['release_time'](m,signed,{}))
+        m.set_raw('To',mail['BOX'])
+        self.assertIsNone(mail['release_time'](m,signed,{}))
+
+    def test_release_duplicate_and_ambiguous_title(self):
+        stamp={'signed_at':123}
+        m=message('[Без правок] Склад')
+        first=read(m,stamp)
+        self.assertEqual(first['signed_at'],123)
+        m.replace_header('Message-ID','<2@example.org>')
+        second=read(m,stamp)
+        self.assertNotEqual(first['key'],second['key'])
+        self.assertEqual(first['copy_digest'],second['copy_digest'])
+        m.set_content('Другое содержание')
+        self.assertNotEqual(first['copy_digest'],read(m,stamp)['copy_digest'])
+        for title in ('','[Обзор] Склад','Я'*161):
+            self.assertIsNone(read(message('[Без правок] '+title),stamp)['signed_at'])
+        for tag in ('Новость','Готово','Статья','Доработать','Обзор'):
+            self.assertNotIn('signed_at',read(message(f'[{tag}] Склад'),stamp))
+
     def test_title_and_named_cover(self):
         m=message('[БЕЗ ПРАВОК]   Тарифы и сроки', 'Не заменяет документ')
         m.add_attachment(b'## Markdown',maintype='application',subtype='octet-stream',filename='article.md')

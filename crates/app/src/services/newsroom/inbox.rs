@@ -61,46 +61,25 @@ async fn receive(state: &AppState) -> Result<()> {
         return Ok(());
     };
     let mut tx = state.db.begin().await?;
-    ensure!(
-        sqlx::query("SELECT FROM editorial_mailbox WHERE poll_version=$1 FOR UPDATE")
-            .bind(rev)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_some(),
-        "changed"
-    );
+    let Some((revision,since,now))=sqlx::query_as::<_,(i64,Option<i64>,i64)>(
+    "SELECT revision,ceil(extract(epoch FROM copy_since))::bigint,floor(extract(epoch FROM clock_timestamp()))::bigint
+     FROM editorial_mailbox WHERE poll_version=$1 FOR UPDATE")
+     .bind(rev).fetch_optional(&mut *tx).await? else{return Ok(())};
     let mut count = 0;
     if !probe {
         let validity_label = data["validity"].to_string();
         for row in data["rows"].as_array_mut().into_iter().flatten() {
-            let error = match row["error"].as_str() {
-                Some("signature") => {
-                    "Подпись домена не подтверждена. Проверьте письмо и отправьте заново."
-                }
-                Some("size") => "Письмо больше 8 МБ.",
-                Some("cover") => {
-                    "Пришлите одно изображение JPG, PNG или AVIF. Если их несколько, назовите нужное «обложка» или cover."
-                }
-                Some("attachment") => {
-                    "Не удалось извлечь весь текст. Проверьте форматы, размер и наличие текста в PDF."
-                }
-                Some(_) => "Не удалось прочитать письмо. Отправьте повторно.",
-                None => "",
-            };
-            let key = row["key"]
-                .as_str()
-                .map(String::from)
-                .unwrap_or_else(|| format!("{}-{}", validity_label, row["uid"]));
-            // The original file is separately sealed. It never enters the
-            // model input, the desk preview or the notification text.
-            let art = row["art"].take();
-            let art_input = art.as_str().map(ai_provider::seal).transpose()?;
-            let encrypted = if error.is_empty() {
-                Some(ai_provider::seal(&row.to_string())?)
-            } else {
-                None
-            };
-            count+=sqlx::query("INSERT INTO editorial_letters(owner_id,fingerprint,status,encrypted,note,max_due,art_input) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() END,$7) ON CONFLICT(fingerprint) DO NOTHING").bind(owner).bind(key).bind(if !error.is_empty(){"failed"}else if c.automatic{"queued"}else{"waiting"}).bind(encrypted).bind(error).bind(error.is_empty() && c.max_enabled).bind(art_input).execute(&mut *tx).await?.rows_affected();
+            count += accept(
+                &mut tx,
+                owner,
+                &c,
+                row,
+                &validity_label,
+                revision,
+                since,
+                now,
+            )
+            .await?;
         }
     }
     let report = if probe {
@@ -123,7 +102,50 @@ async fn receive(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-fn original(v: &Value) -> Result<DraftContent> {
+async fn accept(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner: Uuid,
+    c: &MailOptions,
+    row: &mut Value,
+    validity_label: &str,
+    revision: i64,
+    since: Option<i64>,
+    now: i64,
+) -> Result<u64> {
+    let error = match row["error"].as_str() {
+        Some("signature") => "Подпись домена не подтверждена. Проверьте письмо и отправьте заново.",
+        Some("size") => "Письмо больше 8 МБ.",
+        Some("cover") => {
+            "Пришлите одно изображение JPG, PNG или AVIF. Если их несколько, назовите нужное «обложка» или cover."
+        }
+        Some("attachment") => {
+            "Не удалось извлечь весь текст. Проверьте форматы, размер и наличие текста в PDF."
+        }
+        Some(_) => "Не удалось прочитать письмо. Отправьте повторно.",
+        None => "",
+    };
+    let key = row["key"]
+        .as_str()
+        .map(String::from)
+        .unwrap_or_else(|| format!("{}-{}", validity_label, row["uid"]));
+    // The original file is separately sealed. It never enters the
+    // model input, the desk preview or the notification text.
+    let art = row["art"].take();
+    let art_input = art.as_str().map(ai_provider::seal).transpose()?;
+    let encrypted = if error.is_empty() {
+        Some(ai_provider::seal(&row.to_string())?)
+    } else {
+        None
+    };
+    let digest = super::mail_release::eligible(c, row, since, now);
+    Ok(sqlx::query("INSERT INTO editorial_letters(owner_id,fingerprint,status,encrypted,note,max_due,art_input,copy_revision,copy_digest)
+        VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() END,$7,$8,$9) ON CONFLICT DO NOTHING")
+        .bind(owner).bind(key).bind(if !error.is_empty(){"failed"}else if c.automatic{"queued"}else{"waiting"})
+        .bind(encrypted).bind(error).bind(error.is_empty() && c.max_enabled && digest.is_none()).bind(art_input)
+        .bind(digest.map(|_|revision)).bind(digest).execute(&mut **tx).await?.rows_affected())
+}
+
+pub(super) fn original(v: &Value) -> Result<DraftContent> {
     let content = v["files"][0]["text"]
         .as_str()
         .or_else(|| v["body"].as_str())
@@ -262,22 +284,24 @@ async fn create(
 async fn work(state: &AppState) -> Result<()> {
     let mut tx = state.db.begin().await?;
     let Some((owner,rev,Json(c)))=sqlx::query_as::<_,(Uuid,i64,Json<MailOptions>)>("SELECT m.owner_id,m.revision,m.settings FROM editorial_mailbox m JOIN users u ON u.id=m.owner_id WHERE u.role_code='superadmin' AND NOT u.is_anonymized FOR UPDATE OF m SKIP LOCKED").fetch_optional(&mut *tx).await? else{return Ok(())};
-    sqlx::query("UPDATE editorial_letters SET encrypted=NULL,art_input=NULL,max_photo=NULL,art_until=NULL,art_asked=NULL,art_last_mid=NULL,art_previous='',note='Срок хранения копии истёк',status=CASE WHEN status IN ('queued','waiting') THEN 'failed' ELSE status END WHERE encrypted IS NOT NULL AND status<>'running' AND created_at<now()-make_interval(days=>$1)").bind(c.retention).execute(&mut *tx).await?;
-    sqlx::query("UPDATE editorial_letters SET status='failed',note='Истекло время обработки' WHERE status='running' AND started_at<now()-interval '25 minutes'").execute(&mut *tx).await?;
+    sqlx::query("UPDATE editorial_letters SET copy_revision=NULL,encrypted=NULL,art_input=NULL,max_photo=NULL,art_until=NULL,art_asked=NULL,art_last_mid=NULL,art_previous='',note='Срок хранения копии истёк',status=CASE WHEN status IN ('queued','waiting') THEN 'failed' ELSE status END WHERE encrypted IS NOT NULL AND status<>'running' AND created_at<now()-make_interval(days=>$1)").bind(c.retention).execute(&mut *tx).await?;
+    sqlx::query("UPDATE editorial_letters SET copy_revision=NULL,status='failed',note='Истекло время обработки' WHERE status='running' AND started_at<now()-interval '25 minutes'").execute(&mut *tx).await?;
     if !c.enabled {
         tx.commit().await?;
         return Ok(());
     }
     let lease = Uuid::now_v7();
-    let job=sqlx::query_as::<_,(Uuid,Vec<u8>,Option<Vec<u8>>)>("UPDATE editorial_letters SET status='running',started_at=now(),lease=$1,note='' WHERE id=(SELECT id FROM editorial_letters WHERE owner_id=$2 AND status='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) AND NOT EXISTS(SELECT FROM editorial_letters WHERE status='running') AND (SELECT CASE WHEN attempt_day=(now() AT TIME ZONE 'Europe/Moscow')::date THEN attempts ELSE 0 END FROM editorial_mailbox)<$3 RETURNING id,encrypted,art_input").bind(lease).bind(owner).bind(i64::from(c.limit)).fetch_optional(&mut *tx).await?;
+    let job=sqlx::query_as::<_,(Uuid,Vec<u8>,Option<Vec<u8>>,Option<i64>)>("UPDATE editorial_letters SET status='running',started_at=now(),lease=$1,note='' WHERE id=(SELECT id FROM editorial_letters WHERE owner_id=$2 AND status='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) AND NOT EXISTS(SELECT FROM editorial_letters WHERE status='running') AND (SELECT CASE WHEN attempt_day=(now() AT TIME ZONE 'Europe/Moscow')::date THEN attempts ELSE 0 END FROM editorial_mailbox)<$3 RETURNING id,encrypted,art_input,copy_revision").bind(lease).bind(owner).bind(i64::from(c.limit)).fetch_optional(&mut *tx).await?;
     if job.is_some() {
         sqlx::query("UPDATE editorial_mailbox SET attempts=CASE WHEN attempt_day=(now() AT TIME ZONE 'Europe/Moscow')::date THEN attempts+1 ELSE 1 END,attempt_day=(now() AT TIME ZONE 'Europe/Moscow')::date").execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    let Some((id, raw, art)) = job else {
+    let Some((id, raw, art, approval)) = job else {
         return Ok(());
     };
     let v: Value = serde_json::from_str(&ai_provider::unseal(&raw)?)?;
+    let requested = approval == Some(rev) && c.publish_copy && c.automatic && v["kind"] == "copy";
+    let supplied = art.is_some();
     let mut selected = None;
     let result = if c.senders.split_whitespace().any(|a| v["sender"] == a) {
         timeout(Duration::from_secs(1200), async {
@@ -295,7 +319,7 @@ async fn work(state: &AppState) -> Result<()> {
     let valid=sqlx::query("SELECT FROM editorial_mailbox m JOIN users u ON u.id=m.owner_id WHERE m.owner_id=$1 AND revision=$2 AND u.role_code='superadmin' AND NOT u.is_anonymized FOR UPDATE OF m").bind(owner).bind(rev).fetch_optional(&mut *tx).await?.is_some();
     let mut draft = None;
     let mut links = vec![];
-    let (status, note) = if !valid {
+    let (status, mut note) = if !valid {
         ("failed", "Настройки изменились. Повторите обработку.")
     } else {
         match result {
@@ -323,7 +347,10 @@ async fn work(state: &AppState) -> Result<()> {
                         .execute(&mut *tx)
                         .await?;
                 }
-                if c.covers && selected.is_none() {
+                if c.covers
+                    && selected.is_none()
+                    && (!requested || (!supplied && c.copy_missing == "generate"))
+                {
                     blog_drafts::queue_cover(&mut tx, did, &d.title).await?
                 }
                 sqlx::query("UPDATE editorial_letters SET art_base=$2,art_input=NULL,art_job=b.job,
@@ -368,14 +395,32 @@ async fn work(state: &AppState) -> Result<()> {
             ),
         }
     };
-    ensure!(sqlx::query("UPDATE editorial_letters SET status=$1,note=$2,draft_id=$3,links=$4,max_due=CASE WHEN $7 THEN coalesce(max_due,now()) END,max_attempts=0 WHERE id=$5 AND lease=$6 AND status='running'").bind(status).bind(note).bind(draft).bind(links).bind(id).bind(lease).bind(valid && c.max_enabled && c.max_result).execute(&mut *tx).await?.rows_affected()==1,"stale");
+    let release = requested && draft.is_some() && (!supplied || selected.is_some());
+    if !release && draft.is_some() && v["kind"] == "copy" && (c.publish_copy || approval.is_some())
+    {
+        note = if supplied && selected.is_none() {
+            "Нужна проверка обложки. Письмо сохранено как черновик."
+        } else {
+            "Нужна проверка. Время, адрес или разрешение на автовыпуск не подтверждены."
+        };
+    }
+    ensure!(sqlx::query("UPDATE editorial_letters SET copy_revision=CASE WHEN $8 THEN copy_revision END,status=$1,note=$2,draft_id=$3,links=$4,max_due=CASE WHEN $7 THEN coalesce(max_due,now()) END,max_attempts=0 WHERE id=$5 AND lease=$6 AND status='running'").bind(status).bind(note).bind(draft).bind(links).bind(id).bind(lease).bind(valid && c.max_enabled && c.max_result).bind(release).execute(&mut *tx).await?.rows_affected()==1,"stale");
+    let published = if release {
+        let (path, msg) = super::mail_release::try_copy(&mut tx, id).await?;
+        note = msg;
+        path
+    } else {
+        None
+    };
     tx.commit().await?;
-    if draft.is_some() {
+    if let Some(path) = &published {
+        super::mail_release::after(state, path).await;
+    } else if draft.is_some() {
         state.cache.invalidate_all_admin_nav_counts()
     }
     if valid && c.notify {
-        let path = draft
-            .map(|d| format!("/admin/blog?draft={d}"))
+        let path = published
+            .or_else(|| draft.map(|d| format!("/admin/blog?draft={d}")))
             .unwrap_or_else(|| "/admin/newsroom/mail".into());
         dispatch_user(
             state,
