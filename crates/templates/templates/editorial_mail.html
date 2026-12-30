@@ -1,0 +1,67 @@
+{% extends "admin_shell.html" %}
+{% block title %}Редакционная почта — Мир OpenCart{% endblock %}
+{% block admin_content %}
+<div class="desk" hx-history="false">
+<nav class="desk-links" aria-label="Редакция"><a class="admin-link" href="/admin/blog">Статьи</a><a class="admin-link" href="/admin/newsroom">Обзоры</a><a aria-current="page" href="/admin/newsroom/mail">Редакционная почта</a><a class="admin-link" href="/admin/blog/plan">Календарь</a></nav>
+<div class="desk-heading">
+<div><h1 class="text-2xl font-bold">Редакционная почта</h1><p class="mt-2 break-all">newsroom@miropencart.ru</p></div>
+<form method="post" class="desk-actions"><input type="hidden" name="revision" value="{{ revision }}">
+<a class="admin-link" href="/admin/newsroom/mail">Обновить</a>
+{% if password %}<button class="btn" name="action" value="check">Проверить подключение</button>
+{% if c.enabled %}<button class="primary-button" name="action" value="poll">Забрать письма</button>{% endif %}{% endif %}</form>
+</div>
+<div class="desk-layout">
+<div class="desk-story min-w-0">
+<div role="status" class="rounded-xl bg-blue-50 p-4 text-slate-950"><strong>{% if c.enabled %}Приём включён{% else %}Приём выключен{% endif %}</strong> · Только черновики
+<p class="text-sm mt-1">{{ report }} {% if !checked.is_empty() %} · {{ checked }} МСК{% endif %}</p></div>
+<h2 class="mt-6 text-xl font-bold">Входящие</h2>
+{% if rows.is_empty() %}<p class="my-4">Заданий пока нет. Отправьте письмо с разрешённого адреса и нажмите «Забрать письма».</p>{% endif %}
+{% for row in rows %}
+<article class="py-5 border-b border-(--line) [overflow-wrap:anywhere]">
+<div class="flex flex-wrap gap-3 justify-between text-sm"><strong class="text-blue-700">{{ row.status }}</strong><time>{{ row.date }} МСК</time></div>
+<h3 class="font-bold mt-2 text-lg">{{ row.subject }}</h3>
+<p class="text-sm text-(--muted)">{{ row.sender }}</p><p class="my-2">{{ row.note }}</p>
+{% if !row.original.is_empty() %}<details class="my-3"><summary class="font-semibold cursor-pointer">Письмо и текст вложений</summary><div class="mt-2 whitespace-pre-wrap max-h-96 overflow-auto text-sm" tabindex="0">{{ row.original }}</div></details>{% endif %}
+{% if !row.draft.is_empty() %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть черновик →</a>{% endif %}
+{% if row.retry && c.enabled %}<form method="post"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="id" value="{{ row.id }}"><button class="btn" name="action" value="retry">{% if row.status=="Ожидает решения" %}Подготовить материал{% else %}Повторить обработку{% endif %}</button></form>{% endif %}
+</article>
+{% endfor %}
+{% if !before.is_empty() %}<a class="admin-link" href="?before={{ before }}">Более ранние письма →</a>{% endif %}
+<h2 class="text-xl mt-8 font-bold">Как отправить материал</h2>
+<p class="my-3">Начните тему с формата в квадратных скобках. Без него редактор определит задачу по тексту.</p>
+<ul class="space-y-3">
+<li><strong>[Новость] Новый способ доставки</strong><br>Опишите событие, добавьте ссылки. Для других форматов используйте [Статья], [Обзор] или [Инструкция].</li>
+<li><strong>[Доработать] Обновление модуля</strong><br>Приложите почти готовую новость. В письме укажите пожелания. Редактор выполнит корректуру.</li>
+<li><strong>[Без правок] Заголовок</strong><br>Текст письма или одного файла станет черновиком без участия ИИ в написании текста.</li>
+<li><strong>[Источник]</strong><br>Проверенные ссылки пополнят подборку для обзоров. Текст письма останется в редакции.</li></ul>
+<p class="mt-4 text-sm">До трёх файлов, до 8 МБ на письмо и 30 000 знаков суммарно. PDF должен содержать текст. Не отправляйте пароли и личные данные. Для редактирования текст и извлечённые материалы передаются ИИ.</p>
+</div>
+<aside class="min-w-0">
+<h2 class="font-bold text-xl">Настройки</h2>
+<form method="post" class="space-y-4 mt-4">
+<input type="hidden" name="revision" value="{{ revision }}">
+<label class="block"><input type="checkbox" name="enabled" {% if c.enabled %}checked{% endif %}> Принимать задания</label>
+<label class="block"><input type="checkbox" name="automatic" {% if c.automatic %}checked{% endif %}> Обрабатывать сразу после получения</label>
+<label class="block"><input type="checkbox" name="web" {% if c.web %}checked{% endif %}> Искать источники по теме письма через веб-поиск из обзоров</label>
+<label class="block"><input type="checkbox" name="covers" {% if c.covers %}checked{% endif %}> Создавать обложки, если включены в обзорах</label>
+<label class="block"><input type="checkbox" name="notify" {% if c.notify %}checked{% endif %}> Уведомлять меня на сайте</label>
+<label class="block">Разрешённые отправители<textarea name="senders" class="field-input mt-2" rows="3" placeholder="По адресу на строку">{{ c.senders }}</textarea></label>
+<p class="text-sm">Проверяем цифровую подпись почтового домена. Используйте адрес, с которого отправляете письмо.</p>
+<details><summary class="font-semibold cursor-pointer py-2">Форматы и ограничения</summary>
+<label class="block mt-3">Форматы через пробел (docx pdf txt md)<input class="field-input" name="formats" value="{{ c.formats }}"></label>
+<label class="block mt-3">Заданий в сутки<input class="field-input" name="limit" type="number" min="1" max="100" required value="{{ c.limit }}"></label>
+<label class="block mt-3">Глубина поиска, дней<input class="field-input" name="days" type="number" min="1" max="30" required value="{{ c.days }}"></label>
+<label class="block mt-3">Хранить копии писем в редакции, дней<input class="field-input" name="retention" type="number" min="1" max="90" required value="{{ c.retention }}"></label>
+<p class="text-sm mt-2">Оригиналы в ящике и созданные черновики сохраняются.</p></details>
+<details><summary class="font-semibold cursor-pointer py-2">Задания для ИИ</summary>
+{% for p in c.prompts %}<label class="block mt-3">{{ labels[loop.index0] }}<textarea class="field-input mt-1" name="p{{ loop.index0 }}" required maxlength="1500" rows="5">{{ p }}</textarea></label>{% endfor %}
+<button class="btn" name="action" value="reset">Восстановить стандартные задания</button></details>
+<details><summary class="font-semibold cursor-pointer py-2">Подключение и частота</summary>
+<label class="block mt-3">Сервер IMAP<select class="field-input" name="host">{% for h in ["mail.master83.ru","imap.yandex.ru","imap.mail.ru"] %}<option {% if c.host.as_str()==*h %}selected{% endif %}>{{ h }}</option>{% endfor %}</select></label>
+<label class="block mt-3">Пароль ящика<input class="field-input" name="password" type="password" autocomplete="new-password" placeholder="{% if password %}Сохранён{% else %}Не задан{% endif %}"></label>
+<label class="block mt-3"><input type="checkbox" name="idle" {% if c.idle %}checked{% endif %}> Получать письма сразу (IMAP IDLE)</label>
+<label class="block mt-3">Резервная проверка, минут<input class="field-input" name="interval" type="number" min="1" max="60" required value="{{ c.interval }}"></label>
+</details><button class="primary-button" name="action" value="save">Сохранить настройки</button>
+</form>
+</aside></div></div>
+{% endblock %}

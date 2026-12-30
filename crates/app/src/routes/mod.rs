@@ -249,6 +249,7 @@ pub fn main_router(state: AppState) -> Router {
         .route("/admin/specs",get(specs::desk).post(specs::add).layer(DefaultBodyLimit::max(4096)))
         .route("/admin/newsroom", get(newsroom::desk).post(newsroom::save).layer(DefaultBodyLimit::max(65536)))
         .route("/admin/newsroom/stream", get(newsroom::stream))
+        .route("/admin/newsroom/mail", get(newsroom::inbox::desk).post(newsroom::inbox::save).layer(DefaultBodyLimit::max(65536)))
         .route("/admin/newsletter", get(newsletter::admin_desk))
         .route("/admin/newsletter/stream", get(newsletter::admin_stream))
         .route("/admin/newsletter/settings", post(newsletter::admin_save_settings).layer(DefaultBodyLimit::max(8192)))

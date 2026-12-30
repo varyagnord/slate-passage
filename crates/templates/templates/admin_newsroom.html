@@ -18,6 +18,7 @@
   <nav class="desk-links" aria-label="Редакция">
     <a href="/admin/blog">Статьи</a>
     <a aria-current="page" href="/admin/newsroom">Обзоры</a>
+    <a class="admin-link" href="/admin/newsroom/mail">Редакционная почта</a>
     <a href="/admin/blog/plan">Календарь</a>
   </nav>
 
@@ -83,7 +84,7 @@
         </details>
 
         <details class="border-t border-(--line) pt-3">
-          <summary class="font-semibold">Почта · {% if c.mail %}включена{% else %}выключена{% endif %}</summary>
+          <summary class="font-semibold">Сбор ссылок без заданий · {% if c.mail %}включена{% else %}выключена{% endif %}</summary>
           <p class="mt-2 text-xs text-(--muted) break-words">newsroom@miropencart.ru · IMAPS 993. Только чтение ссылок из последних 15 писем за неделю. Письма и вложения не передаются модели.</p>
           <label class="flex items-center gap-2 mt-3"><input type="checkbox" name="mail" value="true" {% if c.mail %}checked{% endif %}> Получать подборки</label>
           <label class="block mt-3">Сервер<select name="host" class="field-input mt-1">{% for h in ["mail.master83.ru","imap.yandex.ru","imap.mail.ru"] %}<option {% if c.host.as_str() == *h %}selected{% endif %}>{{ h }}</option>{% endfor %}</select></label>

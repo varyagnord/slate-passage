@@ -1,0 +1,161 @@
+use super::*;
+use axum::extract::Query;
+use miropencart_templates::{EditorialMailTemplate, LetterView, MailOptions};
+use serde_json::Value;
+
+#[derive(serde::Deserialize)]
+pub struct Page {
+    before: Option<Uuid>,
+}
+async fn access(state: &AppState, id: Uuid) -> Result<(), AppError> {
+    if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM editorial_mailbox m JOIN users u ON u.id=$1 WHERE (m.owner_id IS NULL OR m.owner_id=u.id) AND u.role_code='superadmin' AND NOT u.is_anonymized)").bind(id).fetch_one(&state.db).await? {return Err(AppError::Forbidden)}
+    Ok(())
+}
+pub async fn desk(
+    State(state): State<AppState>,
+    Extension(ActiveLang(lang)): Extension<ActiveLang>,
+    Extension(admin): Extension<AdminSession>,
+    Query(page): Query<Page>,
+) -> Result<Response, AppError> {
+    access(&state, admin.user_id).await?;
+    let (revision,Json(c),password,report,checked):(i64,Json<MailOptions>,bool,String,String)=sqlx::query_as("SELECT revision,settings,secret IS NOT NULL,report,coalesce(to_char(checked_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),'') FROM editorial_mailbox").fetch_one(&state.db).await?;
+    let data=sqlx::query_as::<_,(Uuid,String,String,String,Option<Vec<u8>>,String)>("SELECT id,to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),status,note,encrypted,coalesce(draft_id::text,'') FROM editorial_letters WHERE owner_id=$1 AND ($2::uuid IS NULL OR id<$2) ORDER BY id DESC LIMIT 11").bind(admin.user_id).bind(page.before).fetch_all(&state.db).await?;
+    let before = if data.len() > 10 {
+        data[9].0.to_string()
+    } else {
+        String::new()
+    };
+    let rows = data
+        .into_iter()
+        .take(10)
+        .map(|(id, date, status, note, encrypted, draft)| {
+            let letter = encrypted
+                .and_then(|b| newsroom_svc::inbox::preview(&b))
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .unwrap_or_default();
+            let mut original = letter["body"].as_str().unwrap_or_default().to_owned();
+            for f in letter["files"].as_array().into_iter().flatten() {
+                original += &format!(
+                    "\n\n{}\n{}",
+                    f["name"].as_str().unwrap_or_default(),
+                    f["text"].as_str().unwrap_or_default()
+                )
+            }
+            let retry =
+                letter["sender"].is_string() && matches!(status.as_str(), "waiting" | "failed");
+            LetterView {
+                id: id.to_string(),
+                date,
+                status: match status.as_str() {
+                    "waiting" => "Ожидает решения",
+                    "queued" => "В очереди",
+                    "running" => "Готовим материал",
+                    "done" => "Готово",
+                    "source" => "В источниках",
+                    _ => "Не обработано",
+                }
+                .into(),
+                note,
+                subject: letter["subject"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Письмо")
+                    .into(),
+                sender: letter["sender"].as_str().unwrap_or_default().into(),
+                original,
+                draft,
+                retry,
+            }
+        })
+        .collect();
+    let mut res = HtmlTemplate(EditorialMailTemplate {
+        lang,
+        revision,
+        c,
+        password,
+        report,
+        checked,
+        rows,
+        before,
+        labels: [
+            "Без префикса",
+            "Статья",
+            "Новость",
+            "Обзор",
+            "Инструкция",
+            "Доработать",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+    })
+    .into_response();
+    res.headers_mut().insert(
+        "cache-control",
+        HeaderValue::from_static("private, no-store"),
+    );
+    Ok(res)
+}
+#[derive(serde::Deserialize)]
+pub struct Input {
+    action: String,
+    revision: i64,
+    id: Option<Uuid>,
+    password: Option<String>,
+    host: Option<String>,
+    senders: Option<String>,
+    formats: Option<String>,
+    interval: Option<i32>,
+    days: Option<i32>,
+    retention: Option<i32>,
+    limit: Option<i32>,
+    enabled: Option<String>,
+    automatic: Option<String>,
+    web: Option<String>,
+    idle: Option<String>,
+    covers: Option<String>,
+    notify: Option<String>,
+    p0: Option<String>,
+    p1: Option<String>,
+    p2: Option<String>,
+    p3: Option<String>,
+    p4: Option<String>,
+    p5: Option<String>,
+}
+pub async fn save(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminSession>,
+    headers: HeaderMap,
+    Form(f): Form<Input>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    access(&state, admin.user_id).await?;
+    if !admin.fresh {
+        return Err(AppError::Forbidden);
+    }
+    let bad =
+        || AppError::BadRequest("Проверьте адреса, форматы, инструкции и пароль почты.".into());
+    let mut tx = state.db.begin().await?;
+    let (old,has):(Json<MailOptions>,bool)=sqlx::query_as("SELECT settings,secret IS NOT NULL FROM editorial_mailbox WHERE revision=$1 AND (owner_id=$2 OR owner_id IS NULL) FOR UPDATE").bind(f.revision).bind(admin.user_id).fetch_optional(&mut *tx).await?.ok_or(AppError::EditConflict)?;
+    match f.action.as_str(){
+ "save"|"reset"=>{
+ let mut c=old.0.clone();
+ let mut secret=None;
+ if f.action=="reset"{c.prompts=MailOptions::default().prompts}else{
+ c=MailOptions{web:f.web.is_some(),enabled:f.enabled.is_some(),automatic:f.automatic.is_some(),idle:f.idle.is_some(),covers:f.covers.is_some(),notify:f.notify.is_some(),host:f.host.ok_or_else(bad)?,senders:f.senders.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join("\n"),formats:f.formats.unwrap_or_default().to_ascii_lowercase(),interval:f.interval.ok_or_else(bad)?,days:f.days.ok_or_else(bad)?,retention:f.retention.ok_or_else(bad)?,limit:f.limit.ok_or_else(bad)?,prompts:[f.p0,f.p1,f.p2,f.p3,f.p4,f.p5].into_iter().map(Option::unwrap_or_default).collect()};
+ if let Some(p)=f.password.filter(|p|!p.is_empty()){if p.len()>256{return Err(bad())}secret=Some(ai_provider::seal(&p).map_err(|_|bad())?)}
+ if !matches!(c.host.as_str(),"mail.master83.ru"|"imap.yandex.ru"|"imap.mail.ru")|| (c.host!=old.host&&secret.is_none())||c.enabled&&(!has&&secret.is_none()||c.senders.is_empty())||c.senders.len()>1500||c.senders.split_whitespace().any(|a|!a.is_ascii()||a.matches('@').count()!=1||a.starts_with('@')||!a.contains('.')||a.contains('*'))||c.formats.split_whitespace().any(|s|!matches!(s,"txt"|"md"|"pdf"|"docx"))||!(1..=60).contains(&c.interval)||!(1..=30).contains(&c.days)||!(1..=90).contains(&c.retention)||!(1..=100).contains(&c.limit)||c.prompts.iter().any(|p|p.trim().is_empty()||p.chars().count()>1500){return Err(bad())}
+ }
+ sqlx::query("UPDATE editorial_mailbox SET owner_id=$1,settings=$2,secret=coalesce($3,secret),revision=revision+1,poll_version=poll_version+1,next_poll=now(),report='Настройки сохранены',probe=false").bind(admin.user_id).bind(Json(c)).bind(secret).execute(&mut *tx).await?;
+ }
+ "check"|"poll" if has && (old.enabled||f.action=="check")=>{
+ sqlx::query("UPDATE editorial_mailbox SET next_poll=now(),probe=$1,poll_version=poll_version+1,report='Запрос принят. Обновите список через минуту.'").bind(f.action=="check").execute(&mut *tx).await?;
+ }
+ "retry" if old.enabled=>{
+ if sqlx::query("UPDATE editorial_letters SET status='queued',note='' WHERE id=$1 AND owner_id=$2 AND status IN ('failed','waiting') AND draft_id IS NULL AND encrypted IS NOT NULL").bind(f.id.ok_or_else(bad)?).bind(admin.user_id).execute(&mut *tx).await?.rows_affected()!=1{return Err(AppError::EditConflict)}
+ }
+ _=>return Err(bad())
+ }
+    tx.commit().await?;
+    Ok(Redirect::to("/admin/newsroom/mail").into_response())
+}

@@ -581,3 +581,5 @@ mod tests {
         assert_eq!(decoded["miro:toast"]["message"], "Настройки редакции сохранены.");
     }
 }
+
+pub mod inbox;

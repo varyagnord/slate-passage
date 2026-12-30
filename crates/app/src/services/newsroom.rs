@@ -398,6 +398,7 @@ async fn process(state: &AppState, id: Uuid, owner: Uuid, mode: String, rev: i64
     // Reference pages never compete with fresh leads for the 18 discovery slots.
     let mut discovery=cfg.clone();
     if feature { discovery["links"]=json!(""); }
+    links.extend(sqlx::query_scalar::<_,String>("SELECT DISTINCT unnest(l.links) FROM editorial_letters l JOIN editorial_mailbox m ON m.owner_id=l.owner_id WHERE l.status='source' AND m.settings->>'enabled'='true' AND l.created_at>now()-interval '30 days' LIMIT 15").fetch_all(&state.db).await?);
     let payload = json!({"config":discovery,"today":today,"exclude":exclude,"web":links,"password":secret(cfg["mail"]==true,mail)?,"key":secret(cfg["yandex"]==true,key)?});
     let result = timeout(Duration::from_secs(90), collect(payload)).await??;
     warnings.extend(
@@ -989,3 +990,5 @@ mod tests {
         );
     }
 }
+
+pub mod inbox;
