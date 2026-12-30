@@ -32,3 +32,6 @@ crates/templates/static/js/fav-lang/
 
 __pycache__/
 /lab/.fixture-upload
+
+# Standalone local project. Never include it in the public site repository.
+/tools/miro-register/

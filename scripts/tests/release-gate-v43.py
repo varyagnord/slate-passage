@@ -74,6 +74,14 @@ class Release(unittest.TestCase):
         self.assertEqual(len(set(versions)), len(versions))
         self.assertTrue(set(range(20261226000199, 20261226000212)) <= set(versions))
         self.assertIn(20261224999990, versions)
+        # Immutable SQLx history verified against SPB on 30 December.
+        known = sorted(p for p in (ROOT / 'migrations').glob('*.sql')
+                       if int(p.name.split('_')[0]) <= 20261230000246)
+        self.assertEqual(len(known), 235)
+        full = hashlib.sha256()
+        for path in known:
+            full.update(path.name.encode() + b'\0' + hashlib.sha384(path.read_bytes()).digest())
+        self.assertEqual(full.hexdigest(), "342cfca77aeb27bffc615f3f195dfb46dbf66ccb6d9846a1d24c090b13e0c78d")
         # Deployed SQLx set at 3f50745. Also works in a source distribution without .git.
         digest = hashlib.sha256()
         for path in sorted((ROOT / 'migrations').glob('*.sql')):
@@ -85,6 +93,7 @@ class Release(unittest.TestCase):
 if __name__ == '__main__':
     if not unittest.main(argv=[sys.argv[0]], exit=False).result.wasSuccessful():
         sys.exit(1)
+    subprocess.run([sys.executable, '-B', 'scripts/tests/main-release.py'], cwd=ROOT, check=True)
     for version in range(33, 43):
         subprocess.run([sys.executable, f'scripts/tests/release-gate-v{version}.py'],
                        cwd=ROOT, check=True)

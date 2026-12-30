@@ -171,6 +171,13 @@ def remote(host, statement, *, limited=False):
 
 
 def send(args, folder):
+    if args.load:
+        # Match bytes from an isolated committed tree, even if a tag was moved
+        # or someone put the correct revision label on a different image.
+        import runpy
+        require(args.host == 'spb', 'production load requires the spb alias')
+        release = runpy.run_path(str(Path(__file__).with_name('main_release.py')))
+        revision, args.image = release['build'](args.image)
     image = info('docker', args.image)
     size = int(sp.check_output(['docker','inspect','--type=image','--format','{{.Size}}',args.image]))
     base = json.loads(sp.check_output(remote(args.host,
@@ -202,6 +209,8 @@ def send(args, folder):
         header['parts'] = dict(pool.map(compress, jobs))
     header['size'] = base['size']
     print('Compressed payload:',sum(n for n,_ in header['parts'].values()),flush=True)
+    if args.load:
+        release['clean_main'](revision)
     command = f'receive_on_disk({args.load})'
     with sp.Popen(remote(args.host,command,limited=True),stdin=sp.PIPE) as proc:
         with proc.stdin as stream:
