@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess as sp
 import sys
 import tarfile
@@ -92,8 +93,10 @@ def preflight(size, loading=False):
     tmp = Path("/var/tmp")
     shared = store.stat().st_dev == tmp.stat().st_dev
     required, work = space_budget(size, shared and not loading)
-    require(shutil.disk_usage(store).free >= required,
-            f'Not enough Podman space, need {required >> 20} MiB including reserve')
+    free = shutil.disk_usage(store).free
+    require(free >= required,
+            f'Not enough Podman space: {free >> 20} MiB available, '
+            f'need {(required + 1048575) >> 20} MiB including reserve')
     if not loading and not shared:
         require(shutil.disk_usage(tmp).free >= work,
                 f'Not enough scratch space, need {work >> 20} MiB')
@@ -188,6 +191,18 @@ def remote(host, statement, *, limited=False):
             shlex.join(prefix + ['python3','-c',code])]
 
 
+def maintain_backups():
+    # Explicit, machine-local opt-in. Run the installed unit, never an arbitrary hook.
+    marker = Path.home() / '.config/miro-spb-archive/before-load'
+    if os.path.lexists(marker):
+        meta = marker.lstat()
+        require(stat.S_ISREG(meta.st_mode) and marker.resolve() == marker and
+                meta.st_uid == os.geteuid() and meta.st_nlink == 1 and not meta.st_mode & 0o077
+                and meta.st_size == 8 and marker.read_bytes() == b'enabled\n',
+                'invalid SPB backup opt-in')
+        sp.run(['systemctl', '--user', 'start', 'miro-spb-backups.service'], check=True)
+
+
 def send(args, folder):
     if args.load:
         # Match bytes from an isolated committed tree, even if a tag was moved
@@ -196,6 +211,7 @@ def send(args, folder):
         require(args.host == 'spb', 'production load requires the spb alias')
         release = runpy.run_path(str(Path(__file__).with_name('main_release.py')))
         revision, args.image = release['build'](args.image)
+        maintain_backups()
     image = info('docker', args.image)
     size = int(sp.check_output(['docker','inspect','--type=image','--format','{{.Size}}',args.image]))
     base = json.loads(sp.check_output(remote(args.host,

@@ -95,6 +95,7 @@ if __name__ == '__main__':
         sys.exit(1)
     subprocess.run([sys.executable, '-B', 'scripts/tests/main-release.py'], cwd=ROOT, check=True)
     subprocess.run([sys.executable, '-B', 'scripts/tests/retain-images.py'], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, '-I', 'scripts/tests/spb-backup-retention.py'], cwd=ROOT, check=True)
     for version in range(33, 43):
         subprocess.run([sys.executable, f'scripts/tests/release-gate-v{version}.py'],
                        cwd=ROOT, check=True)

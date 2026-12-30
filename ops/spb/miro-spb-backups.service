@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify and archive older SPB marketplace backups locally
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I %h/.local/libexec/miro-spb-backups/backup-pull.py --apply
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=2h
+Nice=15

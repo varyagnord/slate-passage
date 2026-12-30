@@ -1,0 +1,10 @@
+[Unit]
+Description=Pull SPB backups after the daily snapshot
+
+[Timer]
+OnCalendar=*-*-* 06:10:00 Europe/Moscow
+RandomizedDelaySec=8min
+Persistent=yes
+
+[Install]
+WantedBy=timers.target
