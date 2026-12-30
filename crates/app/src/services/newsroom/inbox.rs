@@ -262,7 +262,7 @@ async fn create(
 async fn work(state: &AppState) -> Result<()> {
     let mut tx = state.db.begin().await?;
     let Some((owner,rev,Json(c)))=sqlx::query_as::<_,(Uuid,i64,Json<MailOptions>)>("SELECT m.owner_id,m.revision,m.settings FROM editorial_mailbox m JOIN users u ON u.id=m.owner_id WHERE u.role_code='superadmin' AND NOT u.is_anonymized FOR UPDATE OF m SKIP LOCKED").fetch_optional(&mut *tx).await? else{return Ok(())};
-    sqlx::query("UPDATE editorial_letters SET encrypted=NULL,art_input=NULL,max_photo=NULL,note='Срок хранения копии истёк',status=CASE WHEN status IN ('queued','waiting') THEN 'failed' ELSE status END WHERE encrypted IS NOT NULL AND status<>'running' AND created_at<now()-make_interval(days=>$1)").bind(c.retention).execute(&mut *tx).await?;
+    sqlx::query("UPDATE editorial_letters SET encrypted=NULL,art_input=NULL,max_photo=NULL,art_until=NULL,art_asked=NULL,art_last_mid=NULL,art_previous='',note='Срок хранения копии истёк',status=CASE WHEN status IN ('queued','waiting') THEN 'failed' ELSE status END WHERE encrypted IS NOT NULL AND status<>'running' AND created_at<now()-make_interval(days=>$1)").bind(c.retention).execute(&mut *tx).await?;
     sqlx::query("UPDATE editorial_letters SET status='failed',note='Истекло время обработки' WHERE status='running' AND started_at<now()-interval '25 minutes'").execute(&mut *tx).await?;
     if !c.enabled {
         tx.commit().await?;

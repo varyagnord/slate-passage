@@ -1,3 +1,4 @@
+pub(crate) mod actions;
 use super::*;
 use crate::services::{
     author_notifications::{MAX_API, build_http_client, open_token},
@@ -68,18 +69,25 @@ fn card(
             url: origin.join(path)?.to_string(),
         })
     };
-    let mut buttons = vec![];
-    if let Some(d) = draft {
-        buttons.push(vec![
-            link("📝 Открыть черновик", &format!("/admin/blog?draft={d}"))?,
-            link("Открыть как новость", &format!("/admin/news?letter={id}"))?,
-        ]);
-    }
-    buttons.push(vec![
-        link("Письмо", &format!("/admin/newsroom/mail?open={id}"))?,
-        link("Входящие", "/admin/newsroom/mail")?,
-    ]);
-    Ok(json!({"text":text,"format":"html","attachments":encode_keyboard_payload("max",&buttons)}))
+    let buttons = if let Some(d) = draft {
+        vec![vec![link(
+            "📝 Открыть черновик",
+            &format!("/admin/blog?draft={d}"),
+        )?]]
+    } else if matches!(status, "waiting" | "failed") {
+        vec![vec![link(
+            "Проверить задание",
+            &format!("/admin/newsroom/mail?open={id}"),
+        )?]]
+    } else {
+        vec![]
+    };
+    let attachments = if buttons.is_empty() {
+        json!([])
+    } else {
+        encode_keyboard_payload("max", &buttons)
+    };
+    Ok(json!({"text":text,"format":"html","attachments":attachments}))
 }
 
 fn upload_url(raw: &str) -> Result<url::Url> {
@@ -148,47 +156,29 @@ async fn decorate(
     token: &str,
     body: &mut Value,
 ) -> Result<()> {
-    let Some((nonce,status,path,cached,preview,redraw,publish))=sqlx::query_as::<_,(Uuid,String,String,Option<Vec<u8>>,bool,bool,bool)>(
+    let Some((nonce,status,path,cached,preview,redraw,publish,previous,reverted,deadline))=sqlx::query_as::<_,(Uuid,String,String,Option<Vec<u8>>,bool,bool,bool,bool,bool,String)>(
         "SELECT l.art_nonce,l.art_state,d.cover_url,l.max_photo,
           coalesce(m.settings->>'max_cover','true')='true',
           coalesce(m.settings->>'max_result','true')='true' AND coalesce(m.settings->>'covers','true')='true' AND coalesce((SELECT config->>'covers' FROM newsroom),'true')='true',
-          coalesce(m.settings->>'max_publish','false')='true'
+          coalesce(m.settings->>'max_publish','false')='true',l.art_previous<>'',l.art_reverted,
+          coalesce(to_char(l.art_until AT TIME ZONE 'Europe/Moscow','HH24:MI'),'')
          FROM editorial_letters l JOIN editorial_mailbox m ON m.owner_id=l.owner_id
          JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
          WHERE l.id=$1 AND d.status='ready' AND l.status='done' AND l.art_base=d.cover_url
          AND NOT EXISTS(SELECT FROM site_news n WHERE n.slug='news-'||replace(l.id::text,'-',''))")
         .bind(id).fetch_optional(&state.db).await? else{return Ok(())};
-    let pending = status == "pending";
-    let caption = match status.as_str() {
-        "pending" if path.is_empty() => "🎨 Готовим обложку. Она появится здесь.",
-        "pending" => "🎨 Готовим новый вариант. Пока оставили прежнюю обложку.",
-        "failed" if path.is_empty() => "Не удалось создать обложку. Попробуйте ещё раз.",
-        "failed" => "Не удалось обновить обложку. Оставили прежнюю.",
-        "mail" => "Обложка из письма прикреплена.",
-        "ready" => "Обложка создана и прикреплена.",
-        _ => "",
-    };
-    if !caption.is_empty() && (preview || !pending) {
-        body["text"] = json!(format!(
-            "{}\n\n{}",
-            body["text"].as_str().unwrap_or_default(),
-            caption
-        ));
-    }
-    let buttons = body["attachments"][0]["payload"]["buttons"]
-        .as_array_mut()
-        .ok_or_else(|| anyhow::anyhow!("keyboard"))?;
-    if !pending && publish && (status != "failed" || !path.is_empty()) {
-        buttons.insert(0,json!([{"type":"callback","text":"Опубликовать на сайте","payload":format!("letter:read:{nonce}"),"intent":"positive"}]));
-    }
-    if !pending && preview && redraw && status != "manual" {
-        let label = if path.is_empty() {
-            "Создать обложку"
-        } else {
-            "Перегенерировать обложку"
-        };
-        buttons.insert(0,json!([{"type":"callback","text":label,"payload":format!("letter:art:{nonce}"),"intent":"default"}]));
-    }
+    controls(
+        body,
+        nonce,
+        &status,
+        !path.is_empty(),
+        preview,
+        redraw,
+        publish,
+        previous,
+        reverted,
+        &deadline,
+    )?;
     if preview && !path.is_empty() && status != "manual" {
         let photo = if let Some(cached) = cached {
             ai_provider::unseal(&cached)?
@@ -204,34 +194,84 @@ async fn decorate(
     Ok(())
 }
 
-// The one-use action belongs to this user, private dialog, message, draft and
-// selection. A replay, an in-flight job or a manual change cannot replace it.
-async fn redraw(state: &AppState, cb: &IncomingCallback, key: Uuid, sender: i64) -> Result<()> {
-    let mut tx = state.db.begin().await?;
-    let (id,draft,title)=sqlx::query_as::<_,(Uuid,Uuid,String)>(
-    "SELECT l.id,d.id,d.content->>'title' FROM editorial_letters l
-     JOIN editorial_mailbox m ON m.owner_id=l.owner_id
-     JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
-     JOIN users u ON u.id=l.owner_id AND u.role_code='superadmin' AND NOT u.is_anonymized
-     JOIN author_notification_prefs p ON p.seller_id=u.id AND p.max_enabled AND p.max_linked_at IS NOT NULL
-     WHERE l.art_nonce=$1 AND l.max_mid=$2 AND p.max_chat_id=$3 AND p.max_user_id=$4 AND l.max_target=$4
-       AND l.status='done' AND d.status='ready' AND l.encrypted IS NOT NULL
-       AND l.art_state NOT IN ('pending','manual') AND l.art_base=d.cover_url
-       AND m.settings->>'enabled'='true' AND m.settings->>'max_enabled'='true'
-       AND coalesce(m.settings->>'max_cover','true')='true' AND coalesce(m.settings->>'max_result','true')='true'
-       AND coalesce(m.settings->>'covers','true')='true' AND coalesce((SELECT config->>'covers' FROM newsroom),'true')='true'
-       AND NOT EXISTS(SELECT FROM site_news n WHERE n.slug='news-'||replace(l.id::text,'-',''))
-     FOR UPDATE OF l,d FOR SHARE OF p,u,m")
-    .bind(key).bind(cb.message_id.as_deref()).bind(cb.chat_id).bind(sender).fetch_one(&mut *tx).await?;
-    let job:Uuid=sqlx::query_scalar("INSERT INTO blog_art(draft,prompt) VALUES($1,$2)
-      ON CONFLICT(draft) DO UPDATE SET job=excluded.job,prompt=excluded.prompt,queued=now(),
-        until_at=now(),lease=null,attempts=0,image=null,finished=null
-      WHERE blog_art.finished IS NOT NULL OR (blog_art.attempts=3 AND blog_art.until_at<now()) OR blog_art.queued<now()-interval '65 minutes'
-      RETURNING job").bind(draft).bind(blog_drafts::cover_scene(&title)).fetch_one(&mut *tx).await?;
-    sqlx::query("UPDATE editorial_letters SET art_nonce=gen_random_uuid(),art_job=$2,art_state='pending',
-      confirm_id=NULL,confirm_until=NULL,confirm_revision=NULL,max_attempts=0,max_due=now(),max_error=false WHERE id=$1")
-        .bind(id).bind(job).execute(&mut *tx).await?;
-    tx.commit().await?;
+fn controls(
+    body: &mut Value,
+    nonce: Uuid,
+    status: &str,
+    has_cover: bool,
+    preview: bool,
+    redraw: bool,
+    publish: bool,
+    previous: bool,
+    reverted: bool,
+    deadline: &str,
+) -> Result<()> {
+    let button = |label: &str, cmd: &str| json!({"type":"callback","text":label,"payload":format!("letter:{cmd}:{nonce}"),"intent":if cmd=="read"{"positive"}else{"default"}});
+    if !deadline.is_empty() {
+        let header = body["text"]
+            .as_str()
+            .unwrap_or_default()
+            .split("\n<b>Формат")
+            .next()
+            .unwrap_or_default()
+            .trim();
+        body["text"] = json!(format!(
+            "{header}\n\n<b>Что изменить на обложке?</b>\nНапишите одним сообщением до {deadline} МСК. Например, «Сделай фургон оранжевым, сохрани фон».\n\nИли создайте другую обложку с нуля."
+        ));
+        body["attachments"][0]["payload"]["buttons"] =
+            json!([[button("Создать заново", "art"), button("Отмена", "back")]]);
+        return Ok(());
+    }
+    let pending = status == "pending";
+    let caption = match status {
+        "pending" if !has_cover => "🎨 Готовим обложку. Она появится здесь.",
+        "pending" => "🎨 Готовим новый вариант. Пока оставили прежнюю обложку.",
+        "failed" if !has_cover => "Не удалось создать обложку. Попробуйте ещё раз.",
+        "failed" => "Не удалось обновить обложку. Оставили прежнюю.",
+        "mail" => "Обложка из письма прикреплена.",
+        "ready" if reverted => "Вернули прежнюю обложку. Новый вариант тоже сохранён.",
+        "ready" => "Обложка создана и прикреплена.",
+        _ => "",
+    };
+    if !caption.is_empty() && (preview || !pending) {
+        body["text"] = json!(format!(
+            "{}\n\n{}",
+            body["text"].as_str().unwrap_or_default(),
+            caption
+        ));
+    }
+    let buttons = body["attachments"][0]["payload"]["buttons"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("keyboard"))?;
+    if pending {
+        return Ok(());
+    }
+    if preview && status != "manual" {
+        let mut row = vec![];
+        if redraw {
+            row.push(if has_cover {
+                button("Изменить обложку", "edit")
+            } else {
+                button("Создать обложку", "art")
+            });
+        }
+        if has_cover && previous {
+            row.push(button(
+                if reverted {
+                    "Вернуть новую"
+                } else {
+                    "Вернуть прежнюю"
+                },
+                "undo",
+            ));
+        }
+        if !row.is_empty() {
+            buttons.insert(0, json!(row))
+        }
+    }
+    if publish && (status != "failed" || has_cover) {
+        buttons.push(json!([button("Опубликовать на сайте", "read")]));
+    }
     Ok(())
 }
 
@@ -288,6 +328,7 @@ async fn deliver(state: &AppState, id: Uuid) -> Result<(String, i64)> {
     ))
 }
 async fn tick(state: &AppState) -> Result<()> {
+    actions::expire(state).await?;
     let Some((id,attempt,version))=sqlx::query_as::<_,(Uuid,i16,String)>(
  "UPDATE editorial_letters SET max_attempts=max_attempts+1,max_due=now()+interval '60 seconds'
  WHERE id=(SELECT id FROM editorial_letters WHERE max_due<=now() AND max_attempts<4 ORDER BY max_due LIMIT 1 FOR UPDATE SKIP LOCKED)
@@ -338,7 +379,12 @@ fn card_is_private_and_never_publishes() {
                 .as_array()
                 .unwrap()
                 .len(),
-            2
+            1
+        );
+        assert!(
+            !text.contains("Входящие")
+                && !text.contains("Открыть как новость")
+                && !text.contains("/admin/newsroom/mail")
         );
     }
 }
@@ -364,7 +410,10 @@ fn command(cb: &IncomingCallback, body: &Value) -> Result<(String, Uuid, i64)> {
         anyhow::bail!("payload")
     };
     ensure!(
-        matches!(action, "read" | "send" | "cancel" | "art"),
+        matches!(
+            action,
+            "read" | "send" | "cancel" | "art" | "edit" | "back" | "undo"
+        ),
         "action"
     );
     Ok((action.into(), key.parse()?, sender))
@@ -376,12 +425,21 @@ async fn decide(
     body: &Value,
 ) -> Result<(String, Vec<Vec<InlineButton>>)> {
     let (action, key, sender) = command(cb, body)?;
-    if action == "art" {
-        redraw(state, cb, key, sender).await?;
-        return Ok((
-            "Готовим новую обложку. Она появится в этом сообщении.".into(),
-            vec![],
-        ));
+    use actions::Action;
+    let cover_action = match action.as_str() {
+        "art" => Some(Action::Redraw),
+        "edit" => Some(Action::Ask),
+        "undo" => Some(Action::Restore),
+        "back" => Some(Action::Cancel),
+        _ => None,
+    };
+    if let Some(request) = cover_action {
+        let mid = cb
+            .message_id
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("missing message"))?;
+        let feedback = actions::change(state, key, mid, cb.chat_id, sender, request).await?;
+        return Ok((feedback.into(), vec![]));
     }
     let mut tx = state.db.begin().await?;
     let (id,owner,draft,sqlx::types::Json(d),cover,revision,valid,action_id)=sqlx::query_as::<_,(Uuid,Uuid,Uuid,sqlx::types::Json<DraftContent>,String,Vec<u8>,bool,Uuid)>(
@@ -395,7 +453,7 @@ async fn decide(
      WHERE (($1 AND l.art_nonce=$2) OR (NOT $1 AND l.confirm_id=$2)) AND l.max_mid=$3
        AND p.max_chat_id=$4 AND p.max_user_id=$5 AND l.max_target=$5
        AND l.status='done' AND d.status='ready' AND m.settings->>'enabled'='true'
-       AND l.art_state<>'pending' AND (l.art_state<>'failed' OR d.cover_url<>'') AND l.art_base=d.cover_url
+       AND l.art_until IS NULL AND l.art_state<>'pending' AND (l.art_state<>'failed' OR d.cover_url<>'') AND l.art_base=d.cover_url
        AND l.encrypted IS NOT NULL
        AND m.settings->>'max_enabled'='true' AND m.settings->>'max_publish'='true'
        AND NOT EXISTS(SELECT FROM site_news n WHERE n.slug='news-'||replace(l.id::text,'-',''))
@@ -436,7 +494,10 @@ async fn decide(
                 "Выпустить в новостях сайта? {image} · без соцсетей.\nПодтверждение действует 2 минуты.\n\n{text}"
             ),
             vec![
-                vec![link("Полный текст", format!("/admin/news?letter={id}"))?],
+                vec![link(
+                    "Открыть черновик",
+                    format!("/admin/blog?draft={draft}"),
+                )?],
                 vec![
                     button("Подтверждаю выпуск", "send", nonce),
                     button("Отмена", "cancel", nonce),
@@ -503,20 +564,26 @@ pub(crate) async fn callback(state: &AppState, token: &str, cb: &IncomingCallbac
         Err(_) => json!({"notification":"Действие недоступно. Проверьте статус черновика."}),
     };
     if response["message"].is_object() {
-        let saved=sqlx::query_as::<_,(Option<Vec<u8>>,Uuid,bool)>("SELECT l.max_photo,l.art_nonce,
+        let saved=sqlx::query_as::<_,(Option<Vec<u8>>,Uuid,bool,bool,bool)>("SELECT l.max_photo,l.art_nonce,l.art_previous<>'',l.art_reverted,
             coalesce(m.settings->>'max_result','true')='true' AND coalesce(m.settings->>'covers','true')='true'
             AND coalesce((SELECT config->>'covers' FROM newsroom),'true')='true'
-            AND d.status='ready' AND l.art_base=d.cover_url AND l.art_state NOT IN ('pending','manual')
+            AND d.status='ready' AND l.art_until IS NULL AND d.cover_url<>'' AND l.art_base=d.cover_url AND l.art_state NOT IN ('pending','manual')
             FROM editorial_letters l JOIN editorial_mailbox m ON m.owner_id=l.owner_id
             JOIN ai_blog_drafts d ON l.draft_id=d.id AND l.owner_id=d.author_id
             WHERE l.max_mid=$1 AND l.max_target=$2 AND coalesce(m.settings->>'max_cover','true')='true'")
             .bind(cb.message_id.as_deref()).bind(body["callback"]["user"]["user_id"].as_i64()).fetch_optional(&state.db).await;
-        if let Ok(Some((sealed, nonce, can_draw))) = saved {
+        if let Ok(Some((sealed, nonce, previous, reverted, can_draw))) = saved {
             if can_draw
                 && let Some(rows) =
                     response["message"]["attachments"][0]["payload"]["buttons"].as_array_mut()
             {
-                rows.push(json!([{"type":"callback","text":"Новая обложка","payload":format!("letter:art:{nonce}"),"intent":"default"}]));
+                let mut choices = vec![
+                    json!({"type":"callback","text":"Изменить обложку","payload":format!("letter:edit:{nonce}"),"intent":"default"}),
+                ];
+                if previous {
+                    choices.push(json!({"type":"callback","text":if reverted{"Вернуть новую"}else{"Вернуть прежнюю"},"payload":format!("letter:undo:{nonce}"),"intent":"default"}));
+                }
+                rows.push(json!(choices));
             }
             if let Some(bytes) = sealed
                 && let Ok(photo) = ai_provider::unseal(&bytes)
@@ -575,4 +642,33 @@ fn preview_keeps_controls_and_confines_upload() {
         body["attachments"][1]["payload"]["buttons"][0][0]["text"],
         "Действие"
     );
+}
+
+#[test]
+fn cover_choices_follow_draft_state() {
+    let n = Uuid::now_v7();
+    for (state, deadline, reverted, needed, absent) in [
+        ("pending", "", false, "Готовим новый вариант", "letter:"),
+        ("ready", "13:03", false, "letter:back", "letter:read"),
+        ("ready", "", false, "Вернуть прежнюю", "letter:art"),
+        ("ready", "", true, "Вернуть новую", "letter:back"),
+        ("failed", "", false, "letter:undo", "letter:send"),
+    ] {
+        let mut b = card(
+            &"https://miropencart.ru".parse().unwrap(),
+            n,
+            Some(n),
+            &json!({}),
+            "done",
+            "",
+            "12:53",
+            true,
+        )
+        .unwrap();
+        controls(
+            &mut b, n, state, true, true, true, true, true, reverted, deadline,
+        )
+        .unwrap();
+        assert!(b.to_string().contains(needed) && !b.to_string().contains(absent));
+    }
 }

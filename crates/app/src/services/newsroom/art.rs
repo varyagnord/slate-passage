@@ -26,7 +26,7 @@ async fn attach(state: &AppState) -> Result<()> {
     // Network/storage and decoding happen outside the transaction. The final
     // comparison is against the same draft, old selection and exact GPU job.
     let Some((id,draft,owner,job,base,image))=sqlx::query_as::<_,(Uuid,Uuid,Uuid,Uuid,String,Option<Vec<u8>>)>(
-    "SELECT l.id,d.id,l.owner_id,l.art_job,l.art_base,b.image
+    "SELECT l.id,d.id,l.owner_id,l.art_job,l.art_base,CASE WHEN b.finished IS NOT NULL THEN b.image END
      FROM editorial_letters l JOIN ai_blog_drafts d ON l.draft_id=d.id AND l.owner_id=d.author_id
      LEFT JOIN blog_art b ON b.draft=d.id AND b.job=l.art_job
      WHERE l.art_state='pending' AND l.status='done' AND d.status='ready'
@@ -69,7 +69,9 @@ async fn attach(state: &AppState) -> Result<()> {
     } else {
         ("failed", current)
     };
-    sqlx::query("UPDATE editorial_letters l SET art_state=$2,art_base=$3,art_nonce=gen_random_uuid(),
+    sqlx::query("UPDATE editorial_letters l SET art_state=$2,
+        art_previous=CASE WHEN $2='ready' AND art_base<>$3 THEN art_base ELSE art_previous END,
+        art_reverted=CASE WHEN $2='ready' THEN false ELSE art_reverted END,art_base=$3,art_nonce=gen_random_uuid(),
         confirm_id=NULL,confirm_until=NULL,confirm_revision=NULL,max_photo=NULL,
         max_attempts=0,max_error=false,max_due=CASE WHEN l.encrypted IS NOT NULL AND m.settings->>'enabled'='true'
         AND m.settings->>'max_enabled'='true' AND coalesce(m.settings->>'max_result','true')='true' THEN now() END

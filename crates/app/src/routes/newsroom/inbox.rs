@@ -118,6 +118,8 @@ pub struct Input {
     idle: Option<String>,
     covers: Option<String>,
     max_cover: Option<String>,
+    max_edit_minutes: Option<i32>,
+    max_edit_steps: Option<i32>,
     max_publish: Option<String>,
     max_enabled: Option<String>,
     max_result: Option<String>,
@@ -150,7 +152,10 @@ pub async fn save(
  let mut c=old.0.clone();
  let mut secret=None;
  if f.action=="reset"{c.prompts=MailOptions::default().prompts}else{
- c=MailOptions{max_cover:f.max_cover.is_some(),max_publish:f.max_publish.is_some(),max_enabled:f.max_enabled.is_some(),show_subject:f.show_subject.is_some(),max_result:f.max_result.is_some(),web:f.web.is_some(),enabled:f.enabled.is_some(),automatic:f.automatic.is_some(),idle:f.idle.is_some(),covers:f.covers.is_some(),notify:f.notify.is_some(),host:f.host.ok_or_else(bad)?,senders:f.senders.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join("\n"),formats:f.formats.unwrap_or_default().to_ascii_lowercase(),interval:f.interval.ok_or_else(bad)?,days:f.days.ok_or_else(bad)?,retention:f.retention.ok_or_else(bad)?,limit:f.limit.ok_or_else(bad)?,prompts:[f.p0,f.p1,f.p2,f.p3,f.p4,f.p5].into_iter().map(Option::unwrap_or_default).collect()};
+ let minutes=f.max_edit_minutes.unwrap_or(old.max_edit_minutes);
+ let steps=f.max_edit_steps.unwrap_or(old.max_edit_steps);
+ if !(1..=60).contains(&minutes)||!matches!(steps,4|8|40){return Err(bad())}
+ c=MailOptions{max_edit_minutes:minutes,max_edit_steps:steps,max_cover:f.max_cover.is_some(),max_publish:f.max_publish.is_some(),max_enabled:f.max_enabled.is_some(),show_subject:f.show_subject.is_some(),max_result:f.max_result.is_some(),web:f.web.is_some(),enabled:f.enabled.is_some(),automatic:f.automatic.is_some(),idle:f.idle.is_some(),covers:f.covers.is_some(),notify:f.notify.is_some(),host:f.host.ok_or_else(bad)?,senders:f.senders.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join("\n"),formats:f.formats.unwrap_or_default().to_ascii_lowercase(),interval:f.interval.ok_or_else(bad)?,days:f.days.ok_or_else(bad)?,retention:f.retention.ok_or_else(bad)?,limit:f.limit.ok_or_else(bad)?,prompts:[f.p0,f.p1,f.p2,f.p3,f.p4,f.p5].into_iter().map(Option::unwrap_or_default).collect()};
  if let Some(p)=f.password.filter(|p|!p.is_empty()){if p.len()>256{return Err(bad())}secret=Some(ai_provider::seal(&p).map_err(|_|bad())?)}
  if !matches!(c.host.as_str(),"mail.master83.ru"|"imap.yandex.ru"|"imap.mail.ru")|| (c.host!=old.host&&secret.is_none())||c.enabled&&(!has&&secret.is_none()||c.senders.is_empty())||c.senders.len()>1500||c.senders.split_whitespace().any(|a|!a.is_ascii()||a.matches('@').count()!=1||a.starts_with('@')||!a.contains('.')||a.contains('*'))||c.formats.split_whitespace().any(|s|!matches!(s,"txt"|"md"|"pdf"|"docx"))||!(1..=60).contains(&c.interval)||!(1..=30).contains(&c.days)||!(1..=90).contains(&c.retention)||!(1..=100).contains(&c.limit)||c.prompts.iter().any(|p|p.trim().is_empty()||p.chars().count()>1500){return Err(bad())}
  }

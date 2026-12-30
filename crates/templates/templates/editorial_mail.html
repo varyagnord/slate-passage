@@ -55,6 +55,18 @@
 <label class="block my-3"><input type="checkbox" name="max_result" {% if c.max_result %}checked{% endif %}> Обновлять сообщение по готовности</label>
 <label class="block my-3"><input type="checkbox" name="show_subject" {% if c.show_subject %}checked{% endif %}> Показывать тему письма</label>
 <label class="block my-3"><input type="checkbox" name="max_cover" {% if c.max_cover %}checked{% endif %}> Показывать обложку и разрешать её замену в MAX</label>
+<details class="my-3">
+<summary class="font-semibold cursor-pointer py-2">Правка обложки в MAX</summary>
+<p class="text-sm my-3">Нажмите «Изменить обложку» и пришлите пожелание одним сообщением. Можно переключаться между двумя последними вариантами без повторной генерации.</p>
+<label class="block my-3">Сколько минут ждать пожелание
+<input class="field-input mt-2" type="number" min="1" max="60" name="max_edit_minutes" value="{{ c.max_edit_minutes }}" required></label>
+<label class="block my-3">Обработка изображения
+<select class="field-input mt-2" name="max_edit_steps">
+<option value="40" {% if c.max_edit_steps == 40 %}selected{% endif %}>Тщательная · 40 шагов</option>
+<option value="8" {% if c.max_edit_steps == 8 %}selected{% endif %}>Быстрая · 8 шагов</option>
+<option value="4" {% if c.max_edit_steps == 4 %}selected{% endif %}>Эскиз · 4 шага</option>
+</select></label>
+</details>
 <label class="block my-3"><input type="checkbox" name="max_publish" {% if c.max_publish %}checked{% endif %}> Разрешить выпуск новости на сайте из MAX</label>
 <p class="text-sm">Перед выпуском бот покажет текст и попросит подтверждение. В соцсети новость не отправится.</p>
 <p class="text-sm">Только в личный MAX владельца, подключённый в уведомлениях автора. Исходные файлы и адрес не отправляем. В предпросмотре выпуска видны текст новости и выбранная обложка, если включён её показ.</p></details>

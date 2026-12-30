@@ -467,7 +467,7 @@ async fn inspect_bot(
             .as_array()
             .ok_or_else(|| bad("Не удалось проверить подписки MAX."))?
             .iter()
-            .any(|v| v["url"] == url && v["update_types"].as_array().is_none_or(|types| types.is_empty() || types.iter().any(|t|t=="message_callback")))
+            .any(|v| v["url"] == url && v["update_types"].as_array().is_none_or(|types| types.is_empty() || ["message_callback","message_created"].iter().all(|kind|types.iter().any(|t|t==*kind))))
     };
     Ok((name.into(), found))
 }
@@ -1349,6 +1349,19 @@ pub async fn webhook_receive(
                     .await;
         }
         return Ok(StatusCode::OK);
+    }
+
+    if provider == "max" && let Some(token) = token_opt.as_deref() {
+        match crate::services::newsroom::mail_max::actions::instruction(&state, &body).await {
+            Ok(Some((chat, feedback))) => {
+                if !feedback.is_empty() {
+                    let _ = send_direct_message(&state, &provider, token, chat, feedback).await;
+                }
+                return Ok(StatusCode::OK);
+            }
+            Err(_) => return Ok(StatusCode::SERVICE_UNAVAILABLE),
+            Ok(None) => {}
+        }
     }
 
     if let Some((chat_id, user_id, handle, code)) = extract_private_start(&provider, &body)
