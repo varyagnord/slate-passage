@@ -1,3 +1,6 @@
 [advisories]
-# Askama uses basic-toml in its compiler. Continue reporting all advisories via cargo audit.
-unmaintained = "workspace"
+unmaintained = "all"
+
+[bans]
+# serde_with mentions optional chrono in Cargo.lock. Never compile it, even for tests.
+deny = [{ name = "basic-toml" }, { name = "chrono" }]

@@ -11,6 +11,6 @@ gitleaks dir --redact --no-banner "$snapshot"
 python3 -B scripts/check-security-skills.py
 python3 -B scripts/sber_statements_test.py
 cargo audit
-cargo deny check advisories bans sources
+cargo deny --locked --workspace --all-features check advisories bans sources
 cargo clippy --locked --workspace --all-targets -- -D clippy::correctness
 cargo test --locked -p miropencart-app
