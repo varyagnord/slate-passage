@@ -94,11 +94,11 @@ pub(super) async fn change(
      JOIN users u ON u.id=l.owner_id AND u.role_code='superadmin' AND NOT u.is_anonymized
      JOIN author_notification_prefs p ON p.seller_id=u.id AND p.max_enabled AND p.max_linked_at IS NOT NULL
      WHERE l.art_nonce=$1 AND l.max_mid=$2 AND p.max_chat_id=$3 AND p.max_user_id=$4 AND l.max_target=$4
-       AND l.status='done' AND d.status='ready' AND l.encrypted IS NOT NULL
+       AND l.status='done' AND d.status='ready' AND l.released_post IS NULL AND l.released_news IS NULL AND l.copy_revision IS NULL AND l.encrypted IS NOT NULL
        AND l.art_state NOT IN ('pending','manual') AND l.art_base=d.cover_url
        AND m.settings->>'enabled'='true' AND m.settings->>'max_enabled'='true'
        AND coalesce(m.settings->>'max_cover','true')='true' AND coalesce(m.settings->>'max_result','true')='true'
-       AND NOT EXISTS(SELECT FROM site_news n WHERE n.slug='news-'||replace(l.id::text,'-',''))
+       AND NOT EXISTS(SELECT FROM site_news n WHERE n.origin_letter=l.id OR n.slug='news-'||replace(l.id::text,'-',''))
      FOR UPDATE OF l,d FOR SHARE OF p,u,m")
     .bind(key).bind(mid).bind(chat).bind(sender).fetch_one(&mut *tx).await?;
     let feedback = match action {

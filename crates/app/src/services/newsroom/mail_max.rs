@@ -54,6 +54,14 @@ fn card(
     if show && let Some(s) = v["subject"].as_str().filter(|s| !s.is_empty()) {
         text += &format!("\n<b>{}</b>\n", html(s))
     }
+    let blog = super::inbox::destination(v) == "blog";
+    if v["kind"] != "source" {
+        text += if blog {
+            "\n<b>Раздел</b> · Блог"
+        } else {
+            "\n<b>Раздел</b> · Новости"
+        };
+    }
     let files = v["files"].as_array().map_or(0, Vec::len);
     let links = v["links"].as_array().map_or(0, Vec::len);
     text +=
@@ -72,7 +80,7 @@ fn card(
     let buttons = if let Some(d) = draft {
         vec![vec![link(
             "📝 Открыть черновик",
-            &format!("/admin/blog?draft={d}"),
+            &super::inbox::editor_path(blog, id, d),
         )?]]
     } else if matches!(status, "waiting" | "failed") {
         vec![vec![link(
@@ -169,12 +177,13 @@ async fn decorate(
           coalesce(m.settings->>'max_cover','true')='true',
           coalesce(m.settings->>'max_result','true')='true' AND coalesce(m.settings->>'covers','true')='true' AND coalesce((SELECT config->>'covers' FROM newsroom),'true')='true',
           coalesce(m.settings->>'max_publish','false')='true',l.art_previous<>'',l.art_reverted,
-          coalesce(to_char(l.art_until AT TIME ZONE 'Europe/Moscow','HH24:MI'),''),l.released_news IS NOT NULL
+          coalesce(to_char(l.art_until AT TIME ZONE 'Europe/Moscow','HH24:MI'),''),(l.released_news IS NOT NULL OR l.released_post IS NOT NULL)
          FROM editorial_letters l JOIN editorial_mailbox m ON m.owner_id=l.owner_id
          JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
          WHERE l.id=$1 AND l.status='done' AND l.art_base=d.cover_url AND l.copy_revision IS NULL
-         AND ((d.status='ready' AND l.released_news IS NULL AND NOT EXISTS(SELECT FROM site_news n WHERE n.origin_letter=l.id OR n.slug='news-'||replace(l.id::text,'-','')))
-           OR (d.status='published' AND EXISTS(SELECT FROM site_news n WHERE n.id=l.released_news AND n.cover_url=d.cover_url AND n.published_at<=now())))")
+         AND ((d.status='ready' AND l.released_news IS NULL AND l.released_post IS NULL AND NOT EXISTS(SELECT FROM site_news n WHERE n.origin_letter=l.id OR n.slug='news-'||replace(l.id::text,'-','')))
+           OR (d.status='published' AND (EXISTS(SELECT FROM site_news n WHERE n.id=l.released_news AND n.cover_url=d.cover_url AND n.published_at<=now())
+           OR EXISTS(SELECT FROM blog_posts b WHERE b.id=l.released_post AND b.cover_url=d.cover_url AND b.is_published AND b.published_at<=now()))))")
         .bind(id).fetch_optional(&state.db).await? else{return Ok(())};
     if !published {
         controls(
@@ -314,14 +323,14 @@ fn controls(
     Ok(())
 }
 
-fn receipt(origin: &url::Url, slug: &str, v: &Value, show: bool) -> Result<Value> {
-    let mut text = String::from("<b>✅ Новость опубликована на сайте</b>");
+fn receipt(origin: &url::Url, path: &str, v: &Value, show: bool) -> Result<Value> {
+    let mut text = String::from("<b>✅ Материал опубликован на сайте</b>");
     if show && let Some(s) = v["subject"].as_str() {
         text += &format!("\n{}", html(s))
     }
     let link = InlineButton::Link {
-        text: "Читать новость".into(),
-        url: origin.join(&format!("/news/{slug}"))?.to_string(),
+        text: "Читать материал".into(),
+        url: origin.join(path)?.to_string(),
     };
     Ok(
         json!({"text":text,"format":"html","attachments":encode_keyboard_payload("max",&vec![vec![link]])}),
@@ -329,10 +338,11 @@ fn receipt(origin: &url::Url, slug: &str, v: &Value, show: bool) -> Result<Value
 }
 
 async fn deliver(state: &AppState, id: Uuid) -> Result<(String, i64)> {
-    let (secret,target,old_target,mid,raw,status,note,draft,time,show,news,waiting)=sqlx::query_as::<_,(Vec<u8>,i64,Option<i64>,Option<String>,Vec<u8>,String,String,Option<Uuid>,String,bool,Option<String>,bool)>(
+    let (secret,target,old_target,mid,raw,status,note,draft,time,show,published,waiting)=sqlx::query_as::<_,(Vec<u8>,i64,Option<i64>,Option<String>,Vec<u8>,String,String,Option<Uuid>,String,bool,Option<String>,bool)>(
  "SELECT a.token_cipher,p.max_user_id,l.max_target,l.max_mid,l.encrypted,l.status,l.note,l.draft_id,
  to_char(l.created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),coalesce((m.settings->>'show_subject')::bool,false),
- (SELECT slug FROM site_news WHERE id=l.released_news AND published_at<=now()),l.copy_revision IS NOT NULL
+ coalesce((SELECT '/news/'||slug FROM site_news WHERE id=l.released_news AND published_at<=now()),
+ (SELECT '/blog/'||slug FROM blog_posts WHERE id=l.released_post AND is_published AND published_at<=now())),l.copy_revision IS NOT NULL
  FROM editorial_letters l JOIN editorial_mailbox m ON m.owner_id=l.owner_id
  JOIN users u ON u.id=m.owner_id AND u.role_code='superadmin' AND NOT u.is_anonymized
  JOIN author_notification_prefs p ON p.seller_id=u.id AND p.max_enabled AND p.max_linked_at IS NOT NULL AND p.max_user_id>0
@@ -340,8 +350,8 @@ async fn deliver(state: &AppState, id: Uuid) -> Result<(String, i64)> {
  WHERE l.id=$1 AND m.settings->>'max_enabled'='true' AND m.settings->>'enabled'='true'")
  .bind(id).fetch_one(&state.db).await?;
     let data = serde_json::from_str(&ai_provider::unseal(&raw)?)?;
-    let mut body = if let Some(slug) = news {
-        receipt(&state.config.primary_origin, &slug, &data, show)?
+    let mut body = if let Some(path) = published {
+        receipt(&state.config.primary_origin, &path, &data, show)?
     } else if waiting {
         json!({"text":super::mail_release::WAIT,"format":"html","attachments":[]})
     } else {
@@ -507,19 +517,19 @@ async fn decide(
         return Ok((feedback.into(), vec![]));
     }
     let mut tx = state.db.begin().await?;
-    let (id,owner,draft,sqlx::types::Json(d),cover,revision,valid,action_id)=sqlx::query_as::<_,(Uuid,Uuid,Uuid,sqlx::types::Json<DraftContent>,String,Vec<u8>,bool,Uuid)>(
+    let (id,owner,draft,sqlx::types::Json(d),cover,revision,valid,action_id,blog)=sqlx::query_as::<_,(Uuid,Uuid,Uuid,sqlx::types::Json<DraftContent>,String,Vec<u8>,bool,Uuid,bool)>(
     "SELECT l.id,l.owner_id,d.id,d.content,d.cover_url,h.rev,
-       coalesce(l.confirm_until>clock_timestamp() AND l.confirm_revision=h.rev,false),l.art_nonce
+       coalesce(l.confirm_until>clock_timestamp() AND l.confirm_revision=h.rev,false),l.art_nonce,l.destination='blog'
      FROM editorial_letters l JOIN editorial_mailbox m ON m.owner_id=l.owner_id
      JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
      JOIN users u ON u.id=l.owner_id AND u.role_code='superadmin' AND NOT u.is_anonymized
      JOIN author_notification_prefs p ON p.seller_id=u.id AND p.max_enabled AND p.max_linked_at IS NOT NULL
-     CROSS JOIN LATERAL (SELECT sha256(convert_to(jsonb_build_array(d.id,d.content,d.cover_url,m.revision,p.max_linked_at)::text,'UTF8')) rev) h
+     CROSS JOIN LATERAL (SELECT sha256(convert_to(jsonb_build_array(d.id,d.content,d.cover_url,l.destination,m.revision,p.max_linked_at)::text,'UTF8')) rev) h
      WHERE (($1 AND l.art_nonce=$2) OR (NOT $1 AND l.confirm_id=$2)) AND l.max_mid=$3
        AND p.max_chat_id=$4 AND p.max_user_id=$5 AND l.max_target=$5
        AND l.status='done' AND d.status='ready' AND m.settings->>'enabled'='true'
        AND l.art_until IS NULL AND l.art_state<>'pending' AND (l.art_state<>'failed' OR d.cover_url<>'') AND l.art_base=d.cover_url
-       AND l.encrypted IS NOT NULL
+       AND l.encrypted IS NOT NULL AND l.released_post IS NULL AND l.released_news IS NULL AND l.copy_revision IS NULL
        AND m.settings->>'max_enabled'='true' AND m.settings->>'max_publish'='true'
        AND NOT EXISTS(SELECT FROM site_news n WHERE n.origin_letter=l.id OR n.slug='news-'||replace(l.id::text,'-',''))
      FOR UPDATE OF l,d FOR SHARE OF p,u,m")
@@ -539,7 +549,7 @@ async fn decide(
     if action == "read" {
         let destinations = crate::services::autopublish::dispatch::options(&mut *tx)
             .await?
-            .mail_summary();
+            .mail_summary(blog);
         let nonce:Uuid=sqlx::query_scalar("UPDATE editorial_letters SET confirm_id=gen_random_uuid(),confirm_until=now()+interval '2 minutes',confirm_revision=$2 WHERE id=$1 RETURNING confirm_id").bind(id).bind(revision).fetch_one(&mut *tx).await?;
         let image = if cover.is_empty() {
             "Без обложки"
@@ -563,7 +573,7 @@ async fn decide(
             vec![
                 vec![link(
                     "Открыть черновик",
-                    format!("/admin/blog?draft={draft}"),
+                    super::inbox::editor_path(blog, id, draft),
                 )?],
                 vec![
                     button("Подтверждаю выпуск", "send", nonce),
@@ -587,7 +597,7 @@ async fn decide(
                 vec![button("Опубликовать на сайте", "read", action_id)],
                 vec![link(
                     "Открыть черновик",
-                    format!("/admin/blog?draft={draft}"),
+                    super::inbox::editor_path(blog, id, draft),
                 )?],
             ],
         ));
@@ -599,7 +609,7 @@ async fn decide(
     super::mail_release::after(state, &path).await;
     Ok((
         format!("✅ Опубликовано на сайте\n{}", d.title),
-        vec![vec![link("Читать новость", path)?]],
+        vec![vec![link("Читать материал", path)?]],
     ))
 }
 

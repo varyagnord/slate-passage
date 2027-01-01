@@ -18,11 +18,16 @@
 {% if rows.is_empty() %}<p class="my-4">Заданий пока нет. Отправьте письмо с разрешённого адреса и нажмите «Забрать письма».</p>{% endif %}
 {% for row in rows %}
 <article class="py-5 border-b border-(--line) [overflow-wrap:anywhere]">
-<div class="flex flex-wrap gap-3 justify-between text-sm"><strong class="text-blue-700">{{ row.status }}</strong><span>{{ row.max_status }}</span><time>{{ row.date }} МСК</time></div>
+<div class="flex flex-wrap gap-3 justify-between text-sm"><strong class="text-blue-700">{{ row.status }}</strong>{% if !row.draft.is_empty() || row.retry %}<span>{% if row.blog %}Блог{% else %}Новости{% endif %}</span>{% endif %}<span>{{ row.max_status }}</span><time>{{ row.date }} МСК</time></div>
 <h3 class="font-bold mt-2 text-lg">{{ row.subject }}</h3>
 <p class="text-sm text-(--muted)">{{ row.sender }}</p><p class="my-2">{{ row.note }}</p>
 {% if !row.original.is_empty() %}<details class="my-3" {% if row.focused %}open{% endif %}><summary class="font-semibold cursor-pointer">Письмо и текст вложений</summary><div class="mt-2 whitespace-pre-wrap max-h-96 overflow-auto text-sm" tabindex="0">{{ row.original }}</div></details>{% endif %}
-{% if !row.news_slug.is_empty() %}<a class="admin-link" href="/news/{{ row.news_slug }}">Читать новость →</a>{% else if !row.draft.is_empty() %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть черновик →</a> <a class="admin-link ml-3" href="/admin/news?letter={{ row.id }}">Открыть как новость →</a>{% endif %}
+{% if !row.published_slug.is_empty() %}
+<a class="admin-link" href="/{% if row.blog %}blog{% else %}news{% endif %}/{{ row.published_slug }}">Читать {% if row.blog %}статью{% else %}новость{% endif %} →</a>
+{% else if !row.draft.is_empty() %}
+{% if row.blog %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть черновик в блоге →</a>
+{% else %}<a class="admin-link" href="/admin/news?letter={{ row.id }}">Открыть черновик в новостях →</a>{% endif %}
+{% endif %}
 {% if row.max_status=="Ошибка MAX" && c.max_enabled %}<form method="post"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="id" value="{{ row.id }}"><button class="btn" name="action" value="max_retry">Повторить отправку в MAX</button></form>{% endif %}
 {% if row.retry && c.enabled %}<form method="post"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="id" value="{{ row.id }}"><button class="btn" name="action" value="retry">{% if row.status=="Ожидает решения" %}Подготовить материал{% else %}Повторить обработку{% endif %}</button></form>{% endif %}
 </article>
@@ -67,12 +72,14 @@
 <button form="mail-settings" type="submit" class="primary-button mt-4" name="action" value="save">Сохранить настройки редакции</button>
 </section>
 <h2 class="text-xl mt-8 font-bold">Как отправить материал</h2>
-<p class="my-3">Начните тему с формата в квадратных скобках. Без него редактор определит задачу по тексту.</p>
+<p class="my-3">Первая метка задаёт работу редактора. Чтобы отправить статью в новости, добавьте после неё <strong>[Новость]</strong>. Метки в заголовок не попадут.</p>
 <ul class="space-y-3">
-<li><strong>[Новость] Новый способ доставки</strong><br>Опишите событие, добавьте ссылки. Для других форматов используйте [Статья], [Обзор] или [Инструкция].</li>
-<li><strong>[Доработать] Обновление модуля</strong><br>Приложите почти готовую новость. В письме укажите пожелания. Редактор выполнит корректуру.</li>
-<li><strong>[Без правок] Заголовок</strong><br>Метка исчезнет из заголовка. Возьмём текст одного документа или самого письма без редактирования.</li>
+<li><strong>[Без правок] Новый способ доставки</strong><br>В блог, с вашим текстом и оформлением.</li>
+<li><strong>[Без правок] [Новость] Новый способ доставки</strong><br>В новости, тоже без редактирования.</li>
+<li><strong>[Доработать] [Новость] Обновление модуля</strong><br>В новости после корректуры. Приложите текст и напишите пожелания в письме.</li>
+<li><strong>[Новость] Новый способ доставки</strong><br>Редактор подготовит новость по заданию и ссылкам. Для блога подойдут [Статья], [Обзор] и [Инструкция].</li>
 <li><strong>[Источник]</strong><br>Проверенные ссылки пополнят подборку для обзоров. Текст письма останется в редакции.</li></ul>
+<p class="text-sm my-3">Для выпуска без правок пришлите оформленное письмо или один документ. В HTML и DOCX сохраняем абзацы, заголовки, жирный шрифт, курсив и простые таблицы. Из PDF и TXT берём текст. Можно прислать Markdown.</p>
 <details class="mt-4"><summary class="font-semibold cursor-pointer py-2">Как отправить свою обложку</summary>
 <p class="text-sm mt-2">Приложите JPG, PNG или AVIF от 640 × 360 либо вставьте картинку в письмо. Лучше всего подойдёт 1280 × 720. Сохраним в AVIF без обрезки.</p>
 <p class="text-sm mt-2">Если картинок несколько, назовите нужную «обложка.jpg» или «cover.png». Иначе приоритет у отдельного файла, затем у картинки в тексте. Внешние ссылки на картинки не загружаем.</p></details>
@@ -88,9 +95,9 @@
 <label class="block"><input type="checkbox" name="covers" {% if c.covers %}checked{% endif %}> Создавать и прикреплять обложку, если в письме её нет</label>
 <p class="text-sm">Для генерации включите обложки и в настройках обзоров. Своя картинка из письма работает независимо от генерации.</p>
 <fieldset class="min-w-0 rounded-xl bg-blue-50 p-4">
-<legend class="sr-only">Выпуск готовых новостей</legend>
+<legend class="sr-only">Выпуск готовых материалов</legend>
 <label class="block font-semibold"><input type="checkbox" name="publish_copy" aria-describedby="copy-rule" {% if c.publish_copy %}checked{% endif %}> Сразу публиковать письма «Без правок»</label>
-<p id="copy-rule" class="text-sm mt-2">Начните тему с <strong>[Без правок]</strong> и укажите заголовок. Новость выйдет на сайте без согласования в MAX. Анонсы уйдут по правилам раздела «Куда публиковать».</p>
+<p id="copy-rule" class="text-sm mt-2">С <strong>[Без правок]</strong> материал сразу выйдет в блоге, с <strong>[Без правок] [Новость]</strong> — в новостях. Подтверждение в MAX не потребуется. Анонсы уйдут по правилам раздела «Куда публиковать».</p>
 <p class="text-sm mt-2">Только для новых писем с разрешённых адресов при включённой обработке. Обложку из письма сначала преобразуем в AVIF.</p>
 <label class="block mt-3">Если в письме нет обложки
 <select class="field-input mt-2" name="copy_missing" aria-describedby="copy-fallback">
@@ -98,7 +105,7 @@
 <option value="review" {% if c.copy_missing == "review" %}selected{% endif %}>Оставить черновик</option>
 <option value="plain" {% if c.copy_missing == "plain" %}selected{% endif %}>Выпустить без обложки</option>
 </select></label>
-<p class="text-sm mt-2" id="copy-fallback">Если создать или проверить обложку не удастся, выпуск остановится. В MAX можно получать ссылку на готовую новость.</p>
+<p class="text-sm mt-2" id="copy-fallback">Если создать или проверить обложку не удастся, выпуск остановится. В MAX можно получать ссылку на публикацию.</p>
 </fieldset>
 <label class="block"><input type="checkbox" name="notify" {% if c.notify %}checked{% endif %}> Уведомлять меня на сайте</label>
 <details class="scroll-mt-24" id="private-max"><summary class="font-semibold cursor-pointer py-2">Личные сообщения в MAX · {% if c.max_enabled %}включены{% else %}выключены{% endif %}</summary>
@@ -118,9 +125,9 @@
 <option value="4" {% if c.max_edit_steps == 4 %}selected{% endif %}>Эскиз · 4 шага</option>
 </select></label>
 </details>
-<label class="block my-3"><input type="checkbox" name="max_publish" {% if c.max_publish %}checked{% endif %}> Разрешить выпуск новости на сайте из MAX</label>
+<label class="block my-3"><input type="checkbox" name="max_publish" {% if c.max_publish %}checked{% endif %}> Разрешить выпуск статей и новостей из MAX</label>
 <p class="text-sm">При ручном выпуске бот покажет текст и попросит подтверждение. Список площадок будет виден до подтверждения.</p>
-<p class="text-sm">Только в личный MAX владельца, подключённый в уведомлениях автора. Исходные файлы и адрес не отправляем. В предпросмотре выпуска видны текст новости и выбранная обложка, если включён её показ.</p></details>
+<p class="text-sm">Только в личный MAX владельца, подключённый в уведомлениях автора. Исходные файлы и адрес не отправляем. В предпросмотре выпуска видны текст материала и выбранная обложка, если включён её показ.</p></details>
 <label class="block">Разрешённые отправители<textarea name="senders" class="field-input mt-2" rows="3" placeholder="По адресу на строку">{{ c.senders }}</textarea></label>
 <p class="text-sm">Проверяем цифровую подпись почтового домена. Используйте адрес, с которого отправляете письмо.</p>
 <details><summary class="font-semibold cursor-pointer py-2">Форматы и ограничения</summary>

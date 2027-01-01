@@ -323,7 +323,7 @@ pub async fn editor(
              JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
              JOIN editorial_mailbox m ON m.owner_id=l.owner_id
              JOIN users u ON u.id=m.owner_id AND u.role_code='superadmin' AND NOT u.is_anonymized
-             WHERE l.id=$1 AND l.owner_id=$2 AND l.status='done' AND d.status='ready'"
+             WHERE l.id=$1 AND l.owner_id=$2 AND l.destination='news' AND l.released_post IS NULL AND l.status='done' AND d.status='ready'"
         ).bind(letter).bind(admin.user_id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
         NewsItem {
             title:d.title,excerpt:d.excerpt,content_md:d.content,cover_url,
@@ -505,7 +505,7 @@ pub async fn save(
     if let Some(letter)=origin {
         let (draft, released)=sqlx::query_as::<_,(Uuid,Option<Uuid>)>("SELECT d.id,l.released_news FROM editorial_letters l
              JOIN ai_blog_drafts d ON d.id=l.draft_id AND d.author_id=l.owner_id
-             WHERE l.id=$1 AND l.owner_id=$2 AND l.status='done' AND l.copy_revision IS NULL
+             WHERE l.id=$1 AND l.owner_id=$2 AND l.destination='news' AND l.released_post IS NULL AND l.status='done' AND l.copy_revision IS NULL
              AND (l.released_news=$3 OR (l.released_news IS NULL AND d.status='ready' AND l.art_state<>'pending'))
              FOR UPDATE OF l,d")
             .bind(letter).bind(admin.user_id).bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::EditConflict)?;

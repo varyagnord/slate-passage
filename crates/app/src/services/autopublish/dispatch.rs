@@ -55,7 +55,7 @@ pub(super) async fn plan(
        l.max_mid,l.max_target
      FROM (SELECT true) anchor
      LEFT JOIN editorial_mailbox m ON $7 AND ($1='blog' OR m.settings->>'enabled'='true') AND coalesce(m.settings->>'max_result','true')='true' AND m.settings->>'max_enabled'='true'
-     LEFT JOIN editorial_letters l ON $1='news' AND l.released_news=$2 AND l.owner_id=m.owner_id
+     LEFT JOIN editorial_letters l ON l.owner_id=m.owner_id AND (($1='news' AND l.released_news=$2) OR ($1='blog' AND l.released_post=$2))
      ON CONFLICT(kind,source_id) DO UPDATE SET channels=excluded.channels,dzen=excluded.dzen,adapt=excluded.adapt,deadline=excluded.deadline,
        generation=editorial_dispatch.generation+1,nonce=gen_random_uuid(),report_due=excluded.report_due,report_attempts=0,
        owner_id=excluded.owner_id,photo=NULL,
@@ -64,9 +64,9 @@ pub(super) async fn plan(
      RETURNING owner_id IS NOT NULL AS enabled) SELECT enabled FROM created")
      .bind(input.source_kind).bind(input.source_id).bind(&channels).bind(dzen).bind(adapt).bind(f64::from(d.timeout)).bind(d.report)
      .fetch_one(&mut **tx).await?;
-    if report && !blog {
-        sqlx::query("UPDATE editorial_letters SET max_due=NULL WHERE released_news=$1")
-            .bind(input.source_id)
+    if report {
+        sqlx::query("UPDATE editorial_letters SET max_due=NULL WHERE ($2 AND released_post=$1) OR (NOT $2 AND released_news=$1)")
+            .bind(input.source_id).bind(blog)
             .execute(&mut **tx)
             .await?;
     }

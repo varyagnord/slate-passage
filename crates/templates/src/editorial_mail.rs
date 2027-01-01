@@ -26,18 +26,23 @@ impl Default for DispatchOptions {
     }
 }
 impl DispatchOptions {
-    pub fn mail_summary(&self) -> String {
-        let mut names = vec!["сайт"];
-        if self.mail_tg {
+    pub fn mail_summary(&self, blog: bool) -> String {
+        let (section,tg,max,vk,dzen) = if blog {
+            ("блог",self.blog_tg,self.blog_max,self.blog_vk,&self.blog_dzen)
+        } else {
+            ("новости",self.mail_tg,self.mail_max,self.mail_vk,&self.mail_dzen)
+        };
+        let mut names = vec![section];
+        if tg {
             names.push("Telegram")
         }
-        if self.mail_max {
+        if max {
             names.push("MAX")
         }
-        if self.mail_vk {
+        if vk {
             names.push("VK")
         }
-        match self.mail_dzen.as_str() {
+        match dzen.as_str() {
             "publish" => names.push("Дзен"),
             "draft" => names.push("черновик Дзена"),
             _ => {}
@@ -96,7 +101,8 @@ pub struct LetterView {
     pub sender: String,
     pub original: String,
     pub draft: String,
-    pub news_slug: String,
+    pub published_slug: String,
+    pub blog: bool,
     pub max_status: String,
     pub focused: bool,
     pub retry: bool,
@@ -135,7 +141,8 @@ fn mail_desk_escapes_letter_and_preserves_controls() {
             sender: "editor@example.org".into(),
             original: "Черновик <b>текст</b>".into(),
             draft: String::new(),
-            news_slug: String::new(),
+            published_slug: String::new(),
+            blog: true,
             max_status: String::new(),
             focused: false,
             retry: true,

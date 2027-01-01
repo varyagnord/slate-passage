@@ -20,7 +20,7 @@ tower-http = { version = "0.7.1", features = ["fs", "trace", "compression-full"]
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
 uuid = { version = "1.29.3", features = ["serde", "v4", "v7"] }
-ammonia = "4.2.8"
+ammonia = "4.2.9"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 argon2 = { version = "0.6.0", features = ["getrandom"] }
 cookie = "0.19.0-rc.0"

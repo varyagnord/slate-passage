@@ -20,8 +20,9 @@ pub async fn desk(
 ) -> Result<Response, AppError> {
     access(&state, admin.user_id).await?;
     let (revision,Json(c),password,report,checked):(i64,Json<MailOptions>,bool,String,String)=sqlx::query_as("SELECT revision,settings,secret IS NOT NULL,report,coalesce(to_char(checked_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),'') FROM editorial_mailbox").fetch_one(&state.db).await?;
-    let data=sqlx::query_as::<_,(Uuid,String,String,String,Option<Vec<u8>>,String,String,String)>("SELECT id,to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),status,note||CASE art_state WHEN 'pending' THEN ' Готовим обложку.' WHEN 'failed' THEN ' Обложку не удалось обновить.' WHEN 'mail' THEN ' Обложка из письма.' WHEN 'ready' THEN ' Обложка создана и прикреплена.' ELSE '' END,encrypted,coalesce(draft_id::text,''),CASE WHEN max_error AND max_due IS NULL THEN 'Ошибка MAX' WHEN max_due IS NOT NULL THEN 'Отправляем в MAX' WHEN max_mid IS NOT NULL THEN 'Доставлено в MAX' ELSE '' END,
- coalesce((SELECT n.slug FROM site_news n WHERE n.id=l.released_news AND n.published_at<=now()),'')
+    let data=sqlx::query_as::<_,(Uuid,String,String,String,Option<Vec<u8>>,String,String,String,bool)>("SELECT id,to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),status,note||CASE art_state WHEN 'pending' THEN ' Готовим обложку.' WHEN 'failed' THEN ' Обложку не удалось обновить.' WHEN 'mail' THEN ' Обложка из письма.' WHEN 'ready' THEN ' Обложка создана и прикреплена.' ELSE '' END,encrypted,coalesce(draft_id::text,''),CASE WHEN max_error AND max_due IS NULL THEN 'Ошибка MAX' WHEN max_due IS NOT NULL THEN 'Отправляем в MAX' WHEN max_mid IS NOT NULL THEN 'Доставлено в MAX' ELSE '' END,
+ coalesce((SELECT n.slug FROM site_news n WHERE n.id=l.released_news AND n.published_at<=now()),
+ (SELECT b.slug FROM blog_posts b WHERE b.id=l.released_post AND b.is_published AND b.published_at<=now()),''),l.destination='blog'
  FROM editorial_letters l WHERE owner_id=$1 AND ($2::uuid IS NULL OR id<$2) AND ($3::uuid IS NULL OR id=$3) ORDER BY id DESC LIMIT 11").bind(admin.user_id).bind(page.before).bind(page.open).fetch_all(&state.db).await?;
     let before = if data.len() > 10 {
         data[9].0.to_string()
@@ -31,7 +32,7 @@ pub async fn desk(
     let rows = data
         .into_iter()
         .take(10)
-        .map(|(id, date, status, note, encrypted, draft, max_status, news_slug)| {
+        .map(|(id, date, status, note, encrypted, draft, max_status, published_slug, blog)| {
             let letter = encrypted
                 .and_then(|b| newsroom_svc::inbox::preview(&b))
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -51,7 +52,7 @@ pub async fn desk(
                 focused: page.open == Some(id),
                 id: id.to_string(),
                 date,
-                status: if !news_slug.is_empty() {"Опубликовано"} else {match status.as_str() {
+                status: if !published_slug.is_empty() {"Опубликовано"} else {match status.as_str() {
                     "waiting" => "Ожидает решения",
                     "queued" => "В очереди",
                     "running" => "Готовим материал",
@@ -69,7 +70,8 @@ pub async fn desk(
                 sender: letter["sender"].as_str().unwrap_or_default().into(),
                 original,
                 draft,
-                news_slug,
+                published_slug,
+                blog,
                 retry,
             }
         })

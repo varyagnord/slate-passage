@@ -26,6 +26,80 @@ def read(m, trust=True, allowed=(sender,)):
         return parse(m.as_bytes(),allowed,('txt','md','pdf','docx'))
 
 class Mail(unittest.TestCase):
+    def test_section_is_separate_from_task(self):
+        for prefix,kind,section in [
+            ('[Без правок]','copy','blog'),
+            ('[Без правок] [Новость]','copy','news'),
+            ('[БЕЗ ПРАВОК][ новость ]','copy','news'),
+            ('[Без правок] [Блог]','copy','blog'),
+            ('[Доработать] [Новость]','edit','news'),
+            ('[Готово]','edit','blog'),
+            ('[Статья]','article','blog'),
+            ('[Новость]','news','news'),
+            ('[Обзор][Новость]','review','news'),
+            ('','auto','blog'),
+        ]:
+            with self.subTest(prefix=prefix):
+                data=read(message(prefix+' Заголовок [Новость]'),{'signed_at':123})
+                self.assertEqual((data['kind'],data['destination'],data['subject']),(kind,section,'Заголовок [Новость]'))
+                self.assertEqual(data.get('signed_at'),123 if kind=='copy' else None)
+        for title in ('[Новость]','[Новость][Блог] Тема','[Блог] [Другое] Тема','[Новость] [ Склад'):
+            self.assertIsNone(read(message('[Без правок] '+title),{'signed_at':123})['signed_at'])
+        # Changing the requested section is not permission to re-publish an identical copy.
+        a,b=[read(message('[Без правок] '+prefix+'Заголовок'),{'signed_at':123}) for prefix in ('','[Новость] ')]
+        self.assertEqual(a['copy_digest'],b['copy_digest'])
+        self.assertNotEqual(a['key'],b['key'])
+
+    def test_rich_alternative_and_layout(self):
+        m=message('[Без правок] [Новость] Тема','Плоский вариант')
+        m.add_alternative("""<html><table role="presentation"><tr><td>
+        <h2>📌 Разбор</h2><p>Первый <b>абзац</b> и <em>курсив</em>.</p>
+        <div>Второй<br>перенос</div><ol start="3" _next="ignored">
+        <li>Один</li>
+        <li>Два</li></ol><blockquote>Совет</blockquote>
+        <table><thead><tr><th>Товар</th><th>Цена</th><th>Итог</th></tr></thead>
+        <tbody><tr><td>A|B</td><td></td><td style="font-weight: 700">5 ₽</td></tr></tbody></table>
+        </td></tr></table></html>""",subtype='html')
+        text=read(m)['body']
+        for frag in ('## 📌 Разбор','Первый **абзац** и *курсив*.','\n\nВторой  \nперенос','3. Один\n4. Два','> Совет',
+                     '| Товар | Цена | Итог |\n| --- | --- | --- |','| A\\|B |  | **5 ₽** |'):
+            self.assertIn(frag,text)
+        self.assertNotIn('Плоский',text)
+        m=message()
+        m.add_alternative('<html><div><br></div></html>',subtype='html')
+        self.assertEqual(read(m)['body'],'Исходный текст')
+
+    def test_rich_styles_links_and_limits(self):
+        html="""<p><span style="font-weight: bold">Жирный</span> <span style="font-style: italic !important">Курсив</span></p>
+        <p><a href="https://example.org/a?x=1&amp;y=2">Описание</a></p>
+        <div hidden><a href="https://example.org/hidden">Скрыто</a></div>
+        <p style="display:none">Скрыто</p><p><a href="data:text/plain,abc">Текст</a></p>
+        <pre><code>one &lt; two\nthree</code></pre>"""
+        row=read(message(body=html,subtype='html'))
+        self.assertIn('**Жирный** *Курсив*',row['body'])
+        self.assertIn('one < two\nthree',row['body'])
+        self.assertNotIn('Скрыто',row['body'])
+        self.assertNotIn('data:',row['body'])
+        self.assertEqual(row['links'],['https://example.org/a?x=1&y=2'])
+        for bad in ['<div>'*82+'too deep','<table><tr>'+'<td>A</td>'*65+'</tr></table>']:
+            self.assertEqual(read(message(body=bad,subtype='html'))['error'],'attachment')
+        data=base64.b64encode(b'\x89PNG\r\n\x1a\n'+b'x'*400000).decode()
+        r=read(message(body=f'<p><b>Фото</b></p><img src="data:image/png;base64,{data}">',subtype='html'))
+        self.assertEqual((r['body'],r['art']),('**Фото**',data))
+
+    def test_formatted_docx(self):
+        buf=io.BytesIO()
+        xml="""<w:document xmlns:w="urn:test"><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Оглавление</w:t></w:r></w:p>
+        <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Текст</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t> статьи</w:t></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Цена</w:t></w:r></w:p></w:tc></w:tr>
+        <w:tr><w:tc><w:p><w:r><w:t>2 ₽</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"""
+        with zipfile.ZipFile(buf,'w') as z:
+            z.writestr('word/document.xml',xml)
+        m=message('[Без правок] [Новость] Новость')
+        m.add_attachment(buf.getvalue(),maintype='application',subtype='octet-stream',filename='статья.docx')
+        self.assertEqual(read(m)['files'][0]['text'],'## Оглавление\n\n**Текст** *статьи*\n\n| Цена |\n| --- |\n| 2 ₽ |')
+
     def test_delivery_metadata_read_only(self):
         raw=message('[Без правок] Склад').as_bytes()
         poll=mail['poll']

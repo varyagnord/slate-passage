@@ -329,12 +329,19 @@ pub async fn editor(
     Query(query): Query<DraftQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let owner = admin.user_id == super::admin_access::OWNER;
+    if query.post.is_none() && let Some(draft) = query.draft
+        && let Some(letter) = sqlx::query_scalar::<_,Uuid>(
+            "SELECT id FROM editorial_letters WHERE draft_id=$1 AND owner_id=$2 AND destination='news'")
+            .bind(draft).bind(admin.user_id).fetch_optional(&state.db).await? {
+        return Ok(Redirect::to(&format!("/admin/news?letter={letter}")).into_response());
+    }
     let (drafts, settings, posts, module_options, history, demand_topics) = tokio::try_join!(
 
         async {
             sqlx::query_as::<_, (Uuid, String, String)>(
                 "SELECT id,topic,status FROM ai_blog_drafts
-                 WHERE author_id=$1 ORDER BY created_at DESC LIMIT 30",
+                 WHERE author_id=$1 AND NOT EXISTS (SELECT FROM editorial_letters l WHERE l.draft_id=ai_blog_drafts.id AND l.destination='news')
+                 ORDER BY created_at DESC LIMIT 30",
             )
             .bind(admin.user_id)
             .fetch_all(&state.db)
@@ -467,7 +474,7 @@ pub async fn editor(
         view.evidence=sqlx::query_as("SELECT passage,title,url,published,quote FROM blog_evidence WHERE post_id=$1 OR (draft_id=$2 AND owner_id=$3) ORDER BY id DESC LIMIT 100")
             .bind(query.post).bind(query.draft.filter(|_|query.post.is_none())).bind(admin.user_id).fetch_all(&state.db).await?;
     }
-    Ok(super::visitor::no_store(HtmlTemplate(view)))
+    Ok(super::visitor::no_store(HtmlTemplate(view)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -829,6 +836,15 @@ pub async fn publish_post(
 
     let mut tx = state.db.begin().await?;
     if let Some(draft) = form.draft_id {
+        let letter_ok = sqlx::query_scalar::<_,bool>(
+            "SELECT l.destination='blog' AND l.owner_id=$2 AND l.status='done' AND l.copy_revision IS NULL
+               AND l.released_post IS NULL AND l.released_news IS NULL AND l.art_state<>'pending'
+               AND NOT EXISTS (SELECT FROM site_news n WHERE n.origin_letter=l.id)
+             FROM editorial_letters l WHERE l.draft_id=$1 FOR UPDATE")
+            .bind(draft).bind(admin.user_id).fetch_optional(&mut *tx).await?;
+        if letter_ok == Some(false) {
+            return Err(AppError::BadRequest("Проверьте раздел и статус письма в редакционной почте.".into()));
+        }
         let changed = sqlx::query("UPDATE ai_blog_drafts SET status='published' WHERE id=$1 AND author_id=$2 AND status='ready'")
             .bind(draft).bind(admin.user_id).execute(&mut *tx).await?;
         if changed.rows_affected() == 0 {
@@ -860,6 +876,10 @@ pub async fn publish_post(
     .execute(&mut *tx)
     .await?;
     if let Some(draft)=form.draft_id {
+        sqlx::query("UPDATE editorial_letters SET released_post=$1,max_due=NULL,confirm_id=NULL,confirm_until=NULL,
+                    confirm_revision=NULL,art_asked=NULL,art_until=NULL,note='Статья опубликована в блоге.'
+                    WHERE draft_id=$2 AND owner_id=$3 AND destination='blog'")
+            .bind(id).bind(draft).bind(admin.user_id).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO press_published SELECT id,$1 FROM ai_blog_drafts WHERE id=$2 AND author_id=$3 ON CONFLICT DO NOTHING")
             .bind(id).bind(draft).bind(admin.user_id).execute(&mut *tx).await?;
         sqlx::query("UPDATE editorial_plan SET post_id=$1,revision=revision+1 WHERE draft_id=$2 AND author_id=$3")

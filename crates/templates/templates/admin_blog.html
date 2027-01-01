@@ -32,7 +32,7 @@
   </div>
   <div>
     <label for="post-text" class="mb-1 block text-sm font-medium">Текст статьи</label>
-    <textarea id="post-text" data-editor-kind="markdown" name="content" data-writing-input spellcheck="true" maxlength="20000" rows="12" required class="field-input">{{ draft_content }}</textarea>
+    <textarea id="post-text" data-editor-kind="markdown" name="content" data-writing-input spellcheck="true" maxlength="60000" rows="12" required class="field-input">{{ draft_content }}</textarea>
   </div>
   {% if assistant_enabled %}{% include "writing_tools.html" %}{% endif %}
   {% include "blog_research.html" %}
