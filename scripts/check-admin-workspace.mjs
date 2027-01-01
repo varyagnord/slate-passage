@@ -58,7 +58,7 @@ export async function checkAdminWorkspace({owner, site, post, sql, mail}) {
     await group.click();
     assert.equal(await owner.locator('.preset-choice input:checked').inputValue(),before);
     await owner.keyboard.press('Escape');
-    await owner.goto(site+'/admin/blog');
+    await owner.goto(site+'/admin/blog?new=1');
     const help=owner.locator('.staff-help-label:has(label[for="post-excerpt"]) button');
     await owner.keyboard.press('Tab');
     await help.focus();

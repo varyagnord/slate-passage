@@ -1,7 +1,37 @@
 use super::*;
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct AnnouncementStyle {
+    pub emoji: bool,
+    pub bold: bool,
+    pub italic: bool,
+    pub highlight: bool,
+    pub quotes: bool,
+    pub points: u8,
+    pub marker: String,
+    pub link: String,
+}
+impl AnnouncementStyle {
+    pub fn defaults(max: bool) -> Self {
+        Self {
+            emoji: true,
+            bold: true,
+            italic: false,
+            highlight: true,
+            quotes: true,
+            points: if max { 2 } else { 3 },
+            marker: if max { "•" } else { "🔹" }.into(),
+            link: "Читать на сайте →".into(),
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(default)]
 pub struct DispatchOptions {
+    pub sample_minutes: u16,
+    pub telegram_style: AnnouncementStyle,
+    pub max_style: AnnouncementStyle,
     pub mail_tg: bool,
     pub mail_max: bool,
     pub mail_vk: bool,
@@ -19,12 +49,13 @@ pub struct DispatchOptions {
 }
 impl Default for DispatchOptions {
     fn default() -> Self {
-        Self{mail_tg:true,mail_max:true,mail_vk:true,mail_dzen:"publish".into(),
+        Self{sample_minutes:60,telegram_style:AnnouncementStyle::defaults(false), max_style:AnnouncementStyle::defaults(true),mail_tg:true,mail_max:true,mail_vk:true,mail_dzen:"publish".into(),
             blog_tg:true,blog_max:true,blog_vk:true,blog_dzen:"publish".into(),
             adapt:true,report:true,retry:true,retry_days:7,timeout:90,
             prompt:"Пиши для владельцев магазинов OpenCart. Начни с практической пользы или конкретного изменения. Для Telegram выдели действия, для MAX дай короткую суть, для VK объясни на примере из текста. Не повторяй заголовок, избегай канцелярита, кликбейта и неподтверждённых обещаний.".into()}
     }
 }
+
 impl DispatchOptions {
     pub fn mail_summary(&self, blog: bool) -> String {
         let (section,tg,max,vk,dzen) = if blog {
@@ -102,6 +133,7 @@ pub struct LetterView {
     pub original: String,
     pub draft: String,
     pub published_slug: String,
+    pub post_id: String,
     pub blog: bool,
     pub max_status: String,
     pub focused: bool,
@@ -142,6 +174,7 @@ fn mail_desk_escapes_letter_and_preserves_controls() {
             original: "Черновик <b>текст</b>".into(),
             draft: String::new(),
             published_slug: String::new(),
+            post_id: String::new(),
             blog: true,
             max_status: String::new(),
             focused: false,

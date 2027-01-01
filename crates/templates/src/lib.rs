@@ -1010,6 +1010,7 @@ pub struct BlogTemplate {
 #[derive(Template)]
 #[template(path = "blog_article.html")]
 pub struct BlogArticleTemplate {
+    pub post_id: String,
     pub cover: String,
     pub cover_absolute: String,
     pub minutes:i32,
@@ -1051,7 +1052,14 @@ pub struct AdminBlogTemplate {
     pub editor_name: String,
     pub evidence: Vec<(String,String,String,String,String)>,
     pub assistant_enabled: bool,
-    pub posts: Vec<(String, String)>,
+    pub listing: bool,
+    pub search: String,
+    pub since: String,
+    pub until: String,
+    pub oldest: bool,
+    pub previous: String,
+    pub following: String,
+    pub posts: Vec<(String, String, String, String, String)>,
     pub post_id: String,
     pub post_slug: String,
     pub post_revision: String,

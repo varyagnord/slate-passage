@@ -1,10 +1,50 @@
 {% extends "admin_shell.html" %}
-{% block title %}Публикация статьи — Мир OpenCart{% endblock %}
+{% block title %}Блог и статьи — Мир OpenCart{% endblock %}
 {% block admin_content %}
-<script defer src="{{ "/static/js/cover-layout.js"|asset }}"></script>
+
 <script defer src="{{ "/static/js/blog-desk.js"|asset }}"></script>
+
+<div class="desk" id="article">
+{% if listing %}
+<div class="desk-heading"><h1>Блог и статьи</h1><a class="primary-button" href="/admin/blog?new=1">Написать статью</a></div>
+<nav class="desk-links" aria-label="Статьи">
+  <a aria-current="page" href="/admin/blog">Публикации</a>
+  {% if ai_enabled || !drafts.is_empty() %}<a href="#drafts">Черновики · {{ drafts.len() }}</a>{% endif %}
+  {% if owner %}<a href="/admin/blog/desk">Редакция и результаты</a><a href="/admin/blog/plan">Календарь</a><a href="/admin/newsroom">Обзоры</a><a href="#rules">Правила ИИ</a><a href="/admin/newsroom/mail#distribution">Анонсы</a>{% endif %}
+  <a href="/blog" target="_blank" rel="noopener">Блог ↗</a>
+</nav>
+<section id="published" aria-label="Опубликованные статьи">
+  <form method="get" action="/admin/blog" role="search" class="blog-filter">
+    <label>Поиск по статьям<input type="search" class="field-input" name="q" value="{{ search }}" maxlength="120" placeholder="Заголовок, анонс или текст"></label>
+    <label>С даты<input class="field-input" name="since" type="date" value="{{ since }}"></label>
+    <label>По дату<input class="field-input" name="until" type="date" value="{{ until }}"></label>
+    <label><span class="sr-only">Порядок публикаций</span><select name="order" class="field-input"><option value="recent">Новые сверху</option><option value="old" {% if oldest %}selected{% endif %}>Старые сверху</option></select></label>
+    <button class="btn">Найти</button>
+    {% if !search.is_empty() || !since.is_empty() || !until.is_empty() || oldest %}<a class="admin-link" href="/admin/blog">Сбросить</a>{% endif %}
+  </form>
+  {% if posts.is_empty() %}
+  <p class="py-6">{% if search.is_empty() && since.is_empty() && until.is_empty() && previous.is_empty() %}Здесь появятся опубликованные статьи.{% else %}Ничего не найдено. <a class="admin-link" href="/admin/blog">Все статьи</a>{% endif %}</p>
+  {% else %}
+  <ul class="blog-index">
+  {% for (id,title,slug,date,cover) in posts %}
+    <li>
+      <a class="blog-edit" href="/admin/blog?post={{ id }}">
+        {% if !cover.is_empty() %}<img src="{{ cover }}" alt="" width="96" height="54" loading="lazy">{% endif %}
+        <span><small>{{ date }}</small>{{ title }}</span><strong>Изменить</strong>
+      </a>
+      <a class="admin-link" href="/blog/{{ slug }}" target="_blank" rel="noopener" aria-label="На сайте — {{ title }}">На сайте ↗</a>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+  {% if !previous.is_empty() || !following.is_empty() %}
+  <nav class="desk-actions py-3" aria-label="Страницы публикаций">{% if !previous.is_empty() %}<a class="admin-link" rel="prev" href="{{ previous }}">← Назад</a>{% endif %}{% if !following.is_empty() %}<a class="admin-link" rel="next" href="{{ following }}">Дальше →</a>{% endif %}</nav>
+  {% endif %}
+</section>
+{% else %}
+<script defer src="{{ "/static/js/cover-layout.js"|asset }}"></script>
 <script defer src="{{ "/static/js/writing-editor.js"|asset }}"></script>
-<div class="desk" id="article"><form method="post" action="{% if post_id.is_empty() %}/admin/blog{% else %}/admin/blog/posts/{{ post_id }}{% endif %}" class="article-form" data-writing-editor data-blog-post="{{ post_id }}" data-blog-draft="{{ draft_id }}" data-slug="{{ post_slug }}" data-preview="/admin/blog/preview" {% if assistant_enabled %}data-assistant="/admin/blog/assist"{% endif %}>
+<form method="post" action="{% if post_id.is_empty() %}/admin/blog{% else %}/admin/blog/posts/{{ post_id }}{% endif %}" class="article-form" data-writing-editor data-blog-post="{{ post_id }}" data-blog-draft="{{ draft_id }}" data-slug="{{ post_slug }}" data-preview="/admin/blog/preview" {% if assistant_enabled %}data-assistant="/admin/blog/assist"{% endif %}>
   {% if !draft_id.is_empty() %}<input type="hidden" name="draft_id" value="{{ draft_id }}"><input type="hidden" name="initial_cover" value="{{ cover }}">{% endif %}
 <div class="desk-heading">
 <h1 class="text-3xl font-bold tracking-tight text-slate-900">{% if post_id.is_empty() %}Новая статья{% else %}Редактировать статью{% endif %}</h1>
@@ -16,11 +56,11 @@
 </div></div><nav class="desk-links" aria-label="Статьи">
 <a href="#article">Статья</a>
 {% if ai_enabled || !drafts.is_empty() %}<a href="#drafts">Черновики · {{ drafts.len() }}</a>{% endif %}
-{% if !posts.is_empty() %}<a href="#published">Публикации</a>{% endif %}
+<a href="/admin/blog">Все публикации</a>{% if !post_slug.is_empty() %}<a href="/blog/{{ post_slug }}" target="_blank" rel="noopener">На сайте ↗</a>{% endif %}
 {% if owner %}<a href="#rules">Правила ИИ</a><a href="/admin/newsroom">Обзоры</a><a href="/admin/blog/plan">Календарь</a>{% endif %}
 <a href="/blog" target="_blank" rel="noopener">Блог ↗</a></nav><div class="desk-layout"><div class="desk-story">  <div>
     <label for="post-title" class="mb-1 block text-sm font-medium">Заголовок</label>
-    <input id="post-title" name="title" value="{{ draft_title }}" placeholder="Заголовок статьи" maxlength="160" required class="field-input" />
+    <textarea id="post-title" name="title" rows="2" placeholder="Заголовок статьи" maxlength="160" required class="field-input">{{ draft_title }}</textarea>
   </div>
   <div>
     <label for="post-excerpt" class="mb-1 block text-sm font-medium">Анонс</label>
@@ -118,8 +158,9 @@
     <h2 class="font-bold text-lg">Перед публикацией</h2>
     <p id="article-metrics" class="text-sm text-(--muted)"></p>
     <p>Проверьте факты и версии, ссылки, права на изображения и отсутствие данных покупателей.</p>
-    <label class="flex gap-2 items-start"><input type="checkbox" name="announce" value="1" {% if post_id.is_empty() %}checked{% endif %}>Отправить анонсы с обложкой в выбранные каналы</label>
-    <a class="admin-link" href="/admin/newsroom/mail#distribution">Каналы, стиль анонсов и отчёт MAX →</a>
+    <label class="flex gap-2 items-start"><input type="checkbox" name="announce" value="1" {% if post_id.is_empty() %}checked{% endif %}>Отправить анонсы в выбранные каналы</label>
+    {% if !post_id.is_empty() %}<p class="text-sm">Уже отправленные сообщения останутся без изменений. Повторных анонсов не будет.</p>{% endif %}
+    {% if owner %}<a class="admin-link" href="/admin/newsroom/mail#distribution">Каналы, стиль анонсов и отчёт MAX →</a>{% endif %}
     <label for="dzen-mode" class="font-semibold">Дзен после публикации на сайте</label>
     <select name="dzen" id="dzen-mode" aria-describedby="dzen-info" class="input w-full">
       <option value="off"{% if dzen == "off" %} selected{% endif %}>Не передавать</option>
@@ -128,13 +169,9 @@
     </select>
     <p class="text-sm" id="dzen-info">Дзен забирает статьи из открытой RSS-ленты по своему расписанию. Уже импортированными материалами управляйте в Студии Дзена.</p>
     <button type="button" class="btn" id="channel-preview" hidden>Проверить Дзен и анонсы</button>
-    <div id="channel-view" hidden>
-      <p role="status" id="channel-status"></p>
-      <h3 class="font-semibold mt-3">Дзен · HTML из RSS</h3><div id="dzen-sample" class="article-prose prose max-w-none"></div>
-      <h3 class="font-semibold mt-3">Анонсы для ручного размещения</h3>
-      <label class="block">VK<textarea id="vk-sample" class="field-input w-full" readonly rows="4"></textarea></label>
-      <label class="block">MAX<textarea id="max-sample" class="field-input w-full" readonly rows="4"></textarea></label>
-    </div>
+    <input id="channel-ticket" type="hidden" name="sample" autocomplete="off">
+    <p id="channel-summary" role="status" class="text-sm"></p>
+    <button id="sample-reset" type="button" class="admin-link" hidden>Вернуть автоматическую подготовку</button>
     <div class="border-t border-(--border) pt-3 space-y-2" id="external-adapt-box">
       <h3 class="font-semibold text-sm">Внешние площадки для трафика (ИИ-адаптация)</h3>
       <p class="text-xs text-(--muted)">Адаптирует статью без выдумывания фактов под деловой стиль VC.ru, инженерный формат Хабра или пакет постов для TG/VK/MAX/Дзена.</p>
@@ -152,7 +189,22 @@
       </div>
     </div>
   </section>
-</aside></div></form>{% if ai_enabled || !drafts.is_empty() %}
+</aside></div></form>
+<dialog id="channel-view" aria-labelledby="sample-heading">
+  <header><h2 id="sample-heading">Анонсы статьи</h2><button class="admin-link" type="button" id="sample-close" autofocus>Закрыть ×</button></header>
+  <div class="sample-scroll">
+    <p role="status" id="channel-status"></p>
+    <div id="sample-grid"></div>
+    <details id="sample-extra" hidden><summary>VK и Дзен</summary><div id="sample-others"></div>
+      <h3>Дзен · содержимое RSS</h3><p id="sample-dzen-note"></p><div id="dzen-sample" class="article-prose prose max-w-none"></div>
+    </details>
+  </div>
+  <footer>
+    <button type="button" class="btn" id="sample-ai" hidden>Подготовить с ИИ</button>
+    <button type="button" class="primary-button" id="sample-apply" hidden>Выбрать эти анонсы</button>
+  </footer>
+</dialog>
+{% endif %}{% if ai_enabled || !drafts.is_empty() %}
 <section class="surface mt-4" id="drafts">
   <h2 class="text-xl font-bold">Черновики ИИ</h2>
   <a class="admin-link" href="/admin/blog#drafts">Обновить список</a>
@@ -189,15 +241,6 @@
   {% endfor %}
   </ul>
 </section>
-{% endif %}
-{% if !posts.is_empty() %}
-<details class="surface mt-4" id="published">
-  <summary class="cursor-pointer font-semibold">Опубликованные статьи</summary>
-  <ul class="mt-2">
-    {% for (id,title) in posts %}<li><a class="admin-link" href="/admin/blog?post={{ id }}">{{ title }}</a></li>{% endfor %}
-  </ul>
-  {% if !post_id.is_empty() %}<a class="admin-link" href="/admin/blog">Создать статью</a>{% endif %}
-</details>
 {% endif %}
 {% if owner %}
 <details class="surface mt-4" id="rules">

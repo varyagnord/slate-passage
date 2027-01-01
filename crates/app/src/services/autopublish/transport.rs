@@ -189,25 +189,78 @@ fn max_body(text: &str, photo: Option<&str>, button: bool, url: &str, label: &st
     body
 }
 
-fn telegram_caption(text: &str, payload: &Value, button: bool) -> String {
+pub(super) fn telegram_caption(text: &str, payload: &Value, button: bool) -> String {
     let url = payload["url"].as_str().unwrap_or_default();
-    if text.encode_utf16().count() <= 1000
-        && (button || url.is_empty() || text.contains(&escape_html(url)))
-    {
+    let has_link = button || url.is_empty() || text.contains(&escape_html(url));
+    if has_link && text.encode_utf16().count() <= 1000 {
         return text.to_owned();
     }
-    // Shorten the unformatted source before escaping so entities and tags remain intact.
-    let title = payload["title"].as_str().unwrap_or("Мир OpenCart");
-    let excerpt = payload["excerpt"].as_str().unwrap_or_default();
-    let preview = truncate_chars_safe(&format!("{title}\n\n{excerpt}"), 470);
-    let mut result = escape_html(&preview);
+    // Our renderer emits one complete block per line. Drop the quote, then
+    // individual points, never slice through a tag, an entity or a Unicode scalar.
+    if has_link && payload["rich"] == true {
+        let (mut main, footer) = if let Some((main, link)) = text.rsplit_once("\n\n<a href=") {
+            (main, format!("\n\n<a href={link}"))
+        } else {
+            (text, String::new())
+        };
+        while let Some((prefix, _)) = main.rsplit_once('\n') {
+            main = prefix.trim_end();
+            if !main.is_empty()
+                && main.encode_utf16().count() + footer.encode_utf16().count() <= 1000
+            {
+                return format!("{main}{footer}");
+            }
+        }
+    }
+    // Custom or legacy templates can span multiple lines. Rebuild safe HTML.
+    let mut result = String::new();
+    for (field, limit) in [("title", 150), ("excerpt", 200)] {
+        let value = payload[field].as_str().unwrap_or_default();
+        let mut part = String::new();
+        for c in value.chars().take(limit) {
+            let item = escape_html(&c.to_string());
+            if part.len() + item.len() > 380 {
+                part.push('…');
+                break;
+            }
+            part.push_str(&item);
+        }
+        if field == "title" {
+            result = format!(
+                "<b>{}</b>",
+                if part.is_empty() {
+                    "Мир OpenCart"
+                } else {
+                    &part
+                }
+            );
+        } else if !part.is_empty() {
+            result.push_str("\n\n");
+            result.push_str(&part);
+        }
+    }
     if !button && !url.is_empty() {
         result.push_str(&format!(
-            "\n\n<a href=\"{}\">Читать на сайте</a>",
+            "\n\n<a href=\"{}\">Читать на сайте →</a>",
             escape_html(url).replace('"', "&quot;")
         ));
     }
     result
+}
+
+#[test]
+fn photo_caption_preserves_markup_and_destination() {
+    let meta = json!({"rich":true,"url":"https://example.org","title":"A & B","excerpt":"Текст"});
+    let text = format!(
+        "<b>A &amp; B</b>\n\nТекст\n\n• Первый\n• {}\n\n<blockquote>Цитата</blockquote>\n\n<a href=\"https://example.org\">На сайт</a>",
+        "📦".repeat(600)
+    );
+    let caption = telegram_caption(&text, &meta, false);
+    assert_eq!(
+        caption,
+        "<b>A &amp; B</b>\n\nТекст\n\n• Первый\n\n<a href=\"https://example.org\">На сайт</a>"
+    );
+    assert!(telegram_caption("нет ссылки", &meta, false).starts_with("<b>A &amp; B</b>"));
 }
 
 pub(super) async fn deliver_one(

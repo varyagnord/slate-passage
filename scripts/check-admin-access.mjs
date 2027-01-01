@@ -65,7 +65,10 @@ try {
   await owner.locator('#password').fill(ownerPass);
   await owner.locator('form[action="/admin/login"] button:not([type=button])').click();
   await owner.waitForURL(site+'/admin');
-  if (process.env.GROWTH_FIXTURE) {
+  if (process.env.BLOG_FIXTURE) {
+    const {checkBlog}=await import('./tests/blog-publications.mjs');
+    await checkBlog({owner,site,sql,post,actor,output:process.env.BLOG_FIXTURE});
+  } else if (process.env.GROWTH_FIXTURE) {
     const dir=process.env.GROWTH_FIXTURE, tag='growth';
     const report=await owner.goto(site+'/admin/growth');
     console.log("report",report.status(),report.headers()['cache-control']);

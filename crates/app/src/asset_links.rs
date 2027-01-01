@@ -79,6 +79,10 @@ pub fn html(input: String) -> String {
         {
             continue;
         }
+        // Form values are persisted identifiers, not requests for versioned assets.
+        if input[..i].ends_with("value=\"") || input[..i].ends_with("value='") {
+            continue;
+        }
         let end = tail
             .find(|c: char| !c.is_ascii_alphanumeric() && !"/_.-".contains(c))
             .unwrap_or(tail.len());

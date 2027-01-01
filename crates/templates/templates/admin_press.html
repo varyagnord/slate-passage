@@ -2,7 +2,7 @@
 {% block title %}Редакция и результаты{% endblock %}
 {% block admin_content %}
 <div class="desk space-y-5">
-<div class="desk-heading"><h1 class="text-3xl font-bold">Редакция и результаты</h1><a href="/admin/blog" class="primary-button">Написать статью</a></div>
+<div class="desk-heading"><h1 class="text-3xl font-bold">Редакция и результаты</h1><a href="/admin/blog?new=1" class="primary-button">Написать статью</a></div>
 <nav class="flex flex-wrap gap-4"><a href="/admin/blog/plan">Календарь</a><a href="/admin/newsroom">Источники</a><a href="/admin/news">Новости и релизы</a><a href="/admin/autopublish">Каналы</a></nav>
 <details class="border-y py-4"><summary class="font-semibold cursor-pointer">Автоматизация и новости модулей</summary>
 <form method="post" class="space-y-4 mt-4">
@@ -21,5 +21,5 @@
 <h2 class="text-xl font-bold">Опубликовано · {{ rows.len() }}</h2>
 <p>Google · {{ stats }}. Сайт · 30 дней. Продажа учитывается после согласия на аналитику, по последнему переходу к купленному модулю за 7 дней до заказа. Возвращённые позиции исключены.</p>
 <div class="overflow-x-auto"><table class="press-report w-full text-left text-sm"><thead><tr><th>Статья</th><th>Google</th><th>Показы</th><th>Клики</th><th>Просмотры</th><th>К модулям</th><th>Заказы / сумма</th></tr></thead>
-<tbody>{% for (id,title,status,impressions,clicks,views,modules,sales) in rows %}<tr class="border-t"><td class="py-4 pr-3"><a href="/admin/blog?post={{ id }}">{{ title }}</a></td><td data-label="Google">{{ status }}</td><td data-label="Показы">{{ impressions }}</td><td data-label="Клики">{{ clicks }}</td><td data-label="Просмотры">{{ views }}</td><td data-label="К модулям">{{ modules }}</td><td data-label="Заказы / сумма">{{ sales }}</td></tr>{% endfor %}</tbody></table></div></div>
+<tbody>{% for (id,title,status,impressions,clicks,views,modules,sales) in rows %}<tr class="border-t"><td class="py-4 pr-3"><a href="/admin/blog?post={{ id }}">{{ title }}<span class="block text-sm mt-1 text-(--accent)">Изменить</span></a></td><td data-label="Google">{{ status }}</td><td data-label="Показы">{{ impressions }}</td><td data-label="Клики">{{ clicks }}</td><td data-label="Просмотры">{{ views }}</td><td data-label="К модулям">{{ modules }}</td><td data-label="Заказы / сумма">{{ sales }}</td></tr>{% endfor %}</tbody></table></div></div>
 {% endblock %}

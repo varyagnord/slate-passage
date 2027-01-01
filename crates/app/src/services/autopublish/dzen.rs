@@ -115,6 +115,19 @@ pub fn with_cover(origin: &str, body: &str, cover: &str, title: &str) -> String 
 }
 
 // Validate the actual local AVIF objects in one query. No arbitrary URL fetches.
+/// Also accept a stale form opened before the versioned URL fix. Never
+/// translate arbitrary local paths, even when the version looks valid.
+pub(crate) fn canonical_cover(raw: &str) -> String {
+    let path = raw.trim();
+    if let Some((hash, file)) = path.strip_prefix("/static/v/").and_then(|v| v.split_once('/'))
+        && hash.len() == 24 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && let Some(original) = COVERS.iter().find(|p| p.strip_prefix("/static/") == Some(file))
+    {
+        return (*original).to_owned();
+    }
+    path.to_owned()
+}
+
 pub async fn check_media(
     state: &AppState,
     cover: &str,
@@ -196,5 +209,19 @@ mod tests {
         );
         assert!(!text.contains("script"));
         assert!(!with_cover(origin, "<p>Text</p>", "", "").contains("<img"));
+    }
+}
+
+#[test]
+fn old_editor_urls_are_restricted_to_the_catalog() {
+    for cover in COVERS {
+        let version = cover.replace("/static/", "/static/v/0123456789abcdef01234567/");
+        assert_eq!(canonical_cover(&version), cover);
+        assert_eq!(canonical_cover(cover), cover);
+        assert!(crate::asset_links::html(format!(r#"<input value="{cover}">"#)).contains(cover));
+        for bad in [version.replace("01234","xyzab"), format!("{version}?foo"),
+            version.replace("editorial", "../editorial"),version.replace("editorial","other")] {
+            assert_eq!(canonical_cover(&bad), bad);
+        }
     }
 }

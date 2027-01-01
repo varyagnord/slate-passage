@@ -97,6 +97,7 @@ struct LinkedModuleRow {
 
 #[derive(Clone)]
 struct CachedBlogArticle {
+    post_id: Uuid,
     cover: String,
     next: Vec<(String,String)>,
     article_lang: String,
@@ -265,7 +266,7 @@ pub async fn detail(
                 .replace('<', "\\u003c");
 
                 Ok(Some(CachedBlogArticle {
-                    next,cover:article.cover,
+                    post_id: article.post_id,next,cover:article.cover,
                     article_lang: article.article_lang,
                     title: article.title,
                     excerpt: article.excerpt,
@@ -301,6 +302,7 @@ pub async fn detail(
         .collect();
 
     Ok(HtmlTemplate(BlogArticleTemplate {
+        post_id: article.post_id.to_string(),
         cover_absolute: if article.cover.is_empty(){String::new()}else{format!("{}{}",state.config.primary_origin.as_str().trim_end_matches('/'),article.cover)},
         cover:article.cover, minutes:((article.content.chars().count()+1199)/1200).max(1) as i32, next:article.next,
         lang,
@@ -318,6 +320,18 @@ pub async fn detail(
 
 #[derive(Deserialize)]
 pub struct DraftQuery {
+    #[serde(default)]
+    new: u8,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    since: String,
+    #[serde(default)]
+    until: String,
+    #[serde(default)]
+    order: String,
+    #[serde(default)]
+    page: u32,
     draft: Option<Uuid>,
     post: Option<Uuid>,
 }
@@ -328,7 +342,24 @@ pub async fn editor(
     Extension(admin): Extension<AdminSession>,
     Query(query): Query<DraftQuery>,
 ) -> Result<impl IntoResponse, AppError> {
+    let listing = query.post.is_none() && query.draft.is_none() && query.new == 0;
     let owner = admin.user_id == super::admin_access::OWNER;
+    let search = query.q.trim();
+    let oldest = query.order == "old";
+    let page = query.page.clamp(1, 100000);
+    let date = |s: &str| s.is_empty() || time::Date::parse(s, time::macros::format_description!("[year]-[month]-[day]")).is_ok() && !s.starts_with("0000");
+    if !date(&query.since) || !date(&query.until) || (!query.until.is_empty() && query.since > query.until)
+        || search.chars().count() > 120 {
+        return Err(AppError::BadRequest("Проверьте диапазон дат и длину запроса (до 120 знаков).".into()));
+    }
+    let link = |number: u32| {
+        let mut params = url::form_urlencoded::Serializer::new(String::new());
+        params.append_pair("q", search).append_pair("since", &query.since)
+            .append_pair("until", &query.until).append_pair("order", if oldest { "old" } else { "recent" })
+            .append_pair("page", &number.to_string());
+        format!("/admin/blog?{}", params.finish())
+    };
+    const PAGE_SIZE: usize = 20;
     if query.post.is_none() && let Some(draft) = query.draft
         && let Some(letter) = sqlx::query_scalar::<_,Uuid>(
             "SELECT id FROM editorial_letters WHERE draft_id=$1 AND owner_id=$2 AND destination='news'")
@@ -350,11 +381,20 @@ pub async fn editor(
         },
         async { ai_provider::settings(&state).await.map_err(AppError::from) },
         async {
-            sqlx::query_as::<_, (Uuid, String)>(
-                "SELECT p.id,t.title FROM blog_posts p
+            if !listing { return Ok(Vec::new()); }
+            // Bound search is literal, including % and _.
+            sqlx::query_as::<_, (String,String,String,String,String)>(
+                "SELECT p.id::text, t.title, p.slug, to_char(p.published_at AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY'), coalesce(p.cover_url,'')
+                 FROM blog_posts p
                  JOIN blog_post_translations t ON t.post_id=p.id AND t.lang=p.source_lang
-                 WHERE p.is_published ORDER BY p.updated_at DESC,p.id LIMIT 50",
-            )
+                 WHERE p.is_published AND p.published_at<=now()
+                   AND ($2='' OR p.published_at >= (nullif($2,'')::date::timestamp AT TIME ZONE 'Europe/Moscow'))
+                   AND ($3='' OR p.published_at < ((nullif($3,'')::date+1)::timestamp AT TIME ZONE 'Europe/Moscow'))
+                   AND ($1='' OR strpos(lower(t.title),lower($1))>0 OR strpos(lower(t.excerpt),lower($1))>0
+                        OR strpos(lower(coalesce(t.content_source,t.content_html)),lower($1))>0)
+                 ORDER BY CASE WHEN $6 THEN p.published_at END ASC, p.published_at DESC, p.id DESC LIMIT $4 OFFSET $5")
+            .bind(search).bind(&query.since).bind(&query.until)
+            .bind((PAGE_SIZE+1) as i64).bind(i64::from(page-1)*PAGE_SIZE as i64).bind(oldest)
             .fetch_all(&state.db)
             .await
             .map_err(AppError::from)
@@ -398,7 +438,10 @@ pub async fn editor(
         lang,
         ai_enabled: settings.drafts,
         assistant_enabled: settings.writing,
-        posts: posts.into_iter().map(|(id,title)| (id.to_string(),title)).collect(),
+        listing, search: search.into(), since: query.since.clone(), until: query.until.clone(), oldest,
+        previous: if page>1 { link(page-1) } else { String::new() },
+        following: if posts.len()>PAGE_SIZE { link(page+1) } else { String::new() },
+        posts: posts.into_iter().take(PAGE_SIZE).collect(),
         post_id: String::new(),
         post_slug: String::new(),
         post_revision: String::new(),
@@ -559,10 +602,13 @@ pub async fn save_draft(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminSession>,
     headers:HeaderMap,
-    Form(form): Form<PublishBlogForm>,
+    Form(mut form): Form<PublishBlogForm>,
 ) -> Result<Redirect, AppError> {
     super::auth::require_same_origin(&state,&headers)?;
     let draft = form.draft_id.ok_or(AppError::NotFound)?;
+    form.cover = form.cover.as_deref().map(crate::services::autopublish::dzen::canonical_cover);
+    form.initial_cover = form.initial_cover.as_deref().map(crate::services::autopublish::dzen::canonical_cover);
+    form.title = form.title.split_whitespace().collect::<Vec<_>>().join(" ");
     crate::services::autopublish::dzen::check_media(&state,form.cover.as_deref().unwrap_or_default(),"",false).await?;
     let content = crate::services::blog_drafts::DraftContent {
         title: form.title,
@@ -635,6 +681,7 @@ fn article_fields(title: &str, excerpt: &str, content: &str) -> Result<String, A
 }
 
 struct ParsedBlogForm {
+    sample: String,
     announce:bool,
     evidence:String,
     cover: String,
@@ -651,6 +698,7 @@ struct ParsedBlogForm {
 
 fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
     let mut cover=String::new();
+    let mut sample=String::new();
     let mut announce=false;
     let mut dzen=String::new();
     let mut evidence=String::new();
@@ -673,11 +721,12 @@ fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
             "revision" if !v.is_empty() => {
                 revision = Some(v.parse::<i64>().map_err(|_| AppError::BadRequest("Некорректная ревизия".into()))?);
             }
-            "cover" => cover=v.trim().to_owned(),
+            "cover" => cover=crate::services::autopublish::dzen::canonical_cover(&v),
+            "sample"=>sample=v.into_owned(),
             "announce"=>announce=v=="1",
             "dzen" if dzen.is_empty() && matches!(v.as_ref(),"1"|"off"|"publish") => dzen=v.into_owned(),
             "dzen" => return Err(AppError::BadRequest("Выберите один режим передачи в Дзен.".into())),
-            "title" => title = v.into_owned(),
+            "title" => title = v.split_whitespace().collect::<Vec<_>>().join(" "),
             "excerpt" => excerpt = v.into_owned(),
             "content" => content = v.into_owned(),
             "module_slugs" if !v.trim().is_empty() => {
@@ -689,7 +738,7 @@ fn parse_blog_form(raw: &str) -> Result<ParsedBlogForm, AppError> {
             _ => {}
         }
     }
-    Ok(ParsedBlogForm { announce,
+    Ok(ParsedBlogForm { announce, sample,
         evidence,
         cover,dzen,
         draft_id,
@@ -728,6 +777,62 @@ async fn save_post_modules(
     Ok(())
 }
 
+fn blog_input(
+    state: &AppState,
+    id: Uuid,
+    slug: &str,
+    title: &str,
+    excerpt: &str,
+    cover: &str,
+    announce: bool,
+) -> crate::services::autopublish::EnqueueInput {
+    let origin = state.config.primary_origin.as_str().trim_end_matches('/');
+    crate::services::autopublish::EnqueueInput {
+        source_kind: "blog",
+        source_id: id,
+        category_slug: String::new(),
+        tags: vec![],
+        dedupe_suffix: String::new(),
+        title: title.split_whitespace().collect::<Vec<_>>().join(" "),
+        excerpt: excerpt.trim().replace("\r\n", "\n"),
+        cover_url: cover.into(),
+        canonical_url: if slug.is_empty() {
+            format!("{origin}/blog")
+        } else {
+            format!("{origin}/blog/{slug}")
+        },
+        allow_telegram: announce,
+        allow_max: announce,
+        allow_vk: announce,
+    }
+}
+
+async fn enqueue_blog(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    admin: Uuid,
+    id: Uuid,
+    slug: &str,
+    form: &ParsedBlogForm,
+) -> Result<(), AppError> {
+    use crate::services::autopublish::{enqueue_with_sample, load_graph_cached};
+    let graph = load_graph_cached(state).await?;
+    let input = blog_input(
+        state,
+        id,
+        slug,
+        &form.title,
+        &form.excerpt,
+        &form.cover,
+        form.announce,
+    );
+    let sample = form
+        .announce
+        .then_some((admin, form.content.as_str(), form.sample.as_str()));
+    enqueue_with_sample(state, tx, &graph, input, sample).await?;
+    Ok(())
+}
+
 pub async fn edit_post(
     Extension(admin):Extension<AdminSession>,
     State(state): State<AppState>,
@@ -753,7 +858,7 @@ pub async fn edit_post(
         .execute(&mut *tx).await?;
     attach_evidence(&mut tx,admin.user_id,None,Some(id),&form.evidence,&form.content).await?;
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
-    if form.announce {crate::services::press::announce(&state,&mut tx,"blog",id,&slug,&form.title,&form.excerpt,&form.cover).await?;}
+    if form.announce {enqueue_blog(&state,&mut tx,admin.user_id,id,&slug,&form).await?;}
     crate::services::editorial::enqueue(&mut tx).await?;
     tx.commit().await?;
     state.cache.bump_content();
@@ -768,33 +873,82 @@ pub async fn edit_post(
 #[derive(Deserialize)]
 #[serde(default)]
 #[derive(Default)]
-pub struct PreviewBody { text: String, title:String, excerpt:String, cover:String, slug:String, channels:bool }
+pub struct PreviewBody {
+    ai: bool,
+    text: String,
+    title: String,
+    excerpt: String,
+    cover: String,
+    slug: String,
+    channels: bool,
+}
 
 pub async fn preview(
+    Extension(admin): Extension<AdminSession>,
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<PreviewBody>,
+    Json(mut body): Json<PreviewBody>,
 ) -> Result<axum::response::Response, AppError> {
     super::auth::require_same_origin(&state, &headers)?;
     if body.text.len() > 60_000 {
-        return Err(AppError::BadRequest("Текст слишком длинный для предпросмотра.".into()));
+        return Err(AppError::BadRequest(
+            "Текст слишком длинный для предпросмотра.".into(),
+        ));
     }
-    use crate::services::autopublish::{dzen, append_utm, render_post_body};
-    let html=render_body(&body.text);
-    if !body.channels {return Ok(super::visitor::no_store(Json(serde_json::json!({"html":html}))));}
-    let origin=state.config.primary_origin.as_str().trim_end_matches('/');
-    let slug_valid=!body.slug.is_empty() && body.slug.len()<=96 && body.slug.split('-').all(|s|!s.is_empty() && s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()));
-    let url=if slug_valid{format!("{origin}/blog/{}",body.slug)}else{format!("{origin}/blog")};
-    let announce=|name:&str|render_post_body(name,"{{title}}\n\n{{excerpt}}",&body.title,&body.excerpt,&append_utm(&url,name,name,"blog"),&[]);
-    let valid=dzen::check_media(&state,&body.cover,&html,true).await;
-    let cover=if valid.is_ok() && !body.cover.is_empty(){format!("{origin}{}",body.cover)}else{String::new()};
-    let notice=if !slug_valid {"Проверьте адрес статьи. Сейчас в анонсах ссылка на блог."}
-        else if cover.is_empty() {"Нужны обложка и корректные AVIF из медиатеки шириной от 700 px."}
-        else if body.text.trim().chars().count()<300 {"Меньше 300 символов. Дополните материал для пробного импорта."}
-        else {"Предпросмотр. Ничего не отправлено. Приём AVIF подтверждается только в Студии Дзена."};
+    use crate::services::autopublish::{dispatch, dzen};
+    let html = render_body(&body.text);
+    if !body.channels {
+        return Ok(super::visitor::no_store(Json(
+            serde_json::json!({"html":html}),
+        )));
+    }
+    let origin = state.config.primary_origin.as_str().trim_end_matches('/');
+    let slug_valid = !body.slug.is_empty()
+        && body.slug.len() <= 96
+        && body.slug.split('-').all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        });
+    body.cover = dzen::canonical_cover(&body.cover);
+    if body.title.chars().count() > 160
+        || body.excerpt.chars().count() > 350
+        || body.cover.len() > 256
+    {
+        return Err(AppError::BadRequest(
+            "Сократите заголовок, анонс или адрес обложки.".into(),
+        ));
+    }
+    let input = blog_input(
+        &state,
+        Uuid::nil(),
+        if slug_valid { &body.slug } else { "" },
+        &body.title,
+        &body.excerpt,
+        &body.cover,
+        true,
+    );
+    let ready = slug_valid && article_fields(&input.title, &input.excerpt, &body.text).is_ok();
+    let preview =
+        dispatch::preview::blog(&state, admin.user_id, &body.text, &input, body.ai, ready).await?;
+    let valid = dzen::check_media(&state, &body.cover, &html, true).await;
+    let cover = if valid.is_ok() && !body.cover.is_empty() {
+        format!("{origin}{}", body.cover)
+    } else {
+        String::new()
+    };
+    let notice = if !slug_valid {
+        "Проверьте адрес статьи. Сейчас в анонсах ссылка на блог."
+    } else if cover.is_empty() {
+        "Нужны обложка и корректные AVIF из медиатеки шириной от 700 px."
+    } else if body.text.trim().chars().count() < 300 {
+        "Меньше 300 символов. Дополните материал для пробного импорта."
+    } else {
+        "Предпросмотр. Ничего не отправлено. Приём AVIF подтверждается только в Студии Дзена."
+    };
     Ok(super::visitor::no_store(Json(serde_json::json!({
         "notice":notice,"dzen":dzen::with_cover(origin,&html,&cover,&body.title),
-        "vk":announce("vk"),"max":announce("max")
+        "distribution":preview
     }))))
 }
 
@@ -888,13 +1042,7 @@ pub async fn publish_post(
     attach_evidence(&mut tx,admin.user_id,form.draft_id,Some(id),&form.evidence,&form.content).await?;
     save_post_modules(&mut tx, id, &form.module_slugs).await?;
     if form.announce || form.dzen != "off" {
-        let graph=crate::services::autopublish::load_graph_cached(&state).await?;
-        crate::services::autopublish::enqueue_event(&state,&mut tx,&graph,crate::services::autopublish::EnqueueInput{
-            source_kind:"blog",source_id:id,category_slug:String::new(),tags:vec![],dedupe_suffix:String::new(),
-            title:title.into(),excerpt:excerpt.into(),cover_url:form.cover.clone(),
-            canonical_url:format!("{}/blog/{slug}", state.config.primary_origin.as_str().trim_end_matches('/')),
-            allow_telegram:form.announce,allow_max:form.announce,allow_vk:form.announce,
-        }).await?;
+        enqueue_blog(&state,&mut tx,admin.user_id,id,slug,&form).await?;
     }
     crate::services::editorial::enqueue(&mut tx).await?;
     tx.commit().await?;

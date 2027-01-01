@@ -1,8 +1,22 @@
 (() => {
   const form=document.querySelector('form[data-writing-editor]');
-  if (!form) return;
   function openPanel(){const panel=document.getElementById(location.hash.slice(1));if(panel instanceof HTMLDetailsElement)panel.open=true}
   openPanel();window.addEventListener('hashchange',openPanel);
+  const dates=document.querySelector('.blog-filter');
+  if (dates) dates.addEventListener('input',()=>{
+    const {since,until}=dates.elements;
+    since.max=until.value;
+    until.min=since.value;
+  });
+  if (!form) return;
+  const title=document.getElementById('post-title');
+  if(title && !CSS.supports('field-sizing','content')){
+    const resize=()=>{title.style.height='auto';title.style.height=title.scrollHeight+'px'};
+    title.addEventListener('input',resize);
+    window.addEventListener('resize',resize);
+    document.fonts.ready.then(resize);
+    resize();
+  }
   const $=id=>document.getElementById(id);
   const text=$('post-text'), cover=$('cover'), img=$('blog-cover'), status=$('cover-info');
   const canvas=$('flow-preview'), steps=$('flow-steps'), note=$('flow-note'), insert=$('flow-add');
@@ -105,34 +119,138 @@
     $('article-metrics').textContent=n+' знаков · '+Math.ceil(n/1200)+' мин чтения · заголовков '+(text.value.match(/^#{2,4}\s/gm)||[]).length+(text.value.includes('Требует проверки')?' · Остались пометки ИИ':'');
   }
   metrics();
-  let active;
-  form.addEventListener('input',()=>{
+  const dialog=$('channel-view'), ticket=$('channel-ticket'), summary=$('channel-summary');
+  let active, prepared='', previewInput='', timer, expires=0;
+  const snapshot=()=>JSON.stringify({text:text.value,cover:cover.value.trim(),title:$('post-title').value,
+    excerpt:$('post-excerpt').value,slug:$('post-slug')?.value||form.dataset.slug,channels:true});
+  function reset(){
     active?.abort();
-    $('channel-view').hidden=true;
+    active=null;
+    clearTimeout(timer);
+    prepared=previewInput=ticket.value='';
+    summary.textContent='';
+    $('sample-apply').hidden=$('sample-reset').hidden=true;
+  }
+  form.addEventListener('input',()=>{
+    if((prepared||previewInput) && snapshot()!==(previewInput||prepared)){
+      const frozen=!!ticket.value;
+      reset();
+      if(frozen)summary.textContent='Статья изменилась. Выберите анонсы заново или оставьте автоматическую подготовку.';
+    }
     metrics();
   });
+  form.addEventListener('submit',event=>{
+    if(event.submitter?.hasAttribute('formnovalidate') || !form.elements.announce.checked) {
+      ticket.value=''; return;
+    }
+    if(ticket.value && snapshot()!==prepared){
+      event.preventDefault();
+      reset();
+      summary.textContent='Статья изменилась. Проверьте анонсы ещё раз.';
+      $('channel-preview').focus();
+    }
+  });
+  function element(tag,label,cls){
+    const node=document.createElement(tag);
+    if(label)node.textContent=label;
+    if(cls)node.className=cls;
+    return node;
+  }
+  // An inert template is never inserted into the page. Copy only text and
+  // supported formatting; links in the preview are deliberately non-interactive.
+  function formatted(parent,html){
+    const template=document.createElement('template');
+    template.innerHTML=html;
+    function append(node,out){
+      for(const child of node.childNodes){
+        if(child.nodeType===Node.TEXT_NODE)out.append(document.createTextNode(child.data));
+        else if(child.nodeType===Node.ELEMENT_NODE){
+          const name=child.localName;
+          if(!['b','strong','i','em','mark','blockquote','code','pre','s','u','a'].includes(name)){
+            out.append(document.createTextNode(child.textContent));continue;
+          }
+          const dest=name==='a'?element('span','','sample-link'):element(name);
+          append(child,dest);out.append(dest);
+        }
+      }
+    }
+    append(template.content,parent);
+  }
+  function show(sample){
+    const section=element('section','','message-sample');
+    const name=sample.provider==='telegram'?'Telegram':sample.provider==='vk'?'VK':'MAX';
+    section.append(element('h3',name+(sample.channel&&sample.channel!==name?' · '+sample.channel:'')),
+      element('p',sample.source+(sample.shortened?' · Подпись сокращена':''),'sample-meta'));
+    const card=element('div','','sample-post');
+    if(sample.cover){
+      const cover=element('img');cover.alt='Обложка анонса';cover.width=1280;cover.height=720;
+      cover.src=sample.cover;card.append(cover);
+    }
+    const body=element('div','','sample-copy');
+    if(sample.rich)formatted(body,sample.text);
+    else body.textContent=sample.text;
+    card.append(body);
+    if(sample.button)card.append(element('div',sample.button+' ↗','sample-action'));
+    section.append(card);
+    return section;
+  }
   $('channel-preview').hidden=false;
-  $('channel-preview').onclick=async()=>{
+  $('channel-preview').onclick=()=>preview(false);
+  $('sample-ai').onclick=()=>preview(true);
+  $('sample-close').onclick=()=>dialog.close();
+  dialog.addEventListener('close',()=>{active?.abort();active=null;previewInput='';});
+  $('sample-reset').onclick=()=>{reset();summary.textContent='Анонсы подготовятся при публикации.'};
+  $('sample-apply').onclick=()=>{
+    if(!previewInput || previewInput!==snapshot() || !$('sample-apply').dataset.token)return;
+    prepared=previewInput;ticket.value=$('sample-apply').dataset.token;
+    if(Date.now()>=expires){reset();dialog.close();summary.textContent='Подготовьте анонсы заново. Срок выбора истёк.';return;}
+    summary.textContent='Текст выбран до '+new Date(expires).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})+'. Для отправки отметьте флажок анонсов.';
+    $('sample-reset').hidden=false;
+    clearTimeout(timer);
+    timer=setTimeout(()=>{reset();summary.textContent='Срок выбора истёк. Подготовьте анонсы заново.'},expires-Date.now());
+    dialog.close();
+  };
+  async function preview(ai){
     active?.abort();
     const ctrl=active=new AbortController();
-    $('channel-view').hidden=false;
-    $('channel-status').textContent='Проверяем…';
+    const status=$('channel-status'), apply=$('sample-apply'), generate=$('sample-ai');
+    previewInput=snapshot();
+    if(!dialog.open)dialog.showModal();
+    $('sample-grid').replaceChildren();
     $('dzen-sample').replaceChildren();
-    $('vk-sample').value=$('max-sample').value='';
+    $('sample-others').replaceChildren();
+    $('sample-extra').open=false;
+    $('sample-extra').hidden=apply.hidden=generate.hidden=true;
+    apply.dataset.token='';
+    status.textContent=ai?'Редактор готовит отдельные тексты для каналов…':'Проверяем настройки каналов…';
     try{
-      const data={text:text.value,cover:cover.value.trim(),title:$('post-title').value,excerpt:$('post-excerpt').value,slug:$('post-slug')?.value||form.dataset.slug,channels:true};
-      const response=await fetch(form.dataset.preview,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:ctrl.signal,cache:'no-store'});
-      if(!response.ok) throw Error();
+      const response=await fetch(form.dataset.preview,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...JSON.parse(previewInput),ai}),signal:ctrl.signal,cache:'no-store'});
+      if(!response.ok)throw Error();
       const sample=await response.json();
-      if(ctrl.signal.aborted) return;
-      $('channel-status').textContent=sample.notice;
+      if(ctrl.signal.aborted || previewInput!==snapshot())return;
+      const {samples,valid,ai:available,ticket:token,minutes}=sample.distribution;
+      expires=Date.now()+minutes*60000;
+      for(const item of samples){
+        const vk=item.provider==='vk';
+        $(vk?'sample-others':'sample-grid').append(show(item));
+      }
       $('dzen-sample').innerHTML=sample.dzen;
-      $('vk-sample').value=sample.vk;
-      $('max-sample').value=sample.max;
-    } catch {
-      if(!ctrl.signal.aborted) $('channel-status').textContent='Проверка недоступна. Сохраните текст и проверьте вход.';
+      $('sample-dzen-note').textContent=sample.notice;
+      $('sample-extra').hidden=false;
+      apply.dataset.token=token;
+      apply.hidden=!token;
+      generate.hidden=!available||!valid;
+      generate.textContent=ai?'Попробовать ещё раз':'Подготовить с ИИ';
+      status.textContent=!valid?'Заполните заголовок, адрес, анонс и текст статьи. Сейчас показан пример.':
+        !samples.some(s=>s.on)?'Нет подключённых каналов для блога. Показаны примеры.':
+        token?(available&&!ai?'Используйте обычный текст или подготовьте свой анонс для каждого канала с ИИ. ':'Ничего не отправлено. ')+'Выбор действует '+minutes+' мин.':
+        available&&!ai?'Это обычный анонс. Чтобы увидеть окончательные версии, подготовьте их с ИИ.':
+        'Предпросмотр без сохранения. При публикации анонсы будут подготовлены заново.';
+    }catch{
+      if(!ctrl.signal.aborted)status.textContent='Не удалось подготовить анонсы. Проверьте вход и попробуйте ещё раз.';
     }
-  };
+  }
 })();
 
 (() => {

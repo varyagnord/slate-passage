@@ -20,9 +20,9 @@ pub async fn desk(
 ) -> Result<Response, AppError> {
     access(&state, admin.user_id).await?;
     let (revision,Json(c),password,report,checked):(i64,Json<MailOptions>,bool,String,String)=sqlx::query_as("SELECT revision,settings,secret IS NOT NULL,report,coalesce(to_char(checked_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),'') FROM editorial_mailbox").fetch_one(&state.db).await?;
-    let data=sqlx::query_as::<_,(Uuid,String,String,String,Option<Vec<u8>>,String,String,String,bool)>("SELECT id,to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),status,note||CASE art_state WHEN 'pending' THEN ' Готовим обложку.' WHEN 'failed' THEN ' Обложку не удалось обновить.' WHEN 'mail' THEN ' Обложка из письма.' WHEN 'ready' THEN ' Обложка создана и прикреплена.' ELSE '' END,encrypted,coalesce(draft_id::text,''),CASE WHEN max_error AND max_due IS NULL THEN 'Ошибка MAX' WHEN max_due IS NOT NULL THEN 'Отправляем в MAX' WHEN max_mid IS NOT NULL THEN 'Доставлено в MAX' ELSE '' END,
+    let data=sqlx::query_as::<_,(Uuid,String,String,String,Option<Vec<u8>>,String,String,String,bool,String)>("SELECT id,to_char(created_at AT TIME ZONE 'Europe/Moscow','DD.MM HH24:MI'),status,note||CASE art_state WHEN 'pending' THEN ' Готовим обложку.' WHEN 'failed' THEN ' Обложку не удалось обновить.' WHEN 'mail' THEN ' Обложка из письма.' WHEN 'ready' THEN ' Обложка создана и прикреплена.' ELSE '' END,encrypted,coalesce(draft_id::text,''),CASE WHEN max_error AND max_due IS NULL THEN 'Ошибка MAX' WHEN max_due IS NOT NULL THEN 'Отправляем в MAX' WHEN max_mid IS NOT NULL THEN 'Доставлено в MAX' ELSE '' END,
  coalesce((SELECT n.slug FROM site_news n WHERE n.id=l.released_news AND n.published_at<=now()),
- (SELECT b.slug FROM blog_posts b WHERE b.id=l.released_post AND b.is_published AND b.published_at<=now()),''),l.destination='blog'
+ (SELECT b.slug FROM blog_posts b WHERE b.id=l.released_post AND b.is_published AND b.published_at<=now()),''),l.destination='blog',coalesce(l.released_post::text,'')
  FROM editorial_letters l WHERE owner_id=$1 AND ($2::uuid IS NULL OR id<$2) AND ($3::uuid IS NULL OR id=$3) ORDER BY id DESC LIMIT 11").bind(admin.user_id).bind(page.before).bind(page.open).fetch_all(&state.db).await?;
     let before = if data.len() > 10 {
         data[9].0.to_string()
@@ -32,7 +32,7 @@ pub async fn desk(
     let rows = data
         .into_iter()
         .take(10)
-        .map(|(id, date, status, note, encrypted, draft, max_status, published_slug, blog)| {
+        .map(|(id, date, status, note, encrypted, draft, max_status, published_slug, blog, post_id)| {
             let letter = encrypted
                 .and_then(|b| newsroom_svc::inbox::preview(&b))
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -71,6 +71,7 @@ pub async fn desk(
                 original,
                 draft,
                 published_slug,
+                post_id,
                 blog,
                 retry,
             }
@@ -123,6 +124,14 @@ pub struct Input {
     mail_dzen: Option<String>,
     blog_dzen: Option<String>,
     social_prompt: Option<String>,
+    style_version: Option<u8>,
+    sample_minutes: Option<u16>,
+    tg_emoji: Option<String>, tg_bold: Option<String>, tg_italic: Option<String>,
+    tg_highlight: Option<String>, tg_quotes: Option<String>, tg_points: Option<u8>,
+    tg_marker: Option<String>, tg_link: Option<String>,
+    max_emoji: Option<String>, max_bold: Option<String>, max_italic: Option<String>,
+    max_highlight: Option<String>, max_quotes: Option<String>, max_points: Option<u8>,
+    max_marker: Option<String>, max_link: Option<String>,
     social_timeout: Option<i32>,
     retry_days: Option<i32>,
     mail_tg: Option<String>,
@@ -185,6 +194,9 @@ pub async fn save(
  }
  let distribution=if f.distribution.as_deref()==Some("1") {
      let mut d=miropencart_templates::DispatchOptions{
+         sample_minutes:old.distribution.sample_minutes,
+         telegram_style:old.distribution.telegram_style.clone(),
+         max_style:old.distribution.max_style.clone(),
          mail_dzen:f.mail_dzen.ok_or_else(bad)?,blog_dzen:f.blog_dzen.ok_or_else(bad)?,
          timeout:f.social_timeout.ok_or_else(bad)?,prompt:f.social_prompt.unwrap_or_default().trim().into(),
          mail_tg:f.mail_tg.is_some(),
@@ -197,6 +209,25 @@ pub async fn save(
          report:f.report.is_some(),
          retry:f.retry.is_some(),retry_days:f.retry_days.unwrap_or(old.distribution.retry_days),
      };
+     if f.style_version == Some(1) {
+         d.sample_minutes=f.sample_minutes.filter(|n|(5..=180).contains(n))
+             .ok_or_else(||AppError::BadRequest("Выберите от 5 до 180 минут для предпросмотра.".into()))?;
+         let style = |emoji: bool, bold: bool, italic: bool, highlight: bool, quotes: bool,
+             points: Option<u8>, marker: Option<String>, link: Option<String>| {
+             let invalid = || AppError::BadRequest("Проверьте число тезисов, маркер и подпись ссылки.".into());
+             let link=link.unwrap_or_default().trim().to_owned();
+             let marker=marker.ok_or_else(invalid)?;
+             let points=points.filter(|v| *v<=3).ok_or_else(invalid)?;
+             if !matches!(marker.as_str(), "🔹" | "•" | "—" | "✓" | "1.")
+                 || !(1..=48).contains(&link.chars().count())
+                 || link.contains(['<','>','@','/']) || link.chars().any(char::is_control) { return Err(invalid()); }
+             Ok(miropencart_templates::AnnouncementStyle{emoji,bold,italic,highlight,quotes,points,marker,link})
+         };
+         d.telegram_style=style(f.tg_emoji.is_some(), f.tg_bold.is_some(), f.tg_italic.is_some(),
+             f.tg_highlight.is_some(),f.tg_quotes.is_some(), f.tg_points,f.tg_marker,f.tg_link)?;
+         d.max_style=style(f.max_emoji.is_some(), f.max_bold.is_some(), f.max_italic.is_some(),
+             f.max_highlight.is_some(),f.max_quotes.is_some(), f.max_points,f.max_marker,f.max_link)?;
+     }
      if d.prompt.is_empty(){d.prompt=miropencart_templates::DispatchOptions::default().prompt}
      if !(1..=30).contains(&d.retry_days) || !(15..=180).contains(&d.timeout) || d.prompt.chars().count()>1500 ||
          [&d.blog_dzen,&d.mail_dzen].iter().any(|mode|!matches!(mode.as_str(),"off"|"draft"|"publish")){

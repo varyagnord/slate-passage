@@ -532,17 +532,8 @@ fn validate_cover_for_origin(state: &AppState, raw: &str) -> Option<String> {
     None
 }
 
-/// Решает граф маршрутизации в памяти (через Moka L1) и ставит посты в очередь `autopublish_outbox`.
-pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
-    graph: &AutopublishGraphSnapshot, mut input: EnqueueInput) -> Result<Vec<AutopublishEvent>, AppError> {
-    let editorial=matches!(input.source_kind,"news"|"blog");
-    if editorial {
-        dispatch::plan(tx,&mut input,graph).await?;
-    }
-    if !graph.settings.enabled {
-        return Ok(Vec::new());
-    }
-
+/// Resolve enabled delivery routes once, for both preview and enqueue.
+fn targets<'a>(graph: &'a AutopublishGraphSnapshot, input: &EnqueueInput) -> Vec<(&'a CachedChannelNode, i32)> {
     // Отбираем наиболее приоритетные активные рёбра графа для каждого уникального channel_id
     let mut matched_by_channel: HashMap<Uuid, &CachedRouteEdge> = HashMap::new();
     for edge in &graph.edges {
@@ -582,6 +573,65 @@ pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
         .collect();
     targets.sort_by_key(|(c, _)| c.id);
 
+    targets
+}
+
+fn base_text(
+    channel: &CachedChannelNode,
+    input: &EnqueueInput,
+    tracked_url: &str,
+    editorial: bool,
+    d: &miropencart_templates::DispatchOptions,
+) -> String {
+    if editorial && is_generic_template(&channel.template_body) {
+        return dispatch::formatted(
+            &channel.provider,
+            &input.title,
+            &input.excerpt,
+            tracked_url,
+            channel.include_link_button,
+            d,
+        );
+    }
+    let mut announcement = input.excerpt.clone();
+    if input.source_kind == "blog" && !is_generic_template(&channel.template_body) {
+        announcement = match channel.provider.as_str() {
+            "max" => extract_takeaway(&announcement),
+            "vk" => format!(
+                "{announcement}\n\n{}",
+                default_discussion_prompt(&input.tags)
+            ),
+            _ => announcement,
+        };
+    }
+    render_post_body(
+        &channel.provider,
+        &channel.template_body,
+        &input.title,
+        &announcement,
+        tracked_url,
+        &input.tags,
+    )
+}
+
+pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
+    graph: &AutopublishGraphSnapshot, input: EnqueueInput) -> Result<Vec<AutopublishEvent>, AppError> {
+    enqueue_with_sample(state,tx,graph,input,None).await
+}
+
+pub(crate) async fn enqueue_with_sample(state:&AppState,tx:&mut Transaction<'_,Postgres>,
+    graph:&AutopublishGraphSnapshot,mut input:EnqueueInput,
+    sample:Option<(Uuid,&str,&str)>) -> Result<Vec<AutopublishEvent>,AppError> {
+    let editorial=matches!(input.source_kind,"news"|"blog");
+    let d=if editorial { dispatch::options(&mut **tx).await? } else { Default::default() };
+    let approved=if let Some((admin,body,token))=sample.filter(|s|!s.2.is_empty()) {
+        Some(dispatch::preview::verify(admin,body,token,&input,graph,&d)?)
+    } else {None};
+    if editorial {
+        dispatch::plan(tx,&mut input,graph,&d,approved.is_some()).await?;
+    }
+    if !graph.settings.enabled { return Ok(Vec::new()); }
+    let targets=targets(graph,&input);
     let safe_cover = validate_cover_for_origin(state, &input.cover_url).unwrap_or_default();
     let mut enqueued = Vec::new();
 
@@ -592,28 +642,11 @@ pub async fn enqueue_event(state: &AppState, tx: &mut Transaction<'_, Postgres>,
             &channel.provider,
             &graph.settings.default_utm_campaign,
         );
-        let mut announcement = input.excerpt.clone();
-        if input.source_kind == "blog" && !is_generic_template(&channel.template_body) {
-            announcement = match channel.provider.as_str() {
-                "max" => extract_takeaway(&announcement),
-                "vk" => format!(
-                    "{announcement}\n\n{}",
-                    default_discussion_prompt(&input.tags)
-                ),
-                _ => announcement,
-            };
-        }
-        let rendered_text = render_post_body(
-            &channel.provider,
-            &channel.template_body,
-            &input.title,
-            &announcement,
-            &tracked_url,
-            &input.tags,
-        );
-        let rendered_text = if editorial && is_generic_template(&channel.template_body) {
-            dispatch::compose(&channel.provider,&input.title,&input.excerpt,&[],&tracked_url,channel.include_link_button)
-        } else {rendered_text};
+        let rendered_text = if let Some(ref prepared)=approved {
+            prepared.get(&channel.id).ok_or(AppError::EditConflict)?.clone()
+        } else {
+            base_text(channel,&input,&tracked_url,editorial,&d)
+        };
         let dedupe_key = if input.dedupe_suffix.is_empty() {
             format!("{}:{}:{}", input.source_kind, input.source_id, channel.id)
         } else {

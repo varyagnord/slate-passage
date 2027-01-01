@@ -23,6 +23,7 @@
 <p class="text-sm text-(--muted)">{{ row.sender }}</p><p class="my-2">{{ row.note }}</p>
 {% if !row.original.is_empty() %}<details class="my-3" {% if row.focused %}open{% endif %}><summary class="font-semibold cursor-pointer">Письмо и текст вложений</summary><div class="mt-2 whitespace-pre-wrap max-h-96 overflow-auto text-sm" tabindex="0">{{ row.original }}</div></details>{% endif %}
 {% if !row.published_slug.is_empty() %}
+{% if row.blog && !row.post_id.is_empty() %}<a class="admin-link" href="/admin/blog?post={{ row.post_id }}">Изменить статью</a>{% endif %}
 <a class="admin-link" href="/{% if row.blog %}blog{% else %}news{% endif %}/{{ row.published_slug }}">Читать {% if row.blog %}статью{% else %}новость{% endif %} →</a>
 {% else if !row.draft.is_empty() %}
 {% if row.blog %}<a class="admin-link" href="/admin/blog?draft={{ row.draft }}">Открыть черновик в блоге →</a>
@@ -60,6 +61,32 @@
 <p class="text-sm my-3">Дзен забирает полные статьи с обложками из RSS по своему расписанию. Каналы получают анонс, картинку и ссылку.</p>
 <a class="admin-link" href="/admin/autopublish">Каналы, обложки и расписание →</a>
 <label class="block mt-4 py-2"><input form="mail-settings" type="checkbox" name="adapt" {% if c.distribution.adapt %}checked{% endif %}> Подготовить разные анонсы с ИИ</label>
+<details class="mt-3" id="announcement-style">
+<summary class="font-semibold cursor-pointer py-3">Оформление Telegram и MAX</summary>
+<p class="text-sm my-2">Для новых анонсов блога и новостей со стандартным шаблоном. У каждого канала свой стиль. Настройки кнопки и обложки находятся в разделе «Каналы».</p>
+<input form="mail-settings" type="hidden" name="style_version" value="1">
+<label class="block my-3">Сколько минут хранить выбранный вариант
+<input form="mail-settings" type="number" class="field-input" min="5" max="180" required name="sample_minutes" value="{{ c.distribution.sample_minutes }}"></label>
+<div class="grid gap-6 sm:grid-cols-2 my-3">
+{% let style = c.distribution.telegram_style %}
+<fieldset class="min-w-0"><legend class="font-semibold">Telegram</legend>
+<label class="flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="tg_bold" {% if style.bold %}checked{% endif %}> Жирный заголовок</label>
+<label class="flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="tg_emoji" {% if style.emoji %}checked{% endif %}> Эмодзи по теме заголовка</label>
+<label class="flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="tg_italic" {% if style.italic %}checked{% endif %}> Вступление курсивом</label>
+<label class="flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="tg_highlight" {% if style.highlight %}checked{% endif %}> Выделить ключевую фразу жирным</label>
+<label class="flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="tg_quotes" {% if style.quotes %}checked{% endif %}> Цитата из текста, если есть</label>
+<div class="grid grid-cols-2 gap-3"><label>Макс. тезисов<select form="mail-settings" class="field-input w-full" name="tg_points"><option value="0" {% if style.points == 0 %}selected{% endif %}>Без списка</option><option value="1" {% if style.points == 1 %}selected{% endif %}>1</option><option value="2" {% if style.points == 2 %}selected{% endif %}>2</option><option value="3" {% if style.points == 3 %}selected{% endif %}>3</option></select></label><label>Маркер<select form="mail-settings" name="tg_marker" class="field-input w-full"><option value="🔹" {% if style.marker == "🔹" %}selected{% endif %}>🔹</option><option value="•" {% if style.marker == "•" %}selected{% endif %}>•</option><option value="—" {% if style.marker == "—" %}selected{% endif %}>—</option><option value="✓" {% if style.marker == "✓" %}selected{% endif %}>✓</option><option value="1." {% if style.marker == "1." %}selected{% endif %}>1.</option></select></label></div>
+<label class="block mt-3">Подпись ссылки без кнопки<input form="mail-settings" name="tg_link" class="field-input w-full" required maxlength="48" value="{{ style.link }}"></label></fieldset>
+{% let style = c.distribution.max_style %}
+<fieldset class="min-w-0"><legend class="font-semibold">MAX</legend>
+<label class="flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="max_bold" {% if style.bold %}checked{% endif %}> Жирный заголовок</label>
+<label class="flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="max_emoji" {% if style.emoji %}checked{% endif %}> Эмодзи по теме заголовка</label>
+<label class="flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="max_italic" {% if style.italic %}checked{% endif %}> Вступление курсивом</label>
+<label class="flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="max_highlight" {% if style.highlight %}checked{% endif %}> Подсветить ключевую фразу</label>
+<label class="flex items-center gap-2 py-2"><input form="mail-settings" type="checkbox" name="max_quotes" {% if style.quotes %}checked{% endif %}> Цитата из текста, если есть</label>
+<div class="grid grid-cols-2 gap-3"><label>Макс. тезисов<select form="mail-settings" class="field-input w-full" name="max_points"><option value="0" {% if style.points == 0 %}selected{% endif %}>Без списка</option><option value="1" {% if style.points == 1 %}selected{% endif %}>1</option><option value="2" {% if style.points == 2 %}selected{% endif %}>2</option><option value="3" {% if style.points == 3 %}selected{% endif %}>3</option></select></label><label>Маркер<select form="mail-settings" name="max_marker" class="field-input w-full"><option value="🔹" {% if style.marker == "🔹" %}selected{% endif %}>🔹</option><option value="•" {% if style.marker == "•" %}selected{% endif %}>•</option><option value="—" {% if style.marker == "—" %}selected{% endif %}>—</option><option value="✓" {% if style.marker == "✓" %}selected{% endif %}>✓</option><option value="1." {% if style.marker == "1." %}selected{% endif %}>1.</option></select></label></div>
+<label class="block mt-3">Подпись ссылки без кнопки<input form="mail-settings" name="max_link" class="field-input w-full" required maxlength="48" value="{{ style.link }}"></label></fieldset>
+</div></details>
 <details><summary class="font-semibold cursor-pointer py-2">Стиль анонсов и время ожидания</summary>
 <label class="block mt-3">Задание редактору<textarea form="mail-settings" name="social_prompt" class="field-input mt-2" maxlength="1500" rows="5">{{ c.distribution.prompt }}</textarea></label>
 <p class="text-sm mt-2">Очистите задание и сохраните настройки, чтобы вернуть исходный текст.</p>

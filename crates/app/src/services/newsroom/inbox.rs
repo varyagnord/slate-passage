@@ -162,7 +162,7 @@ pub(super) fn editor_path(blog: bool, id: Uuid, draft: Uuid) -> String {
     }
 }
 
-fn excerpt(content: &str) -> String {
+fn excerpt(content: &str, title: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let mut plain = String::new();
     let mut heading = false;
@@ -187,12 +187,31 @@ fn excerpt(content: &str) -> String {
     } else {
         &plain
     };
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(230)
-        .collect()
+    let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let headline = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let body = plain
+        .strip_prefix(&headline)
+        .filter(|tail| tail.starts_with(char::is_whitespace) && !tail.trim().is_empty())
+        .map_or(plain.as_str(), str::trim_start);
+    if body.chars().count() <= 230 {
+        return body.into();
+    }
+    let short: String = body.chars().take(230).collect();
+    if let Some((i, c)) = short.char_indices().rev().find(|&(i, c)| {
+        matches!(c, '.' | '!' | '?' | '…')
+            && body[i + c.len_utf8()..].starts_with(char::is_whitespace)
+            && !short[..i]
+                .split_whitespace()
+                .next_back()
+                .is_some_and(|s| s.chars().count() == 1)
+    }) {
+        return short[..i + c.len_utf8()].to_owned();
+    }
+    let mut cut: String = short.chars().take(229).collect();
+    if let Some(i) = cut.rfind(' ') {
+        cut.truncate(i);
+    }
+    format!("{}…", cut.trim_end_matches([' ', ',', ';', ':', '—', '-']))
 }
 
 pub(super) fn original(v: &Value) -> Result<DraftContent> {
@@ -211,7 +230,7 @@ pub(super) fn original(v: &Value) -> Result<DraftContent> {
         excerpt: if v["destination"].is_null() {
             content.chars().take(230).collect()
         } else {
-            excerpt(content)
+            excerpt(content, title)
         },
         content: content.into(),
     };
@@ -594,4 +613,14 @@ async fn mail_routing_roundtrip() -> Result<()> {
     }
     tx.rollback().await?;
     Ok(())
+}
+
+
+#[test]
+fn mail_lead_skips_the_repeated_heading_and_preserves_a_complete_sentence() {
+    let source=format!("**Важная новость**\n\nТеперь есть **поиск**. {}","Ещё один факт, ".repeat(22));
+    assert_eq!(excerpt(&source,"Важная новость"),"Теперь есть поиск.");
+    let text=excerpt(&"слово, ".repeat(80),"Тема");
+    assert!(text.chars().count()<=230 && text.ends_with("слово…"));
+    assert_eq!(excerpt("## Введение\n\nВерсия 4.1 работает.","Тема"),"Версия 4.1 работает.");
 }
