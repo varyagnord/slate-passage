@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 export async function checkAdminWorkspace({owner, site, post, sql, mail}) {
   await owner.goto(site+'/admin');
   const sidebar = owner.locator('.staff-sidebar');
-  assert.equal(await sidebar.locator('.staff-nav-group').count(),5);
+  const groups = await sidebar.locator('.staff-nav-group').evaluateAll(nodes => nodes.map(n => n.dataset.navGroup));
+  assert.deepEqual(groups, [
+    'Главное', 'Финансы и выплаты', 'Авторы и каталог', 'Редакция и дистрибуция',
+    'Общение и уведомления', 'Настройки системы',
+  ]);
+  assert.equal(await sidebar.locator('[data-nav-group="Редакция и дистрибуция"] a[href="/admin/blog"]').count(),1);
   assert.equal(await sidebar.locator('[aria-current=page]').getAttribute('href'),'/admin');
   assert.equal(await owner.locator('#header-module-search').count(),0);
   assert.match((await owner.request.get(site+'/admin')).headers()['cache-control'],/no-store/);
@@ -28,8 +33,15 @@ export async function checkAdminWorkspace({owner, site, post, sql, mail}) {
     assert.match(await page.getByRole('status').textContent(),/Режим сохранён/);
   } finally { await noJs.close(); }
   await owner.goto(site+'/admin/settings');
-  await owner.locator('form[action="/admin/settings/seller-mode"] button.primary-button').click();
-  await owner.getByRole('status').filter({hasText:'Режим сохранён'}).waitFor();
+  // Both saves must preserve the live region and its original DOM target.
+  for (const mode of ['auto_approve','manual_approval']) {
+    await owner.locator('#seller-mode').selectOption(mode);
+    const saved=owner.waitForResponse(r=>r.url().endsWith('/admin/settings/seller-mode') && r.request().method()==='POST');
+    await owner.locator('form[action="/admin/settings/seller-mode"] button.primary-button').click();
+    assert.equal((await saved).status(),200);
+    await owner.locator('#seller-mode-note[role=status]').filter({hasText:'Режим сохранён'}).waitFor();
+    assert.equal(sql("SELECT value->>'seller_registration_mode' FROM site_settings WHERE key='marketplace'"),mode);
+  }
   await owner.goto(site+'/admin/messages');
   await owner.getByRole('link',{name:'Непрочитанные',exact:true}).click();
   await owner.waitForURL(site+'/admin/messages?unread=true');

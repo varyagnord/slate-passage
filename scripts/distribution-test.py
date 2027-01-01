@@ -538,7 +538,7 @@ def blog_checks():
     assert int(enclosure["length"])==len(call(article["cover"],code=200))
     body=item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded")
     assert body.count(enclosure["url"])==1 and "<b>Emphasis</b>" in body and origin+"/blog" in body
-    assert b'<option value="publish" selected' in call(desk,code=200)
+    assert b'<option value="publish" selected' in call(desk+"?new=1",code=200)
     assert b'<option value="1" selected' in admin
     call(desk+"/posts/"+key,dict(article,revision=rev,dzen="invalid"),400)
     call(desk+"/posts/"+key,dict(article,revision=rev,dzen="publish"))

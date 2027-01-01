@@ -267,7 +267,7 @@ pub async fn toggle_seller_mode(
     .execute(&state.db)
     .await?;
     if headers.get("hx-request").is_some_and(|v| v=="true") {
-        return Ok(axum::response::Html(r##"<hx-partial hx-target="#seller-mode-note">Режим сохранён.</hx-partial>"##).into_response());
+        return Ok(axum::response::Html(r##"<hx-partial hx-swap="innerHTML" hx-target="#seller-mode-note">Режим сохранён.</hx-partial>"##).into_response());
     }
     Ok(Redirect::to("/admin/settings?saved=true").into_response())
 }

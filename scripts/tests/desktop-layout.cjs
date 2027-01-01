@@ -117,12 +117,12 @@ async function owner(browser, cookie) {
     assert(i > 0);
     return {name:pair.slice(0,i),value:pair.slice(i+1)};
   }));
-  for (const path of ['/admin','/admin/blog','/admin/newsroom','/admin/storage','/admin/payments/subscriptions','/admin/announcements','/admin/modules','/admin/forum']) {
+  for (const path of ['/admin','/admin/blog','/admin/blog?new=1','/admin/newsroom','/admin/storage','/admin/payments/subscriptions','/admin/announcements','/admin/modules','/admin/forum']) {
     await visit(path);
     await layout(page);
     if (path === '/admin/newsroom')
       await tabThrough(page,'.nr-settings-form input[name=daily]',12);
-    if (path === '/admin/blog') {
+    if (path === '/admin/blog?new=1') {
       const trigger = page.locator('.staff-help-trigger').first();
       await page.keyboard.press('Tab');
       await trigger.focus();

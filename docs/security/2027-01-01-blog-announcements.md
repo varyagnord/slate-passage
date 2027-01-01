@@ -20,3 +20,7 @@
 - Для интерфейса применены Interface Design, Impeccable (distill, layout и polish вручную), web-design-guidelines, accessibility и core-web-vitals. Проверены клавиатура, подписи, фокус, отсутствие горизонтальной прокрутки, размеры изображений и отложенная загрузка. Для серверной части применены miro-security-audit, differential-review, audit-context-building, rust-review, sharp-edges, domain-web и supabase-postgres-best-practices. Проверены границы доверия, транзакции, маршруты, сериализация старых настроек и отсутствие новых зависимостей.
 
 Справка по разметке — [Telegram Bot API](https://core.telegram.org/bots/api#formatting-options) и [MAX](https://dev.max.ru/docs-api/use-cases/sending-messages/text-formatting/).
+
+## Дополнительная проверка навигации
+
+Проверка рабочего пространства учитывает шесть разделов и переход к блогу из редакции. Проверки подсказок и режима Дзена заходят в форму новой статьи по /admin/blog?new=1. При проверке двух последовательных сохранений общих настроек обнаружена потеря области сообщения. Ответ HTMX теперь заменяет только её содержимое. Для обычного POST сохранён переход на страницу с результатом.
