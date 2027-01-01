@@ -17,11 +17,23 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
     const preview = form.querySelector('[data-writing-preview]');
     const status = preview.querySelector('[data-preview-status]');
     const content = preview.querySelector('[data-preview-content]');
+    const openLabel = previewButton.textContent;
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'admin-link mt-3';
+    back.textContent = 'Вернуться к тексту';
+    back.addEventListener('click', () => {
+      hidePreview();
+      if (field.miro?.focus) field.miro.focus();
+      else field.focus();
+    });
+    preview.append(back);
     let request;
     function hidePreview() {
       request?.abort();
       preview.hidden = true;
       previewButton.setAttribute('aria-expanded', 'false');
+      previewButton.textContent = openLabel;
     }
     previewButton.hidden = false;
     field.addEventListener('input', hidePreview);
@@ -31,6 +43,7 @@ for (const form of document.querySelectorAll('[data-writing-editor]')) {
       request = controller;
       preview.hidden = false;
       previewButton.setAttribute('aria-expanded', 'true');
+      previewButton.textContent = 'Закрыть предпросмотр';
       content.replaceChildren();
       status.textContent = 'Готовим предпросмотр…';
       try {

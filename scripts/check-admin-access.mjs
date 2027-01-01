@@ -190,6 +190,10 @@ try {
       await checkMarkup(preview);
       assert.equal(await input.inputValue(),value);
       assert.equal(sql("SELECT num_nonnulls(released_post,released_news) FROM editorial_letters WHERE id='"+letter+"'"),'0');
+      // Blog preview replaces the editor. Return through the visible control.
+      await owner.locator('[data-writing-preview]').getByRole('button',{name:'Вернуться к тексту'}).click();
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      assert.equal(await input.evaluate(el=>el===document.activeElement),true);
       await input.fill(value+'\n\nЕщё одна строка.');
       assert.equal(await toggle.getAttribute('aria-expanded'),'false');
       const fields=await input.evaluate(el=>Object.fromEntries(new FormData(el.form)));
