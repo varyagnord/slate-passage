@@ -181,8 +181,14 @@ async function checkRelatedModules({owner, site, sql, output}) {
     assert.ok(await links.nth(1).evaluate(a=>document.activeElement===a && getComputedStyle(a).outlineStyle!=='none'));
     await reader.keyboard.press('Enter');
     await reader.waitForURL(site+'/module/tbank-acquiring');
+    sql("UPDATE modules SET short_summary='Уведомления о заказах в Telegram и VK без лишнего шума' WHERE slug='easychat-opencart'");
     await reader.goto(site+'/blog/opencart-order-notifications');
-    assert.ok((await reader.locator('.article-pick').count())>0);
+    assert.equal(await reader.locator('#blog-related-modules').innerText(),'Рекомендуемые модули');
+    assert.equal(await reader.locator('.article-pick').first().getAttribute('href'),'/module/easychat-opencart');
+    // A single relevant headline term wins even when the entire title cannot match.
+    sql("UPDATE modules SET short_summary='Подготовка AVIF' WHERE slug='sapsan'");
+    await reader.goto(site+'/blog/opencart-4-php83-checklist');
+    assert.equal(await reader.locator('.article-pick').first().getAttribute('href'),'/module/sapsan');
     // Just one published translation per locale. Never expose the other Russian cards.
     const langs = 'en de es fr uk kk be uz az hy ka ro sr'.split(' ');
     const art = '11111111-2222-4333-a444-555555555555';

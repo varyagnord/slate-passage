@@ -1036,6 +1036,7 @@ pub struct BlogArticleTemplate {
     pub author_slug: String,
     pub blog_posting_json: String,
     pub related_modules: Vec<BlogModule>,
+    pub recommended: bool,
 }
 
 #[derive(Template)]
