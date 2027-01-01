@@ -11,12 +11,15 @@ import shutil
 import stat
 import subprocess as sp
 import sys
+import tarfile
 import tempfile
 import time
 
 ROOT = Path('/var/backups')
 DAILY = Path('miropencart/daily')
 DAILY_FILES = {'postgres.dump', 'files.tar.gz', 'config.tar.gz', 'SHA256SUMS'}
+POINT_FILES = (DAILY_FILES - {'files.tar.gz'}) | {'files.restic'}
+CREDENTIALS = Path('/etc/miropencart-backup')
 RELEASE_FILES = {'db.dump', 'SHA256SUMS'}
 KEEP_DAILY, KEEP_RELEASE = 5, 3
 
@@ -40,6 +43,8 @@ def select(root, now):
         safe(p, True, dev, p != root)
     require(not any(root.glob('.miro-retiring-*')), 'interrupted move requires review')
     daily = sorted((root / DAILY).glob('[0-9]*'), reverse=True)
+    # A same-day manual safety run must not displace a separate calendar day.
+    protected_days = set(sorted({p.name[:8] for p in daily}, reverse=True)[:KEEP_DAILY])
     release = sorted(root.glob('miro-main.*'), key=lambda p: (p.lstat().st_mtime_ns, p.name),
                      reverse=True)
     groups = []
@@ -50,11 +55,14 @@ def select(root, now):
         for index, p in enumerate(paths):
             require(re.fullmatch(pattern, p.name), 'unexpected backup name')
             s = safe(p, True, dev)
-            require({f.name for f in p.iterdir()} == allowed, 'unexpected backup contents')
-            files = [safe(p / name, False, dev) for name in sorted(allowed)]
+            names = {f.name for f in p.iterdir()}
+            schema = POINT_FILES if allowed == DAILY_FILES and names == POINT_FILES else allowed
+            require(names == schema, 'unexpected backup contents')
+            files = [safe(p / name, False, dev) for name in sorted(schema)]
             require(all(f.st_size for f in files), 'empty backup')
             newest = max(max(f.st_mtime, f.st_ctime) for f in [s, *files])
-            groups.append((p, index >= keep and newest <= now - age))
+            protected = p.name[:8] in protected_days if allowed == DAILY_FILES else index < keep
+            groups.append((p, not protected and newest <= now - age))
     return groups
 
 
@@ -73,6 +81,8 @@ def stamps(root, paths):
 def validated(d):
     # Check every checksum by known basename, never as an instruction to open an arbitrary path.
     expected = DAILY_FILES if d.parent.name == 'daily' else RELEASE_FILES
+    if expected == DAILY_FILES and (d / 'files.restic').exists():
+        expected = POINT_FILES
     check = d / 'SHA256SUMS'
     require(check.stat().st_size < 1024, 'invalid checksum file')
     remaining = expected - {'SHA256SUMS'}
@@ -121,6 +131,96 @@ def tar(root, names):
             '--acls', '--xattrs', '-cf', '-', '--', *names]
 
 
+
+def snapshot(d):
+    f = d / 'files.restic'
+    if not f.exists():
+        return None
+    require(0 < f.lstat().st_size <= 160, 'invalid snapshot reference')
+    match = re.fullmatch(r'([a-f0-9]{64}) ([1-9][0-9]{0,12}) ([a-f0-9]{64})\n', f.read_text('ascii'))
+    require(match and int(match[2]) % 512 == 0, 'invalid snapshot identity or size')
+    return match[1], int(match[2]), match[3]
+
+
+def restic(*args):
+    repo = ROOT / DAILY.parent / 'files-restic'
+    safe(repo, True, ROOT.stat().st_dev)
+    safe(CREDENTIALS, True, CREDENTIALS.stat().st_dev)
+    for name in ('password', 'repository'):
+        safe(CREDENTIALS / name, False, CREDENTIALS.stat().st_dev)
+    cmd = ['env', '-i', 'PATH=/usr/bin:/bin', 'GOMAXPROCS=1', 'GOMEMLIMIT=190MiB',
+           '/usr/bin/restic', '--no-cache', '-r', str(repo), '-p', str(CREDENTIALS / 'password')]
+    expected = (CREDENTIALS / 'repository').read_text('ascii').strip()
+    require(re.fullmatch('[a-f0-9]{64}', expected) and
+            json.loads(sp.check_output([*cmd, 'cat', 'config'], timeout=60))['id'] == expected,
+            'unexpected file repository')
+    return [*cmd, *args]
+
+
+class Digest:
+    def __init__(self, src=None):
+        self.src, self.sha = src, hashlib.sha256()
+
+    def read(self, n):
+        block = self.src.read(n)
+        self.sha.update(block)
+        return block
+
+    def write(self, data):
+        self.sha.update(data)
+        return len(data)
+
+
+def restore_files(d, archive=None):
+    ref, size, expected = snapshot(d)
+    with sp.Popen(restic('dump', ref, 'files.tar'), stdout=sp.PIPE) as stream:
+        data = Digest(stream.stdout)
+        if archive is None:
+            # Previously retained snapshots must still be readable before rotation.
+            total = 0
+            while block := data.read(1 << 20):
+                total += len(block)
+            require(total == size, 'incomplete file snapshot')
+        else:
+            info = tarfile.TarInfo(str(DAILY / d.name / 'files.tar'))
+            info.size, info.mode, info.mtime = size, 0o600, int(d.stat().st_mtime)
+            archive.addfile(info, data)
+            require(not data.read(1), 'snapshot size changed')
+        require(stream.wait(timeout=120) == 0 and data.sha.hexdigest() == expected,
+                'restored snapshot checksum mismatch')
+
+
+def pack(root, paths, sink):
+    # Keep the original GNU tar stream for existing receipts. A mixed pack also
+    # carries an independent uncompressed files.tar. Borg deduplicates that stream.
+    if not any((d / 'files.restic').exists() for d in paths):
+        with sp.Popen(tar(root, [p.relative_to(root) for p in paths]), stdout=sp.PIPE) as stream:
+            shutil.copyfileobj(stream.stdout, sink, 1 << 20)
+            require(stream.wait() == 0, 'backup export failed')
+        return
+    with tarfile.open(fileobj=sink, mode='w|', format=tarfile.PAX_FORMAT,
+                      bufsize=256*1024, copybufsize=256*1024) as archive:
+        for d in paths:
+            archive.add(d, arcname=str(d.relative_to(root)), recursive=False)
+            for f in sorted(d.iterdir()):
+                archive.add(f, arcname=str(f.relative_to(root)), recursive=False)
+            if snapshot(d):
+                restore_files(d, archive)
+
+
+def ensure_distinct(groups):
+    refs = {}
+    for d, _ in groups:
+        if point := snapshot(d):
+            require(point[0] not in refs, 'shared snapshot reference')
+            refs[point[0]] = d
+    if refs:
+        entries = json.loads(sp.check_output(restic('snapshots','--json'), timeout=120))
+        tags = {s['id']: s.get('tags') for s in entries}
+        for ref, d in refs.items():
+            require(tags.get(ref) == ['daily-' + d.name], 'missing or mismatched snapshot')
+
+
 def retire(root, paths, before, digest):
     # Only root-owned flat directories. Move under the same filesystem and re-read
     # every byte while rollback is still possible. Never recursively delete a tree.
@@ -142,9 +242,9 @@ def retire(root, paths, before, digest):
         require(staged.keys() == before.keys() and all(
             staged[k] == before[k] for k in staged if stat.S_ISREG(staged[k][-1])),
             'changed during move')
-        with sp.Popen(tar(stage, [p.relative_to(stage) for p in moved]), stdout=sp.PIPE) as stream:
-            actual = hashlib.file_digest(stream.stdout, 'sha256').hexdigest()
-            require(stream.wait() == 0 and actual == digest, 'restored bytes do not match')
+        restored = Digest()
+        pack(stage, moved, restored)
+        require(restored.sha.hexdigest() == digest, 'restored bytes do not match')
         quiet(moved)
         require(stamps(stage, moved) == staged, 'changed during verification')
     except BaseException:
@@ -175,8 +275,9 @@ def report(root, groups):
     # transfer. Bind the receipt to both the protected metadata and tar order.
     selected = [str(p.relative_to(root)) for p in paths]
     revision = json.dumps([all_files, selected], sort_keys=True).encode()
+    extra = {str(d.relative_to(root) / 'files.tar'): ref[1] for d in paths if (ref := snapshot(d))}
     plan = dict(key=hashlib.sha256(revision).hexdigest(),
-                files=list(before), size=sum(s[1] for s in before.values()),
+                files=[*before, *extra], size=sum(s[1] for s in before.values()) + sum(extra.values()),
                 daily=sum(p.parent == root / DAILY for p in paths), count=len(paths),
                 kept=Counter('daily' if p.parent == root / DAILY else 'release'
                              for p, pull in groups if not pull),
@@ -209,17 +310,35 @@ def run(action, key='', digest=''):
         return
     require(paths and plan['key'] == key, 'selection changed')
     if action == 'pack':
-        quiet(paths)
-        for d, _ in groups:
-            validated(d)
-        require(report(ROOT, groups)[2]['key'] == key, 'changed during validation')
-        sp.run(tar(ROOT, [p.relative_to(ROOT) for p in paths]), check=True)
+        with locked(ROOT / DAILY):
+            require(select(ROOT, time.time()) == groups, 'backup rotation in progress')
+            quiet(paths)
+            ensure_distinct(groups)
+            for d, selected in groups:
+                validated(d)
+                if not selected and snapshot(d):
+                    restore_files(d)
+            require(report(ROOT, groups)[2]['key'] == key, 'changed during validation')
+            pack(ROOT, paths, sys.stdout.buffer)
     elif action == 'retire':
         require(re.fullmatch('[a-f0-9]{64}', digest), 'missing restore digest')
         with locked(ROOT / DAILY), locked('/run/lock/miro-switch.lock', create=True):
             require(select(ROOT, time.time()) == groups and report(ROOT, groups)[2]['key'] == key,
                     'backup rotation in progress')
+            ensure_distinct(groups)
+            retired_ids = [ref[0] for d in paths if (ref := snapshot(d))]
+            if retired_ids:
+                # The local repository belongs solely to this job and the daily
+                # timer. Both application locks are held. Never remove live locks.
+                sp.run(restic('unlock', '--quiet'), check=True, stdout=sp.DEVNULL, timeout=120)
+                sp.run(restic('forget', '--dry-run', '--quiet', *retired_ids),
+                       check=True, stdout=sp.DEVNULL, timeout=120)
             retire(ROOT, paths, before, digest)
+            # Forget only IDs just restored twice, never latest, tags or age ranges.
+            # A failure here leaves redundant chunks. The next daily check prunes
+            # unreferenced data only after validating the repository.
+            if retired_ids:
+                sp.run(restic('forget', '--quiet', *retired_ids), check=True, stdout=sp.DEVNULL, timeout=300)
         print(json.dumps(dict(retired=len(paths), free=shutil.disk_usage(ROOT).free)))
     else:
         raise ValueError('unknown action')

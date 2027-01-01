@@ -175,7 +175,7 @@ def pull(apply=False):
         # A failed producer must never commit a partial stdin archive.
         # A restarted tar stream always begins at byte zero. Borg checkpoints
         # would be partial archives with no receipt, blocking later verification.
-        call('create', '--checkpoint-interval', '0', '--compression', 'none', '--stdin-name', 'backups.tar',
+        call('create', '--checkpoint-interval', '0', '--compression', 'auto,zstd,3', '--stdin-name', 'backups.tar',
              '--content-from-command', archive, '--', *remote('pack', key))
     digest = restore_check(archive, plan['files'])
     save_receipt(name, plan['files'], digest)

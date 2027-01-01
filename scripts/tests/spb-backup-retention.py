@@ -32,6 +32,55 @@ def fixture(d, files):
 
 
 class Snapshot(unittest.TestCase):
+    def test_independent_restic_export_and_recheck(self):
+        import io
+        import tarfile
+        d = self.root / DAILY / '20261001-020000'
+        (d / 'files.tar.gz').unlink()
+        payload = b'1234' * 256
+        original = self.extra / 'restored'
+        original.write_bytes(payload)
+        manifest = d / 'files.restic'
+        manifest.write_text(f"{'a'*64} 1024 {hashlib.sha256(payload).hexdigest()}\n")
+        manifest.chmod(0o600)
+        (d / 'SHA256SUMS').write_bytes(sp.check_output(
+            ['sha256sum', 'postgres.dump', 'files.restic', 'config.tar.gz'], cwd=d))
+        self.paths, self.before, self.plan = self.choose()
+        item = str(d.relative_to(self.root) / 'files.tar')
+        self.assertIn(item, self.plan['files'])
+        with patch.dict(source['pack'].__globals__, restic=lambda *args: ['cat', original]):
+            dst = io.BytesIO()
+            source['pack'](self.root, self.paths, dst)
+            with tarfile.open(fileobj=io.BytesIO(dst.getvalue())) as archive:
+                self.assertEqual(archive.extractfile(item).read(), payload)
+                self.assertCountEqual(self.plan['files'], archive.getnames())
+            digest = hashlib.sha256(dst.getvalue()).hexdigest()
+            original.write_bytes(b'changed!' * 128)
+            with self.assertRaisesRegex(RuntimeError,'snapshot checksum'):
+                self.move(digest)
+            self.assertTrue(d.is_dir())
+            original.write_bytes(payload)
+            # Moving back changes ctime, so the operator must obtain a fresh plan.
+            self.paths, self.before, self.plan = self.choose()
+            self.move(digest)
+            self.assertFalse(d.exists())
+
+    def test_unknown_or_shared_snapshot_blocks_rotation(self):
+        groups = source['select'](self.root, KEEP)
+        d = groups[0][0]
+        manifest = d / 'files.restic'
+        manifest.write_text("latest 1024 " + 'f'*64 + '\n')
+        with self.assertRaisesRegex(RuntimeError, 'invalid snapshot'):
+            source['snapshot'](d)
+        manifest.write_text('a'*64 + ' 1024 ' + 'b'*64 + '\n')
+        with patch.dict(source['ensure_distinct'].__globals__, restic=lambda *args: ['true']), \
+             patch.object(sp, 'check_output', return_value=b'[]'):
+            with self.assertRaisesRegex(RuntimeError, 'missing or mismatched'):
+                source['ensure_distinct'](groups)
+        shutil.copyfile(manifest, groups[1][0] / 'files.restic')
+        with self.assertRaisesRegex(RuntimeError, 'shared snapshot'):
+            source['ensure_distinct'](groups)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -61,6 +110,12 @@ class Snapshot(unittest.TestCase):
 
     def move(self, digest):
         source['retire'](self.root, self.paths, self.before, digest)
+
+    def test_repeated_today_does_not_displace_a_protected_day(self):
+        fixture(self.root / DAILY / '20261007-130500', source['DAILY_FILES'])
+        paths, _, plan = self.choose()
+        self.assertEqual(plan['kept']['daily'], 6)
+        self.assertNotIn(self.root / DAILY / '20261003-020000', paths)
 
     def test_floor_ties_and_replay(self):
         self.assertEqual(self.plan['kept'], {'daily': 5, 'release': 3})
