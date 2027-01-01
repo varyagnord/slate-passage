@@ -163,15 +163,16 @@ pub(super) fn editor_path(blog: bool, id: Uuid, draft: Uuid) -> String {
 }
 
 fn excerpt(content: &str, title: &str) -> String {
-    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    use pulldown_cmark::{Event, Tag, TagEnd};
     let mut plain = String::new();
     let mut heading = false;
     let mut fallback = String::new();
-    for event in Parser::new_ext(
-        content,
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
-    ) {
+    let mut in_note = false;
+    for event in crate::services::article_markup::events(content) {
         match event {
+            Event::Start(Tag::FootnoteDefinition(_)) => in_note = true,
+            Event::End(TagEnd::FootnoteDefinition) => in_note = false,
+            _ if in_note => (),
             Event::Start(Tag::Heading { .. }) => heading = true,
             Event::End(TagEnd::Heading(_)) => heading = false,
             Event::Text(s) | Event::Code(s) if heading => fallback.push_str(&s),
@@ -214,6 +215,24 @@ fn excerpt(content: &str, title: &str) -> String {
     format!("{}…", cut.trim_end_matches([' ', ',', ';', ':', '—', '-']))
 }
 
+// Webmail often includes the subject again as a stand-alone heading. Keep it
+// exactly once, in the title. Never remove a heading with additional text.
+fn without_repeated_heading<'a>(content: &'a str, title: &str) -> &'a str {
+    let Some((line, rest)) = content.split_once('\n') else {
+        return content;
+    };
+    let line = line.trim();
+    let heading = line.strip_prefix("# ").or_else(|| {
+        line.strip_prefix("**")?.strip_suffix("**")
+    });
+    if heading == Some(title) && rest.lines().next().is_some_and(|s| s.trim().is_empty())
+        && !rest.trim().is_empty() {
+        rest.trim_start_matches(['\n', '\r'])
+    } else {
+        content
+    }
+}
+
 pub(super) fn original(v: &Value) -> Result<DraftContent> {
     let content = v["files"][0]["text"]
         .as_str()
@@ -225,6 +244,11 @@ pub(super) fn original(v: &Value) -> Result<DraftContent> {
         .filter(|s| !s.is_empty())
         .or_else(|| content.lines().next())
         .unwrap_or_default();
+    let content = if v["destination"].is_null() {
+        content
+    } else {
+        without_repeated_heading(content, title)
+    };
     let draft = DraftContent {
         title: title.chars().take(160).collect(),
         excerpt: if v["destination"].is_null() {
@@ -525,12 +549,23 @@ fn ready_attachment_is_authoritative() {
 }
 
 #[test]
+fn webmail_title_and_notes_stay_out_of_excerpt() {
+    let body = "**Тема**  \n\nПервый **абзац**[^a].\n\n[^a]: Сноска.";
+    let d = original(&json!({"subject":"Тема","destination":"blog","body":body})).unwrap();
+    assert_eq!(d.excerpt, "Первый абзац.");
+    assert_eq!(d.content, "Первый **абзац**[^a].\n\n[^a]: Сноска.");
+    for text in ["**Тема**", "**Тема**\nСледующая строка", "**Тема 2**\n\nТекст"] {
+        assert_eq!(without_repeated_heading(text, "Тема"),text);
+    }
+}
+
+#[test]
 fn mail_markup_survives_sanitization() {
     let v = json!({"subject":"Новость","destination":"news","body":"## Тема\n\n**Жирный** и *курсив*.\n\nОтдельно\n\n| Ключ | Цена |\n| --- | --- |\n| А | 20 |\n\n1. Раз\n2. Два\n"});
     let d = original(&v).unwrap();
     assert_eq!(destination(&v), "news");
     assert!(d.excerpt.starts_with("Жирный и курсив. Отдельно"));
-    let html = crate::routes::media::clean_editor_html(&crate::routes::news::markdown(&d.content));
+    let html = crate::services::article_markup::render(&d.content);
     for tag in [
         "<h2>Тема</h2>",
         "<strong>Жирный</strong>",

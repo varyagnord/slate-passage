@@ -94,7 +94,7 @@ async fn event(state: &AppState) -> Result<(), AppError> {
             clean(&title),
             clean(&excerpt)
         );
-        let html = crate::routes::media::clean_editor_html(&crate::routes::news::markdown(&text));
+        let html = crate::services::article_markup::render(&text);
         let nid=sqlx::query_scalar("INSERT INTO site_news(author_id,slug,title,excerpt,content_md,content_html,published_at,publish_vk,publish_tg,publish_max,publish_dzen_rss)
  VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $7 THEN now() END,$7,$7,$7,false) RETURNING id")
  .bind(owner).bind(&slug).bind(&title).bind(&excerpt).bind(&text).bind(html).bind(live).fetch_one(&mut *tx).await?;

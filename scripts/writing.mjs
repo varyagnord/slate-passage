@@ -48,7 +48,14 @@ function popAt(el,x,y){
 }
 // Preserve unsupported documents verbatim until the author explicitly chooses conversion.
 function unsupported(value,html){
-  if (!html) return /<\/?[a-z][^>]*>|^\[.+?\]:|^---\s*\n.*?\n---/im.test(value.replace(/```[^]*?```/g,''));
+  if (!html) {
+    // The rich editor cannot round-trip these extensions. Preserve the
+    // original text for editing, and use the publication renderer to preview.
+    const md=value.replace(/```[^]*?```/g,'');
+    return /<\/?[a-z][^>]*>|^ {0,3}\[.+?\]:|^---\s*\n.*?\n---/im.test(md)
+      || /(?:^|\n)[ \t]*(?:>[ \t]*)*(?:\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]|(?:[-+*]|\d+[.)])\s+\[[ xX]\]|:\s+|~~~|#{4,6}\s|#\s)/i.test(md)
+      || /==[^\n=]+==|\[\^|[~^][^\s~^][^\n~^]{0,255}[~^]|(?:^|\|)[ \t]*:?-{2,}:|(?:^|\|)[ \t]*:-{2,}/m.test(md.replaceAll('~~',''));
+  }
   const box=document.createElement('template');
   box.innerHTML=value;
   return [...box.content.querySelectorAll('*')].some(el=>

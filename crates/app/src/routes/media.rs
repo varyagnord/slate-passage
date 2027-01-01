@@ -171,6 +171,19 @@ pub(super) fn clean_listing_html(html: &str) -> String {
     crate::services::import_enrichment::strip_foreign_marketplace_links(&safe).0
 }
 
+pub(crate) fn editor_image_allowed(value: &str) -> bool {
+    media::image_location(value).is_some()
+        || value
+            .strip_prefix("/static/products/")
+            .and_then(|v| v.strip_suffix(".avif"))
+            .is_some_and(|slug| {
+                !slug.is_empty()
+                    && slug
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            })
+}
+
 pub fn clean_editor_html(html: &str) -> String {
     ammonia::Builder::default()
         .rm_tag_attributes("img", &["srcset"])
@@ -178,16 +191,7 @@ pub fn clean_editor_html(html: &str) -> String {
             if tag != "img" || attribute != "src" {
                 return Some(value.into());
             }
-            let valid = media::image_location(value).is_some()
-                || value
-                    .strip_prefix("/static/products/")
-                    .and_then(|v| v.strip_suffix(".avif"))
-                    .is_some_and(|slug| {
-                        !slug.is_empty()
-                            && slug
-                                .bytes()
-                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-                    });
+            let valid = editor_image_allowed(value);
             valid.then(|| value.into())
         })
         .clean(html)

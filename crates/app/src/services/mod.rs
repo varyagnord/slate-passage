@@ -1,3 +1,4 @@
+pub(crate) mod article_markup;
 pub mod press;
 pub mod ai_provider;
 pub mod text_routes;

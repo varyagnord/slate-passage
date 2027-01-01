@@ -87,6 +87,47 @@ class Mail(unittest.TestCase):
         r=read(message(body=f'<p><b>Фото</b></p><img src="data:image/png;base64,{data}">',subtype='html'))
         self.assertEqual((r['body'],r['art']),('**Фото**',data))
 
+    def test_webmail_literal_markdown_with_flat_alternative(self):
+        m=message('[Без правок] Тема','Заголовок Список Цена')
+        m.add_alternative("""<div><div><img alt="Картинка"><br>**Тема**<br><br>Текст *курсивом* и <b>жирным</b>.<br><br>&gt; Цитата<br><br>**Список**<br>• **Один**<br>• Второй<br><br>| Товар | Цена |<br>| --- | ---: |<br>| Чай | 20 |</div></div>""",subtype='html')
+        parsed=read(m,{'signed_at':123})
+        self.assertEqual(parsed['body'], '**Тема**\n\nТекст *курсивом* и **жирным**.\n\n> Цитата\n\n**Список**\n- **Один**\n- Второй\n\n| Товар | Цена |\n| --- | ---: |\n| Чай | 20 |')
+        self.assertEqual(read(m,{'signed_at':123})['key'],parsed['key'])
+        self.assertEqual(read(m,False),{'error':'signature'})
+
+    def test_source_body_attachment_and_alternatives(self):
+        source="## Статья\n\n*Курсив* и ~~старое~~[^1].\n\n[^1]: Примечание."
+        for subtype in ('plain','markdown'):
+            self.assertEqual(read(message(body=source,subtype=subtype))['body'],source)
+        m=message(body='Запасной вариант')
+        m.add_alternative(source,subtype='markdown')
+        m.add_alternative('<b>Другой вариант</b>',subtype='html')
+        self.assertEqual(read(m)['body'],source)
+        for ext in ('md','markdown','txt'):
+            m=message('[Без правок] Статья','Комментарии')
+            m.add_attachment(source,subtype='markdown',filename='статья.'+ext)
+            self.assertEqual(read(m)['files'][0]['text'],source)
+            self.assertEqual(read(m)['body'],'Комментарии')
+        with patch.dict(parse.__globals__,trusted=lambda *_:True):
+            self.assertEqual(parse(m.as_bytes(),[sender],[])['error'],'attachment')
+
+    def test_webmail_blocks_code_and_escapes(self):
+        lines=['## Тема','','&gt; [!NOTE]','&gt; Аннотация[^1].','','- [x] Есть','- [ ] Нет','','| А | Б |','| :--- | ---: |','| 1 | 2 |','','[^1]: Подробности.']
+        text=read(message(body=''.join('<div>'+(s or '<br>')+'</div>' for s in lines),subtype='html'))['body']
+        self.assertEqual(text,'\n'.join(lines).replace('&gt;','>'))
+        code="```python\n• **литерал**\n```\n• Пункт\n\\*буквально\\*"
+        for subtype in ('plain','html'):
+            raw=code if subtype=='plain' else code.replace('\n','<br>')
+            self.assertEqual(read(message(body=raw,subtype=subtype))['body'],code.replace('• Пункт','- Пункт'))
+
+    def test_webmail_hidden_content_auto_links_and_rich_text(self):
+        text=read(message(body='''<div>**Пример** [документ](<a href="https://example.org/a_b">https://example.org/a_b</a>)<br><span hidden>скрыто</span>&lt;script&gt;пример&lt;/script&gt;<br><a href="data:text/html,test">слово</a></div>''',subtype='html'))['body']
+        self.assertIn('[документ](https://example.org/a_b)',text)
+        for literal in ('<script>','скрыто','data:'):
+            self.assertNotIn(literal,text)
+        literal=read(message(body='<p>имя_файла [1] #42</p><div hidden>**текст**</div>',subtype='html'))
+        self.assertIn(r'имя\_файла \[1\] \#42',literal['body'])
+
     def test_formatted_docx(self):
         buf=io.BytesIO()
         xml="""<w:document xmlns:w="urn:test"><w:body>

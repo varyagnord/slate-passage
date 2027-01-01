@@ -411,7 +411,7 @@ pub async fn approve_and_publish(
         anyhow::bail!("Черновик обновился до версии v{version}, используйте свежую карточку");
     }
 
-    let html = crate::routes::media::clean_editor_html(&crate::routes::news::markdown(&content_md));
+    let html = crate::services::article_markup::render(&content_md);
     let news_id: Uuid = sqlx::query_scalar(
         "INSERT INTO site_news (slug, title, excerpt, content_md, published_at, publish_tg, publish_max, publish_dzen_rss,content_html,author_id)
          SELECT $1,$2,$3,$4,now(),$5,$5,$5,$6,coalesce($7,decided_by_admin_id)

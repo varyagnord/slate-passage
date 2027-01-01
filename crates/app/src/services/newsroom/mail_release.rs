@@ -54,7 +54,7 @@ pub(super) async fn publish(
     let blog = kind == "blog";
     let slug = format!("{kind}-{}", id.simple());
     let path = format!("/{kind}/{slug}");
-    let html = crate::routes::media::clean_editor_html(&crate::routes::news::markdown(&d.content));
+    let html = crate::services::article_markup::render(&d.content);
     if html.trim().is_empty() {
         return Ok(None);
     }

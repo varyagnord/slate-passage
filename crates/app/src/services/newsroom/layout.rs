@@ -217,7 +217,7 @@ pub(super) fn render(mut md: String, refs: &[&Value]) -> Result<(String, String)
                 .trim_start_matches("www.")
         ));
     }
-    let html = crate::routes::media::clean_editor_html(&crate::routes::news::markdown(&md));
+    let html = crate::services::article_markup::render(&md);
     ensure!(
         html.matches("href=").count() == 2
             && html.contains("<table>")

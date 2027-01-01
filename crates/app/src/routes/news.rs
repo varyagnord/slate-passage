@@ -55,7 +55,7 @@ impl From<NewsRow> for NewsItem {
             title: row.title,
             excerpt: row.excerpt,
             content_md: row.content_md,
-            content_html: ammonia::clean(&row.content_html),
+            content_html: crate::services::article_markup::clean(&row.content_html),
             date: row.date,
             rss_date: row.rss_date,
             published_iso: row.published_iso,
@@ -147,7 +147,7 @@ pub async fn detail(
                 let Some(mut item) = item else {
                     return Ok(None);
                 };
-                item.content_html = ammonia::clean(&item.content_html);
+                item.content_html = crate::services::article_markup::clean(&item.content_html);
                 let url = format!("{origin}{}", miropencart_templates::locale::path(&lang_q, &format!("/news/{slug_q}")));
                 let article_image = if item.cover_url.trim().starts_with('/') && !item.cover_url.trim().starts_with("//") {
                     format!("{origin}{}", item.cover_url.trim())
@@ -432,7 +432,7 @@ pub async fn save(
         .map(str::to_owned)
         .collect();
 
-    let html = super::media::clean_editor_html(&markdown(&form.content));
+    let html = crate::services::article_markup::render(&form.content);
     if publish_dzen_rss && form.action=="publish" {
         crate::services::autopublish::dzen::check_media(&state,&cover_url,&html,true).await?;
     }
@@ -559,12 +559,4 @@ pub async fn save(
     }
 
     Ok(Redirect::to(&format!("/admin/news?id={id}#preview")))
-}
-
-pub(crate) fn markdown(content: &str) -> String {
-    let mut html = String::new();
-    let opts =
-        pulldown_cmark::Options::ENABLE_TABLES | pulldown_cmark::Options::ENABLE_STRIKETHROUGH;
-    pulldown_cmark::html::push_html(&mut html, pulldown_cmark::Parser::new_ext(content, opts));
-    html
 }

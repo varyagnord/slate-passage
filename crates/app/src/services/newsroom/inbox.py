@@ -44,8 +44,8 @@ class ArtworkReferences(html.parser.HTMLParser):
         if tag in ('style','script','head') and self.skip:
             self.skip -= 1
 
-# Convert rich bodies once, before the draft is sealed. Only emit our own
-# Markdown delimiters. Never forward the sender's HTML, CSS or remote images.
+# Rich text and literal Markdown often share one MIME part. Never forward
+# the sender's HTML, CSS or remote images.
 def escape_text(s):
     s = re.sub(r'[ \t\r\n\f]+', ' ', s)
     s = s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
@@ -70,13 +70,61 @@ def table_md(rows):
     out.insert(1, '|' + ' --- |'*width)
     return '\n\n' + '\n'.join(out) + '\n\n'
 
+# Match syntax in *visible text nodes*, never markup we generated ourselves.
+# Keep the expression linear on long, untrusted lines.
+MD_HINT = re.compile(
+    r'(?:^|\n)[ \t]{0,3}(?:#{1,6}\s|>\s?|[-+*•▪◦]\s|[0-9]{1,9}[.)]\s|[:|]?-{3,}|:\s|[`~]{3})'
+    r'|(?:\*\*|__|~~|`|\]\(|\]\[|\[\^|[|:]\s*-{2}|==|\\[*_`~#\[\]])'
+    r'|(?<!\w)[*_~^][^\s*_~^][^\n*_~^]{0,512}[*_~^](?!\w)'
+    r'|\w[~^][\w+-]{1,32}[~^]'
+)
+FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
+
+def markdown_lines(text, rich=False):
+    """Keep author escapes, indentation and literal fenced code intact."""
+    lines = []
+    fence = None
+    for line in text.replace('\r\n','\n').replace('\r','\n').split('\n'):
+        mark = FENCE.match(line)
+        if fence:
+            if mark and mark[1][0] == fence[0] and len(mark[1]) >= len(fence) and not mark[2].strip():
+                fence = None
+            if rich:
+                line = html.unescape(line)
+        elif mark:
+            fence = mark[1]
+        else:
+            line = re.sub(r'^([ \t]{0,3})[•▪◦][ \t\u00a0]+', r'\1- ', line)
+        lines.append(line)
+    return '\n'.join(lines)
+
+def markdown_body(msg):
+    # get_body() does not recognize text/markdown. Do not select an attachment
+    # or a forwarded message as the article.
+    if msg.is_attachment() or msg.get_filename():
+        return None
+    if msg.get_content_type() == 'text/markdown':
+        return msg
+    if msg.get_content_type() in ('multipart/mixed','multipart/related','multipart/alternative'):
+        parts = msg.iter_parts()
+        if msg.get_content_subtype() != 'alternative':
+            root = next(parts, None)
+            return markdown_body(root) if root is not None else None
+        for part in parts:
+            found = markdown_body(part)
+            if found is not None:
+                return found
+    return None
+
 class RichBody(html.parser.HTMLParser):
     VOID = set('area base br col embed hr img input link meta param source track wbr'.split())
     HIDDEN = set('head script style title template noscript svg math iframe object'.split())
     BLOCK = set('div p section main article header footer address aside figure figcaption'.split())
 
-    def __init__(self):
+    def __init__(self, markdown=False):
         super().__init__()
+        self.markdown = markdown
+        self.has_markdown = False
         self.stack = [('root', {}, [])]
         self.count = 0
         self.links = []
@@ -87,7 +135,7 @@ class RichBody(html.parser.HTMLParser):
             raise ValueError('HTML complexity')
         if tag in self.VOID:
             if tag == 'br':
-                self.stack[-1][2].append('  \n')
+                self.stack[-1][2].append('\n' if self.markdown else '  \n')
             if tag == 'hr':
                 self.stack[-1][2].append('\n\n---\n\n')
             return
@@ -111,7 +159,15 @@ class RichBody(html.parser.HTMLParser):
         if any(t == 'pre' for t,_,_ in self.stack):
             self.stack[-1][2].append(s)
         else:
-            self.stack[-1][2].append(escape_text(s))
+            if not self.has_markdown and not any('hidden' in a or t in ('code','a') for t,a,_ in self.stack):
+                self.has_markdown = bool(MD_HINT.search(s))
+            if self.markdown and not any(t in ('code','a') for t,_,_ in self.stack):
+                # HTML was decoded by HTMLParser. A literal "<" may not
+                # introduce raw tags. Leave ">" available for quotations.
+                value = re.sub(r'[\t\r\n\f ]+', ' ', s).replace('\u00a0',' ')
+                self.stack[-1][2].append(value.replace('&','&amp;').replace('<','&lt;'))
+            else:
+                self.stack[-1][2].append(escape_text(s))
 
     def handle_endtag(self, tag):
         if tag in self.VOID:
@@ -176,6 +232,11 @@ class RichBody(html.parser.HTMLParser):
                     ok=False
                 if ok:
                     self.links.append(href)
+                    # Some mail clients auto-link the URL in [caption](URL).
+                    # Preserve a single destination, not a nested Markdown link.
+                    if self.markdown and out and isinstance(out[-1],str) and out[-1].endswith('](') and s.strip() == escape_text(href):
+                        out.append(href.replace('&','&amp;').replace('|','%7C'))
+                        return
                     s = '[' + s.strip() + '](<' + href.replace('&','&amp;').replace('|','%7C') + '>)'
         if tag=='li':
             num=meta.setdefault(None,int(meta['start']) if re.fullmatch(r'[0-9]{1,6}',meta.get('start') or '') else 1)
@@ -188,6 +249,10 @@ class RichBody(html.parser.HTMLParser):
             s = '\n\n'+ '\n'.join('> '+line for line in s.strip().splitlines())+'\n\n'
         elif re.fullmatch(r'h[1-6]',tag):
             s = '\n\n'+'#'*int(tag[1])+' '+s.strip()+'\n\n'
+        elif tag=='div' and self.markdown:
+            # One div per line is common in webmail. Preserve empty lines
+            # and spaces used by nested lists, tables and code fences.
+            s = ('' if not out or str(out[-1]).endswith('\n') else '\n')+s.rstrip('\n')+'\n'
         elif tag in self.BLOCK:
             s = '\n\n'+s.strip()+'\n\n'
         out.append(s)
@@ -203,6 +268,13 @@ class RichBody(html.parser.HTMLParser):
         while len(self.stack)>1:
             self.finish()
         result=''.join(v for v in self.stack[0][2] if isinstance(v,str))
+        if self.has_markdown and not self.markdown:
+            parser = RichBody(markdown=True)
+            result = parser.convert(text)
+            self.links = parser.links
+            return result
+        if self.markdown:
+            return markdown_lines(result,rich=True).strip()
         return re.sub(r'\n(?:[ \t]*\n)+','\n\n',result).strip()
 
 def docx_md(root):
@@ -364,8 +436,10 @@ def parse(raw, allowed, formats):
     subject = str(msg['Subject']).strip()
     kind,destination,subject,identity = routing(subject)
     # Keep the original fingerprint when an old UID is replayed after upgrade.
-    body = msg.get_body(preferencelist=('html','plain'))
+    body = markdown_body(msg) or msg.get_body(preferencelist=('html','plain'))
     text = body.get_content() if body else ''
+    if len(text) > 524288 and body.get_content_type() != 'text/html':
+        return dict(error='attachment',subject=subject[:200])
     linked = []
     if body and body.get_content_type() == 'text/html':
         parser = RichBody()
@@ -377,6 +451,9 @@ def parse(raw, allowed, formats):
         if not text:
             plain = msg.get_body(preferencelist=('plain',))
             text = plain.get_content() if plain else ''
+            text = markdown_lines(text)
+    else:
+        text = markdown_lines(text)
     files = []
     result = dict(sender=sender,subject=subject[:200],kind=kind,destination=destination,
                   key=hashlib.sha256((sender+'\0'+identity+'\0'+str(msg['Message-ID'] or '')).encode()+b'\0'+raw.partition(b'\r\n\r\n')[2]).hexdigest())
@@ -390,11 +467,17 @@ def parse(raw, allowed, formats):
             ext = name.rsplit('.',1)[-1].lower()
             if part.get_content_maintype()=='image' or ext in IMAGE_EXT:
                 continue
-            if not name and part.get_content_disposition()!='attachment' and part.get_content_type() in ('text/plain','text/html'):
+            if not name and part.get_content_disposition()!='attachment' and part.get_content_type() in ('text/plain','text/html','text/markdown'):
                 continue
+            if ext == 'markdown':
+                ext = 'md'
             if ext not in formats or len(files) >= 3:
                 raise ValueError()
             content = attachment(ext,part.get_payload(decode=True)).strip()
+            if ext in ('txt','md'):
+                if len(content)>30000:
+                    raise ValueError()
+                content = markdown_lines(content)
             if not content:
                 raise ValueError()
             files.append(dict(name=name[:120],text=content))

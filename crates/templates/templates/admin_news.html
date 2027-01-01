@@ -1,6 +1,7 @@
 {% extends "admin_shell.html" %}
 {% block title %}Новости сайта — Администрирование{% endblock %}
 {% block admin_content %}
+<script defer src="{{ "/static/js/writing-editor.js"|asset }}"></script>
 <h1 class="text-2xl font-bold">Новости сайта</h1>
 {% include "brand_guide.html" %}
 <div class="mt-4 grid gap-5 lg:grid-cols-[minmax(12rem,1fr)_minmax(0,3fr)]">
@@ -12,14 +13,22 @@
     </a>
     {% endfor %}
   </aside>
-  <div class="space-y-5">
-    <form method="post" class="surface space-y-4">
+  <div class="space-y-5 min-w-0">
+    <form method="post" class="surface space-y-4" data-writing-editor data-preview="/admin/blog/preview">
       <input type="hidden" name="id" value="{{ selected.id }}">
       {% if !letter.is_empty() %}<input type="hidden" name="letter" value="{{ letter }}">{% endif %}
       <label class="block">Заголовок<input name="title" value="{{ selected.title }}" maxlength="160" class="field-input mt-1" required></label>
       <label class="block">Адрес<input name="slug" value="{{ selected.slug }}" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="96" class="field-input mt-1" required></label>
       <label class="block">Короткий анонс<textarea name="excerpt" class="field-input mt-1" maxlength="350" rows="2" required>{{ selected.excerpt }}</textarea></label>
-      <label class="block">Текст новости<textarea name="content" id="news-markdown" class="field-input mt-1" data-editor-kind="markdown" rows="14" maxlength="60000" required>{{ selected.content_md }}</textarea></label>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <label for="news-markdown">Текст новости</label>
+        <button type="button" class="admin-link" data-preview-toggle aria-expanded="false" aria-controls="news-preview" hidden>Предпросмотр</button>
+      </div>
+      <div id="news-preview" data-writing-preview hidden>
+        <p role="status" data-preview-status></p>
+        <div class="prose-content" data-preview-content hx-ignore></div>
+      </div>
+      <textarea name="content" id="news-markdown" data-writing-input class="field-input mt-1" data-editor-kind="markdown" rows="14" maxlength="60000" required>{{ selected.content_md }}</textarea>
       {% let media_action = "/admin/media/upload" %}
       {% let media_insert = "news-markdown" %}
       {% include "media_uploader.html" %}

@@ -168,6 +168,30 @@ try {
       await editor.locator('h2').click();
       await owner.keyboard.press('End');
       await owner.keyboard.insertText(' ✔');
+      const extended = '\n\n> [!NOTE]\n> Текст со сноской[^a].\n\n- [x] Готово\n- [ ] Проверить\n\n| Слева | Справа |\n| :--- | ---: |\n| A | 12 |\n\nТермин\n: ==Подсветка==\n\n[^a]: Описание сноски.';
+      const value = await input.inputValue()+extended;
+      await input.evaluate((el,text)=>{
+        el.value=text;
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+      },value);
+      await input.waitFor({state:'visible', timeout:5000});
+      assert.equal(await input.inputValue(),value);
+      const toggle=owner.locator('[data-preview-toggle]');
+      await toggle.focus();
+      await owner.keyboard.press('Enter');
+      const preview=owner.locator('[data-preview-content]');
+      await preview.locator('.ed-note').waitFor({timeout:5000});
+      const checkMarkup=async root=>{
+        for(const tag of ['.ed-label','.ed-note','#ed-ref-1','a[href="#ed-note-1"]','a[href="#ed-ref-1"]','td.ed-right','.ed-done','.ed-todo','dd mark']) {
+          assert.equal(await root.locator(tag).count(),1,kind+' '+tag);
+        }
+        assert.equal(await root.locator('input').count(),0);
+      };
+      await checkMarkup(preview);
+      assert.equal(await input.inputValue(),value);
+      assert.equal(sql("SELECT num_nonnulls(released_post,released_news) FROM editorial_letters WHERE id='"+letter+"'"),'0');
+      await input.fill(value+'\n\nЕщё одна строка.');
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
       const fields=await input.evaluate(el=>Object.fromEntries(new FormData(el.form)));
       assert.ok(fields.content.includes('Важное ✔'));
       for(const name of ['announce','publish_dzen_rss','publish_tg','publish_vk','publish_max'])delete fields[name];
@@ -178,8 +202,14 @@ try {
       assert.equal((await submit()).status(),303);
       assert.equal((await owner.goto(site+'/'+kind+'/'+fields.slug)).status(),200);
       const story=owner.locator('article').filter({hasText:'Важное ✔'});
-      for(const tag of ['strong','em','table','ol','h2'])assert.equal(await story.locator(tag).count(),1);
-      assert.equal(await story.locator('td').last().innerText(),'133 ₽');
+      for(const tag of ['strong:not(.ed-label)','em','ol','h2'])assert.equal(await story.locator(tag).count(),1);
+      assert.equal(await story.locator('table').count(),2);
+      assert.equal(await story.locator('table').first().locator('td').last().innerText(),'133 ₽');
+      await checkMarkup(story);
+      await owner.setViewportSize({width:390,height:844});
+      await owner.evaluate(()=>document.fonts.ready);
+      assert.ok(await story.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await owner.setViewportSize({width:1280,height:720});
       assert.equal(sql("SELECT num_nonnulls(released_post,released_news) FROM editorial_letters WHERE id='"+letter+"'"),'1');
       assert.ok((await submit()).status()>=400);
       console.log('PASS mail, rich editor, publication and duplicate guard',kind);

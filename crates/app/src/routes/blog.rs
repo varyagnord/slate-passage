@@ -270,7 +270,7 @@ pub async fn detail(
                     article_lang: article.article_lang,
                     title: article.title,
                     excerpt: article.excerpt,
-                    content: ammonia::clean(&article.content),
+                    content: crate::services::article_markup::clean(&article.content),
                     published: article.published,
                     author: article.author,
                     author_slug: article.author_slug,
@@ -661,13 +661,6 @@ pub struct EditBlogForm {
     content: String,
 }
 
-fn render_body(content: &str) -> String {
-    let mut html = String::new();
-    use pulldown_cmark::{Options, Parser, html};
-    html::push_html(&mut html, Parser::new_ext(content, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH));
-    super::media::clean_editor_html(&html)
-}
-
 fn article_fields(title: &str, excerpt: &str, content: &str) -> Result<String, AppError> {
     if title.trim().is_empty() || title.trim().chars().count() > 160
         || excerpt.trim().is_empty() || excerpt.trim().chars().count() > 350
@@ -675,7 +668,7 @@ fn article_fields(title: &str, excerpt: &str, content: &str) -> Result<String, A
     {
         return Err(AppError::BadRequest("Заполните заголовок, анонс и текст статьи".into()));
     }
-    let html = render_body(content);
+    let html = crate::services::article_markup::render(content);
     if html.trim().is_empty() { return Err(AppError::BadRequest("Текст статьи пуст".into())); }
     Ok(html)
 }
@@ -896,7 +889,7 @@ pub async fn preview(
         ));
     }
     use crate::services::autopublish::{dispatch, dzen};
-    let html = render_body(&body.text);
+    let html = crate::services::article_markup::render(&body.text);
     if !body.channels {
         return Ok(super::visitor::no_store(Json(
             serde_json::json!({"html":html}),

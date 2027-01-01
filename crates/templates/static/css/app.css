@@ -2156,6 +2156,39 @@ form.htmx-request button[type="submit"] {
 }
 
 /* Shared editorial tables in product descriptions, guides and articles. */
+/* The preview and public articles share the same readable Markdown styles. */
+:is(.article-prose,.prose-content) { min-width:0; overflow-wrap:anywhere; }
+:is(.article-prose,.prose-content) pre { max-width:100%; overflow-x:auto; white-space:pre; }
+:is(.article-prose,.prose-content) pre code { padding:0; background:none; color:inherit; }
+:is(.article-prose,.prose-content) mark { background:#ffe5a0; border-radius:.17em; color:#382b0f; padding-inline:.12em; }
+:is(.article-prose,.prose-content) dt { font-weight:700; margin-block-start:1em; }
+:is(.article-prose,.prose-content) dd { margin-inline-start:1.2em; }
+:is(.article-prose,.prose-content) blockquote {
+  border-inline-start:3px solid #2955cd; border-radius:0 .7rem .7rem 0;
+  background:#f2f6ff; color:#23385c; margin:1.3em 0; padding:1em 1.15em; font-style:normal;
+}
+:is(.article-prose,.prose-content) blockquote > :first-child { margin-block-start:0; }
+:is(.article-prose,.prose-content) blockquote > :last-child { margin-block-end:0; }
+:is(.article-prose,.prose-content) blockquote p::before,
+:is(.article-prose,.prose-content) blockquote p::after { content:none; }
+:is(.article-prose,.prose-content) .markdown-alert-tip { border-color:#088066; background:#ecfaf4; color:#104938; }
+:is(.article-prose,.prose-content) .markdown-alert-important { border-color:#7252c5; background:#f6f3ff; color:#38296d; }
+:is(.article-prose,.prose-content) .markdown-alert-warning { border-color:#ca670c; background:#fff4e9; color:#6f3708; }
+:is(.article-prose,.prose-content) .markdown-alert-caution { border-color:#c13942; background:#fff1f1; color:#812530; }
+:is(.article-prose,.prose-content) .ed-label { display:block; font-weight:750; color:inherit; }
+:is(.article-prose,.prose-content) .ed-label + p { margin-block-start:.35em; }
+:is(.article-prose,.prose-content) li:has(> :is(.ed-done,.ed-todo):first-child) { list-style:none; }
+:is(.article-prose,.prose-content) :is(.ed-done,.ed-todo) { margin-inline-start:-1.45em; display:inline-block; font-size:1.1em; color:#234dbd; }
+:is(.article-prose,.prose-content) .ed-done { color:#087349; }
+:is(.article-prose,.prose-content) .ed-note { border-block-start:1px solid #d8e1f0; margin-top:1.3em; padding-block:.8em; font-size:.91em; color:#435571; }
+:is(.article-prose,.prose-content) .ed-note + .ed-note { border:0; margin:0; }
+:is(.article-prose,.prose-content) .ed-note > a:first-child { margin-inline-end:.4em; font-weight:700; }
+:is(.article-prose,.prose-content) .ed-note > a + p { display:inline; }
+:is(.article-prose,.prose-content) :is(.ed-note,sup[id]) { scroll-margin-block-start:7rem; }
+:is(.article-prose,.prose-content) :is(.ed-note,sup[id]):target { background:#fff1db; }
+:is(.article-prose,.prose-content) table:not(.not-prose *) :is(th,td).ed-center { text-align:center; }
+:is(.article-prose,.prose-content) table:not(.not-prose *) :is(th,td).ed-left { text-align:left; }
+:is(.article-prose,.prose-content) table:not(.not-prose *) :is(th,td).ed-right { text-align:right; font-variant-numeric:tabular-nums; }
 :is(.prose,.prose-content,.article-prose) table:not(.not-prose *) {
   display: table;
   width: 100%;
