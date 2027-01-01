@@ -1,4 +1,5 @@
 """Offline release checks. No external repository, Docker daemon or SPB access."""
+import os
 from pathlib import Path
 import runpy
 import subprocess as sp
@@ -45,6 +46,22 @@ class Main(unittest.TestCase):
         self.assertEqual((out/'tracked').read_text(),'base')
         with self.assertRaisesRegex(ValueError, 'HEAD changed'):
             mod['clean_main']('0'*40)
+
+    def test_private_umask_does_not_hide_assets(self):
+        static = self.root/'static'/'editorial'
+        static.mkdir(parents=True)
+        (static/'cover.avif').write_bytes(b'fixture')
+        self.cmd('add','static')
+        self.cmd('commit','-qm','nested static assets')
+        mask = os.umask(0o077)
+        try:
+            tree = mod['snapshot']('HEAD', self.out)
+        finally:
+            os.umask(mask)
+        self.assertEqual(tree.stat().st_mode & 0o077, 0)
+        for folder in (tree/'static', tree/'static'/'editorial'):
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
+        self.assertEqual((tree/'static/editorial/cover.avif').stat().st_mode & 0o777, 0o644)
 
     def test_other_branch(self):
         self.cmd('switch','-q','-c','wrong')

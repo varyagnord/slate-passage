@@ -52,7 +52,15 @@ def snapshot(head, folder):
     with tarfile.open(archive, 'r:') as src:
         require(all(m.isfile() or m.isdir() for m in src), 'unexpected archive entry')
         src.extractall(tree, filter='data')
-    files = {f.relative_to(tree).as_posix() for f in tree.rglob('*') if f.is_file()}
+    # The data filter leaves directory permissions to umask. Docker preserves
+    # those modes, so 0077 would make the copied static assets root-only.
+    # Only normalise the Git tree inside the private temporary directory.
+    files = set()
+    for entry in tree.rglob('*'):
+        if entry.is_dir():
+            entry.chmod(0o755)
+        else:
+            files.add(entry.relative_to(tree).as_posix())
     for row in git('ls-tree', '-rz', head).split(b'\0'):
         if not row:
             continue
@@ -128,6 +136,13 @@ def build(requested=None):
         require(re.fullmatch(r'sha256:[a-f0-9]{64}', result), 'bad image id')
         if requested is not None:
             require(result == docker_id(requested), 'image differs from the clean Git build')
+        # Inspect as the image's runtime user. An inaccessible subtree must
+        # fail the build, even if hashed copies of its assets are readable.
+        blocked = sp.check_output([
+            'docker', 'run', '--rm', '--network=none', '--read-only', '--entrypoint',
+            'find', result, '/app/static', '(', '!', '-readable', '-o', '(', '-type',
+            'd', '!', '-executable', ')', ')', '-print', '-quit'])
+        require(not blocked, 'runtime cannot read static assets')
         clean_main(head)
         check_database(history)
         if requested is None:
