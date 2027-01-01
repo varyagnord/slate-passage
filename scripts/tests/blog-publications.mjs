@@ -11,8 +11,16 @@ export async function checkBlog({ owner, site, sql, post, actor, output }) {
     assert.equal(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, name);
     if (output !== '1') await owner.screenshot({path:output+'/'+name+'.png'});
   };
-  sql("UPDATE autopublish_settings SET enabled=true; UPDATE editorial_mailbox SET settings=jsonb_set(settings,'{distribution}','{\"adapt\":false,\"report\":false}');");
+  // Warm the same channel cache the background scheduler or the RSS feed may use.
+  await owner.request.get(site+'/news/dzen.xml');
+  sql("UPDATE editorial_mailbox SET settings=jsonb_set(settings,'{distribution}','{\"adapt\":false,\"report\":false}');");
   sql("INSERT INTO autopublish_channels(provider,label,target_ref,token_ciphertext,template_body,include_link_button) VALUES ('telegram','Блог','-1001234567890',decode('00','hex'),'<b>{{title}}</b> {{excerpt}}',true),('max','Новости','-1234567',decode('00','hex'),'{{title}} {{excerpt}} {{url}}',false); INSERT INTO autopublish_route_graph(source_kind,channel_id,delay_minutes) SELECT 'blog',id,1440 FROM autopublish_channels WHERE provider IN ('telegram','max') ON CONFLICT(source_kind,category_slug,channel_id) DO UPDATE SET delay_minutes=1440;");
+  // Save through the normal route so the existing channel snapshot is invalidated.
+  assert.equal((await post(owner,'/admin/autopublish/settings',{
+    enabled:'1',quiet_start_hour:'23',quiet_end_hour:'8',min_interval_minutes:'10',
+    default_utm_campaign:'autopublish',dzen_feed_enabled:'1',dzen_feed_title:'Новости',
+    dzen_feed_description:'Анонсы статей'
+  })).status(),303);
   const cover='/static/editorial/parcel.avif';
   const topic='Доставка в OpenCart и настройка вариантов получения заказа для разных городов';
   const more='## Как это работает\n\nСравните **12 вариантов** и условия доставки.\n\n'+'Условия зависят от города и времени оформления заказа. '.repeat(7);
