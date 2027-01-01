@@ -99,6 +99,17 @@ class Snapshot(unittest.TestCase):
                 patch.dict(cli.__globals__, REPO=archive, CONF=conf, remote=local, SSH=['/bin/sh', '-c']), \
                 patch('shutil.disk_usage', return_value=type('Disk', (), {'free': 12 << 30})):
             pull['initialize']()
+            with self.subTest('producer exits after writing a complete tar'):
+                def broken(op, *args):
+                    if op == 'pack':
+                        return ['sh', '-c', '"$@"; exit 1', 'producer', *tar]
+                    return local(op, *args)
+
+                with patch.dict(cli.__globals__, remote=broken), self.assertRaises(sp.CalledProcessError):
+                    cli(True)
+                self.assertEqual(pull['call']('list', '--short', archive), b'')
+                self.assertTrue(self.old.exists())
+                self.assertFalse(commits)
             with self.assertRaises(sp.CalledProcessError):
                 cli(True)
             self.assertTrue(self.old.exists())
@@ -126,6 +137,16 @@ class Snapshot(unittest.TestCase):
         recent.rmdir()
         self.assertEqual(self.choose()[2]['kept']['release'], 3)
         self.assertNotEqual(self.plan['key'], self.choose()[2]['key'])
+
+    def test_time_alone_can_change_the_selection_on_retry(self):
+        # The first transfer finished more than one hour after the last
+        # release. Overnight, daily snapshots also reach the four-day floor.
+        _, _, early = self.choose(time.time() + 7200)
+        self.assertEqual((early['daily'], early['count']), (0, 2))
+        self.assertEqual(self.plan['daily'], 2)
+        self.assertNotEqual(early['key'], self.plan['key'])
+        # Same inputs in a different second must still reuse the first transfer.
+        self.assertEqual(early['key'], self.choose(time.time() + 7250)[2]['key'])
 
     def test_protected_metadata_changes_token(self):
         (self.root / 'miro-main.test0004/db.dump').write_bytes(b'changed')

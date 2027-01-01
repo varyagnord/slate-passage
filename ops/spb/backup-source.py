@@ -171,7 +171,11 @@ def report(root, groups):
     paths = [p for p, pull in groups if pull]
     before = stamps(root, paths)
     all_files = stamps(root, [d for d, _ in groups])
-    plan = dict(key=hashlib.sha256(json.dumps(all_files, sort_keys=True).encode()).hexdigest(),
+    # Time alone can make more directories eligible during an interrupted
+    # transfer. Bind the receipt to both the protected metadata and tar order.
+    selected = [str(p.relative_to(root)) for p in paths]
+    revision = json.dumps([all_files, selected], sort_keys=True).encode()
+    plan = dict(key=hashlib.sha256(revision).hexdigest(),
                 files=list(before), size=sum(s[1] for s in before.values()),
                 daily=sum(p.parent == root / DAILY for p in paths), count=len(paths),
                 kept=Counter('daily' if p.parent == root / DAILY else 'release'

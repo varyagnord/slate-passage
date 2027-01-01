@@ -173,7 +173,9 @@ def pull(apply=False):
     archive = f'{REPO}::{name}'
     if name not in call('list', '--short', REPO).decode().splitlines():
         # A failed producer must never commit a partial stdin archive.
-        call('create', '--compression', 'none', '--stdin-name', 'backups.tar',
+        # A restarted tar stream always begins at byte zero. Borg checkpoints
+        # would be partial archives with no receipt, blocking later verification.
+        call('create', '--checkpoint-interval', '0', '--compression', 'none', '--stdin-name', 'backups.tar',
              '--content-from-command', archive, '--', *remote('pack', key))
     digest = restore_check(archive, plan['files'])
     save_receipt(name, plan['files'], digest)
