@@ -2563,11 +2563,15 @@ fn gallery_videos(gallery: &serde_json::Value, inline: &[String]) -> Vec<VideoVi
 
 pub(super) fn card_cover<'a>(gallery: &'a serde_json::Value, cover: Option<&'a str>) -> Option<&'a str> {
     gallery.as_array().into_iter().flatten().find(|item| item["type"] == "card_cover")
-        .and_then(|item| item["url"].as_str()).or(match cover {
-            Some("/static/products/indexnow.avif") => Some("/static/products/indexnow-catalog.avif"),
-            Some("/static/products/easychat-opencart.avif") => Some("/static/products/easychat-opencart-catalog.avif"),
-            other => other,
-        })
+        .and_then(|item| item["url"].as_str()).or_else(|| cover.map(default_card_cover))
+}
+
+pub(super) fn default_card_cover(path: &str) -> &str {
+    match path {
+        "/static/products/indexnow.avif" => "/static/products/indexnow-catalog.avif",
+        "/static/products/easychat-opencart.avif" => "/static/products/easychat-opencart-catalog.avif",
+        other => other,
+    }
 }
 
 pub(super) fn gallery_images(value: &serde_json::Value) -> impl Iterator<Item = &str> {

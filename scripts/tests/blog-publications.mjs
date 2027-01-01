@@ -129,6 +129,85 @@ export async function checkBlog({ owner, site, sql, post, actor, output }) {
   assert.equal(await owner.locator('[name=tg_points]').inputValue(),'1');
   assert.equal(await owner.locator('[name=max_points]').inputValue(),'2');
   assert.equal(await owner.locator('[name=sample_minutes]').inputValue(),'30');
+  await checkRelatedModules({owner,site,sql,output});
   assert.deepEqual(errors,[]);
   console.log('PASS articles, search, access, preview, ticket, delivery queue, revision and settings');
+}
+
+// Last step, on the disposable database only. Do not warm these article keys before seeding.
+async function checkRelatedModules({owner, site, sql, output}) {
+  sql(`
+    UPDATE modules SET status='published' WHERE slug IN ('strizh','easychat-opencart','sapsan');
+    UPDATE modules SET gallery_media='[{"type":"card_cover","url":"/static/products/tbank-cover.avif"}]',cover_url=null
+      WHERE slug='tbank-acquiring';
+    UPDATE modules SET cover_url='https://invalid.example/untrusted.avif',title=repeat('long',25) || '<i>demo</i>'
+      WHERE slug='sapsan';
+    INSERT INTO blog_post_modules(post_id,module_id,sort_order)
+    SELECT p.id,m.id,x.ord FROM blog_posts p
+    CROSS JOIN unnest(ARRAY['strizh','tbank-acquiring','sapsan','easychat-opencart','shelf-manager','lastochka-notify-free'])
+      WITH ORDINALITY AS x(slug,ord)
+    JOIN modules m ON m.slug=x.slug WHERE p.slug='opencart-cache-checklist';
+  `);
+  const reader = await owner.context().browser().newPage({javaScriptEnabled:false, locale:'ru-RU'});
+  reader.setDefaultTimeout(7500);
+  try {
+    await reader.route('**/*', r => new URL(r.request().url()).origin === site ? r.continue() : r.abort());
+    const address=site+'/blog/opencart-cache-checklist';
+    assert.equal((await reader.goto(address)).status(), 200);
+    const list=reader.getByRole('region',{name:'Связанные модули'});
+    const links=list.getByRole('link');
+    assert.deepEqual(await links.evaluateAll(xs=>xs.map(a=>a.pathname)),
+      ['/module/strizh','/module/tbank-acquiring','/module/sapsan','/module/easychat-opencart']);
+    assert.equal(await list.locator('img').count(),3);
+    assert.equal(await links.nth(2).locator('i,img').count(),0);
+    assert.match(await links.nth(2).innerText(), /<i>demo<\/i>/);
+    assert.match(await links.last().innerText(), /Бесплатно/);
+    assert.match(await links.nth(1).locator('img').getAttribute('src'),/tbank-cover/);
+    for(const width of [1440,640,390,320]) {
+      await reader.setViewportSize({width,height:1600});
+      await list.evaluate(e=>e.scrollIntoView({block:'center'}));
+      await list.evaluate(async e=>{
+        await document.fonts.ready;
+        await Promise.all([...e.querySelectorAll('img')].map(img=>img.decode()));
+      });
+      assert.ok(await list.evaluate(e=>[...e.querySelectorAll('img')].every(i=>
+        i.naturalWidth && i.src.endsWith('.avif') && i.loading==='lazy' && getComputedStyle(i).objectFit==='contain')));
+      assert.ok(await links.evaluateAll(xs=>xs.every(a=>a.scrollWidth<=a.clientWidth+1 &&
+        a.getBoundingClientRect().height>=44 && a.getBoundingClientRect().right<=innerWidth)));
+      if(output!=='1') await list.screenshot({path:output+'/blog-modules-'+width+'.png'});
+    }
+    await links.first().focus();
+    await reader.keyboard.press('Tab');
+    assert.ok(await links.nth(1).evaluate(a=>document.activeElement===a && getComputedStyle(a).outlineStyle!=='none'));
+    await reader.keyboard.press('Enter');
+    await reader.waitForURL(site+'/module/tbank-acquiring');
+    await reader.goto(site+'/blog/opencart-order-notifications');
+    assert.ok((await reader.locator('.article-pick').count())>0);
+    // Just one published translation per locale. Never expose the other Russian cards.
+    const langs = 'en de es fr uk kk be uz az hy ka ro sr'.split(' ');
+    const art = '11111111-2222-4333-a444-555555555555';
+    sql(`
+      CREATE TEMP TABLE test_lang AS SELECT unnest(string_to_array('${langs.join(' ')}',' ')) AS code;
+      INSERT INTO blog_post_translations(post_id,lang,title,excerpt,content_html)
+        SELECT p.id,code,'Post '||code,'Intro','<p>Text</p>' FROM blog_posts p CROSS JOIN test_lang
+        WHERE p.slug='opencart-cache-checklist';
+      INSERT INTO public_locale_texts(on_docs,path,lang,revision,title,summary,body_html)
+        SELECT false,path,code,md5(content::text),'Login '||code,'Login','<p>Text</p>'
+        FROM public_locale_page_sources CROSS JOIN test_lang WHERE NOT on_docs AND path='/module/strizh';
+      INSERT INTO media_images(id,width,height,frame_count,size_bytes,min_quality,catalog_preview_480)
+        VALUES ('${art}',1280,720,1,10000,80,true);
+      INSERT INTO cover_recipes(module_id,layout) SELECT id,'{}' FROM modules WHERE slug='strizh';
+      INSERT INTO cover_versions(module_id,lang,shape,fingerprint,image)
+        SELECT id,'sr','wide','fixture','${art}' FROM modules WHERE slug='strizh';
+    `);
+    for(const lang of langs) {
+      const response=await reader.request.get(site+'/'+lang+'/blog/opencart-cache-checklist');
+      assert.equal(response.status(),200,lang);
+      const picks=(await response.text()).split('id="blog-related-modules"')[1]?.split('</section>')[0] || '';
+      assert.equal(picks.match(/class="article-pick /g)?.length,1,lang);
+      assert.ok(picks.includes('href="/'+lang+'/module/strizh"') && picks.includes('Login '+lang),lang);
+      assert.equal(picks.includes(art+'-card-480.avif'),lang==='sr',lang);
+    }
+    console.log('PASS related modules, covers, no JS, mobile, keyboard, fallback, filtering and 14 locales');
+  } finally { await reader.close(); }
 }

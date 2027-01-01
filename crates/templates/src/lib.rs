@@ -1007,6 +1007,17 @@ pub struct BlogTemplate {
     pub posts: Vec<BlogListItem>,
 }
 
+#[derive(Clone)]
+pub struct BlogModule {
+    pub slug: String,
+    pub title: String,
+    pub summary: String,
+    pub category: String,
+    pub builds_label: String,
+    pub price: Kopecks,
+    pub cover: Option<String>,
+}
+
 #[derive(Template)]
 #[template(path = "blog_article.html")]
 pub struct BlogArticleTemplate {
@@ -1024,7 +1035,7 @@ pub struct BlogArticleTemplate {
     pub author: String,
     pub author_slug: String,
     pub blog_posting_json: String,
-    pub related_modules: Vec<AuthorProfileModule>,
+    pub related_modules: Vec<BlogModule>,
 }
 
 #[derive(Template)]

@@ -5,7 +5,7 @@ use axum::{
     response::{IntoResponse, Redirect},
 };
 use miropencart_templates::{
-    AdminBlogTemplate, AuthorProfileModule, BlogArticleTemplate, BlogListItem, BlogTemplate, Kopecks,
+    AdminBlogTemplate, BlogModule, BlogArticleTemplate, BlogListItem, BlogTemplate, Kopecks,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -14,7 +14,7 @@ use super::auth::AdminSession;
 use crate::{
     error::{AppError, HtmlTemplate},
     i18n::{ActiveLang, is_supported},
-    services::ai_provider,
+    services::{ai_provider, media},
     state::AppState,
 };
 
@@ -81,7 +81,7 @@ struct Article {
     author_slug: String,
 }
 
-#[derive(Clone, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 struct LinkedModuleRow {
     slug: String,
     title: String,
@@ -89,10 +89,66 @@ struct LinkedModuleRow {
     category: String,
     builds: Vec<String>,
     price_kopecks: i64,
-    is_free: bool,
-    rating: f64,
-    reviews_count: i32,
-    sales_count: i32,
+    cover: Option<String>,
+}
+
+// Reuse the storefront's AVIF previews without loading the complete gallery or animating it.
+fn static_cover(path: &str) -> Option<String> {
+    use miropencart_templates::asset_url;
+    let path = super::catalog::default_card_cover(path);
+    let name = path.strip_prefix("/static/products/")?.strip_suffix(".avif")?;
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return None;
+    }
+    let small = format!("/static/products/card/{name}-480.avif");
+    let variant = asset_url(&small);
+    if variant != small {
+        return Some(variant.to_owned());
+    }
+    let original = asset_url(path);
+    (original != path).then(|| original.to_owned())
+}
+
+async fn article_modules(
+    db: &sqlx::PgPool,
+    rows: Vec<LinkedModuleRow>,
+    lang: &str,
+) -> Result<Vec<BlogModule>, sqlx::Error> {
+    let ids: Vec<_> = rows.iter()
+        .filter_map(|row| media::image_location(row.cover.as_deref()?).map(|(id, _)| id))
+        .collect();
+    let mut images = std::collections::HashMap::with_capacity(ids.len());
+    if !ids.is_empty() {
+        let variants = sqlx::query_as::<_, (Uuid, String, i32, bool, bool, bool)>(
+            "SELECT id,extension,frame_count,poster_ready,catalog_preview_480,catalog_preview_832
+             FROM media_images WHERE id=ANY($1)",
+        ).bind(ids).fetch_all(db).await?;
+        for (id, ext, frames, poster, small, large) in variants {
+            let url = match (frames, poster, small, large) {
+                (1, _, true, _) => media::catalog_preview_url(id, 480),
+                (1, _, _, true) => media::catalog_preview_url(id, 832),
+                (1, _, _, _) if ext == "avif" => media::image_url(id, "avif"),
+                (_, true, _, _) => media::poster_url(id),
+                _ => continue,
+            };
+            images.insert(media::image_url(id, &ext), url);
+        }
+    }
+    Ok(rows.into_iter().map(|row| {
+        let cover = row.cover.as_deref().and_then(|path| {
+            images.get(path).cloned().or_else(|| static_cover(path))
+        });
+        let builds = super::catalog::card_builds(&row.builds);
+        BlogModule {
+            slug: row.slug,
+            title: row.title,
+            summary: row.summary,
+            category: row.category,
+            builds_label: miropencart_templates::locale::translate(lang, &builds).to_owned(),
+            price: Kopecks(row.price_kopecks),
+            cover,
+        }
+    }).collect())
 }
 
 #[derive(Clone)]
@@ -108,7 +164,7 @@ struct CachedBlogArticle {
     author: String,
     author_slug: String,
     blog_posting_json: String,
-    linked_rows: Vec<LinkedModuleRow>,
+    related_modules: Vec<BlogModule>,
 }
 
 pub async fn detail(
@@ -132,7 +188,12 @@ pub async fn detail(
             key,
             |opt| {
                 opt.as_ref().map_or(64, |a| {
-                    (a.content.len() + a.blog_posting_json.len() + a.linked_rows.len() * 256 + 256)
+                    let modules = a.related_modules.iter().map(|m| {
+                        std::mem::size_of::<BlogModule>() + m.slug.len() + m.title.len()
+                            + m.summary.len() + m.category.len() + m.builds_label.len()
+                            + m.cover.as_ref().map_or(0, String::len)
+                    }).sum::<usize>();
+                    (a.content.len() + a.blog_posting_json.len() + modules + 256)
                         .min(u32::MAX as usize) as u32
                 })
             },
@@ -165,7 +226,9 @@ pub async fn detail(
                     "SELECT m.slug, coalesce(lt.title, m.title) AS title, coalesce(lt.summary, m.short_summary) AS summary,
                             coalesce(ct.title, c.name_ru) AS category, m.compatible_builds AS builds,
                             CASE WHEN m.is_free THEN 0 ELSE module_public_unit_price(m.id, m.price_kopecks) END AS price_kopecks,
-                            m.is_free, m.rating_avg::float8 AS rating, m.reviews_count, m.sales_count
+                            coalesce(localized_art(m.id,$2,'wide'),
+                                     jsonb_path_query_first(m.gallery_media,'$[*] ? (@.type == \"card_cover\").url') #>> '{}',
+                                     m.cover_url) AS cover
                      FROM (SELECT module_id,sort_order FROM blog_post_modules WHERE post_id=$1
                        UNION ALL SELECT target,1000 FROM press_links WHERE post_id=$1 AND kind='module'
                        AND NOT EXISTS(SELECT FROM blog_post_modules WHERE post_id=$1)) bpm
@@ -174,7 +237,7 @@ pub async fn detail(
                      LEFT JOIN public_locale_ready lt ON $2<>'ru' AND NOT lt.on_docs AND lt.path='/module/'||m.slug AND lt.lang=$2
                      LEFT JOIN public_locale_ready ct ON $2<>'ru' AND NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$2
                      WHERE m.status='published' AND NOT m.is_demo AND ($2='ru' OR lt.lang IS NOT NULL)
-                     ORDER BY bpm.sort_order, m.sales_count DESC, m.title",
+                     ORDER BY bpm.sort_order, m.sales_count DESC, m.title, m.id",
                 )
                 .bind(article.post_id)
                 .bind(&lang_q)
@@ -188,7 +251,9 @@ pub async fn detail(
                         "SELECT m.slug, coalesce(lt.title, m.title) AS title, coalesce(lt.summary, m.short_summary) AS summary,
                                 coalesce(ct.title, c.name_ru) AS category, m.compatible_builds AS builds,
                                 CASE WHEN m.is_free THEN 0 ELSE module_public_unit_price(m.id, m.price_kopecks) END AS price_kopecks,
-                                m.is_free, m.rating_avg::float8 AS rating, m.reviews_count, m.sales_count
+                                coalesce(localized_art(m.id,$2,'wide'),
+                                     jsonb_path_query_first(m.gallery_media,'$[*] ? (@.type == \"card_cover\").url') #>> '{}',
+                                     m.cover_url) AS cover
                          FROM modules m
                          JOIN categories c ON c.id=m.category_id
                          LEFT JOIN public_locale_ready lt ON $2<>'ru' AND NOT lt.on_docs AND lt.path='/module/'||m.slug AND lt.lang=$2
@@ -197,7 +262,7 @@ pub async fn detail(
                          ORDER BY ts_rank_cd(
                              to_tsvector('russian', coalesce(m.title,'') || ' ' || coalesce(m.short_summary,'') || ' ' || coalesce(c.name_ru,'')),
                              plainto_tsquery('russian', $1)
-                         ) DESC, m.sales_count DESC, m.rating_avg DESC
+                         ) DESC, m.sales_count DESC, m.rating_avg DESC, m.id
                          LIMIT 4",
                     )
                     .bind(&query_hint)
@@ -217,7 +282,7 @@ pub async fn detail(
                         miropencart_templates::locale::path(&lang_q, &format!("/authors/{}", article.author_slug))
                     ));
                 }
-                let mut next=sqlx::query_as::<_,(String,String)>(
+                let next=sqlx::query_as::<_,(String,String)>(
                     "SELECT '/blog/'||p.slug,coalesce(l.title,t.title) FROM blog_posts p
                      JOIN blog_post_translations t ON t.post_id=p.id AND t.lang=p.source_lang
                      LEFT JOIN public_locale_ready l ON NOT l.on_docs AND l.path='/blog/'||p.slug AND l.lang=$2
@@ -225,7 +290,11 @@ pub async fn detail(
                        AND ($2='ru' OR p.source_lang=$2 OR l.lang IS NOT NULL)
                      ORDER BY coalesce((SELECT score FROM press_links WHERE post_id=$1 AND target=p.id AND kind='article'),0) DESC,
                      CASE WHEN EXISTS(SELECT FROM press_settings WHERE links) THEN md5(p.id::text||$1::uuid::text) END,p.published_at DESC LIMIT 3"
-                ).bind(article.post_id).bind(&lang_q).fetch_all(&db).await?;
+                ).bind(article.post_id).bind(&lang_q).fetch_all(&db);
+                let (mut next, related_modules) = tokio::try_join!(
+                    next,
+                    article_modules(&db, linked_rows, &lang_q)
+                )?;
                 let more=sqlx::query_as::<_,(String,String)>(
                  "WITH candidates AS (
                   SELECT true docs,'/'||m.slug||'/'||d.slug path,d.title FROM press_links l JOIN module_docs_pages d ON d.id=l.target JOIN modules m ON m.id=d.module_id
@@ -275,7 +344,7 @@ pub async fn detail(
                     author: article.author,
                     author_slug: article.author_slug,
                     blog_posting_json,
-                    linked_rows,
+                    related_modules,
                 }))
             },
         )
@@ -284,22 +353,6 @@ pub async fn detail(
     let Some(article) = (*cached).clone() else {
         return crate::recovery::historical(&state, false, &format!("/blog/{slug}"), &lang).await;
     };
-
-    let related_modules = article
-        .linked_rows
-        .into_iter()
-        .map(|row| AuthorProfileModule {
-            slug: row.slug,
-            title: row.title,
-            summary: row.summary,
-            category: row.category,
-            builds_label: miropencart_templates::locale::translate(&lang, &super::catalog::card_builds(&row.builds)).to_owned(),
-            price: Kopecks(if row.is_free { 0 } else { row.price_kopecks }),
-            rating: row.rating,
-            reviews_count: row.reviews_count,
-            sales_count: row.sales_count,
-        })
-        .collect();
 
     Ok(HtmlTemplate(BlogArticleTemplate {
         post_id: article.post_id.to_string(),
@@ -314,7 +367,7 @@ pub async fn detail(
         author: article.author,
         author_slug: article.author_slug,
         blog_posting_json: article.blog_posting_json,
-        related_modules,
+        related_modules: article.related_modules,
     }).into_response())
 }
 
