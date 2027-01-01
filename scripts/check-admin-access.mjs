@@ -126,7 +126,62 @@ try {
 
   }
 
-  if (process.env.PRESS_FIXTURE==='1') {
+  if (process.env.MAIL_EDITOR_FIXTURE==='1') {
+    // Independent of the actual mailbox and all outbound distribution channels.
+    await owner.route('**/*',r=>new URL(r.request().url()).origin===site ? r.continue() : r.abort());
+    sql("UPDATE editorial_mailbox SET owner_id=(SELECT id FROM users WHERE username='alfa_it')");
+    const content=JSON.stringify({
+      title:'Пробный материал',excerpt:'Оформление из письма',
+      content:'## Важное\n\nФраза **жирным** и *курсивом*.\n\nЕщё абзац\n\n| Вид | Цена |\n| --- | --- |\n| Доставка | 133 ₽ |\n\n1. Один\n2. Два'
+    });
+    for(const kind of ['blog','news']){
+      const [letter,draft]=sql(`WITH d AS (
+        INSERT INTO ai_blog_drafts(author_id,topic,content,source_lang,status)
+        SELECT id,'Задание','${content}'::jsonb,'ru','ready' FROM users WHERE username='alfa_it'
+        RETURNING id,author_id)
+        INSERT INTO editorial_letters(owner_id,fingerprint,status,draft_id,destination)
+        SELECT author_id,'sample-${kind}','done',id,'${kind}' FROM d RETURNING id,draft_id`).split('|');
+      assert.ok(letter&&draft);
+      const url=kind==='blog'?'/admin/blog?draft='+draft:'/admin/news?letter='+letter;
+      assert.equal((await owner.goto(site+'/admin/newsroom/mail')).status(),200);
+      const link=owner.locator('.desk article a[href="'+url+'"]');
+      await link.focus();
+      await owner.keyboard.press('Shift+Tab');
+      await owner.keyboard.press('Tab');
+      assert.ok(await link.evaluate(el=>el.matches(':focus-visible')));
+      await owner.keyboard.press('Enter');
+      await owner.waitForURL(site+url);
+      if(kind==='news'){
+        const redirect=await owner.request.get(site+'/admin/blog?draft='+draft,{maxRedirects:0});
+        assert.equal(redirect.status(),303);
+        assert.equal(redirect.headers().location,url);
+      }
+      const input=owner.locator('textarea[name=content]');
+      await input.evaluate(el=>el.parentElement.scrollIntoView({block:'center'}));
+      const editor=owner.locator('.ProseMirror:has(h2)');
+      await editor.waitFor({timeout:8000});
+      assert.ok(await input.evaluate(el=>el.hidden&&el.hasAttribute('data-enhanced')));
+      for(const tag of ['strong','em','table','ol','h2'])assert.equal(await editor.locator(tag).count(),1);
+      await editor.locator('h2').click();
+      await owner.keyboard.press('End');
+      await owner.keyboard.insertText(' ✔');
+      const fields=await input.evaluate(el=>Object.fromEntries(new FormData(el.form)));
+      assert.ok(fields.content.includes('Важное ✔'));
+      for(const name of ['announce','publish_dzen_rss','publish_tg','publish_vk','publish_max'])delete fields[name];
+      fields.slug='mail-e2e-'+kind;
+      if(kind==='news') Object.assign(fields,{action:'publish',dzen_mode:'off'});
+      else fields.dzen='off';
+      const submit=()=>post(owner,'/admin/'+kind,fields);
+      assert.equal((await submit()).status(),303);
+      assert.equal((await owner.goto(site+'/'+kind+'/'+fields.slug)).status(),200);
+      const story=owner.locator('article').filter({hasText:'Важное ✔'});
+      for(const tag of ['strong','em','table','ol','h2'])assert.equal(await story.locator(tag).count(),1);
+      assert.equal(await story.locator('td').last().innerText(),'133 ₽');
+      assert.equal(sql("SELECT num_nonnulls(released_post,released_news) FROM editorial_letters WHERE id='"+letter+"'"),'1');
+      assert.ok((await submit()).status()>=400);
+      console.log('PASS mail, rich editor, publication and duplicate guard',kind);
+    }
+  } else if (process.env.PRESS_FIXTURE==='1') {
     await (async () => {
       owner.setDefaultTimeout(4500);
       console.log('links',sql("select kind,count(*) from press_links group by 1"));

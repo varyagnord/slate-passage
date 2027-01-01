@@ -12,9 +12,13 @@ function icon(path){
  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:18,height:18,fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linejoin':'round','stroke-linecap':'round','aria-hidden':true}))svg.setAttribute(k,v);
  p.setAttribute('d',path);svg.append(p);return svg
 }
+// Submit buttons named "action" shadow form.action in the news editor.
+export function formAction(form){
+ return Reflect.get(HTMLFormElement.prototype,'action',form);
+}
 export function composeTools({editor,field,wrap,foot,signal,node,button,insert,menuItems,hide}){
  const form=field.form, thread=form.hasAttribute('data-thread-compose'), forum=field.hasAttribute('data-forum-textarea');
- const review=form.action.includes('/reviews'), product=['product-html','doc-html'].includes(field.id);
+ const review=formAction(form).includes('/reviews'), product=['product-html','doc-html'].includes(field.id);
  if(!(thread||forum||review||product))return;
  const support=thread||forum||review;
  const notesOnly=thread&&!form.dataset.assistant;

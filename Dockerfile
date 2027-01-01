@@ -100,7 +100,8 @@ COPY --from=signing-tools /opt/miro-gost /opt/miro-gost
 ENV OPENSSL_ENGINES=/opt/miro-gost
 COPY --from=media-tools /opt/media/bin/ /usr/local/bin/
 COPY --from=builder /out/miropencart-app /app/miropencart-app
-COPY --from=assets /app/crates/templates/static /app/static
+# Keep the public tree readable even when BuildKit reuses root-only source directories.
+COPY --from=assets --chmod=u=rwX,go=rX /app/crates/templates/static /app/static
 # Every public raster is encoded before fingerprinting.
 RUN test -z "$(find /app/static -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) -print -quit)"
 RUN install -d -o appuser -g appuser /app/storage/public/images /app/storage/incoming /app/releases /app/monitor

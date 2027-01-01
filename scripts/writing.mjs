@@ -1,5 +1,5 @@
 import {closeHistory} from '@tiptap/pm/history';
-import {composeTools,moduleRef,magicPaste} from './compose-tools.mjs';
+import {composeTools,formAction,moduleRef,magicPaste} from './compose-tools.mjs';
 import {picker,shortcuts} from './symbols.mjs';
 import {Editor} from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -65,7 +65,7 @@ async function recovery(field,hex,notice,signal) {
   if(!hex || !crypto.subtle || !['post-text','product-html','doc-html','news-markdown'].includes(field.id))return;
   const secret=Uint8Array.from(hex.match(/../g),b=>parseInt(b,16));
   const key=await crypto.subtle.importKey('raw',secret,'AES-GCM',false,['encrypt','decrypt']);
-  const context=utf8.encode(JSON.stringify([location.pathname,location.search,field.form.action,field.id,field.defaultValue]));
+  const context=utf8.encode(JSON.stringify([location.pathname,location.search,formAction(field.form),field.id,field.defaultValue]));
   const slot='miro-edit:'+to64(new Uint8Array(await crypto.subtle.digest('SHA-256',context)));
   const ttl=12*3600*1000;
   let timer,revision=0;
