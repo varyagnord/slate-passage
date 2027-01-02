@@ -1,0 +1,4 @@
+<dl class="purchase-terms">
+  <div><dt>{{ "Обновления"|tr }}</dt><dd>{% if terms.update_months == 0 %}{{ "Без ограничения срока"|tr }}{% else %}{{ terms.update_months }} {{ "мес."|tr }}{% endif %}</dd></div>
+  <div><dt>{{ "Поддержка"|tr }}</dt><dd>{% if terms.support_months == 0 %}{{ "Не включена"|tr }}{% else %}{{ terms.support_months }} {{ "мес."|tr }}{% endif %}</dd></div>
+</dl>

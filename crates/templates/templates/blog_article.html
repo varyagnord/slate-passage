@@ -11,7 +11,7 @@
   <article data-gallery-content lang="{{ article_lang }}" class="pb-6">
     <div class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600"><time class="tabular-nums">{{ published }}</time><span>· {{ minutes }} {{ "мин чтения"|tr }}</span>{% if !author_slug.is_empty() %}<a class="font-medium text-(--accent) hover:underline" href="{{ ""|locale_prefix }}/authors/{{ author_slug }}" hx-preload="mousedown">{{ author }}</a>{% else %}<span>{{ author }}</span>{% endif %}</div>
     <h1 class="mt-3 text-balance text-3xl font-bold tracking-tight text-slate-900 sm:text-5xl">{{ title }}</h1><button type="button" class="fav-later" data-bookmark>＋ {{ "Сохранить"|tr }}</button> <button type="button" class="fav-later" data-share="">↗ {{ "Поделиться"|tr }}</button>
-    {% if page.is_admin %}<a class="inline-flex items-center min-h-11 font-semibold text-(--accent) hover:underline" href="/admin/blog?post={{ post_id }}" hx-boost="false">Редактировать статью</a>{% endif %}
+    {% if page.is_admin %}<a class="inline-flex items-center min-h-11 font-semibold text-(--accent) hover:underline" href="/admin/blog?post={{ post_id }}" hx-boost="false">{{ "Редактировать статью"|tr }}</a>{% endif %}
     <p class="mt-4 mb-6 text-lg leading-relaxed text-slate-700">{{ excerpt }}</p>
     {% if !cover.is_empty() %}<img src="{{ cover }}" alt="{{ title }}" width="1440" height="810" fetchpriority="high" class="w-full aspect-video rounded-2xl object-contain mb-8">{% endif %}
     <div class="prose article-prose max-w-none text-base leading-relaxed sm:text-lg text-slate-800" hx-ignore>{{ content|safe }}</div>
@@ -49,35 +49,7 @@
     </div>
   </section>
 
-  {% if !related_modules.is_empty() %}
-  <section aria-labelledby="blog-related-modules" class="article-picks">
-    <h2 id="blog-related-modules">{% if recommended %}{{ "Рекомендуемые модули"|tr }}{% else %}{{ "Связанные модули"|tr }}{% endif %}</h2>
-    <ul role="list">
-      {% for m in related_modules %}
-      <li>
-        <a class="article-pick{% if m.cover.is_some() %} article-pick--illustrated{% endif %}"
-           href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown"
-           aria-labelledby="pick-title-{{ loop.index }} pick-price-{{ loop.index }}">
-          {% if let Some(art) = m.cover %}
-          <span class="article-pick-art"><img src="{{ art }}" width="480" height="300" loading="lazy" decoding="async" alt=""></span>
-          {% endif %}
-          <div class="article-pick-heading">
-            {% if !m.category.is_empty() %}<p>{{ m.category }}</p>{% endif %}
-            <h3 id="pick-title-{{ loop.index }}">{{ m.title }}</h3>
-          </div>
-          {% if !m.summary.is_empty() %}<p class="article-pick-summary">{{ m.summary }}</p>{% endif %}
-          <div class="article-pick-foot">
-            {% if !m.builds_label.is_empty() %}<span>{{ m.builds_label }}</span>{% endif %}
-            <strong id="pick-price-{{ loop.index }}">{{ m.price }}
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
-            </strong>
-          </div>
-        </a>
-      </li>
-      {% endfor %}
-    </ul>
-  </section>
-  {% endif %}
+  {% include "article_picks.html" %}
   <section aria-labelledby="blog-ecom-actions" class="surface border border-(--border) bg-(--surface-warm)">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
       <h2 id="blog-ecom-actions" class="text-xl font-bold text-(--ink)">{{ "Практические инструменты для вашего магазина"|tr }}</h2>

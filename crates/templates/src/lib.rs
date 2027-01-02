@@ -617,7 +617,10 @@ pub struct ModuleDetailTemplate {
     pub primary_category_url: String,
     pub price: Kopecks,
     pub base_price: Option<Kopecks>,
-    pub downloads: Vec<DownloadView>,
+    pub downloads: Vec<DownloadGroup>,
+    pub terms: PurchaseTerms,
+    pub access: PurchaseWindow,
+    pub has_update_plan: bool,
     pub images: Vec<ModuleGalleryImage>,
     pub videos: Vec<VideoView>,
     pub gallery_videos: Vec<VideoView>,
@@ -1080,6 +1083,7 @@ pub struct AdminBlogTemplate {
 #[derive(Template)]
 #[template(path = "checkout.html")]
 pub struct CheckoutTemplate {
+    pub terms: PurchaseTerms,
     pub basket: Option<Basket>,
     pub single_card:bool,
     pub card: bool,
@@ -1478,6 +1482,8 @@ pub struct NewsItem {
 #[derive(Template)]
 #[template(path = "news.html")]
 pub struct NewsTemplate {
+    pub related_modules: Vec<BlogModule>,
+    pub recommended: bool,
     pub lang: String,
     pub items: Vec<NewsItem>,
     pub article: bool,
@@ -1605,6 +1611,27 @@ impl SellerProductTemplate {
     }
 }
 
+
+#[derive(Default)]
+pub struct PurchaseTerms {
+    pub update_months: i16,
+    pub support_months: i16,
+}
+
+#[derive(Default)]
+pub struct PurchaseWindow {
+    pub owned: bool,
+    pub expired: bool,
+    pub updates: String,
+    pub support: String,
+    pub legacy: bool,
+    pub changes: Vec<(String, String, String)>,
+}
+
+pub struct DownloadGroup {
+    pub version: String,
+    pub files: Vec<DownloadView>,
+}
 
 pub struct DownloadView {
     pub href: String,
@@ -1813,6 +1840,10 @@ pub struct AdminWatermarkTemplate {
 #[derive(Template)]
 #[template(path = "seller_integrations.html")]
 pub struct SellerIntegrationTemplate {
+    pub update_months: i16,
+    pub support_months: i16,
+    pub paid_module: bool,
+    pub terms_saved: bool,
     pub plans: Vec<PlanPreview>,
     pub sub_acquiring_ready: bool,
     pub sub_kassir_ready: bool,
@@ -2269,6 +2300,7 @@ pub struct CartCheckout {
 }
 
 pub struct CartModule {
+    pub terms: PurchaseTerms,
     pub product: BasketItem,
     pub cover: String,
     pub domains: bool,
@@ -2321,6 +2353,8 @@ pub struct VkDesk{
 #[derive(Template)]
 #[template(path = "subscription_checkout.html")]
 pub struct SubscriptionCheckoutTemplate {
+    pub tariff_revision: String,
+    pub update_offer: bool,
     pub licenses:Vec<(String,String)>,
     pub lang: String,
     pub plan_id: String,

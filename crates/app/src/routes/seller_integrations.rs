@@ -30,9 +30,10 @@ async fn view(
     lang: String,
     prefix: &str,
     secret: Option<String>,
+    terms_saved: bool,
 ) -> Result<Response, AppError> {
-    let (title,builtin,deferred,watermark):(String,bool,bool,bool) =
-        sqlx::query_as("SELECT title, licensing_mode='builtin_ed25519', allow_deferred_domains,watermark_enabled FROM modules WHERE id=$1 AND seller_id=$2")
+    let (title,builtin,deferred,watermark,update_months,support_months,paid_module):(String,bool,bool,bool,i16,i16,bool) =
+        sqlx::query_as("SELECT title, licensing_mode='builtin_ed25519', allow_deferred_domains,watermark_enabled,coalesce(update_months,0::smallint),support_months,NOT is_free FROM modules WHERE id=$1 AND seller_id=$2")
             .bind(module)
             .bind(owner)
             .fetch_optional(&state.db)
@@ -239,6 +240,7 @@ curl -fsS '{resource}/purchases/ITEM_ID/messages' \
         sub_acquiring_ready: crate::services::subscription_billing::acquiring_ready(&state),
         sub_kassir_ready: crate::services::subscription_billing::kassir_ready(&state),
         sub_autopay_ready,
+        update_months,support_months,paid_module,terms_saved,
         watermark_key_ready: wm_rt.active_key.is_some(),
         watermark_global_enforced: wm_rt.enforce_all_paid,
         forensic_checks,
@@ -267,7 +269,13 @@ curl -fsS '{resource}/purchases/ITEM_ID/messages' \
     })))
 }
 
+#[derive(Deserialize)]
+pub(super) struct SettingsNotice {
+    saved: Option<String>,
+}
+
 pub(super) async fn settings(
+    axum::extract::Query(notice): axum::extract::Query<SettingsNotice>,
     State(state): State<AppState>,
     Extension(ActiveLang(lang)): Extension<ActiveLang>,
     Path(module): Path<Uuid>,
@@ -275,7 +283,7 @@ pub(super) async fn settings(
     admin: Option<Extension<AdminSession>>,
 ) -> Result<Response, AppError> {
     let (owner, prefix) = seller_products::actor(&state, &headers, admin).await?;
-    view(&state, owner, module, lang, prefix, None).await
+    view(&state, owner, module, lang, prefix, None,notice.saved.as_deref()==Some("terms")).await
 }
 
 #[derive(Deserialize)]
@@ -474,7 +482,7 @@ pub(super) async fn change(
     }
     tx.commit().await?;
     if secret.is_some() {
-        return view(&state, owner, module, lang, prefix, secret).await;
+        return view(&state, owner, module, lang, prefix, secret,false).await;
     }
     Ok(visitor::no_store(Redirect::to(&format!(
         "{prefix}/{module}/integrations"

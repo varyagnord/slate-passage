@@ -14,7 +14,7 @@
   {% if is_test %}
   <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Режим тестирования: реальное списание средств не производится.</div>
   {% endif %}
-  {% if !acquiring_ready && error.is_empty() %}
+  {% if !acquiring_ready && error.is_empty() && update_offer %}
   <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
     <strong>Приём платежей по подпискам готовится к запуску.</strong> Эквайринг ещё не активирован на сервере — оформление откроется сразу после подключения ключей оплаты.
   </div>
@@ -22,6 +22,7 @@
 
   <div class="grid gap-6 lg:grid-cols-12">
     <form method="post" action="/subscriptions/checkout/{{ plan_id }}" class="space-y-5 rounded-xl border border-(--border) bg-white p-6 lg:col-span-7">
+      <input type="hidden" name="tariff_revision" value="{{ tariff_revision }}">
       <div class="space-y-1.5 border-b border-(--border) pb-4">
         <h2 class="text-xl font-bold text-(--ink)">{{ plan_title }}</h2>
         <p class="text-sm text-(--ink-secondary)">Модуль: <strong>{{ module_title }}</strong> · период {{ interval_label }}</p>
@@ -54,7 +55,10 @@
       </div>
       {% endif %}
 
-      {% if billing_model != "support" %}
+      {% if billing_model == "updates_support" %}
+      {% if update_offer %}<p>Обновления будут доступны для вашей покупки. Заново покупать модуль не нужно.</p>
+      {% else %}<p role="status">Продление доступно после покупки модуля и окончания включённых обновлений. <a class="admin-link" href="/module/{{ module_slug }}">Посмотреть условия</a></p>{% endif %}
+      {% else if billing_model != "support" %}
       <label class="block">Магазин и лицензия
         <select name="license_id" class="field-input w-full" required>
         {% if licenses.len() != 1 %}<option value="">Выберите магазин</option>{% endif %}

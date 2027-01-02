@@ -22,6 +22,7 @@ use crate::{
 
 #[derive(Deserialize)]
 pub struct CheckoutForm {
+    pub(super) terms:Option<String>,
     pub(super) displayed_kopecks: Option<i64>,
     pub(super) request_id: Uuid,
     pub(super) quantity: i32,
@@ -92,6 +93,7 @@ pub async fn checkout(
     let request_id = Uuid::new_v4();
 
     Ok(visitor::no_store(HtmlTemplate(CheckoutTemplate {
+        terms:Default::default(),
         basket: None,
         single_card:false,
         lang,

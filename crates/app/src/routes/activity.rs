@@ -370,13 +370,14 @@ pub async fn library(
      .bind(buyer).bind(i64::from(page.saturating_sub(1))*12).fetch_all(&s.db).await?;
     let more = rows.len() > 12;
     let accessible: Vec<_> = rows.iter().take(12).filter(|r| r.10).map(|r| r.0).collect();
-    let mut downloads = super::downloads::available_for_modules(s, &accessible).await?;
+    let mut downloads = super::downloads::available_for_modules(s, &accessible, Some(buyer)).await?;
     let mut result = vec![];
     for (id, title, slug, cover, version, status, archived, free, order, doc, _) in
         rows.into_iter().take(12)
     {
         let page = status == "published" || status == "archived" && archived;
         let files = downloads.remove(&id).unwrap_or_default();
+        let version = files.first().map(|f| f.version.clone()).unwrap_or(version);
         let docs = doc
             .filter(|_| page)
             .map(|c| {

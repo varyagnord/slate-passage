@@ -82,7 +82,7 @@
       const seen = new Set();
       for(const field of slots(row).querySelectorAll(':scope > fieldset')) {
         const later = !!field.querySelector('[data-later]')?.checked;
-        const line={slug:row.dataset.product,price:Number(row.dataset.price),later,main:'',test:''};
+        const line={slug:row.dataset.product,terms:row.dataset.terms,price:Number(row.dataset.price),later,main:'',test:''};
         if(!later) for(const key of ['main','test']){
           const input=field.querySelector('[data-'+key+']');
           if(!input || key==='test' && !input.value.trim()) continue;

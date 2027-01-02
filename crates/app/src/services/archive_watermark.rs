@@ -310,7 +310,7 @@ pub async fn save_policy(
     Ok(())
 }
 
-fn crc32_ieee(data: &[u8]) -> u32 {
+pub(super) fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
         crc ^= u32::from(b);

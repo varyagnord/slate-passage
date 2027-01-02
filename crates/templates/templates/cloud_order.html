@@ -116,7 +116,7 @@
       <p class="mt-1 select-all break-all font-mono text-xs text-(--muted)">№ {{ id }}</p>
     </div>
     {% if !files.is_empty() %}
-      <div class="grid gap-2">{% for file in files %}<a class="primary-button min-h-12" href="{{ file.href }}">{{ "Скачать"|tr }} {{ file.label }} · {{ file.version }}</a>{% endfor %}</div>
+      <div class="grid gap-2">{% for file in files %}<a class="primary-button min-h-12" href="{{ file.href }}" download="{{ file.filename }}">{{ "Скачать"|tr }} {{ file.label|tr }} · {{ file.version }}</a>{% endfor %}</div>
     {% endif %}
     {% if view=="failed" %}
       <a class="primary-button w-full" href="{{ ""|locale_prefix }}/checkout/{{ slug }}">{{ "Вернуться к покупке"|tr }} →</a>

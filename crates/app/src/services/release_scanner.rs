@@ -142,6 +142,7 @@ impl ScanReport {
 }
 
 struct ZipEntryMeta {
+    crc: u32,
     name: String,
     compression_method: u16,
     compressed_size: u64,
@@ -407,6 +408,7 @@ fn parse_central_directory(bytes: &[u8]) -> Result<Vec<ZipEntryMeta>, String> {
             .ok_or_else(|| "Метаданные записи выходят за границы Central Directory".to_owned())?;
 
         entries.push(ZipEntryMeta {
+            crc: read_u32_le(bytes,pos+16).unwrap_or_default(),
             name,
             compression_method,
             compressed_size,
@@ -1629,6 +1631,88 @@ mod tests {
     use flate2::{Compression, write::DeflateEncoder};
     use std::io::Write;
 
+    fn check_variants(bytes: &[u8], expected: usize) {
+        use crate::services::archive_watermark as wm;
+        let key = [64u8; 32];
+        let module = Uuid::now_v7();
+        let packs = packages(bytes);
+        assert_eq!(packs.len(), expected);
+        for installer in packs {
+            let (p, raw) = package(bytes, installer.code).unwrap();
+            let (marked, meta) = wm::watermark_zip_bytes_with_key(&raw, module, &key).unwrap();
+            assert_eq!(meta.channels_mask, 15);
+            let result = wm::inspect_leaked_zip_with_keys(&marked, &[key]);
+            assert_eq!(result.detected_module_id, Some(module));
+            assert_eq!(
+                result.detected_token_hex.as_ref(),
+                Some(&meta.issue_token_hex)
+            );
+            let original = parse_central_directory(&raw).unwrap();
+            let updated = parse_central_directory(&marked).unwrap();
+            assert_eq!(original.len(), updated.len());
+            for e in original.iter().filter(|e| !e.name.ends_with(".xml")) {
+                let to = updated.iter().find(|f| f.name == e.name).unwrap();
+                assert_eq!(
+                    read_entry_bytes(&raw, e, 32 << 20).unwrap(),
+                    read_entry_bytes(&marked, to, 32 << 20).unwrap()
+                );
+            }
+            eprintln!(
+                "{}: {} entries, mask {}",
+                p.code,
+                updated.len(),
+                meta.channels_mask
+            );
+            if let Some(dir) = std::env::var_os("MIRO_PACKAGE_QA_DIR") {
+                std::fs::write(
+                    std::path::Path::new(&dir).join(format!("{}.zip", p.code)),
+                    marked,
+                )
+                .unwrap();
+            }
+        }
+        assert!(package(bytes, "../OC4").is_none());
+    }
+
+    #[test]
+    fn versioned_installers() {
+        let zip = build_test_zip(&[
+            ("upload/a.php", b"<?php", false, None),
+            ("upload/b.txt", b"B", true, None),
+            ("upload/c.txt", b"C", false, None),
+            ("upload/d.txt", b"D", false, None),
+        ]);
+        let both = build_test_zip(&[
+            ("packages/OC3/shop.ocmod.zip", &zip, true, None),
+            ("OC23/shop.ocmod.zip", &zip, false, None),
+            ("extras/shop.ocmod.zip", &zip, false, None),
+        ]);
+        if let Some(dir) = std::env::var_os("MIRO_PACKAGE_QA_DIR") {
+            std::fs::write(std::path::Path::new(&dir).join("test-bundle.zip"), &both).unwrap();
+        }
+        check_variants(&both, 2);
+        let invalid = build_test_zip(&[
+            ("packages/OC3/shop.ocmod.zip", &zip, true, None),
+            ("OC3/other.ocmod.zip", &zip, true, None),
+        ]);
+        assert!(packages(&invalid).is_empty());
+        assert!(
+            packages(&build_test_zip(&[(
+                "OC3/../shop.ocmod.zip",
+                &zip,
+                false,
+                None
+            )]))
+            .is_empty()
+        );
+        let mut damaged = both.clone();
+        damaged[30] = b'/';
+        assert!(packages(&damaged).is_empty());
+        if let Some(path) = std::env::var_os("MIRO_PACKAGE_QA_ARCHIVE") {
+            check_variants(&std::fs::read(path).unwrap(), 5);
+        }
+    }
+
     /// Minimal deterministic ZIP builder for unit tests (supports Store, Deflate, and Unix mode bits).
     fn build_test_zip(entries: &[(&str, &[u8], bool, Option<u32>)]) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -1893,4 +1977,123 @@ pub(crate) async fn record_use(
     sqlx::query("INSERT INTO release_rule_usage(release_id,rule_id,review_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
         .bind(release).bind(rule).bind(review).execute(&mut **tx).await?;
     Ok(())
+}
+
+// Only exact installer slots are addressable. No arbitrary path or recursive extraction.
+#[derive(Debug, Clone)]
+pub(crate) struct Package {
+    pub code: &'static str,
+    pub build: &'static str,
+    pub filename: String,
+    pub size: i64,
+}
+
+const SLOTS: [(&str, &str); 7] = [
+    ("OC4", "4.x"),
+    ("OC3", "3.x"),
+    ("OC23", "2.3"),
+    ("OC22", "2.2"),
+    ("OC21", "2.1"),
+    ("OC20", "2.0"),
+    ("OC15", "1.5"),
+];
+
+fn package_slots(bytes: &[u8]) -> Option<Vec<(Package, ZipEntryMeta)>> {
+    let mut slots = Vec::new();
+    let mut total = 0u64;
+    for entry in parse_central_directory(bytes).ok()? {
+        let path = entry.name.strip_prefix("packages/").unwrap_or(&entry.name);
+        let Some((folder, name)) = path.split_once('/') else {
+            continue;
+        };
+        let Some(&(code, build)) = SLOTS.iter().find(|(s, _)| *s == folder) else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".zip") {
+            continue;
+        }
+        if name.len() > 120
+            || name.starts_with('.')
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            || !(name.ends_with(".ocmod.zip") || (code == "OC15" && name.ends_with(".zip")))
+            || entry.is_encrypted
+            || is_unix_symlink(entry.external_attrs)
+            || !matches!(entry.compression_method, 0 | 8)
+            || !(22..=32 * 1024 * 1024).contains(&entry.uncompressed_size)
+            || slots
+                .iter()
+                .any(|(p, _): &(Package, ZipEntryMeta)| p.code == code)
+        {
+            return None;
+        }
+        total = total.checked_add(entry.uncompressed_size)?;
+        if total > 64 * 1024 * 1024 {
+            return None;
+        }
+        let pos = usize::try_from(entry.local_header_offset).ok()?;
+        let len = usize::from(read_u16_le(bytes, pos + 26)?);
+        if bytes.get(pos..pos + 4)? != LFH_SIG
+            || bytes.get(pos + 30..pos + 30 + len)? != entry.name.as_bytes()
+            || read_u16_le(bytes, pos + 6)? & 1 != 0
+            || read_u16_le(bytes, pos + 8)? != entry.compression_method
+        {
+            return None;
+        }
+        slots.push((
+            Package {
+                code,
+                build,
+                filename: name.to_owned(),
+                size: entry.uncompressed_size as i64,
+            },
+            entry,
+        ));
+    }
+    slots.sort_by_key(|(p, _)| SLOTS.iter().position(|(code, _)| *code == p.code));
+    Some(slots)
+}
+
+fn checked_package(bytes: &[u8], entry: &ZipEntryMeta) -> Option<Vec<u8>> {
+    let (body, truncated) =
+        read_entry_bytes(bytes, entry, entry.uncompressed_size as usize).ok()?;
+    if truncated
+        || body.len() as u64 != entry.uncompressed_size
+        || super::archive_watermark::crc32_ieee(&body) != entry.crc
+        || !body.starts_with(&LFH_SIG)
+    {
+        return None;
+    }
+    let inner = parse_central_directory(&body).ok()?;
+    // The four-channel format requires at least four entries for its ordering channel.
+    if inner.len()<4
+        || !inner
+            .iter()
+            .any(|i| i.name == "install.json" || i.name.starts_with("upload/"))
+        || inner.iter().any(|i| {
+            i.is_encrypted
+                || has_path_traversal(&i.name)
+                || is_unix_symlink(i.external_attrs)
+                || i.name.to_ascii_lowercase().ends_with(".zip")
+        })
+    {
+        return None;
+    }
+    Some(body)
+}
+
+pub(crate) fn packages(bytes: &[u8]) -> Vec<Package> {
+    package_slots(bytes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(p, e)| checked_package(bytes, &e).map(|_| p))
+        .collect()
+}
+
+pub(crate) fn package(bytes: &[u8], code: &str) -> Option<(Package, Vec<u8>)> {
+    let (p, e) = package_slots(bytes)?
+        .into_iter()
+        .find(|(p, _)| p.code == code)?;
+    Some((p, checked_package(bytes, &e)?))
 }

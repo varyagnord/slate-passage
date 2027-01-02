@@ -51,7 +51,7 @@
   <a class="tr-alt-link" href="{{ "/seller/transfer"|local_path }}" hx-preload="mousedown">Перенести с другой площадки →</a>
 {% else if !item.id.is_empty() %}
 <details class="pe-more"><summary>Ещё</summary><div>
-    <a class="admin-link" href="{{ prefix }}/{{ item.id }}/docs">Документация</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/integrations">Интеграции</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/alternatives">Аналоги и замены</a>
+    <a class="admin-link" href="{{ prefix }}/{{ item.id }}/docs">Документация</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/integrations#access">Обновления и поддержка</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/integrations">Интеграции</a><a class="admin-link" href="{{ prefix }}/{{ item.id }}/alternatives">Аналоги и замены</a>
 </div></details>{% endif %}
 </div>
 <nav class="pe-tabs" aria-label="Редактор модуля">

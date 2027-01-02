@@ -635,8 +635,8 @@ pub struct CheckUpdateResponse {
     pub cache_hit: bool,
 }
 
-/// Moka L1 cached lightweight update check (`POST /api/v1/license/check-update`).
-/// Verifies both latest approved release version AND active `updates_support` subscription entitlement.
+/// Check the specific approved version against the live grant and the same purchase
+/// ledger used by downloads. Never cache a per-license authorization decision.
 pub async fn check_module_update(
     state: &AppState,
     req: &CheckUpdateRequest,
@@ -652,9 +652,9 @@ pub async fn check_module_update(
     // Entitlement is specific to the grant and can change on cancellation or refund.
     let mod_row: Option<(Uuid, String, Option<String>)> = sqlx::query_as(
         "SELECT m.id, m.current_version,
-                (SELECT m.changelog_md FROM module_releases r
-                 WHERE r.module_id = m.id AND r.release_status = 'approved'
-                 ORDER BY r.created_at DESC LIMIT 1)
+                (SELECT r.changelog_md FROM module_releases r
+                 WHERE r.module_id = m.id AND r.release_status = 'approved' AND r.security_scan_status<>'blocked' AND r.version=m.current_version
+                 ORDER BY r.available_since DESC LIMIT 1)
          FROM modules m
          WHERE m.slug = $1 AND m.status = 'published'",
     )
@@ -680,12 +680,13 @@ pub async fn check_module_update(
          WHERE g.license_key_hash=$1 AND g.module_id=$2
          AND (g.status='active' OR (g.status='grace' AND g.grace_until>now()))
          AND (g.expires_at IS NULL OR g.expires_at>now())
-         AND (g.plan_kind='perpetual' OR EXISTS (
-           SELECT FROM module_subscriptions s WHERE s.license_id=g.id AND s.buyer_id=g.buyer_id
-             AND s.module_id=g.module_id AND (
-             (s.status IN ('active','trialing','canceled','paused') AND s.current_period_end>now())
-             OR (s.status='past_due' AND s.grace_until>now())))))")
-        .bind(&key_hash).bind(module_id).fetch_one(&state.db).await?;
+         AND EXISTS (SELECT FROM order_items i JOIN orders o ON o.id=i.order_id
+              WHERE i.id=g.order_item_id AND i.module_id=g.module_id AND o.buyer_id=g.buyer_id
+              AND o.status='paid' AND i.refunded_by IS NULL)
+         AND EXISTS (SELECT FROM purchase_access(g.module_id,g.buyer_id) a
+              JOIN module_releases r ON r.module_id=g.module_id AND r.version=$3
+              WHERE r.release_status='approved' AND r.security_scan_status<>'blocked' AND r.available_since<a.updates_until))")
+        .bind(&key_hash).bind(module_id).bind(&latest_version).fetch_one(&state.db).await?;
 
     let origin = state.config.primary_origin.as_str().trim_end_matches('/');
     let resp = CheckUpdateResponse {

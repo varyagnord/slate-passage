@@ -54,6 +54,7 @@
   {% else %}
   <p class="surface text-slate-600">{{ "Здесь будут появляться новости о работе сайта и новых возможностях."|tr }}</p>
   {% endfor %}
+  {% include "article_picks.html" %}
 </section>
 {% if article %}{% include "image_gallery.html" %}{% endif %}
 {% endblock %}

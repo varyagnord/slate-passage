@@ -1,0 +1,29 @@
+  {% if !related_modules.is_empty() %}
+  <section aria-labelledby="blog-related-modules" class="article-picks">
+    <h2 id="blog-related-modules">{% if recommended %}{{ "Рекомендуемые модули"|tr }}{% else %}{{ "Связанные модули"|tr }}{% endif %}</h2>
+    <ul role="list">
+      {% for m in related_modules %}
+      <li>
+        <a class="article-pick{% if m.cover.is_some() %} article-pick--illustrated{% endif %}"
+           href="{{ ""|locale_prefix }}/module/{{ m.slug }}" hx-preload="mousedown"
+           aria-labelledby="pick-title-{{ loop.index }} pick-price-{{ loop.index }}">
+          {% if let Some(art) = m.cover %}
+          <span class="article-pick-art"><img src="{{ art }}" width="480" height="300" loading="lazy" decoding="async" alt=""></span>
+          {% endif %}
+          <div class="article-pick-heading">
+            {% if !m.category.is_empty() %}<p>{{ m.category }}</p>{% endif %}
+            <h3 id="pick-title-{{ loop.index }}">{{ m.title }}</h3>
+          </div>
+          {% if !m.summary.is_empty() %}<p class="article-pick-summary">{{ m.summary }}</p>{% endif %}
+          <div class="article-pick-foot">
+            {% if !m.builds_label.is_empty() %}<span>{{ m.builds_label }}</span>{% endif %}
+            <strong id="pick-price-{{ loop.index }}">{{ m.price }}
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+            </strong>
+          </div>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}

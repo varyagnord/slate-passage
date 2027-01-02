@@ -1,0 +1,39 @@
+{% if access.owned %}
+<div class="purchase-window">
+  <h2>{{ "Ваша покупка"|tr }}</h2>
+  <dl class="purchase-terms">
+    <div><dt>{{ "Обновления"|tr }}</dt><dd>{% if access.updates.is_empty() %}{{ "Без ограничения срока"|tr }}{% else %}{{ "до"|tr }} {{ access.updates }} {{ "МСК"|tr }}{% endif %}</dd></div>
+    <div><dt>{{ "Поддержка"|tr }}</dt><dd>{% if !access.support.is_empty() %}{{ "до"|tr }} {{ access.support }} {{ "МСК"|tr }}{% else if access.legacy %}{{ "По условиям заказа"|tr }}{% else %}{{ "Не включена"|tr }}{% endif %}</dd></div>
+  </dl>
+  {% if access.expired %}
+  <p>{{ "Срок обновлений истёк. Прежние версии можно скачать ниже."|tr }}</p>
+  {% if !access.changes.is_empty() %}
+  <details>
+    <summary>{{ "Что нового"|tr }} · {{ access.changes.len() }}</summary>
+    {% for c in access.changes %}
+    <article><h3>v{{ c.0 }} · {{ c.1 }}</h3>{% if !c.2.is_empty() %}<p>{{ c.2 }}</p>{% endif %}</article>
+    {% endfor %}
+  </details>
+  {% endif %}
+  {% if has_update_plan %}<a class="admin-link inline-flex min-h-11 items-center" href="#plans">{{ "Продлить обновления"|tr }} ↓</a>{% endif %}
+  {% endif %}
+</div>
+{% endif %}
+{% if !downloads.is_empty() %}
+<section id="downloads" class="module-files">
+  <h2>{{ "Скачать файлы"|tr }}</h2>
+  {% for group in downloads %}
+  <details {% if loop.first %}open{% endif %}>
+    <summary>v{{ group.version }}</summary>
+    {% for file in group.files %}
+    <a href="{{ file.href }}" download="{{ file.filename }}" rel="nofollow">
+      <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+      <span>{{ file.label|tr }}</span><small>{{ file.size }}</small>
+    </a>
+    {% endfor %}
+  </details>
+  {% endfor %}
+</section>
+{% else if is_free || access.owned %}
+<p class="text-sm text-(--muted)">{{ "Архив для скачивания пока недоступен."|tr }}</p>
+{% endif %}

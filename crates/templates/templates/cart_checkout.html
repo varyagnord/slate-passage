@@ -11,12 +11,12 @@
 <div class="grid min-w-0 gap-5">
 <section class="surface min-w-0"><h2 class="text-xl font-bold">Модули и лицензии</h2>
 {% for line in lines %}
-<article class="border-b border-(--border) py-5 last:border-0 last:pb-0" data-product="{{ line.product.slug }}" data-price="{{ line.product.price.0 }}">
+<article class="border-b border-(--border) py-5 last:border-0 last:pb-0" data-product="{{ line.product.slug }}" data-terms="{{ line.terms.update_months }}/{{ line.terms.support_months }}" data-price="{{ line.product.price.0 }}">
 <div class="flex flex-wrap items-center gap-3">
 <div class="flex min-w-0 grow items-center gap-3">
 {% if !line.cover.is_empty() %}<img width="56" height="56" class="size-14 rounded-xl object-cover" alt="" src="{{ line.cover }}">{% else %}<img width="48" height="48" alt="" src="/static/brand.svg">{% endif %}
 <div class="min-w-0"><h3 class="font-bold wrap-anywhere">{{ line.product.title }}</h3>
-<span class="text-sm text-(--muted)">{{ line.product.price }} за лицензию</span></div></div>
+<span class="text-sm text-(--muted)">{{ line.product.price }} за лицензию</span>{% let terms = line.terms %}{% include "purchase_terms.html" %}</div></div>
 <div class="flex grow items-center justify-between gap-2 sm:grow-0">
 <div class="flex items-center rounded-xl border border-(--border)">
 <button type="button" class="size-11 cursor-pointer text-xl disabled:opacity-30" data-less aria-label="Уменьшить количество · {{ line.product.title }}">−</button>

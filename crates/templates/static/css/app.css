@@ -2411,3 +2411,24 @@ form.htmx-request button[type="submit"] {
   .article-pick-summary { -webkit-line-clamp: 3; }
   .article-pick-foot { margin-top: 0; gap: .375rem .75rem; }
 }
+
+/* Purchase dates and version downloads share the width of the product rail. */
+.purchase-terms { display:grid; gap:.4rem; margin-block:.75rem; font-size:.875rem; line-height:1.45; }
+.purchase-terms > div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.125rem .625rem; }
+.purchase-terms dt { color:var(--muted); }
+.purchase-terms dd { font-weight:550; font-variant-numeric:tabular-nums; }
+.purchase-window { background:var(--surface-warm); border-radius:.8rem; padding:.875rem 1rem; }
+.purchase-window h2, .module-files h2 { font-size:1.125rem; font-weight:700; letter-spacing:-.02em; }
+.purchase-window p { font-size:.875rem; color:var(--ink-secondary); }
+.purchase-window article { border-top:1px solid var(--border); padding-block:.625rem; overflow-wrap:anywhere; }
+.purchase-window h3 { font-size:.875rem; font-weight:650; }
+:is(.module-files,.purchase-window,.purchase-extra) summary { padding-block:.7rem; min-block-size:2.75rem; cursor:pointer; font-weight:600; color:var(--accent); overflow-wrap:anywhere; }
+:is(.module-files,.purchase-window,.purchase-extra) summary::marker { font-size:.8em; }
+.purchase-extra[open] > * + * { margin-top:.75rem; }
+.module-files { scroll-margin-block-start:7rem; }
+.module-files details + details { border-top:1px solid var(--border); margin-top:.4rem; }
+.module-files a { display:grid; grid-template-columns:1.125rem minmax(0,1fr) auto; align-items:center; gap:.6rem; padding:.65rem .75rem; margin-bottom:.3rem; background:var(--surface-subtle); color:var(--accent); min-height:2.85rem; border-radius:.625rem; font-size:.94rem; font-weight:600; overflow-wrap:anywhere; }
+.module-files small { font-size:.78rem; color:var(--ink-secondary); font-weight:450; font-variant-numeric:tabular-nums; }
+.module-files a:is(:hover,:focus-visible) { background:var(--accent); color:#fff; }
+.module-files a:is(:hover,:focus-visible) small { color:inherit; }
+:is(.module-files,.purchase-window,.purchase-extra) :is(a,summary):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }

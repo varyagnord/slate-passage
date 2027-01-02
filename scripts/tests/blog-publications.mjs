@@ -1,7 +1,10 @@
 // Disposable schema only. No usable external credentials. Delay all queue jobs.
 import assert from 'node:assert/strict';
+import {createHash,randomBytes} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
 
-export async function checkBlog({ owner, site, sql, post, actor, output }) {
+export async function checkBlog({ owner, site, sql, post, actor, app, docker, output }) {
   owner.setDefaultTimeout(7500);
   const errors = [];
   owner.on('pageerror', e => errors.push(e.message));
@@ -130,6 +133,7 @@ export async function checkBlog({ owner, site, sql, post, actor, output }) {
   assert.equal(await owner.locator('[name=max_points]').inputValue(),'2');
   assert.equal(await owner.locator('[name=sample_minutes]').inputValue(),'30');
   await checkRelatedModules({owner,site,sql,output});
+  await checkPurchase({owner,site,sql,post,app,docker,output});
   assert.deepEqual(errors,[]);
   console.log('PASS articles, search, access, preview, ticket, delivery queue, revision and settings');
 }
@@ -142,6 +146,13 @@ async function checkRelatedModules({owner, site, sql, output}) {
       WHERE slug='tbank-acquiring';
     UPDATE modules SET cover_url='https://invalid.example/untrusted.avif',title=repeat('long',25) || '<i>demo</i>'
       WHERE slug='sapsan';
+    WITH n AS (
+      INSERT INTO site_news(author_id,slug,title,excerpt,content_md,content_html,published_at,publish_tg,publish_max,publish_dzen_rss)
+      SELECT author_id,'release-fixture','Обновление платёжного модуля','Совместимость с новыми сборками OpenCart',
+        'Проверили настройки приёма платежей','<p>Проверили настройки приёма платежей</p>',now(),false,false,false
+        FROM blog_posts WHERE slug='opencart-cache-checklist' RETURNING id)
+    INSERT INTO press_events(module_id,kind,version,handled,news_id)
+        SELECT m.id,'module_release','test-2',true,n.id FROM modules m CROSS JOIN n WHERE m.slug='tbank-acquiring';
     INSERT INTO blog_post_modules(post_id,module_id,sort_order)
     SELECT p.id,m.id,x.ord FROM blog_posts p
     CROSS JOIN unnest(ARRAY['strizh','tbank-acquiring','sapsan','easychat-opencart','shelf-manager','lastochka-notify-free'])
@@ -181,6 +192,14 @@ async function checkRelatedModules({owner, site, sql, output}) {
     assert.ok(await links.nth(1).evaluate(a=>document.activeElement===a && getComputedStyle(a).outlineStyle!=='none'));
     await reader.keyboard.press('Enter');
     await reader.waitForURL(site+'/module/tbank-acquiring');
+    assert.equal((await reader.goto(site+'/news/release-fixture')).status(),200);
+    assert.deepEqual(await links.evaluateAll(xs=>xs.map(a=>a.pathname)),['/module/tbank-acquiring']);
+    assert.match(await list.locator('img').getAttribute('src'),/tbank-cover/);
+    for(const width of [1440,390,320]) {
+      await reader.setViewportSize({width,height:900});
+      assert.ok(await list.evaluate(e=>e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right<=innerWidth));
+      if(output!=='1') await list.screenshot({path:output+'/news-modules-'+width+'.png'});
+    }
     sql("UPDATE modules SET short_summary='Уведомления о заказах в Telegram и VK без лишнего шума' WHERE slug='easychat-opencart'");
     await reader.goto(site+'/blog/opencart-order-notifications');
     assert.equal(await reader.locator('#blog-related-modules').innerText(),'Рекомендуемые модули');
@@ -216,4 +235,176 @@ async function checkRelatedModules({owner, site, sql, output}) {
     }
     console.log('PASS related modules, covers, no JS, mobile, keyboard, fallback, filtering and 14 locales');
   } finally { await reader.close(); }
+}
+
+// These records, archives and watermark keys only exist in the disposable fixture.
+async function checkPurchase({owner,site,sql,post,app,docker,output}) {
+  const zip=execFileSync('python3',['-c',`
+import io,sys,zipfile
+installer=io.BytesIO()
+with zipfile.ZipFile(installer,'w',zipfile.ZIP_DEFLATED) as z:
+ for i in range(6): z.writestr('upload/catalog/file%d.php'%i,'<?php // fixture')
+with zipfile.ZipFile(sys.stdout.buffer,'w',zipfile.ZIP_DEFLATED) as z:
+ for v in ['OC23','OC3','OC4']: z.writestr(f'packages/{v}/sample.ocmod.zip',installer.getvalue())
+`]);
+  const sha=b=>createHash('sha256').update(b).digest('hex');
+  const user=randomBytes(32);
+  const mid=sql("UPDATE modules SET is_free=false,price_kopecks=100000,watermark_enabled=true,seller_id=(SELECT id FROM users WHERE username='alfa_it') WHERE slug='tbank-acquiring' RETURNING id");
+  const path='/admin/modules/'+mid+'/access';
+  const tariff={code:'newbuilds',title:'Новые версии',billing_model:'updates_support',
+    interval_unit:'quarterly',price_rub:'350',support_rub:'0',enabled:'1'};
+  const plans='/admin/modules/'+mid+'/subscriptions';
+  assert.equal((await post(owner,plans,{...tariff,support_rub:'350'})).status(),400);
+  assert.equal((await post(owner,plans,tariff)).status(),303);
+  const plan=sql(`SELECT id FROM module_subscription_plans WHERE module_id='${mid}' AND code='newbuilds'`);
+  const save=(n,m)=>post(owner,path,{update_months:String(n),support_months:String(m)});
+  assert.equal((await save(121,3)).status(),400);
+  assert.equal((await save(3,6)).status(),303);
+  const settings=await owner.goto(site+'/admin/modules/'+mid+'/integrations?saved=terms#access');
+  assert.equal(settings.status(),200);
+  assert.equal(await owner.locator('[name=update_months]').inputValue(),'3');
+  if(output!=='1') await owner.locator('#access + section').screenshot({path:output+'/seller-terms.png'});
+  sql(`INSERT INTO users(username,display_name,ref_code) VALUES('buyer_fixture','Покупатель','access-fixture');
+    INSERT INTO customer_sessions SELECT decode('${sha(user)}','hex'),id,now()+interval '1 hour',now()+interval '1 hour'
+      FROM users WHERE username='buyer_fixture';`);
+  const buyer=sql("SELECT id FROM users WHERE username='buyer_fixture'");
+  const order=sql(`INSERT INTO orders(buyer_id,provider,status,total_kopecks,paid_at)
+    VALUES('${buyer}','cloudpayments','paid',100000,now()) RETURNING id`);
+  sql(`INSERT INTO cloudpayments_orders(order_id,is_test,email) VALUES('${order}',false,'access@example.invalid');
+    INSERT INTO order_items(order_id,module_id,seller_id,unit_price_kopecks,line_total_kopecks,platform_fee_kopecks,seller_net_kopecks)
+    SELECT '${order}',id,seller_id,100000,100000,15000,85000 FROM modules WHERE id='${mid}';`);
+  const ledger=`purchase_access('${mid}','${buyer}')`;
+  assert.equal((await save(0,0)).status(),303);
+  assert.equal(sql(`SELECT included_updates,included_support,updates_until>now() FROM ${ledger}`),'3|6|t');
+  const ids=[];
+  for(const n of [1,2]){
+    const file='fixture-'+n+'.zip';
+    docker(['exec','-i',app,'sh','-c','cat >/app/releases/'+file],zip);
+    ids.push(sql(`INSERT INTO module_releases(module_id,version,storage_key,file_size_bytes,sha256_hex,changelog_md)
+      VALUES('${mid}','99.0.${n}','${file}',${zip.length},'${sha(zip)}','**Вход в один клик**') RETURNING id`));
+  }
+  // Move ONLY the test clock in the isolated database to check expiry and the cutoff.
+  sql(`BEGIN; ALTER TABLE module_releases DISABLE TRIGGER date_approved_release;
+    UPDATE module_releases SET available_since=now()-interval '2 months' WHERE id='${ids[0]}';
+    ALTER TABLE module_releases ENABLE TRIGGER date_approved_release;
+    UPDATE orders SET paid_at=now()-interval '4 months' WHERE id='${order}'; COMMIT;`);
+  const key=randomBytes(16).toString('hex').toUpperCase();
+  sql(`INSERT INTO license_grants(order_item_id,order_id,module_id,seller_id,buyer_id,license_key_hash,license_key_cipher,license_key_masked)
+       SELECT id,order_id,module_id,seller_id,'${buyer}','${sha(key)}',decode('01','hex'),'fixture' FROM order_items WHERE order_id='${order}';
+       UPDATE modules SET current_version='99.0.2' WHERE id='${mid}';
+       UPDATE subscription_policy SET mode='autopay' WHERE id=1;`);
+  const page=await owner.context().browser().newPage({javaScriptEnabled:false,locale:'ru-RU'});
+  try {
+    page.setDefaultTimeout(7500);
+    await page.route('**/*', r=>new URL(r.request().url()).origin===site ? r.continue() : r.abort());
+    const address=site+'/module/tbank-acquiring';
+    const url=(i,code='OC3')=>address+'/download/'+ids[i]+'?package='+code;
+    assert.equal((await page.request.get(url(0))).status(),404);
+    await page.context().addCookies([{url:site,name:'miropencart-customer',value:user.toString('base64url')}]);
+    const api=async()=>{
+      const check=await page.request.post(site+'/api/v1/license/check-update',{data:{
+        module_slug:'tbank-acquiring', current_version:'99.0.1', license_key:key}});
+      assert.equal(check.status(),200);
+      const data=await check.json();
+      assert.equal(data.update_available,true);
+      assert.match(data.changelog_summary,/Вход/);
+      return data.updates_entitled;
+    };
+    assert.equal(await api(),false);
+    const renewalPage=site+'/subscriptions/checkout/'+plan;
+    const html=await page.request.get(renewalPage);
+    assert.equal(html.status(),200);
+    assert.doesNotMatch(await html.text(),/name="license_id"/);
+    const item=sql(`SELECT id FROM order_items WHERE order_id='${order}'`);
+    const ticket={subject:'Установка',message:'Как установить модуль?',category:'install',order_id:order+'/'+item};
+    assert.equal((await post(page,'/account/tickets',{...ticket,order_id:order+'/'+mid})).status(),400);
+    assert.equal((await post(page,'/account/tickets',{...ticket,store_id:mid})).status(),404);
+    for(let i=0;i<2;++i){
+      const created=await post(page,'/account/tickets',ticket);
+      assert.equal(created.status(),303);
+      const thread=await page.request.get(site+created.headers().location);
+      assert.equal(thread.status(),200);
+      assert.match(await thread.text(),/Поддержка до/);
+    }
+    const resp=await page.goto(address);
+    assert.equal(await page.locator('a[href="#plans"]').count(),1);
+    assert.equal(resp.status(),200);
+    assert.match(resp.headers()['cache-control'],/no-store/);
+    const files=page.locator('#downloads');
+    assert.equal(await files.locator('[href*="?package="]').count(),3);
+    assert.match(await page.locator('.purchase-window').textContent(),/Вход в один клик/);
+    assert.equal((await page.request.head(url(1))).status(),404);
+    assert.equal((await page.request.get(url(0,'xxx'))).status(),404);
+    for(const width of [1440,390,320]) {
+      await page.setViewportSize({width,height:1100});
+      await page.locator('.purchase-window details').evaluate(e=>e.open=true);
+      await page.evaluate(()=>document.fonts.ready);
+      assert.ok(await files.evaluate(e=>e.scrollWidth<=e.clientWidth+1&&e.getBoundingClientRect().right<=innerWidth));
+      if(output!=='1') await page.locator('aside .ym-hide-content').first().screenshot({path:output+'/buyer-access-'+width+'.png'});
+    }
+    const langs='en de es fr uk kk be uz az hy ka ro sr'.split(' ');
+    sql(`INSERT INTO public_locale_texts(on_docs,path,lang,revision,title,summary,body_html)
+      SELECT false,path,code,md5(content::text),'Payment '||code,'Integration','<p>Text</p>'
+      FROM public_locale_page_sources CROSS JOIN unnest(string_to_array('${langs.join(' ')}',' ')) AS t(code)
+      WHERE NOT on_docs AND path IN ('/module/tbank-acquiring','/news/release-fixture');`);
+    const labels=JSON.parse(readFileSync('crates/templates/locales/ui.json','utf8'));
+    for(const lang of langs){
+      const path=site+'/'+lang;
+      if(lang==='es'||lang==='en'){
+        const news=await page.request.get(path+'/news/release-fixture');
+        if(await page.request.get(site+'/news/release-fixture').then(r=>r.status()===200)) {
+          assert.equal(news.status(),200);
+          assert.match(await news.text(),new RegExp('href="/'+lang+'/module/tbank-acquiring"'));
+        }
+      }
+      const translated=await page.request.get(path+'/module/tbank-acquiring');
+      assert.equal(translated.status(),200,lang);
+      const panel=(await translated.text()).split('class="purchase-window"')[1]?.split('class="purchase-extra"')[0];
+      assert.ok(panel?.includes('?package=OC4') && !panel.includes('Вход в один клик'),lang);
+      for(const key of ['Ваша покупка','Полный комплект','Обновления']) assert.ok(panel.includes(labels[lang][key]),lang+' '+key);
+      if(lang==='en'||lang==='es') {
+        await page.goto(path+'/module/tbank-acquiring');
+        assert.equal(await files.locator('a').count(),4);
+        assert.ok(await files.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        if(output!=='1') await files.screenshot({path:output+'/access-'+lang+'.png'});
+      }
+    }
+    const head=await page.request.head(url(0));
+    assert.equal(head.status(),200);
+    assert.equal(sql(`SELECT downloads_count FROM order_items WHERE order_id='${order}'`),'0');
+    const res=await page.request.get(url(0));
+    assert.equal(res.status(),200);
+    const marked=await res.body();
+    assert.equal(Number(head.headers()['content-length']),marked.length);
+    assert.match(res.headers()['content-disposition'],/sample.ocmod.zip/);
+    assert.equal(sql(`SELECT channels_mask,package_code FROM archive_watermark_issues WHERE order_id='${order}' AND watermarked_sha256='${sha(marked)}'`),'15|OC3');
+    execFileSync('python3',['-c',`import io,zipfile,sys
+z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
+assert z.testzip() is None
+for i in range(6): assert z.read(f'upload/catalog/file{i}.php')==b'<?php // fixture'`],{input:marked});
+    const addInvoice=(support)=>sql(`WITH p AS (
+       INSERT INTO module_subscription_plans(module_id,seller_id,code,title,billing_model,interval_unit,price_kopecks,support_kopecks,support_schedule,service_code,service_scope)
+       SELECT id,seller_id,${support?"'advice:1','Консультация','support','monthly',10000,10000,'monthly','advice','Поддержка при установке'":"'up','Обновления','updates_support','monthly',10000,0,NULL,NULL,NULL"}
+       FROM modules WHERE id='${mid}' RETURNING *)
+       ,s AS (INSERT INTO module_subscriptions(plan_id,module_id,seller_id,buyer_id,initial_order_id,price_kopecks,current_period_end)
+       SELECT id,module_id,seller_id,'${buyer}','${order}',10000,now()+interval '1 month' FROM p RETURNING id)
+       INSERT INTO subscription_invoices(subscription_id,cycle_number,amount_kopecks,status,paid_at,period_start,period_end)
+       SELECT id,1,10000,'paid',now(),now(),now()+interval '1 month' FROM s RETURNING id`);
+    addInvoice(true);
+    assert.equal((await page.request.get(url(1))).status(),404);
+    assert.equal(await api(),false);
+    const renewal=addInvoice(false);
+    assert.equal(await api(),true);
+    assert.equal((await page.request.get(url(1))).status(),200);
+    // Earned versions stay with the buyer after expiration of a paid interval.
+    sql(`UPDATE subscription_invoices SET period_start=now()-interval '2 months',period_end=now()-interval '1 month' WHERE id='${renewal}'`);
+    assert.equal(await api(),false);
+    sql(`UPDATE subscription_invoices SET period_start=now(),period_end=now()+interval '1 month',is_test=true WHERE id='${renewal}'`);
+    assert.equal(await api(),false);
+    sql(`UPDATE subscription_invoices SET is_test=false,status='refunded' WHERE id='${renewal}'`);
+    assert.equal((await page.request.get(url(1))).status(),404);
+    sql(`UPDATE orders SET status='refunded' WHERE id='${order}'`);
+    assert.equal((await page.request.get(url(0))).status(),404);
+    console.log('PASS terms, expiration, scopes, 4 marks, HEAD, contents, refund, UI');
+  } finally {await page.close();}
 }

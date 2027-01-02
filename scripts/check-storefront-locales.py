@@ -10,7 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "crates/templates/templates"
 PUBLIC = """base social_metadata navigation breadcrumbs header footer home module_search growth_author module_cards
-    module_detail module_gallery image_gallery gallery_video_thumb catalog catalog_results catalog_section archive
+    module_detail module_access purchase_terms article_picks module_gallery image_gallery gallery_video_thumb catalog catalog_results catalog_section archive
     docs_index docs_portal watch_review authors author_invite contact_admin news blog blog_article
     forum forum_topic forum_new forum_feed forum_vote_btn forum_discussion forum_message_field exchange exchange_new exchange_strings exchange_task exchange_task_bids_block exchange_ai_brief_panel recovery chat_widget chat_feed""".split()
 PUBLIC_JS = "community-chat image-gallery module-search navigation video-review".split()

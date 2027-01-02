@@ -8,7 +8,7 @@ use miropencart_templates::{AdminNewsTemplate, NewsItem, NewsTemplate};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::auth::AdminSession;
+use super::{auth::AdminSession, blog};
 use crate::{
     error::{AppError, HtmlTemplate},
     i18n::ActiveLang,
@@ -23,6 +23,7 @@ pub async fn index(
         items: published(&state, &lang).await?,
         lang,
         article: false,
+        related_modules: vec![], recommended: false,
         news_article_json: String::new(),
     }))
 }
@@ -112,7 +113,8 @@ pub async fn detail(
     Path(slug): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
     let key = format!(
-        "news:detail:{}:{}:{lang}:{slug}",
+        "news:detail:{}:{}:{}:{lang}:{slug}",
+        state.cache.catalog_epoch(),
         state.cache.content_epoch(),
         state.cache.locale_epoch()
     );
@@ -122,11 +124,11 @@ pub async fn detail(
     let lang_q = lang.clone();
     let cached = state
         .cache
-        .get_or_load::<Option<(NewsRow, String)>, _, _>(
+        .get_or_load::<Option<(NewsRow, String, Vec<miropencart_templates::BlogModule>, bool)>, _, _>(
             key,
             |opt| {
-                opt.as_ref().map_or(64, |(r, json)| {
-                    (r.content_html.len() + json.len() + 256).min(u32::MAX as usize) as u32
+                opt.as_ref().map_or(64, |(r, json, modules, _)| {
+                    (r.content_html.len() + json.len() + blog::module_bytes(modules) + 256).min(u32::MAX as usize) as u32
                 })
             },
             move || async move {
@@ -181,12 +183,17 @@ pub async fn detail(
                 })
                 .to_string()
                 .replace('<', "\\u003c");
-                Ok(Some((item, news_article_json)))
+                let id = Uuid::parse_str(&item.id).map_err(anyhow::Error::from)?;
+                let (modules, recommended) = blog::picks(
+                    &db, blog::ArticleSource::News(id), &lang_q, &item.slug,
+                    &item.title, &item.excerpt, &item.content_html,
+                ).await?;
+                Ok(Some((item, news_article_json, modules, recommended)))
             },
         )
         .await?;
 
-    let Some((row, news_article_json)) = (*cached).clone() else {
+    let Some((row, news_article_json, related_modules, recommended)) = (*cached).clone() else {
         return crate::recovery::historical(&state, false, &format!("/news/{slug}"), &lang).await;
     };
 
@@ -212,6 +219,7 @@ pub async fn detail(
             tags_csv: row.tags_csv,
         }],
         article: true,
+        related_modules, recommended,
         news_article_json,
     }).into_response())
 }

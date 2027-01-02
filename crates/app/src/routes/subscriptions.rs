@@ -40,6 +40,46 @@ fn default_grace() -> i16 {
     5
 }
 
+#[derive(Deserialize)]
+pub(super) struct AccessTerms {
+    update_months: i16,
+    support_months: i16,
+}
+
+pub(super) async fn save_access(
+    State(state): State<AppState>,
+    Path(module_id): Path<Uuid>,
+    headers: HeaderMap,
+    admin: Option<Extension<AdminSession>>,
+    Form(form): Form<AccessTerms>,
+) -> Result<Response, AppError> {
+    require_same_origin(&state, &headers)?;
+    let (owner, prefix) = seller_products::actor(&state, &headers, admin).await?;
+    if !(0..=120).contains(&form.update_months) || !(0..=120).contains(&form.support_months) {
+        return Err(AppError::BadRequest(
+            "Укажите срок от 0 до 120 месяцев.".into(),
+        ));
+    }
+    let changed = sqlx::query(
+        "UPDATE modules SET update_months=nullif($3,0::smallint),
+        support_months=$4,updated_at=now() WHERE id=$1 AND seller_id=$2 AND NOT is_free",
+    )
+    .bind(module_id)
+    .bind(owner)
+    .bind(form.update_months)
+    .bind(form.support_months)
+    .execute(&state.db)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(AppError::NotFound);
+    }
+    state.cache.bump_catalog();
+    Ok(Redirect::to(&format!(
+        "{prefix}/{module_id}/integrations?saved=terms#access"
+    ))
+    .into_response())
+}
+
 /// Seller creates or updates a subscription plan for their module.
 pub async fn seller_upsert_plan(
     State(state): State<AppState>,
@@ -81,11 +121,11 @@ pub async fn seller_upsert_plan(
         || form.title.chars().count() > 100
         || form.title.chars().any(char::is_control)
         || !(0..=form.price_rub).contains(&form.support_rub)
-        || (form.billing_model == "active_license" && form.support_rub == form.price_rub)
+        || form.support_rub == form.price_rub
         || form.trial_days != 0
         || !(1..=30).contains(&form.grace_days)
     {
-        return Err(AppError::BadRequest("Проверьте код, название, сроки и долю поддержки. Для срочной лицензии часть цены должна относиться к праву использования.".into()));
+        return Err(AppError::BadRequest("Проверьте код, название, сроки и долю поддержки. Для продажи только поддержки выберите отдельную услугу.".into()));
     }
     let schedule = match (
         form.support_rub,
@@ -520,28 +560,46 @@ pub async fn checkout_page(
     };
     let row: Option<(
         Uuid, String, String, String, String, String, String, i64, i64,
-        Option<String>, String, String, i16, i16, bool,
+        Option<String>, String, String, i16, i16, String,
     )> = sqlx::query_as(
         "SELECT p.id, m.slug, m.title, coalesce(nullif(u.display_name, ''), 'Автор'),
                 p.title, p.billing_model, p.interval_unit, p.price_kopecks,
                 coalesce(p.support_kopecks, 0), p.support_schedule,
-                coalesce(p.service_scope, ''), p.description, p.trial_days, p.grace_days, p.enabled
+                coalesce(p.service_scope, ''), p.description, p.trial_days, p.grace_days, extract(epoch from p.updated_at)::text
          FROM module_subscription_plans p
          JOIN modules m ON m.id = p.module_id
          JOIN users u ON u.id = p.seller_id
-         WHERE p.id = $1 AND p.enabled = TRUE AND m.status = 'published'",
+         WHERE p.id = $1 AND p.enabled = TRUE AND m.status = 'published' AND p.seller_id=m.seller_id",
     )
     .bind(plan_id)
     .fetch_optional(&state.db)
     .await?;
     let Some((
-        pid, slug, module_title, author_name, plan_title, model, unit,
-        price_k, support_k, support_sched, scope, desc, trial_days, grace_days, _,
-    )) = row else {
+        pid,
+        slug,
+        module_title,
+        author_name,
+        plan_title,
+        model,
+        unit,
+        price_k,
+        support_k,
+        support_sched,
+        scope,
+        desc,
+        trial_days,
+        grace_days,
+        tariff_revision,
+    )) = row
+    else {
         return Err(AppError::NotFound);
     };
 
     use crate::services::subscription_billing as sb;
+    let update_offer = model!="updates_support" || (price_k>support_k && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM module_subscription_plans p
+         JOIN LATERAL purchase_access(p.module_id,$2) a ON true WHERE p.id=$1 AND a.updates_until<=now())")
+        .bind(pid).bind(buyer.id).fetch_one(&state.db).await?);
     let rights_k = (price_k - support_k).max(0);
     let sched_label = match (support_k, support_sched.as_deref()) {
         (0, _) => "Без предоплаты поддержки",
@@ -557,16 +615,24 @@ pub async fn checkout_page(
         match query.error.as_str() {
             "email" => "Укажите корректный email для получения электронного чека 54-ФЗ.".to_owned(),
             "consent" => "Подтвердите согласие с офертой и условиями подписки.".to_owned(),
-            "unavailable" => "Оформление подписок временно недоступно: эквайринг ещё не подключён.".to_owned(),
-            "disabled" => "Оформление новых подписок временно приостановлено администрацией площадки.".to_owned(),
-            "seller_limit" => "Оформление временно приостановлено проверкой продавца. Попробуйте позже.".to_owned(),
+            "unavailable" => {
+                "Оформление подписок временно недоступно: эквайринг ещё не подключён.".to_owned()
+            }
+            "disabled" => {
+                "Оформление новых подписок временно приостановлено администрацией площадки."
+                    .to_owned()
+            }
+            "seller_limit" => {
+                "Оформление временно приостановлено проверкой продавца. Попробуйте позже."
+                    .to_owned()
+            }
             _ => String::new(),
         }
     };
 
     Ok(super::visitor::no_store(crate::error::HtmlTemplate(
         miropencart_templates::SubscriptionCheckoutTemplate {
-            lang,
+            lang,update_offer,tariff_revision,
             licenses:sqlx::query_as::<_,(Uuid,String)>("SELECT g.id,coalesce(nullif(g.main_domain,''),'Без домена')||' · '||g.license_key_masked FROM license_grants g JOIN module_subscription_plans p ON p.module_id=g.module_id WHERE p.id=$1 AND g.buyer_id=$2 AND g.status='active' AND g.subscription_id IS NULL AND NOT EXISTS(SELECT FROM module_subscriptions s WHERE s.license_id=g.id AND s.status NOT IN ('expired','canceled')) ORDER BY g.main_domain,g.id").bind(pid).bind(buyer.id).fetch_all(&state.db).await?.into_iter().map(|(id,label)|(id.to_string(),label)).collect(),
             plan_id: pid.to_string(),
             module_slug: slug,
@@ -574,7 +640,7 @@ pub async fn checkout_page(
             author_name,
             plan_title,
             billing_model: model.clone(),
-            model_label: sb::model_label_ru(&model),
+            model_label: if model=="updates_support" && support_k==0 {"Только обновления"} else {sb::model_label_ru(&model)},
             interval_label: sb::interval_label_ru(&unit),
             interval_short: sb::interval_short_ru(&unit),
             price: miropencart_templates::Kopecks(price_k),
@@ -586,7 +652,7 @@ pub async fn checkout_page(
             trial_days,
             grace_days,
             buyer_email: buyer.email.unwrap_or_default(),
-            acquiring_ready: storefront_ok,
+            acquiring_ready: storefront_ok && update_offer,
             autopay_ready: policy.autopay_allowed(),
             is_test: state.config.cloudpayments_mode == "test",
             error: err_msg,
@@ -597,7 +663,8 @@ pub async fn checkout_page(
 
 #[derive(Deserialize)]
 pub struct CheckoutSubmitForm {
-    pub license_id:Option<Uuid>,
+    pub tariff_revision: String,
+    pub license_id: Option<Uuid>,
     pub email: String,
     pub accept_terms: Option<String>,
     pub enable_auto_renew: Option<String>,
@@ -615,63 +682,120 @@ pub async fn checkout_submit(
         return Ok(Redirect::to("/auth/login").into_response());
     };
     let email = form.email.trim().to_ascii_lowercase();
-    if email.len() < 5 || email.len() > 254 || !email.contains('@') || email.chars().any(char::is_control) {
-        return Ok(Redirect::to(&format!("/subscriptions/checkout/{plan_id}?error=email")).into_response());
+    if email.len() < 5
+        || email.len() > 254
+        || !email.contains('@')
+        || email.chars().any(char::is_control)
+    {
+        return Ok(
+            Redirect::to(&format!("/subscriptions/checkout/{plan_id}?error=email")).into_response(),
+        );
     }
     if form.accept_terms.as_deref() != Some("1") {
-        return Ok(Redirect::to(&format!("/subscriptions/checkout/{plan_id}?error=consent")).into_response());
+        return Ok(
+            Redirect::to(&format!("/subscriptions/checkout/{plan_id}?error=consent"))
+                .into_response(),
+        );
     }
 
     use crate::services::subscription_billing as sb;
     let policy = sb::load_policy(&state.db).await;
     if !policy.storefront_enabled() {
-        return Ok(Redirect::to(&format!("/subscriptions/checkout/{plan_id}?error=disabled")).into_response());
+        return Ok(
+            Redirect::to(&format!("/subscriptions/checkout/{plan_id}?error=disabled"))
+                .into_response(),
+        );
     }
     if !sb::acquiring_ready(&state) {
-        return Ok(Redirect::to(&format!("/subscriptions/checkout/{plan_id}?error=unavailable")).into_response());
+        return Ok(Redirect::to(&format!(
+            "/subscriptions/checkout/{plan_id}?error=unavailable"
+        ))
+        .into_response());
     }
     let auto_renew_req = form.enable_auto_renew.as_deref() == Some("1") && policy.autopay_allowed();
     let is_test = state.config.cloudpayments_mode == "test";
 
     let mut tx = state.db.begin().await?;
-    let fiscal_source=super::mspos::mode(&mut tx,&state).await?;
+    let fiscal_source = super::mspos::mode(&mut tx, &state).await?;
     let plan: Option<(Uuid, Uuid, String, String, String, String, i64, i64, Option<String>)> =
         sqlx::query_as(
             "SELECT p.module_id, p.seller_id, m.title, p.title, p.billing_model,
                     p.interval_unit, p.price_kopecks, coalesce(p.support_kopecks, 0), p.support_schedule
              FROM module_subscription_plans p
              JOIN modules m ON m.id = p.module_id
-             WHERE p.id = $1 AND p.enabled = TRUE AND m.status = 'published'",
+             WHERE p.id = $1 AND p.enabled = TRUE AND m.status = 'published' AND p.seller_id=m.seller_id FOR SHARE OF p,m",
         )
         .bind(plan_id)
         .fetch_optional(&mut *tx)
         .await?;
-    let Some((module_id, seller_id, module_title, plan_title, model, unit, price_k, support_k, support_sched)) = plan else {
+    let Some((
+        module_id,
+        seller_id,
+        module_title,
+        plan_title,
+        model,
+        unit,
+        price_k,
+        support_k,
+        support_sched,
+    )) = plan
+    else {
         return Err(AppError::NotFound);
     };
     if support_k > 0 && support_sched.is_none() {
-        return Err(AppError::BadRequest("Тариф ещё не готов: не задан график оказания поддержки.".into()));
+        return Err(AppError::BadRequest(
+            "Тариф ещё не готов: не задан график оказания поддержки.".into(),
+        ));
     }
 
-    // Determine fiscal source consistent with platform settings (no blind override).
-
-
-    // Link existing active license for active_license / updates_support models (NEVER for standalone support!).
-    let license_id = if model=="support" {None} else {
-        let id=form.license_id.ok_or_else(||AppError::BadRequest("Выберите лицензию магазина".into()))?;
+    // Renewal rights belong to the purchase, including for externally licensed modules.
+    // Lock the purchase first, then re-read the ledger with a new READ COMMITTED snapshot.
+    let initial_order = if model == "updates_support" {
+        let item = sqlx::query_scalar::<_, Uuid>(
+            "SELECT i.id FROM purchase_access($1,$2) a
+            JOIN order_items i ON i.id=a.item FOR UPDATE OF i",
+        )
+        .bind(module_id)
+        .bind(buyer.id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::Forbidden)?;
+        let order=sqlx::query_scalar::<_,Uuid>("SELECT a.order_id FROM purchase_access($1,$2) a
+            WHERE a.item=$3 AND a.updates_until<=now() AND NOT EXISTS (
+              SELECT FROM module_subscriptions s JOIN module_subscription_plans t ON t.id=s.plan_id
+              JOIN subscription_invoices v ON v.subscription_id=s.id
+              WHERE s.module_id=$1 AND s.buyer_id=$2 AND t.billing_model='updates_support'
+                AND v.is_test=$4 AND v.voided_at IS NULL AND ((v.status='pending' AND (v.expires_at IS NULL OR v.expires_at>now()))
+                  OR (v.status='paid' AND v.period_end>now())))")
+            .bind(module_id).bind(buyer.id).bind(item).bind(is_test).fetch_optional(&mut *tx).await?;
+        if order.is_none() || price_k <= support_k {
+            return Err(AppError::BadRequest("Проверьте доступ к обновлениям и счета в личном кабинете. Повторный платёж не создан.".into()));
+        }
+        order
+    } else {
+        None
+    };
+    let license_id = if model != "active_license" {
+        None
+    } else {
+        let id = form
+            .license_id
+            .ok_or_else(|| AppError::BadRequest("Выберите лицензию магазина".into()))?;
         let valid=sqlx::query_scalar::<_,Uuid>("SELECT id FROM license_grants WHERE id=$1 AND buyer_id=$2 AND module_id=$3 AND status='active' AND subscription_id IS NULL AND NOT EXISTS(SELECT FROM module_subscriptions s WHERE s.license_id=license_grants.id AND s.status NOT IN ('expired','canceled')) FOR UPDATE").bind(id).bind(buyer.id).bind(module_id).fetch_optional(&mut *tx).await?;
-        if valid.is_none(){return Err(AppError::Forbidden)}
+        if valid.is_none() {
+            return Err(AppError::Forbidden);
+        }
         valid
     };
-    if sqlx::query_scalar::<_,bool>("SELECT trial_days>0 FROM module_subscription_plans WHERE id=$1").bind(plan_id).fetch_one(&mut *tx).await? {
-        return Err(AppError::BadRequest("Тариф с пробным периодом временно недоступен. Деньги не списаны.".into()))
+    if sqlx::query_scalar::<_,bool>("SELECT trial_days>0 FROM module_subscription_plans WHERE id=$1 AND extract(epoch from updated_at)::text=$2").bind(plan_id).bind(&form.tariff_revision).fetch_optional(&mut *tx).await?.unwrap_or(true) {
+        return Err(AppError::BadRequest("Тариф изменился или недоступен. Обновите страницу. Деньги не списаны.".into()))
     }
     let months = sb::interval_months(&unit);
     let sub_id: Uuid = sqlx::query_scalar(
         "INSERT INTO module_subscriptions
-           (plan_id, module_id, seller_id, buyer_id, license_id, status, auto_renew,
+           (plan_id, module_id, seller_id, buyer_id, license_id, initial_order_id, status, auto_renew,
             payment_provider, price_kopecks, current_period_start, current_period_end)
-         VALUES ($1, $2, $3, $4, $5, 'pending_payment', FALSE, 'cloudpayments',
+         VALUES ($1, $2, $3, $4, $5, $8, 'pending_payment', FALSE, 'cloudpayments',
                  $6, now(), now() + make_interval(months => $7))
          RETURNING id",
     )
@@ -682,10 +806,15 @@ pub async fn checkout_submit(
     .bind(license_id)
     .bind(price_k)
     .bind(months)
+    .bind(initial_order)
     .fetch_one(&mut *tx)
     .await?;
 
-    let label_title = if model == "support" { &plan_title } else { &module_title };
+    let label_title = if model == "support" {
+        &plan_title
+    } else {
+        &module_title
+    };
     let receipt_lines: serde_json::Value = sqlx::query_scalar(
         "SELECT subscription_lines($1, $2, $3, $4, now(), now() + make_interval(months => $5))",
     )
@@ -738,7 +867,10 @@ pub async fn checkout_submit(
     let Some(invoice_id) = invoice_opt else {
         // Trigger `reserve_subscription_capacity` returned NULL (commerce_allowed failed).
         tx.rollback().await?;
-        return Ok(Redirect::to(&format!("/subscriptions/checkout/{plan_id}?error=seller_limit")).into_response());
+        return Ok(Redirect::to(&format!(
+            "/subscriptions/checkout/{plan_id}?error=seller_limit"
+        ))
+        .into_response());
     };
     tx.commit().await?;
 
@@ -767,9 +899,11 @@ pub async fn checkout_submit(
         return Ok(Redirect::to(&pay_url).into_response());
     }
 
-    Ok(Redirect::to(&format!("/subscriptions/invoices/{invoice_id}?payment=unavailable")).into_response())
+    Ok(Redirect::to(&format!(
+        "/subscriptions/invoices/{invoice_id}?payment=unavailable"
+    ))
+    .into_response())
 }
-
 
 /// Minimal RFC3986 percent-encoding for login redirect target.
 fn urlencoding_encode(input: &str) -> String {
@@ -813,6 +947,13 @@ pub async fn buyer_manual_renew(
          JOIN module_subscription_plans p ON p.id = s.plan_id
          JOIN modules m ON m.id = s.module_id
          WHERE s.id = $1 AND s.buyer_id = $2 AND p.enabled AND p.seller_id=s.seller_id AND p.module_id=s.module_id AND s.status<>'pending_payment'
+           AND m.seller_id=s.seller_id AND (p.billing_model<>'updates_support' OR EXISTS (
+             SELECT FROM purchase_access(s.module_id,s.buyer_id) a WHERE a.order_id=s.initial_order_id
+             AND NOT EXISTS (SELECT FROM module_subscriptions other JOIN module_subscription_plans t ON t.id=other.plan_id
+               JOIN subscription_invoices v ON v.subscription_id=other.id
+               WHERE other.id<>s.id AND other.module_id=s.module_id AND other.buyer_id=s.buyer_id AND t.billing_model='updates_support'
+               AND v.voided_at IS NULL AND NOT v.is_test AND ((v.status='paid' AND v.period_end>now())
+                 OR (v.status='pending' AND (v.expires_at IS NULL OR v.expires_at>now()))))))
          FOR UPDATE OF s",
     )
     .bind(sub_id)
@@ -1047,7 +1188,9 @@ pub async fn invoice_pay(
              JOIN module_subscriptions s ON s.id = i.subscription_id
              JOIN module_subscription_plans p ON p.id = s.plan_id
              JOIN modules m ON m.id = s.module_id
-             WHERE i.id = $1 AND s.buyer_id = $2",
+             WHERE i.id = $1 AND s.buyer_id = $2
+               AND (p.billing_model<>'updates_support' OR EXISTS (
+                 SELECT FROM purchase_access(s.module_id,s.buyer_id) a WHERE a.order_id=s.initial_order_id))",
         )
         .bind(invoice_id)
         .bind(buyer.id)

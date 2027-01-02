@@ -12,7 +12,7 @@
   <section class="rounded-xl border border-(--line) bg-white p-5">
     <h2 class="text-base font-semibold mb-4">Создать обращение</h2>
     <form method="post" action="/account/tickets" class="grid gap-3 sm:grid-cols-2">
-      <label class="text-sm space-y-1"><span>Заказ</span><select class="field-input w-full" name="order_id"><option value="">Общий вопрос</option>{% for o in orders %}<option value="{{ o.id }}">{{ o.label }}</option>{% endfor %}</select></label>
+      <label class="text-sm space-y-1"><span>Модуль и заказ</span><select class="field-input w-full" name="order_id"><option value="">Общий вопрос</option>{% for o in orders %}<option value="{{ o.id }}">{{ o.label }}</option>{% endfor %}</select></label>
       <label class="text-sm space-y-1"><span>Магазин (версия CMS/PHP)</span><select class="field-input w-full" name="store_id"><option value="">Не указан</option>{% for s in stores %}<option value="{{ s.id }}">{{ s.label }}</option>{% endfor %}</select></label>
       <label class="text-sm space-y-1"><span>Категория</span><select class="field-input w-full" name="category"><option value="install">Установка и настройка</option><option value="conflict">Конфликт модулей / темы</option><option value="license_domain">Смена домена лицензии</option><option value="refund">Запрос возврата</option><option value="question">Вопрос по работе</option></select></label>
       <label class="text-sm space-y-1"><span>Тема</span><input class="field-input w-full" name="subject" required maxlength="160" placeholder="Не применяется модификатор на ocStore 3.0.3.7"></label>

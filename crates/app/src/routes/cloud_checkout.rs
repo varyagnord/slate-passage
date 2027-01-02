@@ -183,6 +183,8 @@ pub fn available(state: &AppState) -> bool {
 
 #[derive(sqlx::FromRow)]
 struct Product {
+    update_months:i16,
+    support_months:i16,
     cover_url:Option<String>,
     current_version:String,
     id: Uuid,
@@ -224,7 +226,7 @@ impl Product {
     }
 }
 
-const PRODUCT_SQL:&str = "SELECT cover_url,current_version,id,seller_id,category_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
+const PRODUCT_SQL:&str = "SELECT coalesce(update_months,0::smallint) AS update_months,support_months,cover_url,current_version,id,seller_id,category_id,title,price_kopecks,activation_sku,checkout_ready,protection_type,
         coalesce(domain_policy, CASE WHEN protection_type <> 'none' THEN 'main_and_test' ELSE 'none' END) AS domain_policy,
         licensing_mode='builtin_ed25519' AS builtin_license, allow_subdomains,
         (licensing_mode='builtin_ed25519' AND activation_sku IS NULL AND (allow_deferred_domains OR domain_policy='optional_after_purchase')) AS allow_deferred_domains,
@@ -347,6 +349,7 @@ pub async fn checkout(
         "SELECT min_qty,discount_percent FROM module_volume_discounts WHERE module_id=$1 ORDER BY min_qty"
     ).bind(product.id).fetch_all(&state.db).await?;
     Ok(visitor::no_store(HtmlTemplate(CheckoutTemplate {
+        terms:miropencart_templates::PurchaseTerms{update_months:product.update_months,support_months:product.support_months},
         basket: if smoke { None } else if basket.is_some() {
             basket
         } else {
@@ -468,6 +471,10 @@ pub(super) async fn place(state:AppState,headers:HeaderMap,mut lines:Vec<(String
     };
     let is_bank = method=="bill";
     let product = get_product(&mut *tx, &slug, true, policy.scope=="smoke" && smoke_target(&state,&slug,&buyer)).await?;
+    // The row is locked until the INSERT trigger snapshots this exact offer.
+    if form.terms.as_deref().unwrap_or("0/3")!=format!("{}/{}",product.update_months,product.support_months) {
+        return Err(AppError::BadRequest("Условия покупки изменились. Обновите страницу и проверьте сроки.".into()));
+    }
     let smoke = policy.scope=="smoke" && closed_test_card(&state,&product,&slug,&buyer);
     if smoke {
         if form.displayed_kopecks != Some(CLOSED_TEST_PRICE) {
@@ -1259,9 +1266,11 @@ pub async fn order(
         if paid && !cart_lines.is_empty(){
             let products:Vec<(Uuid,String)>=sqlx::query_as("SELECT DISTINCT i.module_id,m.title FROM order_items i JOIN modules m ON m.id=i.module_id WHERE i.order_id=$1 AND i.refunded_by IS NULL ORDER BY m.title")
                 .bind(id).fetch_all(&state.db).await?;
+            let ids=products.iter().map(|(id,_)|*id).collect::<Vec<_>>();
+            let mut batch=super::downloads::available_for_modules(&state,&ids,Some(buyer.id)).await?;
             let mut list=Vec::new();
             for (module,title) in products {
-                for mut file in super::downloads::available(&state,module,false,Some(buyer.id)).await?{
+                for mut file in batch.remove(&module).unwrap_or_default(){
                     file.label=format!("{title} · {}",file.label);
                     list.push(file);
                 }
@@ -2507,7 +2516,7 @@ pub(super) async fn cart_modules(state:&AppState,items:Vec<miropencart_templates
     Ok(items.into_iter().zip(rows).map(|(product,p)|{
         let test=p.supports_test_domains() && p.activation_sku.as_ref().is_none_or(|sku|
             state.config.activation_issuers.get(sku).is_some_and(|i|i.test_domains));
-        miropencart_templates::CartModule{product,domains:p.requires_domains(),test,later:p.allow_deferred_domains,
+        miropencart_templates::CartModule{terms:miropencart_templates::PurchaseTerms{update_months:p.update_months,support_months:p.support_months},product,domains:p.requires_domains(),test,later:p.allow_deferred_domains,
             cover:cover_path(p.cover_url)}
     }).collect())
 }

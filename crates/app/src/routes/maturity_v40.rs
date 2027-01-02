@@ -584,12 +584,11 @@ pub async fn account_tickets(
     .fetch_all(&state.db)
     .await?;
 
-    let orders_raw: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT o.id, 'Заказ ' || left(o.id::text, 8) || ' · ' || to_char(o.created_at, 'DD.MM.YYYY')
-         FROM orders o
-         WHERE o.buyer_id = $1
-         ORDER BY o.created_at DESC
-         LIMIT 30",
+    let orders_raw: Vec<(String, String)> = sqlx::query_as(
+        "SELECT o.id::text || '/' || i.id::text, m.title || ' · ' ||
+                to_char(o.created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY') || ' · ' || right(o.id::text,6)
+         FROM orders o JOIN order_items i ON i.order_id=o.id JOIN modules m ON m.id=i.module_id
+         WHERE o.buyer_id=$1 ORDER BY o.created_at DESC,o.id,i.id LIMIT 100",
     )
     .bind(user.id)
     .fetch_all(&state.db)
@@ -638,29 +637,43 @@ pub async fn create_account_ticket(
     let subject: String = f.subject.trim().chars().take(160).collect();
     let body: String = f.message.trim().chars().take(8000).collect();
     if subject.chars().count() < 3 || body.is_empty() {
-        return Err(AppError::BadRequest("Заполните тему и описание вопроса.".into()));
+        return Err(AppError::BadRequest(
+            "Заполните тему и описание вопроса.".into(),
+        ));
     }
     let category = support_sla::valid_category(&f.category);
 
-    let order_id = Uuid::parse_str(f.order_id.trim()).ok();
-    let (module_id, seller_id): (Option<Uuid>, Option<Uuid>) = if let Some(oid) = order_id {
-        sqlx::query_as(
-            "SELECT oi.module_id, oi.seller_id
-             FROM orders o
-             JOIN order_items oi ON oi.order_id = o.id
-             WHERE o.id = $1 AND o.buyer_id = $2
-             LIMIT 1",
-        )
-        .bind(oid)
-        .bind(user.id)
-        .fetch_optional(&state.db)
-        .await?
-        .map_or((None, None), |(m, s)| (Some(m), Some(s)))
+    // A cart may contain several authors. Never share a question with the first
+    // arbitrary seller. Legacy order-only links work for unambiguous purchases.
+    let (order_id, module_id, seller_id) = if f.order_id.trim().is_empty() {
+        (None, None, None)
     } else {
-        (None, None)
+        let selection = f.order_id.trim();
+        let (order, item) = selection
+            .split_once('/')
+            .map_or((selection, None), |(o, i)| (o, Some(i)));
+        let oid = Uuid::parse_str(order).map_err(|_| AppError::NotFound)?;
+        let item = item
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|_| AppError::NotFound)?;
+        let choices=sqlx::query_as::<_,(Uuid,Uuid)>(
+            "SELECT DISTINCT i.module_id,i.seller_id FROM orders o JOIN order_items i ON i.order_id=o.id
+             WHERE o.id=$1 AND o.buyer_id=$2 AND ($3::uuid IS NULL OR i.id=$3) LIMIT 2")
+            .bind(oid).bind(user.id).bind(item).fetch_all(&state.db).await?;
+        let [(module, seller)] = choices.as_slice() else {
+            return Err(AppError::BadRequest(
+                "Выберите модуль из своего заказа.".into(),
+            ));
+        };
+        (Some(oid), Some(*module), Some(*seller))
     };
 
-    let store_id = Uuid::parse_str(f.store_id.trim()).ok();
+    let store_id = if f.store_id.trim().is_empty() {
+        None
+    } else {
+        Some(Uuid::parse_str(f.store_id.trim()).map_err(|_| AppError::NotFound)?)
+    };
     let cms_context: String = if let Some(sid) = store_id {
         sqlx::query_scalar(
             "SELECT cms_family || ' ' || cms_version || ' / PHP ' || php_version
@@ -671,14 +684,14 @@ pub async fn create_account_ticket(
         .bind(user.id)
         .fetch_optional(&state.db)
         .await?
-        .unwrap_or_default()
+        .ok_or(AppError::NotFound)?
     } else {
         String::new()
     };
 
     let ticket_number = format!(
         "TK-{}",
-        &Uuid::now_v7().simple().to_string()[..8].to_ascii_uppercase()
+        &Uuid::new_v4().simple().to_string()[..16].to_ascii_uppercase()
     );
     let mut tx = state.db.begin().await?;
     let tid: Uuid = sqlx::query_scalar(
@@ -720,12 +733,18 @@ async fn load_ticket_thread(
 ) -> Result<(SupportTicketRow, Vec<SupportMessageRow>), AppError> {
     let t_raw = sqlx::query_as::<_, (Uuid, String, String, String, String, String, String, String, String, bool, String)>(
         "SELECT t.id, t.ticket_number, t.subject, t.category, t.status, t.priority,
-                coalesce(m.title, 'Общий вопрос'), t.cms_context,
+                coalesce(m.title, 'Общий вопрос'),
+                concat_ws(' · ',nullif(t.cms_context,''),CASE
+                  WHEN a.support_until>now() THEN 'Поддержка до '||to_char(a.support_until AT TIME ZONE 'Europe/Moscow','DD.MM.YYYY HH24:MI')||' МСК'
+                  WHEN a.support_until IS NOT NULL THEN 'Срок поддержки истёк'
+                  WHEN a.included_support=0 THEN 'Консультации не включены'
+                  WHEN a.item IS NOT NULL THEN 'Поддержка по условиям заказа' END),
                 to_char(t.sla_due_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI'),
                 (t.status IN ('open','waiting_author') AND t.sla_due_at < now()),
                 to_char(t.last_message_at AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI')
          FROM order_support_tickets t
          LEFT JOIN modules m ON m.id = t.module_id
+         LEFT JOIN LATERAL purchase_access(t.module_id,t.buyer_id) a ON true
          WHERE t.id = $1",
     )
     .bind(ticket_id)

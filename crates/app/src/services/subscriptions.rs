@@ -20,30 +20,6 @@ pub struct SubscriptionPlanView {
     pub enabled: bool,
 }
 
-/// Checks whether a buyer is entitled to download new module updates (either perpetual purchase
-/// OR an active/grace subscription).
-pub async fn has_active_update_entitlement(
-    state: &AppState,
-    module_id: Uuid,
-    buyer_id: Uuid,
-) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(
-            SELECT 1 FROM module_subscriptions
-            WHERE module_id = $1 AND buyer_id = $2
-              AND (
-                (status IN ('trialing', 'active') AND current_period_end > now())
-                OR (status = 'past_due' AND grace_until > now())
-                OR (status IN ('paused','canceled') AND current_period_end > now())
-              )
-        )",
-    )
-    .bind(module_id)
-    .bind(buyer_id)
-    .fetch_one(&state.db)
-    .await
-}
-
 /// Enqueues a signed `subscription.*` webhook event into the existing `seller_webhook_deliveries` outbox.
 pub async fn enqueue_subscription_webhook(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -246,6 +222,9 @@ async fn process_due_periods(state: &AppState, enabled:bool) -> anyhow::Result<(
           WHERE $1::text <> 'paused' AND p.support_kopecks IS NOT NULL AND (p.support_kopecks=0 OR p.support_schedule IS NOT NULL)
             AND commerce_allowed(s.seller_id,s.price_kopecks) AND s.current_period_end<=now()
             AND s.status IN ('active','trialing') AND s.auto_renew AND s.next_charge_at<=now()
+            AND (p.billing_model<>'updates_support' OR s.initial_order_id IS NULL OR EXISTS(
+                SELECT FROM purchase_access(s.module_id,s.buyer_id) a
+                WHERE a.order_id=s.initial_order_id AND a.updates_until<=now()))
             AND p.enabled AND p.interval_unit=s.mandate_interval AND p.price_kopecks=s.mandate_amount AND s.price_kopecks=p.price_kopecks
             AND NOT EXISTS (
               SELECT FROM subscription_invoices i

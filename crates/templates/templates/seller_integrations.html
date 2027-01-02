@@ -15,7 +15,7 @@
   <nav class="mt-4 flex flex-wrap gap-2" aria-label="{{ text.title }}">
     <a class="admin-link" href="#webhook">{{ text.webhook }}</a>
     <a class="admin-link" href="#licensing">Сервер лицензий и SDK</a>
-    <a class="admin-link" href="#subscriptions">Подписки</a>
+    <a class="admin-link" href="#access">Обновления и поддержка</a>
     <a class="admin-link" href="#watermark">Инспектор сливов (4 слоя)</a>
     <a class="admin-link" href="#api">{{ text.api }}</a>
     <a class="admin-link" href="#help">{{ text.help }}</a>
@@ -144,6 +144,28 @@
     </ol>
   </section>
 
+  <div id="access" class="scroll-mt-24"></div>
+  {% if paid_module %}
+  <section class="surface mt-4 space-y-4">
+    <h2 class="text-xl font-bold">Что входит в покупку</h2>
+    <p class="text-sm text-(--muted)">Сроки с даты оплаты видны в карточке и при оформлении. Для прежних покупок сохраняются их условия.</p>
+    {% if terms_saved %}<p role="status" class="font-semibold">Условия для новых покупок сохранены.</p>{% endif %}
+    <form method="post" action="{{ prefix }}/{{ module }}/access" class="grid gap-4 sm:grid-cols-2">
+      <label class="block font-semibold">Обновления, мес.
+        <input class="field-input my-2" type="number" min="0" max="120" required name="update_months" value="{{ update_months }}">
+        <span class="block text-sm font-normal text-(--muted)">0 — без ограничения срока. Старые версии останутся у покупателя и после окончания доступа к новым.</span>
+      </label>
+      <label class="block font-semibold">Техподдержка, мес.
+        <input class="field-input my-2" type="number" min="0" max="120" required name="support_months" value="{{ support_months }}">
+        <span class="block text-sm font-normal text-(--muted)">Обычно 3 месяца. При 0 консультации не включены. Права покупателя при недостатках сохраняются.</span>
+      </label>
+      <div class="sm:col-span-2 flex flex-wrap items-center gap-4">
+        <button class="primary-button" type="submit">Сохранить сроки</button>
+        <a class="admin-link" href="#subscriptions">Настроить цены продления ↓</a>
+      </div>
+    </form>
+  </section>
+  {% endif %}
   <section id="subscriptions" class="surface mt-4 scroll-mt-24 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="text-xl font-bold">Подписки и чеки 54-ФЗ</h2>
@@ -202,7 +224,8 @@
         <button class="primary-button" type="submit">Сохранить варианты поддержки</button>
       </form>
     </details>
-    <h3 class="font-semibold">Лицензия или обновления с поддержкой</h3>
+    <h3 class="font-semibold">Обновления и лицензии</h3>
+    <p class="text-sm text-(--muted)">Для подписки только на обновления укажите 0 ₽ за поддержку. Для общего тарифа выделите часть цены на консультации. Отдельная услуга поддержки настраивается выше.</p>
     <form method="post" action="{{ prefix }}/{{ module }}/subscriptions" class="grid gap-3 sm:grid-cols-2">
       <label class="block text-sm">Код тарифа (латиница)
         <input class="field-input mt-1 font-mono" name="code" placeholder="pro-monthly" maxlength="32" required>
@@ -212,7 +235,7 @@
       </label>
       <label class="block text-sm">Модель подписки
         <select name="billing_model" class="field-input mt-1">
-          <option value="updates_support">Бессрочная лицензия · обновления и поддержка</option>
+          <option value="updates_support">Обновления купленного модуля</option>
           <option value="active_license">Срочное право использования модуля</option>
         </select>
       </label>
@@ -227,7 +250,7 @@
         <input class="field-input mt-1" type="number" name="price_rub" min="100" value="990" required>
       </label>
       <label class="block text-sm">Из них за поддержку, ₽
-        <input class="field-input mt-1" type="number" name="support_rub" min="0" max="100000000" required aria-describedby="plan-split">
+        <input class="field-input mt-1" type="number" name="support_rub" value="0" min="0" max="100000000" required aria-describedby="plan-split">
       </label>
       <label class="block text-sm sm:col-span-2">Когда оказывается поддержка по договору
         <select class="field-input mt-1" name="support_schedule" aria-describedby="plan-split">

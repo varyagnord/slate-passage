@@ -1037,8 +1037,9 @@ pub async fn module_detail(
             super::cloud_checkout::accepts_purchase(&state, &slug).await
         }
     };
-    let (reviews_rows, mut downloads, checkout_available, relations, can_review, compatibility_filters, related_posts, related_topics) = tokio::try_join!(
+    let (reviews_rows, (terms,access), mut downloads, checkout_available, relations, can_review, compatibility_filters, related_posts, related_topics) = tokio::try_join!(
         super::reviews::load_module_reviews_cached(&state, id,&lang),
+        super::downloads::purchase_window(&state,id,buyer,!module.is_free && !module.is_demo,lang==module.source_lang),
         super::downloads::available(&state, id, module.is_free, buyer),
         checkout,
         async {
@@ -1156,6 +1157,7 @@ pub async fn module_detail(
     let translate = |text| miropencart_templates::locale::translate(&lang, text);
     if !original_language {
         for file in &mut downloads {
+            if file.href.contains("?package=") || file.label=="Полный комплект" { continue; }
             let id = file.href.rsplit('/').next().unwrap_or_default();
             file.label = copy[format!("archive:{id}")].as_str().unwrap_or_else(|| {
                 if file.label == "Установщик" { translate("Установщик") } else { &file.filename }
@@ -1474,32 +1476,30 @@ pub async fn module_detail(
         if !sub_policy.storefront_enabled() {
             Vec::new()
         } else {
-        let rows: Vec<(Uuid, String, String, String, String, i64, i64, String, String, i16, i16, bool)> =
+        let rows: Vec<(Uuid, String, String, String, String, i64, i64, String, String, i16, i16, bool, Option<String>)> =
             sqlx::query_as(
                 "SELECT id, code, title, billing_model, interval_unit, price_kopecks,
                         coalesce(support_kopecks, 0), coalesce(service_scope, ''),
-                        description, trial_days, grace_days, recommended
+                        description, trial_days, grace_days, recommended,service_code
                  FROM module_subscription_plans
-                 WHERE module_id = $1 AND enabled = TRUE AND trial_days=0
+                 WHERE module_id = $1 AND enabled = TRUE AND trial_days=0 AND seller_id=$2
                  ORDER BY recommended DESC, billing_model, price_kopecks ASC
-                 LIMIT 12",
+                 ",
             )
-            .bind(id)
+            .bind(id).bind(module.seller_id)
             .fetch_all(&state.db)
-            .await
-            .unwrap_or_default();
-        // Find base monthly price per billing_model to compute transparent savings %
+            .await?;
+        // Only compare equivalent durations of the exact same service.
         let monthly_base: std::collections::HashMap<String, i64> = rows
             .iter()
             .filter(|r| r.4 == "monthly")
-            .map(|r| (r.3.clone(), r.5))
+            .filter_map(|r| Some((r.12.clone()?, r.5)))
             .collect();
         rows.into_iter()
-            .map(|(pid, code, title, model, unit, price_k, support_k, scope, desc, trial_d, grace_d, rec)| {
+            .map(|(pid, code, title, model, unit, price_k, support_k, scope, desc, trial_d, grace_d, rec,service)| {
                 let months = sb::interval_months(&unit) as i64;
                 let monthly_eq = if months > 0 { price_k / months } else { price_k };
-                let savings_pct = monthly_base
-                    .get(&model)
+                let savings_pct = service.as_ref().and_then(|code|monthly_base.get(code))
                     .filter(|&&m1| m1 > 0 && months > 1 && m1 * months > price_k)
                     .map(|&m1| ((m1 * months - price_k) * 100) / (m1 * months))
                     .unwrap_or(0);
@@ -1507,10 +1507,10 @@ pub async fn module_detail(
                     id: pid.to_string(),
                     code,
                     title,
-                    model_label: sb::model_label_ru(&model),
+                    model_label: if model=="updates_support" && support_k==0 {"Только обновления"} else {sb::model_label_ru(&model)},
                     billing_model: model,
                     interval_label: sb::interval_label_ru(&unit),
-                    interval_short: sb::interval_short_ru(&unit),
+                    interval_short: months.to_string(),
                     price: Kopecks(price_k),
                     monthly_price: Kopecks(monthly_eq),
                     support_kopecks: support_k,
@@ -1636,6 +1636,7 @@ pub async fn module_detail(
     };
     let template = HtmlTemplate(ModuleDetailTemplate {
         seller_response_label,
+        has_update_plan:subscription_plans.iter().any(|p|p.billing_model=="updates_support"),
         subscription_plans,
         specs:module.specs.0.clone(),
         default_pane,
@@ -1679,7 +1680,7 @@ pub async fn module_detail(
         price: Kopecks(if module.is_free {0} else {module.public_price}),
         images,
         videos, gallery_videos,
-        downloads,
+        terms, access, downloads:super::downloads::group_versions(downloads),
         builds: module.builds,
         compatibility,
         php_versions: module.compatible_php,
@@ -1716,7 +1717,7 @@ pub async fn module_detail(
         lab_verified_matrix,
         oss_origin, listing:module.listing.0,
     });
-    let mut response = template.into_response();
+    let mut response = if buyer.is_some() { super::visitor::no_store(template) } else { template.into_response() };
     let speculative = ["sec-purpose", "purpose"].iter().any(|key| {
         headers.get(*key).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("prefetch"))
     });

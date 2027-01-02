@@ -282,6 +282,7 @@ pub struct CartForm {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct License {
+    terms:Option<String>,
     slug: String,
     main: String,
     test: String,
@@ -322,7 +323,7 @@ pub async fn place(
         forms.push((
             l.slug,
             super::payments::CheckoutForm {
-                displayed_kopecks: Some(l.price),
+                terms:l.terms,displayed_kopecks: Some(l.price),
                 request_id: f.request,
                 quantity: 1,
                 domains: l.main,

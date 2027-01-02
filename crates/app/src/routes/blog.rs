@@ -151,6 +151,131 @@ async fn article_modules(
     }).collect())
 }
 
+pub(super) enum ArticleSource {
+    Blog(Uuid),
+    News(Uuid),
+}
+
+pub(super) fn module_bytes(rows: &[BlogModule]) -> usize {
+    rows.iter().map(|m| std::mem::size_of::<BlogModule>() + m.slug.len() + m.title.len()
+        + m.summary.len() + m.category.len() + m.builds_label.len()
+        + m.cover.as_ref().map_or(0, String::len)).sum()
+}
+
+pub(super) async fn picks(
+    db: &sqlx::PgPool, source: ArticleSource, lang: &str, slug: &str,
+    title: &str, excerpt: &str, content: &str,
+) -> sqlx::Result<(Vec<BlogModule>, bool)> {
+    let (post_id, news) = match source {
+        ArticleSource::Blog(id) => (id, false),
+        ArticleSource::News(id) => (id, true),
+    };
+    let mut linked_rows: Vec<LinkedModuleRow> = sqlx::query_as(
+        "SELECT m.slug, coalesce(lt.title, m.title) AS title, coalesce(lt.summary, m.short_summary) AS summary,
+                coalesce(ct.title, c.name_ru) AS category, m.compatible_builds AS builds,
+                CASE WHEN m.is_free THEN 0 ELSE module_public_unit_price(m.id, m.price_kopecks) END AS price_kopecks,
+                coalesce(localized_art(m.id,$2,'wide'),
+                         jsonb_path_query_first(m.gallery_media,'$[*] ? (@.type == \"card_cover\").url') #>> '{}',
+                         m.cover_url) AS cover
+         FROM (SELECT module_id,sort_order FROM blog_post_modules WHERE NOT $3 AND post_id=$1
+           UNION ALL SELECT target,1000 FROM press_links WHERE NOT $3 AND post_id=$1 AND kind='module'
+           AND NOT EXISTS(SELECT FROM blog_post_modules WHERE post_id=$1)
+           UNION ALL SELECT DISTINCT module_id,0 FROM press_events WHERE $3 AND news_id=$1) bpm
+         JOIN modules m ON m.id=bpm.module_id
+         JOIN categories c ON c.id=m.category_id
+         LEFT JOIN public_locale_ready lt ON $2<>'ru' AND NOT lt.on_docs AND lt.path='/module/'||m.slug AND lt.lang=$2
+         LEFT JOIN public_locale_ready ct ON $2<>'ru' AND NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$2
+         WHERE m.status='published' AND NOT m.is_demo AND ($2='ru' OR lt.lang IS NOT NULL)
+         ORDER BY bpm.sort_order, m.sales_count DESC, m.title, m.id",
+    )
+    .bind(post_id)
+    .bind(lang)
+    .bind(news)
+    .fetch_all(db)
+    .await?;
+
+    // Keep editorial links first. A whole excerpt as an AND query almost always
+    // scored zero. Match distinct terms and break ties consistently per article.
+    let recommended = linked_rows.is_empty();
+    if recommended {
+        let lead: String = content.chars().take(2400).collect();
+        linked_rows = sqlx::query_as(
+            r#"WITH article_words AS MATERIALIZED (
+                SELECT word, max(weight) AS weight
+                FROM (VALUES ($5::text, 4), ($1::text, 3), (left(regexp_replace($3,'<[^>]*>',' ','g'),1600), 1)) v(body,weight)
+                CROSS JOIN LATERAL unnest(tsvector_to_array(to_tsvector(
+                    CASE WHEN $2='ru' THEN 'russian' ELSE 'simple' END::regconfig, v.body
+                ))) AS terms(word)
+                WHERE (length(word)>=3 OR word IN ('vk','qr','ai','ии','вк')) AND word !~ '^[0-9]+$'
+                  AND word NOT IN ('opencart','ocstore','магазин','провер','проверк','модул','товар','верси',
+                                   'работ','нов','сайт','котор','друг','отдельн','оста','the','for','and','with','your','store','module')
+                GROUP BY word
+            ), terms AS MATERIALIZED (
+                -- Only expand headline/summary topics. A passing mention in the body
+                -- must not promote a whole family of loosely related tools.
+                SELECT word, max(weight) AS weight
+                FROM (
+                    SELECT word, weight FROM article_words
+                    UNION ALL
+                    SELECT alias, 2
+                    FROM (VALUES
+                        ('telegram телеграм мессенджер whatsapp viber messenger','чат уведомления chat notifications'),
+                        ('реклама продвижение трафик advertising marketing','seo индексация поиск indexing search'),
+                        ('маркетплейсы marketplace marketplaces','aliexpress ozon wildberries'),
+                        ('налоги ндс фискализация vat taxes','чек касса маркировка receipt tax'),
+                        ('платеж оплата эквайринг sbp payments payment','сбп эквайринг платеж оплата acquiring checkout'),
+                        ('вход авторизация аутентификация login authentication','passkey вход авторизация login')
+                    ) topics(keys,related)
+                    CROSS JOIN LATERAL unnest(tsvector_to_array(to_tsvector(
+                        CASE WHEN $2='ru' THEN 'russian' ELSE 'simple' END::regconfig, topics.related
+                    ))) aliases(alias)
+                    WHERE EXISTS (
+                        SELECT 1 FROM article_words w WHERE w.weight>=3 AND w.word=ANY(tsvector_to_array(
+                            to_tsvector(CASE WHEN $2='ru' THEN 'russian' ELSE 'simple' END::regconfig, topics.keys)
+                        ))
+                    )
+                ) expanded
+                GROUP BY word
+            )
+            SELECT m.slug, coalesce(lt.title, m.title) AS title, coalesce(lt.summary, m.short_summary) AS summary,
+                   coalesce(ct.title, c.name_ru) AS category, m.compatible_builds AS builds,
+                   CASE WHEN m.is_free THEN 0 ELSE module_public_unit_price(m.id, m.price_kopecks) END AS price_kopecks,
+                   coalesce(localized_art(m.id,$2,'wide'),
+                            jsonb_path_query_first(m.gallery_media,'$[*] ? (@.type == "card_cover").url') #>> '{}',
+                            m.cover_url) AS cover
+            FROM modules m
+            JOIN categories c ON c.id=m.category_id
+            LEFT JOIN public_locale_ready lt ON $2<>'ru' AND NOT lt.on_docs AND lt.path='/module/'||m.slug AND lt.lang=$2
+            LEFT JOIN public_locale_ready ct ON $2<>'ru' AND NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$2
+            CROSS JOIN LATERAL (
+                SELECT coalesce(max(t.weight),0) AS top_match, coalesce(sum(t.weight),0) AS score
+                FROM unnest(tsvector_to_array(
+                    CASE WHEN $2='ru' THEN m.search_doc || to_tsvector('russian', c.name_ru)
+                         ELSE to_tsvector('simple', concat_ws(' ',lt.title,lt.summary,ct.title)) END
+                )) k(word) JOIN terms t USING (word)
+            ) relevance
+            WHERE m.status='published' AND NOT m.is_demo AND ($2='ru' OR lt.lang IS NOT NULL)
+            ORDER BY CASE WHEN $2='ru' THEN m.search_doc @@ plainto_tsquery('russian', $5)
+                          ELSE to_tsvector('simple', concat_ws(' ',lt.title,lt.summary)) @@ plainto_tsquery('simple', $5)
+                     END DESC,
+                     top_match DESC,
+                     row_number() OVER (PARTITION BY top_match, m.category_id ORDER BY score DESC, m.sales_count DESC,
+                                        m.rating_avg DESC, md5(m.id::text || $4), m.id),
+                     score DESC, m.sales_count DESC, m.rating_avg DESC, md5(m.id::text || $4), m.id
+            LIMIT 4"#,
+        )
+        .bind(excerpt)
+        .bind(lang)
+        .bind(lead)
+        .bind(slug)
+        .bind(title)
+        .fetch_all(db)
+        .await?;
+    }
+
+    Ok((article_modules(db, linked_rows, lang).await?, recommended))
+}
+
 #[derive(Clone)]
 struct CachedBlogArticle {
     post_id: Uuid,
@@ -189,11 +314,7 @@ pub async fn detail(
             key,
             |opt| {
                 opt.as_ref().map_or(64, |a| {
-                    let modules = a.related_modules.iter().map(|m| {
-                        std::mem::size_of::<BlogModule>() + m.slug.len() + m.title.len()
-                            + m.summary.len() + m.category.len() + m.builds_label.len()
-                            + m.cover.as_ref().map_or(0, String::len)
-                    }).sum::<usize>();
+                    let modules = module_bytes(&a.related_modules);
                     (a.content.len() + a.blog_posting_json.len() + modules + 256)
                         .min(u32::MAX as usize) as u32
                 })
@@ -223,107 +344,6 @@ pub async fn detail(
                 let Some(article) = article else {
                     return Ok(None);
                 };
-                let mut linked_rows: Vec<LinkedModuleRow> = sqlx::query_as(
-                    "SELECT m.slug, coalesce(lt.title, m.title) AS title, coalesce(lt.summary, m.short_summary) AS summary,
-                            coalesce(ct.title, c.name_ru) AS category, m.compatible_builds AS builds,
-                            CASE WHEN m.is_free THEN 0 ELSE module_public_unit_price(m.id, m.price_kopecks) END AS price_kopecks,
-                            coalesce(localized_art(m.id,$2,'wide'),
-                                     jsonb_path_query_first(m.gallery_media,'$[*] ? (@.type == \"card_cover\").url') #>> '{}',
-                                     m.cover_url) AS cover
-                     FROM (SELECT module_id,sort_order FROM blog_post_modules WHERE post_id=$1
-                       UNION ALL SELECT target,1000 FROM press_links WHERE post_id=$1 AND kind='module'
-                       AND NOT EXISTS(SELECT FROM blog_post_modules WHERE post_id=$1)) bpm
-                     JOIN modules m ON m.id=bpm.module_id
-                     JOIN categories c ON c.id=m.category_id
-                     LEFT JOIN public_locale_ready lt ON $2<>'ru' AND NOT lt.on_docs AND lt.path='/module/'||m.slug AND lt.lang=$2
-                     LEFT JOIN public_locale_ready ct ON $2<>'ru' AND NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$2
-                     WHERE m.status='published' AND NOT m.is_demo AND ($2='ru' OR lt.lang IS NOT NULL)
-                     ORDER BY bpm.sort_order, m.sales_count DESC, m.title, m.id",
-                )
-                .bind(article.post_id)
-                .bind(&lang_q)
-                .fetch_all(&db)
-                .await?;
-
-                // Keep editorial links first. A whole excerpt as an AND query almost always
-                // scored zero. Match distinct terms and break ties consistently per article.
-                let recommended = linked_rows.is_empty();
-                if recommended {
-                    let lead: String = article.content.chars().take(2400).collect();
-                    linked_rows = sqlx::query_as(
-                        r#"WITH article_words AS MATERIALIZED (
-                            SELECT word, max(weight) AS weight
-                            FROM (VALUES ($5::text, 4), ($1::text, 3), (left(regexp_replace($3,'<[^>]*>',' ','g'),1600), 1)) v(body,weight)
-                            CROSS JOIN LATERAL unnest(tsvector_to_array(to_tsvector(
-                                CASE WHEN $2='ru' THEN 'russian' ELSE 'simple' END::regconfig, v.body
-                            ))) AS terms(word)
-                            WHERE (length(word)>=3 OR word IN ('vk','qr','ai','ии','вк')) AND word !~ '^[0-9]+$'
-                              AND word NOT IN ('opencart','ocstore','магазин','провер','проверк','модул','товар','верси',
-                                               'работ','нов','сайт','котор','друг','отдельн','оста','the','for','and','with','your','store','module')
-                            GROUP BY word
-                        ), terms AS MATERIALIZED (
-                            -- Only expand headline/summary topics. A passing mention in the body
-                            -- must not promote a whole family of loosely related tools.
-                            SELECT word, max(weight) AS weight
-                            FROM (
-                                SELECT word, weight FROM article_words
-                                UNION ALL
-                                SELECT alias, 2
-                                FROM (VALUES
-                                    ('telegram телеграм мессенджер whatsapp viber messenger','чат уведомления chat notifications'),
-                                    ('реклама продвижение трафик advertising marketing','seo индексация поиск indexing search'),
-                                    ('маркетплейсы marketplace marketplaces','aliexpress ozon wildberries'),
-                                    ('налоги ндс фискализация vat taxes','чек касса маркировка receipt tax'),
-                                    ('платеж оплата эквайринг sbp payments payment','сбп эквайринг платеж оплата acquiring checkout'),
-                                    ('вход авторизация аутентификация login authentication','passkey вход авторизация login')
-                                ) topics(keys,related)
-                                CROSS JOIN LATERAL unnest(tsvector_to_array(to_tsvector(
-                                    CASE WHEN $2='ru' THEN 'russian' ELSE 'simple' END::regconfig, topics.related
-                                ))) aliases(alias)
-                                WHERE EXISTS (
-                                    SELECT 1 FROM article_words w WHERE w.weight>=3 AND w.word=ANY(tsvector_to_array(
-                                        to_tsvector(CASE WHEN $2='ru' THEN 'russian' ELSE 'simple' END::regconfig, topics.keys)
-                                    ))
-                                )
-                            ) expanded
-                            GROUP BY word
-                        )
-                        SELECT m.slug, coalesce(lt.title, m.title) AS title, coalesce(lt.summary, m.short_summary) AS summary,
-                               coalesce(ct.title, c.name_ru) AS category, m.compatible_builds AS builds,
-                               CASE WHEN m.is_free THEN 0 ELSE module_public_unit_price(m.id, m.price_kopecks) END AS price_kopecks,
-                               coalesce(localized_art(m.id,$2,'wide'),
-                                        jsonb_path_query_first(m.gallery_media,'$[*] ? (@.type == "card_cover").url') #>> '{}',
-                                        m.cover_url) AS cover
-                        FROM modules m
-                        JOIN categories c ON c.id=m.category_id
-                        LEFT JOIN public_locale_ready lt ON $2<>'ru' AND NOT lt.on_docs AND lt.path='/module/'||m.slug AND lt.lang=$2
-                        LEFT JOIN public_locale_ready ct ON $2<>'ru' AND NOT ct.on_docs AND ct.path='/catalog/'||c.slug AND ct.lang=$2
-                        CROSS JOIN LATERAL (
-                            SELECT coalesce(max(t.weight),0) AS top_match, coalesce(sum(t.weight),0) AS score
-                            FROM unnest(tsvector_to_array(
-                                CASE WHEN $2='ru' THEN m.search_doc || to_tsvector('russian', c.name_ru)
-                                     ELSE to_tsvector('simple', concat_ws(' ',lt.title,lt.summary,ct.title)) END
-                            )) k(word) JOIN terms t USING (word)
-                        ) relevance
-                        WHERE m.status='published' AND NOT m.is_demo AND ($2='ru' OR lt.lang IS NOT NULL)
-                        ORDER BY CASE WHEN $2='ru' THEN m.search_doc @@ plainto_tsquery('russian', $5)
-                                      ELSE to_tsvector('simple', concat_ws(' ',lt.title,lt.summary)) @@ plainto_tsquery('simple', $5)
-                                 END DESC,
-                                 top_match DESC,
-                                 row_number() OVER (PARTITION BY top_match, m.category_id ORDER BY score DESC, m.sales_count DESC,
-                                                    m.rating_avg DESC, md5(m.id::text || $4), m.id),
-                                 score DESC, m.sales_count DESC, m.rating_avg DESC, md5(m.id::text || $4), m.id
-                        LIMIT 4"#,
-                    )
-                    .bind(&article.excerpt)
-                    .bind(&lang_q)
-                    .bind(lead)
-                    .bind(&slug_q)
-                    .bind(&article.title)
-                    .fetch_all(&db)
-                    .await?;
-                }
-
                 let url = format!("{origin}{}", miropencart_templates::locale::path(&lang_q, &format!("/blog/{slug_q}")));
                 let mut author_obj = serde_json::json!({
                     "@type": "Person",
@@ -344,9 +364,10 @@ pub async fn detail(
                      ORDER BY coalesce((SELECT score FROM press_links WHERE post_id=$1 AND target=p.id AND kind='article'),0) DESC,
                      CASE WHEN EXISTS(SELECT FROM press_settings WHERE links) THEN md5(p.id::text||$1::uuid::text) END,p.published_at DESC LIMIT 3"
                 ).bind(article.post_id).bind(&lang_q).fetch_all(&db);
-                let (mut next, related_modules) = tokio::try_join!(
+                let (mut next, (related_modules, recommended)) = tokio::try_join!(
                     next,
-                    article_modules(&db, linked_rows, &lang_q)
+                    picks(&db, ArticleSource::Blog(article.post_id), &lang_q, &slug_q,
+                          &article.title, &article.excerpt, &article.content)
                 )?;
                 let more=sqlx::query_as::<_,(String,String)>(
                  "WITH candidates AS (
